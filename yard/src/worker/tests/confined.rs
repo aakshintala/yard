@@ -338,3 +338,30 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
         .status();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// The test above skips without `YARD_TEST_LANE_USER`, so a plain `cargo
+/// test` passes it untried: Linux CI must run it by name with the lane user
+/// set, or CI goes green without it.
+#[test]
+fn linux_ci_runs_the_two_user_worker_test_with_a_lane_user() {
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/yard.yml");
+    let workflow = fs::read_to_string(&workflow).unwrap();
+    let name = "worker::tests::confined::\
+        a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment";
+    // Only a shell command counts, not a comment: join continued lines, drop
+    // comment lines, and look for the one command that names the test.
+    let joined = workflow.replace("\\\n", " ");
+    let ran = joined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains(name)
+                && line.contains("--exact")
+                && line.contains("YARD_TEST_LANE_USER=yard-test-lane")
+        });
+    assert!(
+        ran,
+        "no uncommented command runs the two-user worker test with --exact and the lane user"
+    );
+}
