@@ -229,6 +229,15 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
     }
 
+    fn merge_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::MergeBase { worktree, commit })
+    }
+
     fn parents(
         &self,
         worktree: &Worktree,
