@@ -55,7 +55,6 @@ Operating settings, the whole list:
 | `limits.git_timeout_secs` | 600 | 30 to 7200 |
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
-| `console.quota_warn_pct` | 20 | 1 to 100. Under this percent left, System names the subscription that runs out first (console-api.md (System)) |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role owes on may wait before System calls the role silent (console-api.md (System)) |
 | `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
 | `alerts.token_cap` | `flywheel` | The same |

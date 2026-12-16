@@ -180,12 +180,33 @@ pub struct ActiveRun {
     pub median_secs: Option<u64>,
 }
 
+/// One Actions run a commit started, as [`GitHub::commit_runs`] lists it:
+/// its newest attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitRun {
+    /// The workflow's name, as a test's identity names it.
+    pub workflow: String,
+    pub run: RunAttempt,
+    /// What started it: `push`, `pull_request`...
+    pub event: String,
+    /// `completed` once it has ended; `queued`, `in_progress`... before.
+    pub status: String,
+    /// `success`, `failure`, `cancelled`... `None` while it runs.
+    pub conclusion: Option<String>,
+}
+
+/// The files of one artifact, by name, as [`GitHub::run_artifact`] reads
+/// them: only the text files a verdict reads.
+pub type ArtifactFiles = std::collections::BTreeMap<String, String>;
+
 /// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunJob {
     pub name: String,
     /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
     pub conclusion: Option<String>,
+    /// How long it ran, in seconds: `0` when GitHub gave no start or end.
+    pub seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -889,6 +910,47 @@ pub trait GitHub {
         })
     }
 
+    /// Every Actions run `commit` started, by any event, each at its newest
+    /// attempt (ci-throughput.md section 1).
+    fn commit_runs(&self, _repo: &str, _commit: &str) -> Result<Vec<CommitRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_runs",
+        })
+    }
+
+    /// The artifact named `name` that attempt `run` of a run uploaded, its
+    /// `junit.xml` and `binaries.json` read; `None` when that attempt
+    /// uploaded none of that name (an earlier attempt's upload is not it).
+    /// A download or unpack that fails is an error.
+    fn run_artifact(
+        &self,
+        _repo: &str,
+        _run: crate::ports::github::RunAttempt,
+        _name: &str,
+    ) -> Result<Option<ArtifactFiles>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "run_artifact",
+        })
+    }
+
+    /// Post the CI verdict on `commit` as the commit status `yard/ci`,
+    /// through the reviewer App: `state` is `pending`, `success` or
+    /// `failure`.
+    fn post_ci_status(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _state: &str,
+        _description: &str,
+    ) -> Result<(), PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "post_ci_status",
+        })
+    }
+
     /// The jobs of one attempt of a run, with their conclusions. An adapter
     /// that cannot read them fails.
     fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
@@ -1163,6 +1225,29 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
+        self.scoped(|github| github.commit_runs(repo, commit))
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+        name: &str,
+    ) -> Result<Option<ArtifactFiles>, PortError> {
+        self.scoped(|github| github.run_artifact(repo, run, name))
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.post_ci_status(repo, commit, state, description))
     }
 
     fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {

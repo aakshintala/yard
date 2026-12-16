@@ -332,9 +332,14 @@ fn production_text(relative: &std::path::Path, text: &str) -> Option<String> {
 
 #[test]
 fn no_dispatcher_path_reads_a_label() {
-    // The dispatcher never reads a ticket's labels: milestones decide.
+    // The dispatcher never reads a ticket's labels: milestones decide. The
+    // one exception is placement by a repo's `host_for_label` (worker.md
+    // section 6), which picks a host, not an order, and is kept to
+    // `dispatcher/kinds.rs`.
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let placement_by_label = root.join("src/dispatcher/kinds.rs");
     let mut paths = files(&root.join("src/dispatcher"));
+    paths.retain(|path| *path != placement_by_label);
     paths.push(root.join("src/dispatcher.rs"));
     let found: Vec<_> = paths
         .into_iter()

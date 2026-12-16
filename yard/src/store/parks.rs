@@ -603,7 +603,7 @@ impl Store {
             ..super::NewReach::default()
         };
         let headline = format!("A note for the next job on {ticket}");
-        self.new_post_with(&new, &[], &[], Some(&headline), (None, None), Some(&reach))
+        self.new_post_with(&new, &[], Some(&headline), (None, None), Some(&reach))
     }
 
     /// Close the ticket's open park topic, if it has one, with `text`.
@@ -792,10 +792,8 @@ impl Store {
             body: body.to_string(),
             topic,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: Some(super::posts::fit_headline(headline)),
-            quiet: false,
             detail,
             card: None,
             card_text: None,
@@ -1264,10 +1262,7 @@ impl Store {
                 body,
                 topic: root.as_ref().map(|root| root.id),
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
-                // A fact for the record: it starts no role and no one owes.
-                quiet: true,
                 detail: None,
                 card: None,
                 card_text: None,
@@ -1377,6 +1372,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "host_lost" => "A host failed, not the change",
         "ready_failed" => "GitHub would not mark the draft pull request ready",
         "host_fit" => "Its host can run no model entry of the next step",
+        "no_issue" => "The repo's PR title or commit format needs an issue this ticket lacks",
         "workflow_edit" => "The change edits a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",

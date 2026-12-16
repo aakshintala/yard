@@ -20,6 +20,9 @@
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
 # t-736: the reply box's empty text is tested on the rendered field
+# t-810: grew 2944 -> 2959 lines: a thread opened at a post (goto, its mark) and the post's menu; the rest is in thread/post_link.rs
+# t-810: and 2959 -> 2966: the thread's ticket repo reaches a post's links
+2941 app/src/ui/thread.rs
 # t-761: grew 2944 -> 2950 lines (a thread keeps its owner card's line and draws the card's controls under the post)
 2950 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
@@ -1206,7 +1209,6 @@
 # t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
 1525 yard/src/service/slot.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
-1905 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 2788 yard/src/service/mod.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
@@ -1226,6 +1228,12 @@
 1715 yard/src/store/mod.rs
 # t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
 1527 yard/src/worker/protocol.rs
+# t-696: owes asserts became needs checks, and a titled record subscribes the owner
+1536 yard/src/store/owner_said.rs
+# t-696: subscribe and unsubscribe tests beside the other topic tests
+1973 yard/src/cli/tests/board.rs
+# t-696: the posts_to test helper follows a close, now addressed to all, through its thread
+1757 yard/src/store/conditions.rs
 # t-762: the fake's merge_main answers a refused merge (MergeBlocked), so the conductor's park on it is tested beside the other merge_main answers
 1551 yard/src/ports/git/fake.rs
 # t-762: the wire carries a refused merge of main as its own error kind, with its case in the round-trip test of every kind
@@ -1240,6 +1248,8 @@
 1717 yard/src/store/mod.rs
 # t-863: the fake lists runs in progress and records a cancel or rerun for a red main's fix
 1579 yard/src/ports/github/fake.rs
+# t-858: the fake holds runs, artifacts and posted yard/ci statuses for the CI verdict
+1646 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
 1835 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
@@ -1266,8 +1276,8 @@
 2896 yard/tests/job_end.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
-# t-830: declares the close_now module and re-exports CloseDone
-1728 yard/src/store/mod.rs
+# t-858: declares the verdicts module and re-exports its records
+1732 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
 # t-798: the fake's push fails on demand and move_branch moves its head
@@ -1284,5 +1294,43 @@
 1809 yard/src/worker/runner.rs
 # t-863: its conductor Config literal names fix_cancel
 2900 yard/tests/job_end.rs
+# t-858: its conductor Config literal names ci_verdict
+2900 yard/tests/job_end.rs
+# t-838: its conductor Config literal names generated
+2899 yard/tests/job_end.rs
+# t-857: Workers keeps a worker's only_marked after it drops, for a stop while it is down
+1504 yard/src/ports/job_runner/remote.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
+# t-810: the thread read carries its ticket's repo and each post's, and the tests for them
+1908 yard/src/service/console/topics.rs
+# t-453: the system read serves quota from the fuel module (one line in the read, one `mod fuel;`)
+1843 yard/src/service/console.rs
+# t-453: the store declares the fuel module and exports its Fuel and reset_words
+1732 yard/src/store/mod.rs
+# t-858: the port gains commit_runs, run_artifact and post_ci_status with their types
+1533 yard/src/ports/github/mod.rs
+# t-858: the fake gains run job seconds and a change made after a numbered history read
+1678 yard/src/ports/github/fake.rs
+# t-858: RunJob gains its seconds for measure 2's runner-hours
+1535 yard/src/ports/github/mod.rs
+# t-858: run_artifact takes the run attempt, so an earlier attempt's upload is not read as this one's
+1536 yard/src/ports/github/mod.rs
+# t-861: the fake's merge base for the check receipt's base
+1660 yard/src/ports/git/fake.rs
+# t-861: the MergeBase call
+1556 yard/src/worker/protocol.rs
+# t-861: the worker runs the MergeBase call
+1812 yard/src/worker/runner.rs
+# t-880: the bundle_part call that reads a kept park bundle in parts
+1570 yard/src/worker/protocol.rs
+# t-880: the runner keeps a park bundle and answers bundle_part
+1829 yard/src/worker/runner.rs
+# t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
+1734 yard/src/store/mod.rs
+# t-655: its conductor Config literal names subjects
+2901 yard/tests/job_end.rs
+# t-835: the worker's capacity message gains its os, and the remote host's reading of it
+1576 yard/src/worker/protocol.rs
+# t-835: a connection reads the os its worker reports in capacity
+1526 yard/src/ports/job_runner/remote.rs

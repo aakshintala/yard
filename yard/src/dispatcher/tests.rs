@@ -7,6 +7,7 @@ mod error_counts;
 mod fix_first;
 mod harness_waits;
 mod host_fit;
+mod kinds;
 mod lane_wait_moves;
 mod limits;
 mod main_fix;

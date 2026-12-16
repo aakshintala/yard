@@ -52,9 +52,13 @@ impl Reader {
                 Err(TryRecvError::Disconnected) => Some(Err("the read ended".to_string())),
             };
             self.pending = None;
+            // Each read also records the subscriptions' readings for Fuel
+            // (console-api.md, System), at most every 15 minutes each.
             let stored = body.into_iter().map(|body| parse(&body?)).map(|readings| {
+                let readings = readings?;
                 store
-                    .set_feed_readings(&readings?)
+                    .set_feed_readings(&readings)
+                    .and_then(|()| store.record_quota_history(&readings))
                     .map_err(|e| e.to_string())
             });
             for result in stored {

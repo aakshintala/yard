@@ -486,30 +486,7 @@ pub(super) fn fallback_title(text: &str, max: usize) -> String {
     if words.is_empty() {
         return "Review finding".chars().take(max.max(1)).collect();
     }
-    let whole = words.join(" ");
-    if chars(&whole) <= max {
-        return whole;
-    }
-    let keep = max.saturating_sub(1).max(1);
-    let mut title = String::new();
-    for word in &words {
-        let next = match title.is_empty() {
-            true => chars(word),
-            false => chars(&title) + 1 + chars(word),
-        };
-        if next > keep {
-            break;
-        }
-        if !title.is_empty() {
-            title.push(' ');
-        }
-        title.push_str(word);
-    }
-    if title.is_empty() {
-        title = words[0].chars().take(keep).collect();
-    }
-    title.push('…');
-    title
+    crate::subjects::one_line(&words.join(" "), max)
 }
 
 /// The path of text that opens `<path>:<line>` (a run of non-space
