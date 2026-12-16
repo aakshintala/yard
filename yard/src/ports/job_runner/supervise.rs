@@ -436,7 +436,7 @@ fn run(args: &Args) -> io::Result<String> {
     };
     // What the build measured goes in `measure` before `exit` is written
     // (repos.md section 6); a peak only when a sample found the group.
-    let began = Instant::now();
+    let began = now(args);
     let overall = args.total.map(|total| began + total);
     let mut peak = None;
     let mut result = spawn_wait(args, &args.command, &stdout, &stderr, &mut peak, overall);
@@ -486,7 +486,9 @@ fn spawn_wait(
     }
     // Whatever the check starts and leaves behind stays in this process's
     // tree, so its end finds it without the environment (t-755).
-    adopt_orphans();
+    if owns_tree(args) {
+        adopt_orphans();
+    }
     // Where the host lets a cgroup be made, the check starts inside one, and
     // its end kills the cgroup's list (D-755-1).
     let cgroup = CheckCgroup::make(args.dir.as_os_str());
@@ -506,7 +508,9 @@ fn spawn_wait(
     let began = Instant::now();
     let result = wait_child(args, &mut child, overall);
     let mb = sampler.stop();
-    end_all(args, child.id(), began.elapsed(), cgroup.as_ref());
+    if owns_tree(args) {
+        end_all(args, child.id(), began.elapsed(), cgroup.as_ref());
+    }
     if let Some(mb) = mb {
         *peak = Some(peak.map_or(mb, |peak| peak.max(mb)));
     }
@@ -584,6 +588,32 @@ fn phase_deadline(
         .min()
 }
 
+/// The clock the phase deadlines read: the real one, and in a test that of
+/// `skew(dir)` ahead of it, so a test moves a job's time by hand instead of
+/// sleeping.
+#[cfg(not(test))]
+fn now(_: &Args) -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+fn now(args: &Args) -> Instant {
+    Instant::now() + tests::skew(&args.dir).unwrap_or_default()
+}
+
+/// Whether the check's end may kill every process in this one's tree
+/// ([`end_all`]). A test that drives the clock runs the supervisor inside
+/// the test process, whose tree holds other tests' children: it keeps them.
+#[cfg(not(test))]
+fn owns_tree(_: &Args) -> bool {
+    true
+}
+
+#[cfg(test)]
+fn owns_tree(args: &Args) -> bool {
+    tests::skew(&args.dir).is_none()
+}
+
 /// Wait for the command `child` to end, applying the timeout and the lease.
 /// A check also ends when the runner that started this supervisor does:
 /// its result could not be collected (t-755).
@@ -592,7 +622,7 @@ fn wait_child(
     child: &mut std::process::Child,
     overall: Option<Instant>,
 ) -> io::Result<String> {
-    let started = Instant::now();
+    let started = now(args);
     let deadline = phase_deadline(started, args.timeout, overall);
     let mut lease_read = Instant::now();
     loop {
@@ -618,7 +648,7 @@ fn wait_child(
             }
         }
         if let Some(deadline) = deadline
-            && Instant::now() >= deadline
+            && now(args) >= deadline
         {
             // The limit that ended it: the combined one when it came first.
             let timeout = match (overall, args.total) {
@@ -751,39 +781,111 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A split check's `--total-timeout-ms` ends it across the phase
-    /// boundary: the build uses part of it, and the test is killed when the
-    /// rest is gone, though its own limit is far off.
-    #[test]
-    fn the_total_limit_of_a_split_check_runs_across_both_halves() {
-        let dir = crate::testing::temp_path("total-limit");
+    static SKEW: std::sync::Mutex<Vec<(PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());
+
+    /// How far ahead of the real clock the job in `dir` reads its time.
+    /// `None` for a job whose clock no test drives.
+    pub(super) fn skew(dir: &Path) -> Option<Duration> {
+        let skews = SKEW.lock().unwrap();
+        skews.iter().find(|(at, _)| at == dir).map(|(_, by)| *by)
+    }
+
+    fn advance(dir: &Path, by: Duration) {
+        let mut skews = SKEW.lock().unwrap();
+        match skews.iter_mut().find(|(at, _)| at == dir) {
+            Some((_, now)) => *now += by,
+            None => skews.push((dir.to_path_buf(), by)),
+        }
+    }
+
+    fn wait_for(path: &Path) {
+        for _ in 0..1500 {
+            if path.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    /// A shell script that marks `name`.started, then waits for `name`.go.
+    /// It gives up after 30 s, so a supervisor that never kills it fails the
+    /// test instead of hanging it.
+    fn gated(dir: &Path, name: &str) -> String {
+        let (started, go) = (
+            dir.join(format!("{name}.started")),
+            dir.join(format!("{name}.go")),
+        );
+        format!(
+            "touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done",
+            started.display(),
+            go.display()
+        )
+    }
+
+    /// Run a split check whose halves each wait to be let go, move its
+    /// clock by `steps` (one step per half, taken once that half has
+    /// started) and let each half go after its step; the test half is left
+    /// waiting unless `release_test`. Returns the result and
+    /// the log.
+    fn run_split(
+        tag: &str,
+        limits: &[&str],
+        steps: [u64; 2],
+        release_test: bool,
+    ) -> (String, String) {
+        let dir = crate::testing::temp_path(tag);
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let text = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
-        let args = parse(&text(&[
-            "--dir",
-            dir.to_str().unwrap(),
-            "--timeout-ms",
-            "600000",
-            "--total-timeout-ms",
-            "1500",
+        advance(&dir, Duration::ZERO);
+        let mut argv = vec!["--dir", dir.to_str().unwrap()];
+        argv.extend_from_slice(limits);
+        let (build, test) = (gated(&dir, "build"), gated(&dir, "test"));
+        argv.extend([
             "--merge-stderr",
             "--then",
-            "sleep 120",
+            &test,
             "--",
             "/bin/sh",
             "-c",
-            "sleep 0.5",
-        ]))
-        .unwrap();
-        let began = Instant::now();
-        let result = run(&args).unwrap();
-        assert_eq!(result, "timeout");
-        assert!(began.elapsed() < Duration::from_secs(60));
-        assert!(began.elapsed() >= Duration::from_millis(1500));
+            &build,
+        ]);
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let result = thread::scope(|scope| {
+            let running = scope.spawn(|| run(&args).unwrap());
+            for (name, step) in ["build", "test"].into_iter().zip(steps) {
+                wait_for(&dir.join(format!("{name}.started")));
+                advance(&dir, Duration::from_millis(step));
+                if name == "build" || release_test {
+                    fs::write(dir.join(format!("{name}.go")), "").unwrap();
+                }
+            }
+            running.join().unwrap()
+        });
         let log = fs::read_to_string(dir.join("stdout")).unwrap();
-        assert!(log.contains("timed out after 1.5 s"), "{log}");
         fs::remove_dir_all(&dir).unwrap();
+        (result, log)
+    }
+
+    /// Two halves that each fit the limit, though together they do not, both
+    /// pass: the second half's clock starts when it does. Reusing the
+    /// build's deadline for the test kills it at 3 s of a 2 s limit.
+    #[test]
+    fn each_half_of_a_split_check_has_its_own_timeout() {
+        let (result, log) = run_split("phase-reset", &["--timeout-ms", "2000"], [1500, 1500], true);
+        assert_eq!(result, "0", "{log}");
+    }
+
+    /// `--total-timeout-ms` runs across the boundary: the build takes 1.2 s of
+    /// 2 s, the test starts (its marker exists) and is killed 1.2 s later,
+    /// though its own limit is far off. A total that started over for the
+    /// test would let it go and end `0`.
+    #[test]
+    fn the_total_limit_of_a_split_check_runs_across_both_halves() {
+        let limits = ["--timeout-ms", "600000", "--total-timeout-ms", "2000"];
+        let (result, log) = run_split("total-limit", &limits, [1200, 1200], false);
+        assert_eq!(result, "timeout", "{log}");
+        assert!(log.contains("timed out after 2 s"), "{log}");
     }
 
     /// Each half's deadline counts from its own start, and the combined one
