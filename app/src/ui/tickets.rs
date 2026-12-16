@@ -931,7 +931,9 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .children(mark.map(|m| m.mark(k).a11y_hidden()))
                 .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
                 .children(count.map(|c| text(c).font(k.ty.small).color(k.c.text_muted)))
-                .children(on.then(|| text("✓").font(k.ty.ui).color(k.c.text_base))),
+                .children(on.then(|| {
+                    super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)
+                })),
         });
     }
     Dialog::new(format!("picker-tickets-{name}"), pick.title())

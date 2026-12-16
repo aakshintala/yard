@@ -1119,10 +1119,10 @@ fn tick_mark(p: &Post, k: &Kit) -> El {
             .join("\n")
     };
     let all = p.picked_up_by_all;
-    let (side, ink) = if all { (10.0, k.c.white) } else { (12.0, k.c.text_faint) };
-    let mark = el().w(14.0).h(14.0).center();
-    let mark = if all { mark.radius(7.0).fill(k.c.info.icon) } else { mark }
-        .child(super::icons::mark(&super::icons::CHECK, side, ink));
+    let ink = if all { k.c.white } else { k.c.text_faint };
+    let mark = el().w(22.0).h(22.0).center();
+    let mark = if all { mark.radius(11.0).fill(k.c.info.icon) } else { mark }
+        .child(super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, ink));
     mark.key(format!("tick-{}", p.id)).role("image").label(label)
 }
 

@@ -155,6 +155,10 @@ mod tests {
         assert_glyph(&rt, "back", "Back");
 
         let fake = Arc::new(Fake::console());
+        let rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
+        assert_glyph(&rt, "compose-send", "Send");
+
+        let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, 10);
         rt.update(|st: &mut State, _| {
             let Screen::Thread(t) = st.top_mut() else {

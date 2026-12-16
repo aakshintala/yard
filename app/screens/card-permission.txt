@@ -5,27 +5,27 @@ thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-actions "" 330 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -541 358 16 empty
-- "Wed 2 Dec 2026" 151 -513 88 12 empty
-mark-owner "" 16 -485 28 28 empty
-- "Y" 26 -477 8 12 empty
-- "You" 54 -485 24 20 empty
-- "11:10" 84 -481 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -463 320 45 empty
-- "Surveyor put this in Identities and added design." 16 -413 358 12 empty
-- "Design" 54 -385 43 20 empty
-- "11:14" 103 -381 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -363 320 112 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -239 320 90 empty
-- "a diagram" 54 -125 66 22 empty
-- ", run it or open it." 54 -79 320 22 empty
-- "PDF" 64 499 35 22 bg=#e0e0e0 ink=#606060
-- "rollout-plan.pdf" 109 500 95 20 bg=#e0e0e0 ink=#202020
-- "182.0 KB" 214 504 46 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 541 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 549 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 541 24 20 bg=#e0e0e0 ink=#202020
-- "11:21" 84 545 23 12 bg=#e0e0e0 ink=#808080
+thread-top "" 16 -545 358 16 empty
+- "Wed 2 Dec 2026" 151 -517 88 12 empty
+mark-owner "" 16 -489 28 28 empty
+- "Y" 26 -481 8 12 empty
+- "You" 54 -488 24 20 empty
+- "11:10" 84 -484 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -465 320 45 empty
+- "Surveyor put this in Identities and added design." 16 -415 358 12 empty
+- "Design" 54 -387 43 20 empty
+- "11:14" 103 -383 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -365 320 112 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -241 320 90 empty
+- "a diagram" 54 -127 66 22 empty
+- ", run it or open it." 54 -81 320 22 empty
+- "PDF" 64 497 35 22 bg=#e0e0e0 ink=#606060
+- "rollout-plan.pdf" 109 498 95 20 bg=#e0e0e0 ink=#202020
+- "182.0 KB" 214 502 46 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 539 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 547 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 540 24 20 bg=#e0e0e0 ink=#202020
+- "11:21" 84 544 23 12 bg=#e0e0e0 ink=#808080
 - "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 563 320 22 bg=#e0e0e0 ink=#202020
 - "HTML" 64 597 46 22 bg=#e0e0e0 ink=#606060
 - "timeline.html" 120 598 78 20 bg=#e0e0e0 ink=#202020
@@ -105,9 +105,9 @@ bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
 bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
-- "https://example.invalid/x.png" 90 -216 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 -79 34 23 empty label="run it"
-- "open it" 117 -79 45 23 empty label="open it"
+- "https://example.invalid/x.png" 90 -218 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -81 34 23 empty label="run it"
+- "open it" 117 -81 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 1079 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 54 1281 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
 - "#12" 264 1281 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

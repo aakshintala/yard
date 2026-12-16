@@ -67,8 +67,7 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "Search" 311 813 37 12 bg=#c0c0c0 ink=#404040
 - "Sort" 32 254 308 16 bg=#e0e0e0 ink=#202020
 pick-sort-0 "" 16 288 358 40 bg=#e0e0e0 ink=#202020 label="Newest first"
-- "Newest first" 32 298 307 20 bg=#e0e0e0 ink=#202020
-- "✓" 347 298 12 20 bg=#e0e0e0 ink=#202020
+- "Newest first" 32 298 298 20 bg=#e0e0e0 ink=#202020
 - "Oldest first" 32 338 326 20 bg=#e0e0e0 ink=#202020
 - "Recently updated" 32 378 326 20 bg=#e0e0e0 ink=#202020
 - "Milestone order" 32 418 326 20 bg=#e0e0e0 ink=#202020
