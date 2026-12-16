@@ -129,20 +129,39 @@ fn swipe_right(rt: &mut Runtime<State>, key: &str, from: f32) {
     frames(rt, 30);
 }
 
-/// The coordinator's page, with thread 90 as an entry.
+/// The identities channel, whose entries are drawn as entries, with the owner's "+1" on thread
+/// 75's root (the fixtures carry no reaction on a channel's entry).
 fn general(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let query = "work=identities&state=any&order=started";
+    let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(
+        crate::fixtures::topics::THREADS,
+        query,
+    ))
+    .expect("the fixture is JSON");
+    for t in page["topics"].as_array_mut().unwrap() {
+        if t["id"] == 75 {
+            t["reactions"] = json!([{"emoji": "+1", "by": ["owner"]}]);
+        }
+    }
+    fake.serve(&format!("/api/topics?{query}"), page.to_string());
     let mut rt = crate::ui_tests::runtime(fake, crate::ui_tests::kept(KEPT), size);
     rt.update(|st, _| crate::ui::home::refresh(st));
     until(&mut rt, crate::ui_tests::home_settled);
-    rt.update(|st, _| crate::ui::channel::open(st, Place::Role("coordinator".into())));
+    rt.update(|st, _| {
+        let place = Place::Channel(
+            crate::client::topics::Channel::Work("identities".into()),
+            "identities".into(),
+        );
+        crate::ui::channel::open(st, place)
+    });
     for _ in 0..600 {
-        if has(&rt, "acts-entry-90") {
+        if has(&rt, "acts-entry-75") {
             return rt;
         }
         rt.frame(1.0 / 60.0);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    panic!("no entry 90: {:?}", keys(&rt));
+    panic!("no entry 75: {:?}", keys(&rt));
 }
 
 #[test]
@@ -499,15 +518,15 @@ fn on_a_channel_entry_chips_draw_and_reply_opens_the_thread_with_its_box_in_focu
     let fake = Arc::new(Fake::console());
     let mut rt = general(&fake, WIDE);
     assert_eq!(
-        name(&rt, "acts-entry-90-chip-0").as_deref(),
+        name(&rt, "acts-entry-75-chip-0").as_deref(),
         Some("+1 1, you reacted")
     );
-    rt.click("acts-entry-90-chip-0");
-    let sent = wrote(&mut rt, &fake, "/api/posts/90/reactions");
+    rt.click("acts-entry-75-chip-0");
+    let sent = wrote(&mut rt, &fake, "/api/posts/75/reactions");
     assert_eq!(sent, vec![(Method::Delete, json!({"emoji": "+1"}))]);
-    hover(&mut rt, "acts-entry-90");
-    assert!(has(&rt, "acts-entry-90-bar"));
-    rt.click("acts-entry-90-reply");
+    hover(&mut rt, "acts-entry-75");
+    assert!(has(&rt, "acts-entry-75-bar"));
+    rt.click("acts-entry-75-reply");
     for _ in 0..600 {
         if has(&rt, "reply") {
             break;
@@ -516,7 +535,7 @@ fn on_a_channel_entry_chips_draw_and_reply_opens_the_thread_with_its_box_in_focu
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
     frames(&mut rt, 2);
-    assert!(read(&mut rt, |st| thread(st).is_some_and(|t| t.id == 90)));
+    assert!(read(&mut rt, |st| thread(st).is_some_and(|t| t.id == 75)));
     assert_eq!(focused(&rt).as_deref(), Some("reply"));
 }
 
@@ -524,7 +543,7 @@ fn on_a_channel_entry_chips_draw_and_reply_opens_the_thread_with_its_box_in_focu
 fn on_the_iphone_a_swipe_right_on_an_entry_opens_its_thread() {
     let fake = Arc::new(Fake::console());
     let mut rt = general(&fake, PHONE);
-    swipe_right(&mut rt, "acts-entry-90", 60.0);
+    swipe_right(&mut rt, "acts-entry-75", 60.0);
     for _ in 0..600 {
         if has(&rt, "reply") {
             break;
@@ -532,7 +551,7 @@ fn on_the_iphone_a_swipe_right_on_an_entry_opens_its_thread() {
         rt.frame(1.0 / 60.0);
         std::thread::sleep(std::time::Duration::from_millis(2));
     }
-    assert!(read(&mut rt, |st| thread(st).is_some_and(|t| t.id == 90)));
+    assert!(read(&mut rt, |st| thread(st).is_some_and(|t| t.id == 75)));
 }
 
 #[test]
