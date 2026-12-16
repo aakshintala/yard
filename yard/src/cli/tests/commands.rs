@@ -651,9 +651,7 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         topic: Some(3),
         decision: None,
         tags: Vec::new(),
-        cc: Vec::new(),
         headline: None,
-        quiet: false,
         detail: None,
         card: None,
         card_text: None,
@@ -845,7 +843,6 @@ fn topic_reopen_opens_a_closed_thread_for_a_member_that_says_why() {
     let id: i64 = root.parse().unwrap();
     let topic = world.store.topic(id).unwrap();
     assert!(topic.open);
-    assert_eq!(topic.owes, None);
     // `--why` is required by the parser.
     let args = ["yard", "--config", "c", "topic", "reopen", "1"];
     assert!(Cli::try_parse_from(args).is_err());
