@@ -434,6 +434,7 @@ fn a_recorded_commit_is_bundled_though_the_worktree_changed() {
             TICKET,
             crate::ports::git::live::bundle::Outgoing::Commit(held.clone()),
             true,
+            false,
         )
         .unwrap()
         .unwrap();

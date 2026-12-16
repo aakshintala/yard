@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{LiveGit, REMOTE, failed, repo_path};
 use crate::ports::PortError;
-use crate::ports::git::{Git, Worktree};
+use crate::ports::git::{Git, Worktree, parked_ref};
 use crate::types::{CommitSha, TicketId};
 
 /// Which commit a bundle carries.
@@ -122,6 +122,10 @@ pub fn repo_of(
     }
 }
 
+fn is_sha(text: &str) -> bool {
+    !text.is_empty() && text.chars().all(|c| c.is_ascii_hexdigit())
+}
+
 fn not_a_worktree(worktrees: &Path, worktree: &Worktree) -> PortError {
     failed(format!(
         "{} is not a lane worktree under {}",
@@ -142,20 +146,22 @@ impl LiveGit {
         ticket: TicketId,
         outgoing: Outgoing,
     ) -> Result<Option<Bundled>, PortError> {
-        self.bundle_with(repo, ticket, outgoing, false)
+        self.bundle_with(repo, ticket, outgoing, false, false)
     }
 
     /// [`LiveGit::bundle`]; with `whole`, a commit the base branch holds
     /// still comes as a bundle (of all its history), for a taker's clone
-    /// that may not have it.
+    /// that may not have it. With `entire`, the bundle leaves nothing out,
+    /// for a clone that may lack what the base branch held here.
     pub fn bundle_with(
         &self,
         repo: &str,
         ticket: TicketId,
         outgoing: Outgoing,
         whole: bool,
+        entire: bool,
     ) -> Result<Option<Bundled>, PortError> {
-        self.bundle_into(repo, ticket, outgoing, whole, false)
+        self.bundle_into(repo, ticket, outgoing, whole, entire, false)
     }
 
     /// [`LiveGit::bundle_with`], whole, but the bundle is kept in a file and
@@ -169,7 +175,7 @@ impl LiveGit {
         ticket: TicketId,
         outgoing: Outgoing,
     ) -> Result<Option<Bundled>, PortError> {
-        self.bundle_into(repo, ticket, outgoing, true, true)
+        self.bundle_into(repo, ticket, outgoing, true, false, true)
     }
 
     /// Up to `max` bytes (at most [`BUNDLE_PART_MAX`]) from `offset` of the
@@ -216,6 +222,7 @@ impl LiveGit {
         ticket: TicketId,
         outgoing: Outgoing,
         whole: bool,
+        entire: bool,
         keep: bool,
     ) -> Result<Option<Bundled>, PortError> {
         let worktree = self.located(&repo_path(repo)?, ticket);
@@ -247,7 +254,7 @@ impl LiveGit {
         let base = format!("refs/remotes/{REMOTE}/{}", self.main);
         let have = self.exists(path, &base)?;
         let held = have && self.contains(path, &commit.0, &base)?;
-        if held && !whole {
+        if held && !whole && !entire {
             return Ok(Some(Bundled {
                 commit,
                 target,
@@ -264,7 +271,7 @@ impl LiveGit {
             self.git(path, &["update-ref", &name, &commit.0])?;
             let file = super::path_text(&file)?;
             let mut args = vec!["bundle", "create", "--quiet", file, name.as_str()];
-            if have && !held {
+            if have && !held && !entire {
                 args.extend(["--not", base.as_str()]);
             }
             let written = self.git(path, &args);
@@ -487,6 +494,103 @@ impl LiveGit {
         Err(push.failure(&args))
     }
 
+    /// [`Git::save_parked`] for a lane on yardd's own host: its worktree
+    /// shares the objects of yardd's clone, so the ref is set there.
+    pub(super) fn keep_parked(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        branch: &str,
+    ) -> Result<PathBuf, PortError> {
+        let relative = repo_path(repo)?;
+        let _clone = self.lock_clone(&relative)?;
+        let clone = self.clones.join(&relative);
+        if !is_sha(&commit.0) || !self.exists(&clone, &commit.0)? {
+            return Err(failed(format!("{repo}: no commit {} to keep", commit.0)));
+        }
+        self.git(&clone, &["update-ref", &parked_ref(branch), &commit.0])?;
+        Ok(clone)
+    }
+
+    /// yardd's half of [`Git::save_parked`] for a lane on another host:
+    /// fetch the bundle its worker sent into yardd's own clone of `repo`
+    /// (a bare one is made when yardd has none) and point [`parked_ref`] of
+    /// `branch` at its commit. The bundle is checked as a push's is:
+    /// exactly [`bundle_ref`] of `ticket`, at `bundled.commit`.
+    pub fn receive_parked(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        branch: &str,
+        bundled: &Bundled,
+    ) -> Result<PathBuf, PortError> {
+        let relative = repo_path(repo)?;
+        let _clone = self.lock_clone(&relative)?;
+        let clone = self.clones.join(&relative);
+        let clone = match clone.exists() {
+            true => clone,
+            false => self.bare_repo(repo)?,
+        };
+        let commit = &bundled.commit.0;
+        match &bundled.bundle {
+            Some(data) => self.fetch_bundle(&clone, ticket, commit, data)?,
+            None if self.exists(&clone, commit)? => {}
+            None => {
+                return Err(failed(format!(
+                    "{repo}: {commit} came with no bundle and yardd's clone lacks it"
+                )));
+            }
+        }
+        let set = self.git(&clone, &["update-ref", &parked_ref(branch), commit]);
+        let _ = self.git(&clone, &["update-ref", "-d", &incoming_ref(ticket)]);
+        set?;
+        Ok(clone)
+    }
+
+    /// Fetch the remote's heads into yardd's own clone of `repo` (a bare one
+    /// is made when yardd has none), so a bundle that leaves out what the
+    /// base branch held on the worker finds it here: the bundle then need
+    /// not carry the whole history.
+    pub fn refresh_base(&self, repo: &str) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let _clone = self.lock_clone(&relative)?;
+        let clone = self.clones.join(&relative);
+        let clone = match clone.exists() {
+            true => clone,
+            false => self.bare_repo(repo)?,
+        };
+        let heads = format!("+refs/heads/*:refs/remotes/{REMOTE}/*");
+        self.git(&clone, &["fetch", "--quiet", "--prune", REMOTE, &heads])?;
+        Ok(())
+    }
+
+    /// [`Git::delete_parked`], in yardd's own clone of `repo`.
+    pub(super) fn drop_parked(
+        &self,
+        repo: &str,
+        branch: &str,
+        commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        // No clone, nothing kept: and the lock would make `clones/`.
+        if !clone.exists() {
+            return Ok(());
+        }
+        let _clone = self.lock_clone(&relative)?;
+        let name = parked_ref(branch);
+        if !self.exists(&clone, &name)? {
+            return Ok(());
+        }
+        if let Some(commit) = commit
+            && self.git(&clone, &["rev-parse", &name])? != commit.0
+        {
+            return Ok(());
+        }
+        self.git(&clone, &["update-ref", "-d", &name])?;
+        Ok(())
+    }
+
     /// The worker's [`Git::delete_branch`], from its bare repository: the
     /// branch is `imported` when the ticket took one, else its own. Under the
     /// repository's lock, so it never runs between a push's fetch and the
@@ -539,6 +643,7 @@ mod tests {
     use super::*;
 
     const TICKET: TicketId = TicketId(1);
+    const REPO: &str = "example/widgets";
 
     fn run(dir: &Path, args: &[&str]) -> String {
         let output = crate::testing::command("git")
@@ -760,5 +865,43 @@ mod tests {
             "https://github.com/example/widgets.git"
         );
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// D-816-1: yardd's clone keeps a bundled head as the parked ref, and
+    /// drops it only when it still holds the commit given, or always with
+    /// none. A bundle whose base the clone lacks is refused, untouched.
+    #[test]
+    fn a_received_head_is_kept_as_the_parked_ref_until_dropped() {
+        let stand = Stand::new("parked");
+        let bare = stand.dir.join("bare/example/widgets");
+        let parked = parked_ref("yard/t-1");
+        let bundled = Bundled {
+            commit: CommitSha(stand.commits[1].clone()),
+            target: None,
+            bundle: Some(stand.bundle(&[(&bundle_ref(TICKET), &stand.commits[1])])),
+            bytes: None,
+        };
+        let lacking = stand.git.receive_parked(REPO, TICKET, "yard/t-1", &bundled);
+        assert!(lacking.is_err(), "{lacking:?}");
+        assert!(!stand.git.exists(&bare, &parked).unwrap());
+
+        stand.git.refresh_base(REPO).unwrap();
+        let clone = stand
+            .git
+            .receive_parked(REPO, TICKET, "yard/t-1", &bundled)
+            .unwrap();
+        assert_eq!(clone, bare);
+        assert_eq!(run(&bare, &["rev-parse", &parked]), stand.commits[1]);
+        assert!(!stand.git.exists(&bare, &incoming_ref(TICKET)).unwrap());
+
+        let other = CommitSha(stand.commits[0].clone());
+        stand
+            .git
+            .drop_parked(REPO, "yard/t-1", Some(&other))
+            .unwrap();
+        assert_eq!(run(&bare, &["rev-parse", &parked]), stand.commits[1]);
+        stand.git.drop_parked(REPO, "yard/t-1", None).unwrap();
+        assert!(!stand.git.exists(&bare, &parked).unwrap());
+        stand.git.drop_parked(REPO, "yard/t-1", None).unwrap();
     }
 }
