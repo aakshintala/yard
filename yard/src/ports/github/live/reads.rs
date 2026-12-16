@@ -141,13 +141,40 @@ impl LiveGitHub {
             }
         }
         let mut checks = Vec::new();
+        let mut finished_runs: HashMap<i64, Option<String>> = HashMap::new();
         for run in &runs {
-            let state = run.state();
+            let mut state = run.state();
             let actions = run.app.as_ref().is_some_and(|app| app.slug == ACTIONS);
             let (run_attempt, platform) = match state {
                 CheckState::Failed if actions => self.job_run(repo, run.id)?,
-                CheckState::Pending if actions && pending => self.job_run(repo, run.id)?,
+                CheckState::Pending if actions => self.job_run(repo, run.id)?,
                 _ => (None, None),
+            };
+            // A job of a finished run has finished, whatever its own status
+            // says: it fails unless its run's conclusion passed it.
+            if state == CheckState::Pending
+                && let Some(attempt) = &run_attempt
+            {
+                let conclusion = match finished_runs.get(&attempt.run) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let read = self.run_conclusion(repo, attempt.run)?;
+                        finished_runs.insert(attempt.run, read.clone());
+                        read
+                    }
+                };
+                if let Some(conclusion) = conclusion {
+                    state = if matches!(conclusion.as_str(), "success" | "neutral" | "skipped") {
+                        CheckState::Passed
+                    } else {
+                        CheckState::Failed
+                    };
+                }
+            }
+            let (run_attempt, platform) = if state == CheckState::Pending && !pending {
+                (None, None)
+            } else {
+                (run_attempt, platform)
             };
             checks.push(Check {
                 name: run.name.clone(),
@@ -168,6 +195,25 @@ impl LiveGitHub {
             conclusion: None,
         });
         Ok(checks.into_iter().chain(statuses).collect())
+    }
+
+    /// The conclusion of Actions run `id`, or `None` while the run has not
+    /// finished. A finished run with no conclusion reads `cancelled`.
+    fn run_conclusion(&self, repo: &str, id: i64) -> Result<Option<String>, PortError> {
+        let what = format!("read Actions run {id}");
+        let run: CiRun = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/runs/{run_id}",
+                &format!("/repos/{repo}/actions/runs/{id}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(finished(&run.status, run.conclusion.as_deref())
+            .then(|| run.conclusion.unwrap_or_else(|| "cancelled".to_string())))
     }
 
     /// The run and attempt of the Actions job behind check run `id`, and the
