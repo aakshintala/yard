@@ -197,6 +197,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         workers: shared.workers.clone(),
         host: "lane-host".to_string(),
         main: "main".to_string(),
+        home: live.git,
     };
     let lane = in_thread(move || {
         use crate::service::{Ports, run_pass};
