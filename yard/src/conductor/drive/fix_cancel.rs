@@ -142,6 +142,10 @@ impl Conductor<'_> {
                 .append_event(chosen.ticket, CI_CANCELLED_FOR_FIX, &payload)?;
             let cancelled = match github.cancel_run(&fix.repo, chosen.run) {
                 Ok(cancelled) => cancelled,
+                // Cancelled, attempt unknown: the record stays owed.
+                Err(error) if crate::ports::github::live::is_cancel_unconfirmed(&error) => {
+                    return Err(error.into());
+                }
                 Err(error) => {
                     self.store
                         .append_event(chosen.ticket, CI_REQUEUED, &payload)?;

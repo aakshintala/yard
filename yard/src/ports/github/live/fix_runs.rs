@@ -12,6 +12,15 @@ use crate::ports::github::{ActiveRun, RunAttempt};
 /// How many of a workflow's last successful runs its median is taken over.
 const MEDIAN_OF: usize = 20;
 
+/// What a failed cancel's message starts with when the cancel was accepted
+/// but its attempt not read back (see [`is_cancel_unconfirmed`]).
+const CANCEL_UNCONFIRMED: &str = "cancel unconfirmed";
+
+/// Whether `error` is a cancel that took effect, its attempt unknown.
+pub fn is_cancel_unconfirmed(error: &PortError) -> bool {
+    matches!(error, PortError::Failed { message, .. } if message.contains(CANCEL_UNCONFIRMED))
+}
+
 #[derive(Deserialize)]
 struct Listed {
     id: i64,
@@ -117,8 +126,9 @@ impl LiveGitHub {
 
     /// Cancel `run` by its id, which GitHub does for whichever attempt is
     /// current and cannot be pinned to one: post the cancel, then read the
-    /// run back and answer the attempt it reports now. A read that fails
-    /// answers the listed attempt: the cancel is done either way.
+    /// run back, up to three times, and answer the attempt it reports now.
+    /// A run whose attempt cannot be read is a [`PortError::Failed`] that starts with [`CANCEL_UNCONFIRMED`]:
+    /// the cancel is done, but the listed attempt is not known to be it.
     pub(super) fn cancel_current_attempt(
         &self,
         repo: &str,
@@ -127,23 +137,33 @@ impl LiveGitHub {
         self.act_on_run(repo, run, "cancel")?;
         let id = run.run;
         let what = format!("read CI run {id}");
-        let current = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/actions/runs/{run_id}",
-                &format!("/repos/{repo}/actions/runs/{id}"),
-                None,
-            )
-            .and_then(|answer| answer.expect_ok(&what))
-            .and_then(|answer| answer.json::<Listed>(&what));
-        Ok(RunAttempt {
-            run: id,
-            attempt: current
-                .ok()
-                .and_then(|current| current.run_attempt)
-                .unwrap_or(run.attempt),
+        let mut last = String::new();
+        for _ in 0..3 {
+            let read = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/actions/runs/{run_id}",
+                    &format!("/repos/{repo}/actions/runs/{id}"),
+                    None,
+                )
+                .and_then(|answer| answer.expect_ok(&what))
+                .and_then(|answer| answer.json::<Listed>(&what));
+            match read {
+                Ok(Listed {
+                    run_attempt: Some(attempt),
+                    ..
+                }) => return Ok(RunAttempt { run: id, attempt }),
+                Ok(_) => last = "the run has no attempt".to_string(),
+                Err(error) => last = error.to_string(),
+            }
+        }
+        Err(PortError::Failed {
+            port: "github",
+            message: format!(
+                "{CANCEL_UNCONFIRMED}: run {id} was cancelled, its attempt not read: {last}"
+            ),
         })
     }
 
