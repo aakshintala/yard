@@ -70,6 +70,66 @@ fn a_job_whose_dir_is_missing_is_lost_and_its_step_runs_again() {
     lose_each_pass(&mut world, a, "no job under key k");
 }
 
+/// A job whose supervisor died with no `exit`, so its runner records it
+/// `lost` while its lock stays: the runner still finds it, yet it is lost,
+/// not a failure. Each pass counts nothing and the step runs again.
+#[test]
+fn a_job_the_runner_recorded_lost_counts_no_failure_and_runs_again() {
+    let (mut world, a) = one_error_parks("lost-recorded");
+    for losses in 1..=MAX_ERRORS as usize {
+        world
+            .lanes
+            .jobs
+            .lock()
+            .unwrap()
+            .script_lost(JobKind::Questions);
+        for _ in 0..5 {
+            if lost(&world, a).len() == losses {
+                break;
+            }
+            world.tick();
+            world.clock.advance(WAIT);
+        }
+        assert_eq!(lost(&world, a).len(), losses, "the job was not lost");
+        assert!(!parked(&world, a), "a lost job parked the ticket");
+    }
+}
+
+/// The wait ends well but the result cannot be read, the job gone: lost.
+#[test]
+fn a_job_lost_between_its_wait_and_its_result_counts_no_failure() {
+    let (mut world, a) = one_error_parks("lost-result");
+    for losses in 1..=MAX_ERRORS as usize {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.lose_next_result("jobs/k/exit: No such file or directory (os error 2)");
+        drop(jobs);
+        for _ in 0..5 {
+            if lost(&world, a).len() == losses {
+                break;
+            }
+            world.tick();
+            world.clock.advance(WAIT);
+        }
+        assert_eq!(lost(&world, a).len(), losses, "the job was not lost");
+        assert!(!parked(&world, a), "a lost job parked the ticket");
+    }
+}
+
+/// An error that names no missing file is not taken as a lost job.
+#[test]
+fn an_unrelated_result_error_on_an_unfound_job_still_counts() {
+    let (mut world, a) = one_error_parks("lost-other");
+    world
+        .lanes
+        .jobs
+        .lock()
+        .unwrap()
+        .lose_next_result("disk full");
+    world.tick();
+    assert!(parked(&world, a), "the error did not count");
+    assert!(lost(&world, a).is_empty());
+}
+
 /// A job whose `exit` holds a failure failed: it is not taken as lost.
 #[test]
 fn a_job_whose_exit_holds_a_failure_still_counts_as_a_failure() {

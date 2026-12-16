@@ -214,15 +214,7 @@ impl Conductor<'_> {
                 // it as lost: the host's doing, not the ticket's, so no
                 // failure counts and the next pass starts a new job
                 // (D-857-1).
-                Err(error) => {
-                    let lost = self.store.jobs(spec.ticket)?.iter().any(|row| {
-                        row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER)
-                    });
-                    if lost {
-                        return Err(Halt::Wait(step, Wait::HostDown(self.config().host.clone())));
-                    }
-                    return Err(self.lost_or(step, job, &key, error));
-                }
+                Err(error) => return Err(self.wait_failed(step, spec, job, &key, error)),
             };
             match waited {
                 Some(state) => break state,
@@ -297,6 +289,11 @@ impl Conductor<'_> {
             && state == JobState::Failed
             && handoff_park.is_none()
             && self.store.handoff(job)?.is_none();
+        // A model job whose supervisor died with no `exit` written, so its
+        // runner recorded it `lost`, is lost as a job whose dir or `exit` is
+        // missing is: it counts toward no failure limit and the step runs
+        // again with a new job (D-883-1).
+        self.lost_if_recorded(step, job, &key, &result, cut)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = self.stopped_jobs(spec.ticket)?;
@@ -823,17 +820,83 @@ impl Conductor<'_> {
         ) {
             return error.into();
         }
-        if !matches!(self.jobs.find(key), Ok(None)) {
+        // Only a read that found its job dir or `exit` file missing says the
+        // job is gone; any other failure keeps its own error.
+        let text = error.to_string().to_lowercase();
+        let missing = text.contains("no such file or directory") || text.contains("no job under");
+        if !missing || !matches!(self.jobs.find(key), Ok(None)) {
             return error.into();
         }
+        eprintln!("yardd: {key}: {error}");
+        self.end_lost(
+            step,
+            job,
+            key,
+            crate::store::LOST_UNREAD,
+            None,
+            &Usage::default(),
+        )
+    }
+
+    /// End `job` as lost with `log`: no failure counts, the job is stopped to
+    /// free its slot, and the pass ends so the next starts a new job.
+    /// What a failed wait on `job` halts with: a wait for a host that
+    /// registered again without the job (D-857-1), else [`Self::lost_or`].
+    #[inline(never)]
+    fn wait_failed(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        error: PortError,
+    ) -> Halt {
+        let rows = match self.store.jobs(spec.ticket) {
+            Ok(rows) => rows,
+            Err(error) => return error.into(),
+        };
+        let lost = rows
+            .iter()
+            .any(|row| row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER));
+        match lost {
+            true => Halt::Wait(step, Wait::HostDown(self.config().host.clone())),
+            false => self.lost_or(step, job, key, error),
+        }
+    }
+
+    #[inline(never)]
+    fn lost_if_recorded(
+        &self,
+        step: Step,
+        job: JobId,
+        key: &str,
+        result: &JobResult,
+        cut: bool,
+    ) -> Result<(), Halt> {
+        if !(result.lost && cut) {
+            return Ok(());
+        }
         let log = crate::store::LOST_UNREAD;
-        if let Err(ended) =
-            self.store
-                .finish_job_using(job, JobState::Failed, log, None, &Usage::default())
+        Err(self.end_lost(step, job, key, log, result.tokens, &result.usage))
+    }
+
+    #[inline(never)]
+    fn end_lost(
+        &self,
+        step: Step,
+        job: JobId,
+        key: &str,
+        log: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Halt {
+        if let Err(ended) = self
+            .store
+            .finish_job_using(job, JobState::Failed, log, tokens, usage)
         {
             return ended.into();
         }
-        eprintln!("yardd: {key}: {error}: {log}");
+        eprintln!("yardd: {key}: {log}");
         // Stopping it frees the job slot it held and what is left of its
         // checkout; a stop that fails leaves the slot to the host's next
         // registration.

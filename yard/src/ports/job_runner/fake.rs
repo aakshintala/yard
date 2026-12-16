@@ -29,6 +29,11 @@ pub struct FakeJobRunner {
     /// `scripted`, and the handles of the jobs that were.
     cuts: RefCell<HashMap<JobKind, VecDeque<bool>>>,
     cut: RefCell<std::collections::HashSet<String>>,
+    /// Kinds whose scripted cut jobs the runner records `lost`, and the jobs.
+    lost_kinds: RefCell<std::collections::HashSet<JobKind>>,
+    lost_cuts: RefCell<std::collections::HashSet<String>>,
+    /// An error the next `result` fails with, losing its job.
+    lose_result: RefCell<Option<String>>,
     jobs: RefCell<Vec<(JobSpec, Scripted)>>,
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
@@ -115,6 +120,9 @@ impl FakeJobRunner {
             error_files: RefCell::new(HashMap::new()),
             cuts: RefCell::new(HashMap::new()),
             cut: RefCell::new(std::collections::HashSet::new()),
+            lost_kinds: RefCell::new(std::collections::HashSet::new()),
+            lost_cuts: RefCell::new(std::collections::HashSet::new()),
+            lose_result: RefCell::new(None),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
@@ -244,6 +252,19 @@ impl FakeJobRunner {
         {
             *last = true;
         }
+    }
+
+    /// Cut the next unscripted job of `kind` short as a supervisor that died
+    /// with no `exit` does: the runner records it `lost` (D-883-1).
+    pub fn script_lost(&self, kind: JobKind) {
+        self.script_cut(kind);
+        self.lost_kinds.borrow_mut().insert(kind);
+    }
+
+    /// Make the next `result` fail with `error` and lose its job: `find`
+    /// returns none for it from then on.
+    pub fn lose_next_result(&self, error: &str) {
+        *self.lose_result.borrow_mut() = Some(error.to_string());
     }
 
     /// [`FakeJobRunner::script`] with the job's final text: its log is a file
@@ -414,6 +435,9 @@ impl FakeJobRunner {
         let handle = format!("job-{}", jobs.len());
         if cut {
             self.cut.borrow_mut().insert(handle.clone());
+            if self.lost_kinds.borrow().contains(&spec.kind) {
+                self.lost_cuts.borrow_mut().insert(handle.clone());
+            }
         }
         let session = match from {
             Some(from) => self.sessions.borrow().get(&from.0).cloned(),
@@ -732,6 +756,13 @@ impl JobRunner for FakeJobRunner {
                 message: "the worker dropped".to_string(),
             });
         }
+        if let Some(message) = self.lose_result.borrow_mut().take() {
+            self.lost.borrow_mut().insert(job.0.clone());
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message,
+            });
+        }
         let (_, output, log) = self.job(job)?;
         let mut usage = self.usage.borrow().clone();
         if self.resumable.get() && usage.session_id.is_none() {
@@ -744,6 +775,7 @@ impl JobRunner for FakeJobRunner {
             output,
             errors: self.error_files.borrow().get(&job.0).cloned(),
             cut: self.cut.borrow().contains(&job.0),
+            lost: self.lost_cuts.borrow().contains(&job.0),
         })
     }
 }

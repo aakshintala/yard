@@ -1963,6 +1963,8 @@ fn a_job_whose_supervisor_died_without_an_exit_is_lost() {
     assert_eq!(exit, "lost");
     assert_eq!(runner.start(key, &setup.spec(JobKind::Build)).unwrap(), job);
     assert_eq!(setup.runs(), 1);
+    // D-883-1: its result says it was lost, so yardd counts no failure.
+    assert!(runner.result(&job).unwrap().lost);
 }
 
 /// D-883-1: a job with no `exit` file whose supervisor still runs has not

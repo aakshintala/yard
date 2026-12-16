@@ -453,6 +453,10 @@ pub struct JobResult {
     /// worker). A timeout, a stop or a harness that failed is not a cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
+    /// The runner recorded the job `lost`: no `exit` was written and no
+    /// supervisor ran it. It counts toward no failure limit (D-883-1).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lost: bool,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two

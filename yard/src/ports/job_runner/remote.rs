@@ -1447,6 +1447,7 @@ impl JobRunner for RemoteJobRunner {
             output,
             errors,
             cut: ended.cut || ended.exit.trim() == super::supervise::LOST,
+            lost: ended.exit.trim() == super::supervise::LOST,
         })
     }
 }
