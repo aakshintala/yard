@@ -937,6 +937,30 @@ fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
     assert_ne!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
 }
 
+/// t-898: a fix of another node that ends after the placement is not the
+/// placed node's fix: the placed fix still runs.
+#[test]
+fn a_fix_of_another_node_does_not_finish_the_placed_fix() {
+    let mut events = built_to("c1");
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    let mut other = round(1).remove(0);
+    if let Event::Fixed { node, .. } = &mut other {
+        *node = Some("other_fix".to_string());
+    }
+    events.push(other);
+    assert!(!Facts::fold(&events).placed_fixed);
+    let mut own = round(2).remove(0);
+    if let Event::Fixed { node, .. } = &mut own {
+        *node = Some("fix".to_string());
+    }
+    events.push(own);
+    assert!(Facts::fold(&events).placed_fixed);
+}
+
 /// t-898: a new placement at the fix clears the fix that ended before it:
 /// the walk runs the fix again.
 #[test]
