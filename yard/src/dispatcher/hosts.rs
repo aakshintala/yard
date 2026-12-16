@@ -434,7 +434,18 @@ pub fn placement(
     let events = store.events(ticket.id)?;
     let placed_on = pinned(&events, config);
     let released = released_workflow_edit(store, ticket.id, &events)?;
+    // The repo's `host_for_label` (worker.md section 6): a labelled ticket
+    // only on a host of its kind, an unlabelled one on a named kind only when
+    // no other host has a lane free.
+    let rule = kinds::kind_rule(config, ticket);
+    if let KindRule::Both(kinds) = &rule {
+        return Ok(Err(Unplaced::KindHeld {
+            kinds: kinds.clone(),
+        }));
+    }
     let mut best: Option<(i64, String)> = None;
+    // The best of the hosts of a kind the rule spares for labelled tickets.
+    let mut spared: Option<(i64, String)> = None;
     let mut barred = false;
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
@@ -453,6 +464,10 @@ pub fn placement(
             || awaiting.contains(host)
             || !serves(config, shared, host, repo)
         {
+            continue;
+        }
+        let kind = kinds::host_kind(config, shared, host);
+        if !rule.admits(kind) {
             continue;
         }
         if mark_bars(config, shared, ticket, host, false).is_some() {
@@ -505,9 +520,22 @@ pub fn placement(
             }
             continue;
         }
-        if best.as_ref().is_none_or(|(most, _)| score > *most) {
-            best = Some((score, host.clone()));
+        let pick = match rule.spares(kind) {
+            true => &mut spared,
+            false => &mut best,
+        };
+        if pick.as_ref().is_none_or(|(most, _)| score > *most) {
+            *pick = Some((score, host.clone()));
         }
+    }
+    // A spared host takes the ticket when no other host that would has a
+    // lane free (a score under 2): none past a guard counts.
+    if let Some((score, _)) = &spared
+        && best
+            .as_ref()
+            .is_none_or(|(most, _)| *most < 2 && *score > *most)
+    {
+        best = spared;
     }
     let guarded_any = guarded.is_some();
     // A host past a guard that would have taken the ticket, where no other
@@ -556,8 +584,15 @@ pub fn placement(
             None => match (unread, fit_unread) {
                 (Some(host), _) => Unplaced::Unread(host.clone()),
                 (None, Some(host)) => Unplaced::FitUnread(host.clone()),
-                (None, None) => Unplaced::NoHost {
-                    repo: repo.to_string(),
+                (None, None) => match rule {
+                    KindRule::Needs { kind, label } => Unplaced::KindWait {
+                        kind,
+                        label,
+                        repo: repo.to_string(),
+                    },
+                    _ => Unplaced::NoHost {
+                        repo: repo.to_string(),
+                    },
                 },
             },
         }))

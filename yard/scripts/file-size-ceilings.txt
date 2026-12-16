@@ -1339,3 +1339,7 @@
 2901 yard/tests/job_end.rs
 # t-823: the diagnose result gains a host field, which two job_end.rs test configs name
 2903 yard/tests/job_end.rs
+# t-835: the worker's capacity message gains its os, and the remote host's reading of it
+1576 yard/src/worker/protocol.rs
+# t-835: a connection reads the os its worker reports in capacity
+1526 yard/src/ports/job_runner/remote.rs
