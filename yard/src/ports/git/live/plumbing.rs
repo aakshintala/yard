@@ -365,21 +365,17 @@ impl LiveGit {
         let mut child = command
             .spawn()
             .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(failed(format!(
-                        "{shown}: timed out after {:?}",
-                        self.timeout
-                    )));
-                }
-                Err(error) => return Err(failed(format!("{shown}: {error}"))),
+        let status = match wait_within(&mut child, self.timeout) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(format!(
+                    "{shown}: timed out after {:?}",
+                    self.timeout
+                )));
             }
+            Err(error) => return Err(failed(format!("{shown}: {error}"))),
         };
         Ok(Output {
             success: status.success(),
@@ -1184,5 +1180,40 @@ impl LiveGit {
         Ok(self
             .run(dir, &["rev-parse", "--verify", "--quiet", &commit])?
             .success)
+    }
+}
+
+/// Wait for `child` to end, up to `timeout`: its status, or `None` when it
+/// still runs at `timeout`, unreaped so the caller can kill it. A thread
+/// blocks in `waitid` with `WNOWAIT`, which sees the exit without reaping,
+/// so the caller learns of it at once instead of at its next poll, and the
+/// pid stays the child's until the caller's own `wait`: a kill after the
+/// timeout can never reach a process that took the pid over.
+pub(super) fn wait_within(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let pid = child.id() as libc::id_t;
+    let (ended, exited) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        loop {
+            // SAFETY: waitid writes only into `info`, which lives on this
+            // thread's stack for the call.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT;
+            let result = unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) };
+            if result == -1
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            // Ended, or already reaped by the caller after a timeout.
+            let _ = ended.send(());
+            return;
+        }
+    });
+    match exited.recv_timeout(timeout) {
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => child.wait().map(Some),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => child.try_wait(),
     }
 }

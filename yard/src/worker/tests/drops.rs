@@ -92,6 +92,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -249,6 +250,7 @@ impl crate::service::Lanes for DroppingLanes {
             workers: self.workers.clone(),
             host: "lane-host".to_string(),
             main: "main".to_string(),
+            home: live.git,
         };
         let github = crate::ports::github::fake::FakeGitHub::new();
         let ports = Ports {
@@ -377,6 +379,7 @@ impl ScriptedWorker {
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,
+            os: None,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
@@ -615,6 +618,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         workers: runner.workers.clone(),
         host: "lane-host".to_string(),
         main: "main".to_string(),
+        home: crate::ports::git::live::LiveGit::new(dir.join("clones"), dir.join("worktrees")),
     };
     use crate::ports::git::Git;
     assert_eq!(git.worktree("example/widgets", TicketId(1)), Err(down));

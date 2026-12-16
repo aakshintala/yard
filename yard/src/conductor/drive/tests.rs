@@ -521,7 +521,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
             .new_post_headed(
                 &post("flywheel", PostKind::Reply, Some(decision), &body),
                 &[],
-                &[],
                 Some("Rule"),
             )
             .unwrap();
@@ -530,7 +529,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
         store
             .new_post_with(
                 &post("surveyor", PostKind::Decision, None, body),
-                &[],
                 &[],
                 Some("Decide"),
                 (None, None),
@@ -561,7 +559,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
         .new_post_headed(
             &post("switchyard", PostKind::Reply, Some(objected), &body),
             &[],
-            &[],
             Some("Rule"),
         )
         .unwrap();
@@ -569,7 +566,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     let minor = store
         .new_post_headed(
             &post("surveyor", PostKind::Decision, None, "One more round."),
-            &[],
             &[],
             Some("Rule"),
         )
@@ -579,7 +575,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     store
         .new_post_headed(
             &post("switchyard", PostKind::Reply, Some(minor.id), &body),
-            &[],
             &[],
             Some("Rule"),
         )
@@ -869,6 +864,27 @@ fn a_remote_job_ended_with_no_files_marks_its_existing_local_dir() {
     runner.result(&JobHandle(key.to_string())).unwrap();
     let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
     assert_eq!(exit, "stopped");
+}
+
+/// D-883-1: a job its worker ended `lost` with no files, and no local dir,
+/// is read, not failed: its dir is made, its `exit` says `lost`, and the
+/// runner reports it recorded lost, so the pass ends uncounted.
+#[test]
+fn a_remote_job_ended_lost_with_no_files_and_no_local_dir_is_read_as_lost() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t883-lost");
+    let mut ended = t849_ended(Vec::new());
+    ended.exit = "lost".to_string();
+    let runner = t849_runner(&dir, ended, "x");
+    let key = "t-1-build-1000-1";
+    let job = JobHandle(key.to_string());
+    assert!(!runner.recorded_lost(&job));
+    let result = runner.result(&job).unwrap();
+    assert!(result.cut);
+    assert!(runner.recorded_lost(&job));
+    let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
+    assert_eq!(exit, "lost");
 }
 
 /// t-849: an exit mark that cannot be written names the job and the host.

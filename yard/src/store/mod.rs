@@ -205,8 +205,9 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
-    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
+    ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
+    open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -236,7 +237,7 @@ pub use review_trust::{
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
-pub use runs::{Job, LOST_ON_REGISTER, NOT_STARTED, Run, Spent, TokenSum};
+pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
@@ -1169,10 +1170,8 @@ pub(crate) mod testing {
                 body: body.to_string(),
                 topic: Some(topic),
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
                 headline: Some(headline.to_string()),
-                quiet: false,
                 detail: Some(detail.to_string()),
                 card: None,
                 card_text: None,

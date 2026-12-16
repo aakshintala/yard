@@ -9,7 +9,26 @@ impl Git for LiveGit {
         ticket: TicketId,
         outgoing: bundle::Outgoing,
     ) -> Result<Option<bundle::Bundled>, PortError> {
-        self.bundle_with(repo, ticket, outgoing, true)
+        self.bundle_with(repo, ticket, outgoing, true, false)
+    }
+
+    fn save_parked(
+        &self,
+        repo: &str,
+        _ticket: TicketId,
+        commit: &CommitSha,
+        branch: &str,
+    ) -> Result<PathBuf, PortError> {
+        self.keep_parked(repo, commit, branch)
+    }
+
+    fn delete_parked(
+        &self,
+        repo: &str,
+        branch: &str,
+        commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        self.drop_parked(repo, branch, commit)
     }
 
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
@@ -346,7 +365,13 @@ impl Git for LiveGit {
             self.git(path, &with(&["checkout", "MERGE_HEAD", "--"], &present))?;
         }
         if !gone.is_empty() {
-            self.git(path, &with(&["rm", "--quiet", "--force", "--"], &gone))?;
+            self.git(
+                path,
+                &with(
+                    &["rm", "--quiet", "--force", "--ignore-unmatch", "--"],
+                    &gone,
+                ),
+            )?;
         }
         Ok(())
     }

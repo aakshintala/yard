@@ -227,6 +227,7 @@ pub(super) fn conductor_config(
             .map(|repo| repo.generated.clone())
             .unwrap_or_default(),
         pr_template: config.templates.pr(repo).clone(),
+        subjects: crate::subjects::Subjects::of(settings),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
         dispatch_stop_after: config.dispatch_stop_after,
@@ -757,6 +758,9 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.held().can_resume(job)
+    }
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held().recorded_lost(job)
     }
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held().recorded_by(kind)

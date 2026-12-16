@@ -16,11 +16,6 @@
   "last_at": 1796210000000,
   "last_from": "flywheel",
   "last_id": 211,
-  "members": [
-    "flywheel",
-    "owner"
-  ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -31,7 +26,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -43,6 +37,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Can t-55 go before t-56? It is the smaller change.",
@@ -55,7 +50,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
@@ -67,6 +61,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": 100,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
@@ -80,12 +75,16 @@
     "flywheel"
   ],
   "replies": 1,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "Can t-55 go before t-56? It is the smaller change.",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "flywheel",
+    "owner"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -94,6 +93,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Can t-55 go before t-56? It is the smaller change.",
   "to": "flywheel",
   "triage_note": false,

@@ -1553,9 +1553,8 @@ impl Store {
 
     /// Open tickets with a `close.requested` and no `after_merge.done`
     /// after it (a ticket reopened after a `quiet` close has one before),
-    /// blocked or not: the dispatcher launches these to run the close. A
-    /// close that parked after the last request (its work could not be
-    /// saved) waits for another request: an unpark ends the request.
+    /// blocked, parked or not. The close's own park (`after_merge`) or the
+    /// owner's Stop after it ends the request; another park does not (t-895).
     pub fn close_requested(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id FROM tickets
@@ -1568,6 +1567,7 @@ impl Store {
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
                AND NOT EXISTS (SELECT 1 FROM events p
                    WHERE p.ticket_id = tickets.id AND p.name = 'parked'
+                     AND (json_extract(p.payload, '$.step') = 'after_merge' OR json_extract(p.payload, '$.reason') = 'stopped')
                      AND p.seq > (SELECT MAX(seq) FROM events
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
              ORDER BY id",

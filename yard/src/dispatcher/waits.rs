@@ -221,6 +221,18 @@ pub enum Unplaced {
     NoHost {
         repo: String,
     },
+    /// The repo's `host_for_label` sends the ticket only to a host of `kind`
+    /// (worker.md section 6), and no connected one serves the repo.
+    KindWait {
+        kind: crate::config::HostKind,
+        label: String,
+        repo: String,
+    },
+    /// `host_for_label` names two host kinds for the ticket: it holds until
+    /// a role fixes it.
+    KindHeld {
+        kinds: Vec<crate::config::HostKind>,
+    },
     /// Every host that would take the ticket can run no entry of some step
     /// of it (models.md M6): each host with the first step it cannot run.
     NoFit {
@@ -261,6 +273,11 @@ impl fmt::Display for Unplaced {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
             Unplaced::NoHost { repo } => write!(f, "no connected host lists {repo}"),
+            Unplaced::KindWait { kind, label, repo } => write!(
+                f,
+                "waits for a lane on a {kind} host ({label}): no connected {kind} host lists {repo}"
+            ),
+            Unplaced::KindHeld { kinds } => f.write_str(&super::kinds::held_line(kinds)),
             Unplaced::NoFit { hosts } => {
                 let hosts: Vec<String> = hosts
                     .iter()
@@ -306,6 +323,8 @@ impl Unplaced {
             Unplaced::OnlyMarked { .. }
             | Unplaced::Unread(_)
             | Unplaced::NoHost { .. }
+            | Unplaced::KindWait { .. }
+            | Unplaced::KindHeld { .. }
             | Unplaced::NoFit { .. }
             | Unplaced::FitUnread(_) => Reason::Host,
             Unplaced::Stopped { .. } => Reason::DispatchStopped,
@@ -321,6 +340,8 @@ impl Unplaced {
             Unplaced::HeldFor { marked, .. } => Some(marked),
             Unplaced::OnlyMarked { .. }
             | Unplaced::NoHost { .. }
+            | Unplaced::KindWait { .. }
+            | Unplaced::KindHeld { .. }
             | Unplaced::NoFit { .. }
             | Unplaced::Stopped { .. } => None,
         }

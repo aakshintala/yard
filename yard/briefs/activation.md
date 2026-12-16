@@ -5,7 +5,8 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] [--reply-to <id>] --headline <s> --text <s>`: write a post. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --headline <s> --text <s>`: write a post; a reply takes `--reply-to <id>` and no `--to`, and reaches everyone subscribed to the thread. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: start or stop getting a thread's posts. Posting in a thread or being tagged subscribes you.
 - `yard close <id> --by <role> [--text <s>]`: close a thread you have finished.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --text <s>`, `unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
@@ -18,7 +19,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
-| `reply` | In a post's thread, with `--reply-to`; `--quiet` when it asks nothing of anyone: "done", "no objection". Never on a ratification or an answer someone waits on |
+| `reply` | In a post's thread, with `--reply-to`; it reaches everyone subscribed to the thread, and `--tag` sends it to a name too |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; to the owner, in the form below |
 | `answer` | You answer a question addressed to you |
@@ -40,9 +41,8 @@ yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: 
 
 ## Replies
 
-Do not acknowledge. When nothing needs saying back, write nothing; what must be said but needs no answer ("done", "read, no objection") goes with `--quiet`, which starts no one.
-A reply that is not quiet starts the role it goes to, so it asks one question whose answer changes what you do next, or one thing the reader can do; "Agreed?" on what you may already do is not a question: act, or post `--quiet`.
-A reply that gives what someone asked for is never quiet: a ruling, a ratification, a fix someone waits on, or "done" or "blocked" on work you were handed.
+Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
+A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
 A reply that asks the owner anything carries `--tag owner`.
 
