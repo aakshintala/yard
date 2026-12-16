@@ -532,7 +532,10 @@ impl Store {
         if topic.root.kind == PostKind::Park {
             return self.activate_in_park(&topic.root, post);
         }
-        for role in &topic.subscribers {
+        let all = topic.root.id == post.id && post.addressee == "all";
+        let extra =
+            (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
+        for role in topic.subscribers.iter().chain(extra) {
             if *role != post.sender && started != Some(role.as_str()) && startable(role) {
                 self.queue_activation(
                     role,

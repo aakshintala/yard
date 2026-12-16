@@ -335,7 +335,8 @@ impl Store {
                     WHEN p.sender = ?1 THEN 0
                     WHEN p.topic IS NOT NULL
                     THEN EXISTS (SELECT 1 FROM subscriptions s
-                                 WHERE s.topic = p.topic AND s.name = ?1)
+                                 WHERE s.topic = p.topic AND s.name = ?1
+                                   AND s.since <= p.at)
                     WHEN EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = p.id)
                     THEN p.addressee = 'all'
                          OR EXISTS (SELECT 1 FROM subscriptions s
@@ -370,10 +371,19 @@ impl Store {
             Some(root) => Some(root),
             None => self.is_root(post)?.then_some(post.id),
         };
-        let subscribers = match thread {
+        let mut subscribers = match thread {
             Some(root) => self.subscribers(root)?,
             None => Vec::new(),
         };
+        // A root to `all` reaches every name, so it starts every role that
+        // activates, as `activate_on_post` does.
+        if post.topic.is_none() && post.addressee == "all" && thread.is_some() {
+            for role in &self.routing.starting {
+                if !subscribers.contains(role) {
+                    subscribers.push(role.clone());
+                }
+            }
+        }
         Ok(post_activations(post, &self.routing, &subscribers))
     }
 

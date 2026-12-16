@@ -490,3 +490,42 @@ fn a_failed_forgetting_is_an_error_not_a_budget_that_forgot() {
     let store = Store::open(&path, clock).unwrap().with_routing(routing());
     assert_eq!(store.unstarted().unwrap().len(), 1);
 }
+
+#[test]
+fn a_root_to_all_starts_every_activating_role_but_its_writer_and_its_replies_start_only_subscribers()
+ {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "all")).unwrap();
+    assert_eq!(subscribed(&store, root.id), names(&["surveyor"]));
+    assert_eq!(
+        starts(&store, &root),
+        [
+            PostActivation::Unbudgeted("flywheel".into()),
+            PostActivation::Starts("switchyard".into())
+        ]
+    );
+    let owners = store.new_post(&note(OWNER, "all")).unwrap();
+    assert_eq!(starts(&store, &owners).len(), 3);
+    // Its reply reaches only the subscribers.
+    let line = store.new_post(&reply("switchyard", root.id)).unwrap();
+    assert_eq!(
+        starts(&store, &line),
+        [PostActivation::Starts("surveyor".into())]
+    );
+}
+
+#[test]
+fn a_name_subscribed_later_does_not_get_the_replies_written_before() {
+    let (store, clock) = store();
+    let store = store.with_routing(routing());
+    let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
+    let early = store.new_post(&reply("switchyard", root)).unwrap().id;
+    clock.advance(Duration::from_secs(10));
+    store.subscribe_topic(root, "design").unwrap();
+    clock.advance(Duration::from_secs(10));
+    let late = store.new_post(&reply("surveyor", root)).unwrap().id;
+    // The root stays: it is the thread a name subscribes to.
+    assert_eq!(gets(&store, "design"), [root, late]);
+    assert!(!gets(&store, "design").contains(&early));
+}
