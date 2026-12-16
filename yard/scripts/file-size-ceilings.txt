@@ -1209,8 +1209,6 @@
 # t-646 (D-646-1): take_wait bounds a slot take by what is left of slot run's cap
 1525 yard/src/service/slot.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
-# t-810: the thread read carries its ticket's repo, and the test for it
-1914 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 2788 yard/src/service/mod.rs
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
@@ -1300,8 +1298,8 @@
 1504 yard/src/ports/job_runner/remote.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
-# t-810: a post carries its repo for the app's PR links, and the test that proves it
-1958 yard/src/service/console/topics.rs
+# t-810: the thread read carries its ticket's repo and each post's, and the tests for them
+1908 yard/src/service/console/topics.rs
 # t-453: the system read serves quota from the fuel module (one line in the read, one `mod fuel;`)
 1843 yard/src/service/console.rs
 # t-453: the store declares the fuel module and exports its Fuel and reset_words
