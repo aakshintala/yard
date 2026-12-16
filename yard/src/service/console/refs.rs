@@ -35,7 +35,11 @@ pub fn of(store: &Store, topic: &Topic) -> Result<Vec<Value>, StoreError> {
     for post in &posts {
         for name in names(&post.body) {
             let ticket = match name {
-                Name::Ticket(id) => store.ticket(id).ok().map(|t| t.id),
+                Name::Ticket(id) => match store.ticket(id) {
+                    Ok(ticket) => Some(ticket.id),
+                    Err(StoreError::NoTicket(_)) => None,
+                    Err(e) => return Err(e),
+                },
                 Name::Issue(repo, issue) => store.ticket_for_issue(&repo, issue)?,
             };
             if let Some(ticket) = ticket.filter(|t| !named.contains(t)) {
@@ -78,6 +82,18 @@ enum Name {
     Issue(String, IssueNumber),
 }
 
+/// Whether a `github.com` host starts right after `before`: at the start of
+/// the text, after a space or punctuation, after `www.`, or after `//` (a
+/// URL's scheme), and not inside `notgithub.com`, `x.github.com` or a path.
+fn host_starts_at(before: &str) -> bool {
+    let before = before.strip_suffix("www.").unwrap_or(before);
+    match before.chars().next_back() {
+        None => true,
+        Some('/') => before.ends_with("//") && !before.ends_with("///"),
+        Some(c) => !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | ':')),
+    }
+}
+
 /// The ticket names in `body`, in order. `t-45` is not read out of `t-451`,
 /// `at-45` or `t-45x`.
 fn names(body: &str) -> Vec<Name> {
@@ -103,7 +119,12 @@ fn names(body: &str) -> Vec<Name> {
             found.push((at, Name::Ticket(TicketId(n))));
         }
     }
-    for (at, _) in body.match_indices("github.com/") {
+    // ASCII lowercasing keeps every byte offset, so `at` indexes `body`.
+    let lower = body.to_ascii_lowercase();
+    for (at, _) in lower.match_indices("github.com/") {
+        if !host_starts_at(&body[..at]) {
+            continue;
+        }
         let rest = &body[at + "github.com/".len()..];
         let parts: Vec<&str> = rest.splitn(4, '/').collect();
         let [owner, repo, "issues", tail] = parts[..] else {
@@ -147,5 +168,16 @@ mod tests {
             vec![]
         );
         assert_eq!(names("t-"), vec![]);
+    }
+
+    #[test]
+    fn names_reads_the_github_host_not_a_longer_one_and_in_any_case() {
+        let issue = |s: &str| names(s) == vec![Name::Issue("a/b".into(), IssueNumber(3))];
+        assert!(issue("https://GITHUB.COM/a/b/issues/3"));
+        assert!(issue("see github.com/a/b/issues/3"));
+        assert!(issue("https://www.github.com/a/b/issues/3"));
+        assert!(!issue("https://notgithub.com/a/b/issues/3"));
+        assert!(!issue("https://x.github.com/a/b/issues/3"));
+        assert!(!issue("https://evil.test/github.com/a/b/issues/3"));
     }
 }
