@@ -967,6 +967,7 @@ impl Facts {
                     let counted = [ParkReason::MergeRefused, ParkReason::FindingStuck];
                     facts.held_park = counted.contains(&report.reason).then_some(report.reason);
                     facts.parked_failure = facts.parked_failure_of(report);
+                    facts.parked_unrecorded = facts.parked_unrecorded_of(report);
                     last_park = Some(report.reason);
                     park_step = Some(report.step);
                     // A fix a surveyor ruling started that parks before
@@ -1071,7 +1072,15 @@ impl Facts {
                     // second failure parks. With a ruling the failure is
                     // kept, and the repair runs with the ruling in its
                     // brief (D-239-1).
-                    let failure = facts.parked_failure.take();
+                    let unrecorded = facts.parked_unrecorded.take();
+                    let failure = match (facts.parked_failure.take(), ruling) {
+                        // A ruling is never spent on a bare rerun: a check
+                        // park with no recorded failure (a check that failed
+                        // again after its repair) gives the repair its log
+                        // (t-912).
+                        (None, Some(_)) => unrecorded,
+                        (failure, _) => failure,
+                    };
                     let step = park_step.take();
                     if step == Some(Step::Park) {
                         facts.park_releases += 1;
@@ -1191,7 +1200,7 @@ impl Facts {
                 // A run cancelled for a red main's fix gives no verdict: its
                 // requeue makes the next attempt (ci-throughput.md, section 6).
                 Event::Other { name, payload } if name == super::super::CI_CANCELLED_FOR_FIX => {
-                    if let Ok(run) = serde_json::from_value::<crate::ports::github::RunAttempt>(payload.clone()) {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
                     }
