@@ -49,6 +49,19 @@ impl Conductor<'_> {
         job: JobId,
         notes: &[(String, Cause)],
     ) -> Result<(), ConductorError> {
+        self.deliver_notes(ticket, pr, job, notes, false)
+    }
+
+    /// [`Self::post_notes`]; with `strict` a post that fails fails the call,
+    /// so a caller that records its own progress after it can try again.
+    fn deliver_notes(
+        &self,
+        ticket: &Ticket,
+        pr: Option<PrNumber>,
+        job: JobId,
+        notes: &[(String, Cause)],
+        strict: bool,
+    ) -> Result<(), ConductorError> {
         let Some(pr) = pr else {
             return Ok(());
         };
@@ -79,6 +92,9 @@ impl Conductor<'_> {
         if let Err(error) =
             github.upsert_comment(&ticket.repo, issue, &notes_marker(job), &notes_body(&new))
         {
+            if strict {
+                return Err(error.into());
+            }
             eprintln!("{}: review notes not posted: {error}", ticket.id);
         }
         Ok(())
@@ -86,7 +102,8 @@ impl Conductor<'_> {
 
     /// Post on `ticket`'s new PR `pr` the notes of every review recorded
     /// before it, one comment per review job: those reviews had no PR to
-    /// post on. A note already on the PR is not posted again.
+    /// post on. A note already on the PR is not posted again. A post that fails
+    /// fails the step, so `pr.opened` is not recorded and the step runs again.
     pub(super) fn post_earlier_notes(
         &self,
         ticket: &Ticket,
@@ -108,7 +125,7 @@ impl Conductor<'_> {
             }
         }
         for (job, notes) in jobs {
-            self.post_notes(ticket, Some(pr), job, &notes)?;
+            self.deliver_notes(ticket, Some(pr), job, &notes, true)?;
         }
         Ok(())
     }

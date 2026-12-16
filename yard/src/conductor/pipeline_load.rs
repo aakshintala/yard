@@ -817,11 +817,10 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
     // merge comes from a wait_ci's `pass` or a review's `approved`, and on
     // every path into a merge, after the last job node, each review node's
     // `approved` and a wait_ci's `pass` come, in either order.
-    let reviews = pipeline
-        .nodes
-        .iter()
-        .any(|node| matches!(node.kind, NodeType::Review(_)));
-    if !reviews && !pipeline.unreviewed {
+    let reviews = (pipeline.nodes.iter())
+        .filter(|node| matches!(node.kind, NodeType::Review(_)))
+        .count();
+    if reviews == 0 && !pipeline.unreviewed {
         faults.push(format!(
             "{at}: no review node; a pipeline merges only after a review, unless the owner \
              sets unreviewed = true"
@@ -834,6 +833,12 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
         faults.push(format!(
             "{at}: starts at the merge node {}, with no review or passed CI before it",
             first.name
+        ));
+    }
+    if reviews > Gates::MAX_REVIEWS {
+        faults.push(format!(
+            "{at}: {reviews} review nodes; a pipeline may have at most {}",
+            Gates::MAX_REVIEWS
         ));
     }
     let gates = Gates::of(pipeline);
@@ -895,12 +900,14 @@ struct Gates<'a> {
 impl<'a> Gates<'a> {
     const CI: u64 = 1 << 63;
     const FINDINGS: u64 = 1 << 62;
+    /// One bit each, below the two above.
+    const MAX_REVIEWS: usize = 62;
 
     fn of(pipeline: &'a Pipeline) -> Gates<'a> {
         let reviews = (pipeline.nodes.iter())
             .filter(|node| matches!(node.kind, NodeType::Review(_)))
             .map(|node| node.name.as_str())
-            .take(62)
+            .take(Self::MAX_REVIEWS)
             .collect();
         Gates {
             reviews,
@@ -1035,6 +1042,9 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
     }
     None
 }
+
+#[cfg(test)]
+mod limits;
 
 #[cfg(test)]
 mod tests {

@@ -128,29 +128,6 @@ fn a_pass_with_no_new_note_posts_nothing() {
 }
 
 #[test]
-fn a_note_whose_first_post_failed_is_posted_when_a_later_pass_repeats_it() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    let note = "src/widget.rs:57: `n` would read better as `count`.";
-    let succeeded = JobState::Succeeded;
-    world
-        .jobs
-        .script(JobKind::Review, succeeded, review(&[], &[note]));
-    world
-        .jobs
-        .script(JobKind::Behaviour, succeeded, review(&[], &[note]));
-    // The first pass's post fails; the note is still recorded.
-    world.github.fail_next_upsert_comment();
-
-    assert_eq!(world.run(ticket), done());
-
-    // Nothing on the PR says it yet, so the second pass posts it.
-    let comments = note_comments(&world);
-    assert_eq!(comments.len(), 1, "{comments:?}");
-    assert!(comments[0].1.contains(note), "{comments:?}");
-}
-
-#[test]
 fn notes_made_before_the_pr_opens_are_posted_on_it_once_at_publish() {
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -185,4 +162,33 @@ fn notes_made_before_the_pr_opens_are_posted_on_it_once_at_publish() {
     world.github.set_pr(PrNumber(1), green).unwrap();
     assert_eq!(world.run(ticket), done());
     assert_eq!(note_comments(&world), comments);
+}
+
+#[test]
+fn a_failed_post_of_earlier_notes_at_publish_is_retried_before_the_pr_counts_as_opened() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let note = "src/widget.rs:57: `n` would read better as `count`.";
+    let succeeded = JobState::Succeeded;
+    world
+        .jobs
+        .script(JobKind::Review, succeeded, review(&[], &[note]));
+    world
+        .jobs
+        .script(JobKind::Behaviour, succeeded, review(&[], &[note]));
+    world.github.open_with(CheckState::Pending);
+    // The one post at publish fails.
+    world.github.fail_next_upsert_comment();
+
+    let first = world.conductor("lane-a").run(ticket);
+    assert!(first.is_err(), "{first:?}");
+    assert!(note_comments(&world).is_empty());
+    assert!(!world.record(ticket).iter().any(|s| s == "pr.opened"));
+
+    // The next pass posts it, once.
+    let report = world.run(ticket);
+    assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+    let comments = note_comments(&world);
+    assert_eq!(comments.len(), 1, "{comments:?}");
+    assert!(comments[0].1.contains(note), "{comments:?}");
 }

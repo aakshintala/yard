@@ -1296,3 +1296,5 @@
 1556 yard/src/worker/protocol.rs
 # t-861: the worker runs the MergeBase call
 1812 yard/src/worker/runner.rs
+# t-859: the loader refuses more review nodes than the approval gate has bits; its test is in pipeline_load/limits.rs
+1508 yard/src/conductor/pipeline_load.rs
