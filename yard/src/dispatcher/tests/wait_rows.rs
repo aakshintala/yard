@@ -761,6 +761,45 @@ fn a_tick_holds_an_unstarted_ticket_with_an_open_prs_row() {
     );
 }
 
+/// A PR closed outside yard (the ticket parks with `pr_closed`) stops
+/// counting: the tick after it admits the ticket the three PRs were holding.
+#[test]
+fn a_tick_admits_the_held_ticket_once_a_pr_is_seen_closed() {
+    let mut rig = rig("waits-open-prs-closed", 3);
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    let prs = open_prs_behind(&rig, blocker, 3);
+    let id = ticket(&rig.store, "new", &[]).id;
+
+    rig.tick();
+    let open = rig.store.open_wait(id).unwrap().unwrap();
+    assert_eq!(open.reason, "open_prs", "{open:?}");
+    assert_eq!(
+        open.detail.as_deref(),
+        Some("open ticket PRs of example/widgets: 3 of 3")
+    );
+
+    rig.advance(30);
+    rig.store
+        .append_event(
+            prs[0],
+            "parked",
+            &json!({"step": "wait_ci", "reason": "pr_closed", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    rig.tick();
+    let rows = rig.rows(id);
+    assert_eq!(reasons(&rows), ["open_prs", "tick"], "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rig.at(30)), "{rows:?}");
+    assert!(
+        rig.lanes
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ran, _)| *ran == id)
+    );
+}
+
 /// A host that disconnects takes its lanes out of the limit at the next
 /// tick: a ticket let in under the larger limit is held by `open_prs` with
 /// the smaller one in its stored detail.
