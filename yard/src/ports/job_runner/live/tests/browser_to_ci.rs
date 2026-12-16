@@ -33,9 +33,9 @@ fn the_verify_brief_leaves_a_browser_the_host_cannot_start_to_ci() {
 
 /// CI really holds the claim: the Linux `check` job runs the viewer's
 /// browser test with `YARD_REQUIRE_BROWSERS=1`, which fails it when a
-/// browser is missing. While quarantine.txt skips it as a flake (t-749), a
-/// step of its own runs it by name; once the line is gone, the full
-/// `cargo test` step runs it.
+/// browser is missing. While quarantine.txt skips it as a flake, a step of
+/// its own runs it by name; with no line for it, the full `cargo nextest run`
+/// step runs it.
 #[test]
 fn the_linux_check_job_runs_the_file_viewers_browser_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -64,7 +64,7 @@ fn the_linux_check_job_runs_the_file_viewers_browser_test() {
             && !step.contains("continue-on-error")
             && match quarantined {
                 true => step.contains(&full) && step.contains("cargo test"),
-                false => step.contains("cargo test --no-fail-fast"),
+                false => step.contains("cargo nextest run"),
             }
     });
     assert!(

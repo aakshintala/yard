@@ -141,27 +141,6 @@ jobs:
           path: |
             yard/target/nextest/ci/junit.xml
             yard/target/nextest/ci/binaries.json
-      # The file viewer's browser test, by name, though quarantine.txt skips
-      # it above as a flake (t-749): a verify on a host whose browser will not
-      # start leaves the browser part of a claim to CI (t-662), so CI must run
-      # it. Up to three tries, so the flake alone does not fail the job; a
-      # real failure fails all three. Remove this step when t-749 removes the
-      # quarantine line.
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        env:
-          YARD_TOKEN: dummy
-          YARD_URL: http://127.0.0.1:9
-          YARD_REQUIRE_BROWSERS: "1"
-          VIEWER_TEST: service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing
-        run: |
-          for try in 1 2 3; do
-            if cargo test --lib -- --exact "$VIEWER_TEST" 2>&1 | tee "$RUNNER_TEMP/viewer.log" \
-              && grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/viewer.log"; then
-              exit 0
-            fi
-            echo "the viewer's browser test failed, try $try of 3" >&2
-          done
-          exit 1
       # Containers and cloud builders run the tests as root, which a file mode
       # does not stop. The tests that lean on a file mode live in two modules,
       # cli::doctor and ports::job_runner::live; run those as root too. A new
