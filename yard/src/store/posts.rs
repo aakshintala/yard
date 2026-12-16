@@ -853,3 +853,7 @@ mod headline_tests;
 /// The board, Subscriptions and "Who gets a post").
 #[cfg(test)]
 mod subscription_tests;
+
+/// The t-695 migration: fewer kinds, the headline in the body, no closing.
+#[cfg(test)]
+mod kinds_migration_tests;

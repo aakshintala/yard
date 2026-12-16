@@ -1322,3 +1322,9 @@
 1734 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
+# t-695: a press or a reaction item is a `post` that starts no thread, so the start rule asks whether a post is a root
+1687 yard/src/store/activations.rs
+# t-695: commitments wait on a `post` in place of the old kinds, and the closed-post trigger goes
+1983 yard/src/store/commitments.rs
+# t-695: an alert resolves when its cause ends, in place of being closed
+1758 yard/src/store/conditions.rs
