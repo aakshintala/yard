@@ -227,6 +227,7 @@ pub(super) fn conductor_config(
             .map(|repo| repo.generated.clone())
             .unwrap_or_default(),
         pr_template: config.templates.pr(repo).clone(),
+        subjects: crate::subjects::Subjects::of(settings),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
         dispatch_stop_after: config.dispatch_stop_after,
