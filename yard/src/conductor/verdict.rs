@@ -210,7 +210,8 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                 test: test.to_string(),
             };
             for binary in &report.binaries {
-                if !report.suites.contains(binary) {
+                // A suite with no case ran nothing of its binary.
+                if !report.cases.iter().any(|(on, _, _)| on == binary) {
                     failures
                         .other
                         .push(format!("{named}: binary {binary} has no result"));
@@ -332,6 +333,8 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
     let mut case: Option<(String, Outcome)> = None;
     let mut rest = text;
     let mut seen_root = false;
+    // Every open element, so a cut or crossed document is refused.
+    let mut open_elements: Vec<String> = Vec::new();
     while let Some(open) = rest.find('<') {
         rest = &rest[open..];
         if let Some(after) = rest.strip_prefix("<!--") {
@@ -351,7 +354,11 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
             continue;
         }
         if let Some(name) = tag.strip_prefix('/') {
-            match name.trim() {
+            let name = name.trim();
+            if open_elements.pop().as_deref() != Some(name) {
+                return Err(format!("junit.xml: </{name}> closes nothing open"));
+            }
+            match name {
                 "testsuite" => suite = None,
                 "testcase" => {
                     let (test, outcome) = case.take().ok_or("junit.xml: stray </testcase>")?;
@@ -367,6 +374,9 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
         let closed = tag.ends_with('/');
         let tag = tag.trim_end_matches('/');
         let element = tag.split_whitespace().next().unwrap_or("");
+        if !closed {
+            open_elements.push(element.to_string());
+        }
         match element {
             "testsuites" => seen_root = true,
             "testsuite" => {
@@ -413,8 +423,8 @@ pub fn parse_junit(text: &str) -> Result<Report, String> {
     if !seen_root {
         return Err("junit.xml has no testsuites".to_string());
     }
-    if case.is_some() || suite.is_some() {
-        return Err("junit.xml ends inside a testsuite".to_string());
+    if !open_elements.is_empty() || case.is_some() || suite.is_some() {
+        return Err("junit.xml ends inside an open element".to_string());
     }
     Ok(report)
 }

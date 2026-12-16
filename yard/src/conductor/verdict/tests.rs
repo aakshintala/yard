@@ -82,10 +82,12 @@ fn run(conclusion: &str, job: &str, files: Option<(String, String)>) -> RunRead 
             RunJob {
                 name: "clippy".to_string(),
                 conclusion: Some("success".to_string()),
+                seconds: 0,
             },
             RunJob {
                 name: JOB.to_string(),
                 conclusion: Some(job.to_string()),
+                seconds: 0,
             },
         ],
         artifacts,
@@ -362,4 +364,98 @@ fn an_unreadable_report_fails_closed() {
         Some(("garbage".to_string(), binaries(&["yard"]))),
     );
     assert_eq!(verdict(&[head], &[], &[]).state(), "failure");
+}
+
+#[test]
+fn a_truncated_report_closing_no_root_is_refused() {
+    assert!(parse_junit("<testsuites><testsuite name=\"yard\"/>").is_err());
+    assert!(parse_junit("<testsuites><testsuite name=\"yard\"></testsuites>").is_err());
+    assert!(parse_junit("<testsuites><testsuite name=\"a\"><testcase name=\"t\"/>").is_err());
+    let head = run(
+        "success",
+        "success",
+        Some((
+            "<testsuites><testsuite name=\"yard\"/>".to_string(),
+            binaries(&["yard"]),
+        )),
+    );
+    assert_eq!(verdict(&[head], &[], &[]).state(), "failure");
+}
+
+#[test]
+fn an_empty_suite_is_no_result_for_its_binary() {
+    let report = junit(&[
+        ("yard", &[("store::tests::slow", Outcome::Failed)]),
+        ("yard::end_to_end", &[]),
+    ]);
+    let head = run(
+        "failure",
+        "failure",
+        Some((report, binaries(&["yard", "yard::end_to_end"]))),
+    );
+    let main = [id("yard", "store::tests::slow")];
+    let Verdict::Failure { new, .. } = verdict(&[head], &main, &[]) else {
+        panic!("an empty suite must fail the verdict");
+    };
+    assert!(
+        new.iter()
+            .any(|n| n.contains("binary yard::end_to_end has no result")),
+        "{new:?}"
+    );
+}
+
+// What nextest 0.9 writes, captured by running it on a crate whose test
+// binary aborts at start and on one cancelled by an earlier failure.
+const ABORTED_AT_START: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<testsuites name="nextest-run" tests="2" failures="2" errors="0">
+    <testsuite name="ntx::boot" tests="1" disabled="0" errors="0" failures="1">
+        <testcase name="crashes" classname="ntx::boot" time="0.01">
+            <failure message="process aborted with signal 6 (SIGABRT)" type="test abort"/>
+        </testcase>
+    </testsuite>
+    <testsuite name="ntx" tests="1" disabled="0" errors="0" failures="1">
+        <testcase name="store::tests::slow" classname="ntx" time="0.01">
+            <failure message="panicked" type="test failure"/>
+        </testcase>
+    </testsuite>
+</testsuites>
+"#;
+
+#[test]
+fn a_binary_that_aborts_at_start_is_a_failed_case_and_never_forgiven() {
+    let head = run(
+        "failure",
+        "failure",
+        Some((
+            ABORTED_AT_START.to_string(),
+            binaries(&["ntx", "ntx::boot"]),
+        )),
+    );
+    let main = [id("ntx", "store::tests::slow")];
+    let Verdict::Failure { new, forgiven } = verdict(&[head], &main, &[]) else {
+        panic!("expected a failure");
+    };
+    assert_eq!(forgiven, [id("ntx", "store::tests::slow")]);
+    assert_eq!(new, ["yard/test (linux): ntx::boot crashes"]);
+}
+
+#[test]
+fn a_listed_binary_cancelled_with_no_suite_fails_beside_a_forgiven_failure() {
+    // After a failure nextest cancels the run: later binaries have no
+    // testsuite element at all.
+    let report = junit(&[("ntx", &[("store::tests::slow", Outcome::Failed)])]);
+    let head = run(
+        "failure",
+        "failure",
+        Some((report, binaries(&["ntx", "ntx::later"]))),
+    );
+    let main = [id("ntx", "store::tests::slow")];
+    let Verdict::Failure { new, .. } = verdict(&[head], &main, &[]) else {
+        panic!("expected a failure");
+    };
+    assert!(
+        new.iter()
+            .any(|n| n.contains("binary ntx::later has no result")),
+        "{new:?}"
+    );
 }

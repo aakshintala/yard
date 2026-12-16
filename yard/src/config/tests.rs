@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod sections;

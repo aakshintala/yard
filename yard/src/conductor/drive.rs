@@ -717,7 +717,7 @@ impl Conductor<'_> {
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
                 if let Some(verdict) = &verdict {
-                    self.post_verdict(ticket, verdict)?;
+                    self.post_verdict(ticket, verdict, facts.pr)?;
                 }
                 if facts.close_reason.is_some() && self.unparked_head(ticket, &facts)? {
                     continue;

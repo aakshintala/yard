@@ -1024,9 +1024,25 @@ impl GitHub for LiveGitHub {
         Ok(self
             .jobs(repo, run.run, run.attempt)?
             .into_iter()
-            .map(|job| super::super::RunJob {
-                name: job.name,
-                conclusion: job.conclusion,
+            .map(|job| {
+                let seconds = match (
+                    job.started_at
+                        .as_deref()
+                        .and_then(crate::store::parse_stamp),
+                    job.completed_at
+                        .as_deref()
+                        .and_then(crate::store::parse_stamp),
+                ) {
+                    (Some(start), Some(end)) => {
+                        (end.0.saturating_sub(start.0).max(0) / 1000) as u64
+                    }
+                    _ => 0,
+                };
+                super::super::RunJob {
+                    name: job.name,
+                    conclusion: job.conclusion,
+                    seconds,
+                }
             })
             .collect())
     }

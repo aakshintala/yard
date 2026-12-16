@@ -101,6 +101,7 @@ fn the_measures_count_heads_runs_forgiven_and_masked_in_the_window() {
         one,
         json!({
             "head": "h1", "state": "success", "forgiven": ["f1", "f2"], "main_commit": "m",
+            "main_failing": [{}], "runner_seconds": [[1, 1, 3600], [2, 1, 1800]],
             "runs": [[1, 1], [2, 1]], "failures": failures(json!([{}, {}]), json!([]))
         }),
     );
@@ -108,13 +109,14 @@ fn the_measures_count_heads_runs_forgiven_and_masked_in_the_window() {
         .append_event(one, "merge.done", &json!({"pr": 1, "commit": "c1"}))
         .unwrap();
     // A head whose build failed while main was red, and one that failed on
-    // a green main (no main commit read).
+    // a green main.
     let two = ticket(&store, "two", &[]).id;
     posted(
         &store,
         two,
         json!({
-            "head": "h2", "state": "failure", "main_commit": "m", "runs": [[3, 1]],
+            "head": "h2", "state": "failure", "main_commit": "m", "main_failing": [{}],
+            "runs": [[3, 1]],
             "failures": failures(json!([]), json!(["yard/build ended failure"]))
         }),
     );
@@ -122,7 +124,24 @@ fn the_measures_count_heads_runs_forgiven_and_masked_in_the_window() {
         &store,
         two,
         json!({
-            "head": "h3", "state": "failure", "runs": [[4, 1]],
+            "head": "h3", "state": "failure", "main_commit": "m", "main_failing": [],
+            "runs": [[4, 1]], "failures": failures(json!([{}]), json!([]))
+        }),
+    );
+    // A build failure on a green main, and one that never read main.
+    posted(
+        &store,
+        two,
+        json!({
+            "head": "h4", "state": "failure", "main_commit": "m", "main_failing": [],
+            "runs": [[5, 1]], "failures": failures(json!([]), json!(["yard/build ended failure"]))
+        }),
+    );
+    posted(
+        &store,
+        two,
+        json!({
+            "head": "h5", "state": "failure", "runs": [[6, 1]],
             "failures": failures(json!([{}]), json!([]))
         }),
     );
@@ -139,10 +158,14 @@ fn the_measures_count_heads_runs_forgiven_and_masked_in_the_window() {
             failed_while_red: 2,
             forgiven_only: 1,
             other_job: 1,
+            failed_while_green: 2,
+            other_job_green: 1,
             merged: 1,
             runs: 2,
+            runner_seconds: 5400,
             forgiven: 2,
             masked: 1,
         }
     );
+    assert!((measures.runner_hours() - 1.5).abs() < 1e-9);
 }

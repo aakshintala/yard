@@ -259,9 +259,14 @@ For section 1, waiting on the owner:
 - repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
 - identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
 - contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
+- A repo that sets `ci_verdict` must also set `ci_test_jobs` and a `second_review` section: the load fails otherwise, so the verdict cannot be green with no report read and the files that choose which tests run are always held.
+- The artifact read for a run is the newest of its name (a rerun of failed jobs uploads it again); the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
+- main's failing list is kept on `verdict.posted` with the commit and the (run, attempt) pairs it was read from; it is reused only while both are the same, so a rerun of main's run on the same commit is read again.
+- A test that passed on nextest's retry records `flake.seen` (source `ci`) once per head. Tests the verdict forgave are written to the PR body under "Known failing on main" (descriptions.md, `{forgiven}`).
+- `verdict.posted` also carries `main_failing` (main's red or green state when it was read, for any failure on the head), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs.
 - The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
 
 ## Open
 
-- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start, or the binary list must be checked separately. The verdict's rule 3 needs one of the two. As built, yardd does not rely on the report: it checks every binary in `binaries.json` against the report's testsuites, so a binary with no suite fails the verdict either way. UNVERIFIED: nextest was not run to see what its report holds for a binary that failed to start; settle it with a test against a real run before the binary list is dropped.
+- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start: settled by running nextest (verdict/tests.rs). A binary that aborts at start is a testsuite with one failed case (`type="test abort"`, message "process aborted with signal 6"), so it is a failure no main list forgives. A listed binary that did not run (nextest cancels the rest after a failure) or has no tests has no testsuite at all. yardd therefore requires every binary in `binaries.json` to have at least one case in the report, and fails the verdict naming one that has none. A binary with zero tests must be left out of the list, or the verdict fails for as long as it is on it.
 - The size of a nextest archive for yard with 26 integration binaries, and how long copying it takes; t-856's merge into one binary shrinks it.

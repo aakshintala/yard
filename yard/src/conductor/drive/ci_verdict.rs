@@ -13,6 +13,9 @@ use crate::config::{CiVerdict, CiVerdictGate};
 use crate::ports::github::{CommitRun, ForTicket, RunAttempt};
 use crate::store::VERDICT_POSTED;
 
+/// main's decided head, its runs and the tests failing there.
+type MainList = (String, Vec<(i64, u32)>, BTreeSet<TestId>);
+
 /// How far back main's commits are read for its newest decided head.
 const MAIN_DEPTH: usize = 30;
 
@@ -35,6 +38,12 @@ pub(super) struct Posted {
     pub failures: Failures,
     /// main's failing tests at `main_commit`.
     pub main_failing: Vec<TestId>,
+    /// The runs on main's `main_commit`, each `[run, attempt]`: a rerun of
+    /// one makes the list read again.
+    pub main_runs: Vec<(i64, u32)>,
+    /// What each run on the head cost the runners, `[run, attempt,
+    /// seconds]`: the sum of its jobs' durations (section 7, measure 2).
+    pub runner_seconds: Vec<(i64, u32, u64)>,
 }
 
 /// A verdict to post once the claim is held: `None` when the last one on the
@@ -69,6 +78,7 @@ impl Conductor<'_> {
             Some(last)
                 if last.state == decided.state
                     && last.description == decided.description
+                    && last.forgiven == decided.forgiven
                     && last.runs == decided.runs =>
             {
                 None
@@ -83,7 +93,9 @@ impl Conductor<'_> {
         &self,
         ticket: &Ticket,
         posted: &Posted,
+        pr: Option<PrNumber>,
     ) -> Result<(), ConductorError> {
+        let had_note = self.forgiven_note(ticket.id)?.is_some();
         self.github.for_ticket(ticket.id).post_ci_status(
             &ticket.repo,
             &CommitSha(posted.head.clone()),
@@ -93,7 +105,66 @@ impl Conductor<'_> {
         let payload = serde_json::to_value(posted).map_err(StoreError::Json)?;
         self.store
             .append_held(self.held(ticket.id), VERDICT_POSTED, &payload)?;
+        // A nextest retry that passed is a flake sighting, whichever the
+        // policy: once per test and head.
+        let recorded = self.events(ticket.id)?;
+        let flaky: Vec<String> = posted
+            .failures
+            .flaky
+            .iter()
+            .map(ToString::to_string)
+            .filter(|test| {
+                !recorded.iter().any(|event| {
+                    matches!(event, Event::FlakeSeen { test: seen, commit, source, .. }
+                        if seen == test && commit.0 == posted.head && source == "ci")
+                })
+            })
+            .collect();
+        if !flaky.is_empty() {
+            self.flakes_seen(
+                ticket,
+                &CommitSha(posted.head.clone()),
+                &flaky,
+                Seen::Ci,
+                None,
+            )?;
+        }
+        // The PR body lists what the verdict forgave: written again when the
+        // list is now there or was.
+        if let Some(pr) = pr
+            && (had_note || !posted.forgiven.is_empty())
+        {
+            let body = self.pr_body(ticket, None)?;
+            self.github
+                .for_ticket(ticket.id)
+                .set_pr_body(&ticket.repo, pr, &body)?;
+        }
         Ok(())
+    }
+
+    /// The PR body's list of what the newest verdict forgave, when it did.
+    pub(super) fn forgiven_note(&self, ticket: TicketId) -> Result<Option<String>, StoreError> {
+        let events = self.store.events(ticket)?;
+        let newest = events
+            .iter()
+            .rev()
+            .filter(|event| event.name == VERDICT_POSTED)
+            .find_map(|event| serde_json::from_value::<Posted>(event.payload.clone()).ok());
+        Ok(newest
+            .filter(|posted| posted.state == "success" && !posted.forgiven.is_empty())
+            .map(|posted| {
+                let at = posted.main_commit.as_deref().unwrap_or("?");
+                let at = &at[..at.len().min(8)];
+                let lines: Vec<String> = posted
+                    .forgiven
+                    .iter()
+                    .map(|test| format!("- {test}"))
+                    .collect();
+                format!(
+                    "Tests the `yard/ci` verdict forgave, failing on main at {at}:\n\n{}",
+                    lines.join("\n")
+                )
+            }))
     }
 
     /// The last verdict recorded on `head`.
@@ -147,26 +218,43 @@ impl Conductor<'_> {
         }
         let reused = last.filter(|last| last.runs == posted.runs && last.state != "pending");
         let failures = match reused {
-            Some(last) => last.failures.clone(),
+            Some(last) => {
+                posted.runner_seconds = last.runner_seconds.clone();
+                last.failures.clone()
+            }
             None => {
-                let read = read_runs(&github, &ticket.repo, &runs, gate)
-                    .and_then(|reads| ci::read_failures(&reads, &gate.test_jobs));
+                let read = read_runs(&github, &ticket.repo, &runs, gate).and_then(|reads| {
+                    posted.runner_seconds = reads
+                        .iter()
+                        .zip(&runs)
+                        .map(|(read, run)| {
+                            let seconds = read.jobs.iter().map(|job| job.seconds).sum();
+                            (run.run.run, run.run.attempt, seconds)
+                        })
+                        .collect();
+                    posted.runner_seconds.sort();
+                    ci::read_failures(&reads, &gate.test_jobs)
+                });
                 match read {
                     Ok(failures) => failures,
                     Err(why) => return Ok(pending(posted, why, false)),
                 }
             }
         };
-        let failed = !failures.tests.is_empty()
+        let tests_failed = !failures.tests.is_empty()
             || (self.config().flake == FlakePolicy::Fail && !failures.flaky.is_empty());
         let mut main = BTreeSet::new();
-        if failed && gate.mode == CiVerdict::KnownFailing {
+        // main's list is read for any failed head: a test failure needs it
+        // to be forgiven, and a build or lint failure is measured against it
+        // (section 7, measure 1).
+        if (tests_failed || !failures.other.is_empty()) && gate.mode == CiVerdict::KnownFailing {
             match self.main_list(ticket, gate, last) {
-                Ok((commit, list)) => {
+                Ok((commit, runs, list)) => {
                     posted.main_commit = Some(commit);
+                    posted.main_runs = runs;
                     main = list;
                 }
-                Err(why) => {
+                Err(why) if tests_failed => {
                     posted.failures = failures;
                     return Ok(pending(
                         posted,
@@ -174,6 +262,8 @@ impl Conductor<'_> {
                         false,
                     ));
                 }
+                // Only failures main cannot excuse: the verdict is decided.
+                Err(_) => {}
             }
         }
         let targets = match ticket.fixes_main {
@@ -209,7 +299,7 @@ impl Conductor<'_> {
         ticket: &Ticket,
         gate: &CiVerdictGate,
         last: Option<&Posted>,
-    ) -> Result<(String, BTreeSet<TestId>), String> {
+    ) -> Result<MainList, String> {
         let github = self.github.for_ticket(ticket.id);
         let commits = github
             .base_commits(&ticket.repo, MAIN_DEPTH)
@@ -228,11 +318,20 @@ impl Conductor<'_> {
             if !decided {
                 continue;
             }
+            let mut keys: Vec<(i64, u32)> = runs
+                .iter()
+                .map(|run| (run.run.run, run.run.attempt))
+                .collect();
+            keys.sort();
+            // The list stands while the same runs decided main's head: a
+            // rerun on the same commit is a new attempt and reads again.
             if let Some(last) = last
                 && last.main_commit.as_deref() == Some(commit.0.as_str())
+                && last.main_runs == keys
             {
                 return Ok((
                     commit.0.clone(),
+                    keys,
                     last.main_failing.iter().cloned().collect(),
                 ));
             }
@@ -241,7 +340,7 @@ impl Conductor<'_> {
             if let Err(error) = self.note_masked(&ticket.repo, &commits[index..], &failing) {
                 eprintln!("yardd: checking {}'s masked failures: {error}", ticket.repo);
             }
-            return Ok((commit.0.clone(), failing));
+            return Ok((commit.0.clone(), keys, failing));
         }
         Err(format!(
             "no decided head among main's newest {MAIN_DEPTH} commits"

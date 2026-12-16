@@ -12,7 +12,8 @@ use super::{NewPost, PostKind, Store, StoreError, YARDD};
 use crate::types::{TicketId, Timestamp};
 
 /// On a ticket's record: yardd posted `yard/ci` on its head. `{head, state,
-/// description, forgiven, new, main_commit, runs, failures, main_failing}`.
+/// description, forgiven, new, main_commit, runs, failures, main_failing,
+/// main_runs, runner_seconds}`.
 pub const VERDICT_POSTED: &str = "verdict.posted";
 /// On a merged ticket's record: a test its verdict forgave still fails on main
 /// after the fix of main's break merged. `{test, pr}`.
@@ -42,14 +43,35 @@ pub struct VerdictMeasures {
     /// 1: of those, the ones with a failed build, clippy, fmt or other
     /// non-test job, or a test job with no usable report.
     pub other_job: u32,
+    /// 1: decided heads that had a failure while main was green.
+    pub failed_while_green: u32,
+    /// 1: of those, the ones with a non-test failure.
+    pub other_job_green: u32,
     /// 2: tickets merged in the window.
     pub merged: u32,
     /// 2: distinct Actions runs the merged tickets' verdicts read.
     pub runs: u32,
+    /// 2: the runners' time those runs took, in seconds, from their jobs.
+    pub runner_seconds: u64,
     /// 4: forgiven failures on the merged tickets' last verdicts.
     pub forgiven: u32,
     /// 4: `verdict.masked` records in the window.
     pub masked: u32,
+}
+
+impl VerdictMeasures {
+    /// Measure 2's runner-hours.
+    pub fn runner_hours(&self) -> f64 {
+        self.runner_seconds as f64 / 3600.0
+    }
+
+    /// Measure 2's runner-hours per merged ticket.
+    pub fn runner_hours_per_ticket(&self) -> f64 {
+        match self.merged {
+            0 => 0.0,
+            merged => self.runner_hours() / f64::from(merged),
+        }
+    }
 }
 
 impl Store {
@@ -187,23 +209,25 @@ impl Store {
             }
         }
         for payload in heads.values() {
-            let failed = !payload["failures"]["tests"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
-                || !payload["failures"]["other"]
-                    .as_array()
-                    .is_none_or(Vec::is_empty);
+            let nonempty = |value: &Value| !value.as_array().is_none_or(Vec::is_empty);
+            let other = nonempty(&payload["failures"]["other"]);
+            let failed = nonempty(&payload["failures"]["tests"]) || other;
+            // Only a verdict that read main's decided head says which it was.
             if !failed || payload["main_commit"].is_null() {
                 continue;
             }
-            measures.failed_while_red += 1;
-            if !payload["failures"]["other"]
-                .as_array()
-                .is_none_or(Vec::is_empty)
-            {
-                measures.other_job += 1;
-            } else if payload["state"] == "success" {
-                measures.forgiven_only += 1;
+            if nonempty(&payload["main_failing"]) {
+                measures.failed_while_red += 1;
+                if other {
+                    measures.other_job += 1;
+                } else if payload["state"] == "success" {
+                    measures.forgiven_only += 1;
+                }
+            } else {
+                measures.failed_while_green += 1;
+                if other {
+                    measures.other_job_green += 1;
+                }
             }
         }
         // Measures 2 and 4: the tickets merged in the window.
@@ -211,6 +235,7 @@ impl Store {
             measures.merged += 1;
             let events = self.events(ticket)?;
             let mut runs = BTreeSet::new();
+            let mut seconds: BTreeMap<(i64, u32), u64> = BTreeMap::new();
             let mut last = None;
             for event in events.iter().filter(|event| event.seq < merged_at) {
                 if event.name != VERDICT_POSTED {
@@ -219,9 +244,21 @@ impl Store {
                 for run in event.payload["runs"].as_array().into_iter().flatten() {
                     runs.insert(run.to_string());
                 }
+                for entry in event.payload["runner_seconds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                {
+                    if let (Some(run), Some(attempt), Some(took)) =
+                        (entry[0].as_i64(), entry[1].as_u64(), entry[2].as_u64())
+                    {
+                        seconds.insert((run, attempt as u32), took);
+                    }
+                }
                 last = Some(&event.payload);
             }
             measures.runs += runs.len() as u32;
+            measures.runner_seconds += seconds.values().sum::<u64>();
             if let Some(last) = last
                 && last["state"] == "success"
             {

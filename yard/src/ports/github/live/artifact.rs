@@ -39,23 +39,18 @@ impl LiveGitHub {
         struct Runs {
             workflow_runs: Vec<Listed>,
         }
-        let what = format!("list the runs on {commit}");
-        let runs: Runs = self
-            .call(
-                App::Agents,
-                repo,
-                "GET",
-                "/repos/{owner}/{repo}/actions/runs",
-                &format!(
-                    "/repos/{repo}/actions/runs?{}",
-                    query(&[("head_sha", commit), ("per_page", "100")])
-                ),
-                None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
+        // Every page: a run left out of a page could be the one that failed.
+        let runs = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/actions/runs",
+            &format!(
+                "/repos/{repo}/actions/runs?{}",
+                query(&[("head_sha", commit)])
+            ),
+            &format!("list the runs on {commit}"),
+            |runs: Runs| runs.workflow_runs,
+        )?;
         Ok(runs
-            .workflow_runs
             .into_iter()
             .map(|run| CommitRun {
                 workflow: run.name.unwrap_or_default(),
@@ -77,15 +72,8 @@ impl LiveGitHub {
         name: &str,
     ) -> Result<Option<ArtifactFiles>, PortError> {
         #[derive(Deserialize)]
-        struct Listed {
-            id: i64,
-            name: String,
-            #[serde(default)]
-            expired: bool,
-        }
-        #[derive(Deserialize)]
         struct Artifacts {
-            artifacts: Vec<Listed>,
+            artifacts: Vec<ListedArtifact>,
         }
         let what = format!("list run {run}'s artifact {name}");
         let listed: Artifacts = self
@@ -102,7 +90,7 @@ impl LiveGitHub {
             )?
             .expect_ok(&what)?
             .json(&what)?;
-        let Some(artifact) = listed.artifacts.into_iter().find(|a| a.name == name) else {
+        let Some(artifact) = newest_named(listed.artifacts, name) else {
             return Ok(None);
         };
         if artifact.expired {
@@ -303,4 +291,41 @@ mod tests {
         let bytes = zip(&[("junit.xml", "<testsuites/>", true)]);
         assert!(unzip_text(&bytes[..10], &READ_FILES).is_err());
     }
+
+    #[test]
+    fn the_latest_attempts_artifact_is_the_one_read() {
+        let listed = |id, name: &str| ListedArtifact {
+            id,
+            name: name.to_string(),
+            expired: false,
+        };
+        let picked = newest_named(
+            vec![
+                listed(30, "yard-junit-linux"),
+                listed(50, "other"),
+                listed(41, "yard-junit-linux"),
+                listed(12, "yard-junit-linux"),
+            ],
+            "yard-junit-linux",
+        );
+        assert_eq!(picked.map(|a| a.id), Some(41));
+        assert!(newest_named(vec![listed(1, "x")], "y").is_none());
+    }
+}
+
+#[derive(Deserialize)]
+struct ListedArtifact {
+    id: i64,
+    name: String,
+    #[serde(default)]
+    expired: bool,
+}
+
+/// A rerun of failed jobs uploads the name again: the newest artifact of
+/// that name is the latest attempt's.
+fn newest_named(listed: Vec<ListedArtifact>, name: &str) -> Option<ListedArtifact> {
+    listed
+        .into_iter()
+        .filter(|a| a.name == name)
+        .max_by_key(|a| a.id)
 }

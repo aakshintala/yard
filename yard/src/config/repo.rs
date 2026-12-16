@@ -966,6 +966,24 @@ impl Repo {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
     }
 
+    /// What `ci_verdict` needs beside it. Without `ci_test_jobs` no test
+    /// job's report would be read and `yard/ci` could go green on nothing;
+    /// without `second_review` nothing would hold a change to the files the
+    /// verdict reads (`VERDICT_PATHS`).
+    pub fn check_ci_verdict(&self) -> Result<(), String> {
+        if self.ci_test_jobs.is_empty() {
+            return Err("ci_verdict needs ci_test_jobs, at least one test job".to_string());
+        }
+        if self.second_review.is_none() {
+            return Err(
+                "ci_verdict needs a second_review section: it holds a change to the files \
+                 that decide which tests run"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
     /// The repo's verdict settings as the conductor reads them, or `None`
     /// when `ci_verdict` is unset.
     pub fn ci_verdict_gate(&self) -> Option<CiVerdictGate> {

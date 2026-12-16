@@ -192,6 +192,8 @@ pub struct RunJob {
     pub name: String,
     /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
     pub conclusion: Option<String>,
+    /// How long it ran, in seconds: `0` when GitHub gave no start or end.
+    pub seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

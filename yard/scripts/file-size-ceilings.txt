@@ -1288,3 +1288,7 @@
 1842 yard/src/service/console.rs
 # t-858: the port gains commit_runs, run_artifact and post_ci_status with their types
 1533 yard/src/ports/github/mod.rs
+# t-858: the fake gains run job seconds and a change made after a numbered history read
+1678 yard/src/ports/github/fake.rs
+# t-858: RunJob gains its seconds for measure 2's runner-hours
+1535 yard/src/ports/github/mod.rs

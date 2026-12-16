@@ -97,6 +97,7 @@ pub struct FakeGitHub {
     history: RefCell<Vec<(CommitSha, super::CommitCi)>>,
     /// main's history once the next `base_commits` read has answered.
     history_next: RefCell<Option<Vec<(CommitSha, super::CommitCi)>>>,
+    on_history_read: RefCell<Option<(u32, HistoryChange)>>,
     /// The checks [`GitHub::commit_failed`] answers, by commit.
     commit_failed: RefCell<Vec<(CommitSha, Vec<Check>)>>,
     /// The runs [`GitHub::workflow_runs`] lists, each with its workflow.
@@ -122,6 +123,9 @@ pub struct FakeGitHub {
 }
 
 /// How [`FakeGitHub::fail_next_ready`] makes a `mark_ready` call fail.
+/// A change to the fake's state made after a numbered read of main's history.
+type HistoryChange = Box<dyn FnOnce(&FakeGitHub) + Send>;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReadyFailure {
     /// GitHub did not answer, as a 5xx or a timeout.
@@ -192,6 +196,7 @@ impl FakeGitHub {
             base_runs_asked: RefCell::new(Vec::new()),
             history: RefCell::new(Vec::new()),
             history_next: RefCell::new(None),
+            on_history_read: RefCell::new(None),
             commit_failed: RefCell::new(Vec::new()),
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
@@ -270,11 +275,22 @@ impl FakeGitHub {
             .map(|(name, conclusion)| RunJob {
                 name: name.to_string(),
                 conclusion: Some(conclusion.to_string()),
+                seconds: 0,
             })
             .collect();
         let mut all = self.run_jobs.borrow_mut();
         all.retain(|(listed, _)| *listed != run);
         all.push((run, jobs));
+    }
+
+    /// Set how long each job of `run` ran, in seconds.
+    pub fn set_run_job_seconds(&self, run: RunAttempt, seconds: u64) {
+        let mut all = self.run_jobs.borrow_mut();
+        for (listed, jobs) in all.iter_mut() {
+            if *listed == run {
+                jobs.iter_mut().for_each(|job| job.seconds = seconds);
+            }
+        }
     }
 
     /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
@@ -764,6 +780,14 @@ impl FakeGitHub {
     /// read has answered: main that moves between two reads of one pass.
     pub fn set_history_after_next_read(&self, history: Vec<(CommitSha, super::CommitCi)>) {
         *self.history_next.borrow_mut() = Some(history);
+    }
+
+    /// Run `change` once the `nth` [`GitHub::base_commits`] read from now
+    /// (1 is the next) has answered: runs or artifacts that change between
+    /// two reads of one pass, such as a rerun of main's run on the same
+    /// commit.
+    pub fn after_history_read(&self, nth: u32, change: impl FnOnce(&FakeGitHub) + Send + 'static) {
+        *self.on_history_read.borrow_mut() = Some((nth, Box::new(change)));
     }
 
     /// The checks [`GitHub::commit_failed`] answers for `commit`, each
@@ -1273,6 +1297,14 @@ impl GitHub for FakeGitHub {
             .collect();
         if let Some(next) = self.history_next.take() {
             *self.history.borrow_mut() = next;
+        }
+        let pending = self.on_history_read.take();
+        match pending {
+            Some((1, change)) => change(self),
+            Some((nth, change)) => {
+                *self.on_history_read.borrow_mut() = Some((nth - 1, change));
+            }
+            None => {}
         }
         Ok(commits)
     }
