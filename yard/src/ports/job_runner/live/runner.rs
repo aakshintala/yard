@@ -683,8 +683,8 @@ impl LiveJobRunner {
     /// on the rerun (flaky). A check with no rerun keeps every test its log
     /// names. A rerun by name that passed leaves flaky each test it shows
     /// passing, as below. With `test_report` set it leaves none failed;
-    /// without, each with no pass line stays failed: a `check_tests` that
-    /// matches none of the names runs nothing and passes. One that ran the
+    /// without, each libtest failure with no `ok` line stays failed: a
+    /// `check_tests` that matches none of the names runs nothing and passes. One that ran the
     /// whole check and passed names none (the conductor records that as the
     /// check's own flake). A rerun that failed
     /// as a run leaves flaky each test of the check that its log shows passing
@@ -713,11 +713,17 @@ impl LiveJobRunner {
                     first.into_iter().filter(|t| report.passes(t)).collect(),
                 ));
             }
-            // Without one, a test with no pass line in its log stays failed:
-            // a `check_tests` that matches none of the names (libtest's
-            // "running 0 tests") runs nothing and exits 0.
+            // Without one, a libtest failure with no `ok` line in the rerun's
+            // log stays failed: a `check_tests` that matches none of the
+            // names (libtest's "running 0 tests") runs nothing and exits 0.
+            // A failure another runner printed (a repo's own
+            // `failed_test_pattern`) has no libtest line to look for: the
+            // rerun's exit says it passed.
+            let first_log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
             let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-            let (flaky, still) = first.into_iter().partition(|test| passes_in(&log, test));
+            let (flaky, still) = first
+                .into_iter()
+                .partition(|test| !libtest_failed_in(&first_log, test) || passes_in(&log, test));
             return Ok((still, flaky));
         }
         if CheckEnd::of(&again) != CheckEnd::Failed {

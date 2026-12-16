@@ -3199,6 +3199,51 @@ fn a_rerun_that_passes_without_running_a_failed_test_leaves_it_failed() {
     assert_eq!(failed, ["widgets::b"]);
 }
 
+/// A repo whose runner prints no libtest line (its own `failed_test_pattern`:
+/// nextest's `FAIL`, the console's `app.test.js: FAIL <name>`) has no `ok`
+/// line to look for: a rerun by name that exits 0 makes each such failure
+/// flaky, while a libtest failure beside them that the rerun never ran stays
+/// failed (t-864).
+#[test]
+fn a_rerun_that_passes_makes_a_failure_of_another_runner_flaky() {
+    let setup = Setup::new("check-rerun-other-runner");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.failed_test_pattern = Some(TestPatterns::Many(vec![
+        r"^test (\S+) \.\.\. FAILED$".to_string(),
+        r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string(),
+        r"^app\.test\.js: FAIL (.+)$".to_string(),
+    ]));
+    config.check = setup.script(
+        "check.sh",
+        "echo 'test widgets::a ... FAILED'; echo '        FAIL [   0.004s] widgets store::b'; \
+         echo 'app.test.js: FAIL drawing the card'; exit 101\n",
+    );
+    config.check_tests = Some(setup.script(
+        "check_tests.sh",
+        "echo 'running 0 tests'; echo '        PASS [   0.004s] widgets store::b'\n",
+    ));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(flaky, ["store::b", "drawing the card"]);
+    assert_eq!(failed, ["widgets::a"]);
+}
+
 /// A whole rerun that fails names flaky only the first run's failed tests
 /// its log shows passing: one it never reached, because an earlier command
 /// failed first, may still fail.

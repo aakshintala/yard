@@ -114,7 +114,7 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "0 min" 1135 734 29 12 bg=#202020 ink=#a0a0a0
 - "Fuel" 336 770 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 4 run out before their reset" 372 775 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 799 90 20 bg=#202020 ink=#202020
+- "Codex" 336 799 90 20 cut by the foot
 - "31% left" 436 803 64 12 empty
 - "resets Fri 00:00" 510 803 82 12 empty
 - "Claude" 336 827 90 20 empty

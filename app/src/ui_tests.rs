@@ -473,6 +473,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             Some((at, ly)) if i > at => below(e.rect, ly),
             _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
+        // A text with under half of it above the screen's foot (and some) shows only its glyph tips, which
+        // differ with the host's rasteriser as the top's do (t-864: the Mac's `88% left` of
+        // System, cut by the window's foot, drew ink #202020 where Linux drew #80a0a0).
+        let foot = screen[1] + screen[3];
+        let by_the_foot = text.is_some() && (1.0..e.rect[3] / 2.0).contains(&(foot - e.rect[1]));
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -480,6 +485,8 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if by_the_foot {
+                "cut by the foot".to_owned()
             } else if let Some(seen) = seen {
                 colours(w, h, &rgba, scale, seen)
             } else {

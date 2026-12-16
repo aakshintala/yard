@@ -1046,7 +1046,18 @@ thread_local! {
 /// failure message, a longer name or a runner that prints no pass line shows
 /// nothing.
 fn passes_in(log: &str, test: &str) -> bool {
-    let line = format!("test {test} ... ok");
+    libtest_line(log, test, "ok")
+}
+
+/// Whether `log` shows `test` failing in libtest's own words:
+/// `test <test> ... FAILED`. A failure another runner printed (a repo's own
+/// `failed_test_pattern`) shows nothing.
+fn libtest_failed_in(log: &str, test: &str) -> bool {
+    libtest_line(log, test, "FAILED")
+}
+
+fn libtest_line(log: &str, test: &str, verdict: &str) -> bool {
+    let line = format!("test {test} ... {verdict}");
     log.lines().any(|text| {
         text.trim_end()
             .strip_suffix(line.as_str())
