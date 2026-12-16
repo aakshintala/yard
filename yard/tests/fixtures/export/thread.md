@@ -10,7 +10,7 @@ Ship the export.
 
 It prints Markdown.
 
-## flywheel → surveyor, 1970-01-01T00:02Z, #2 (reply to #1)
+## flywheel → all, 1970-01-01T00:02Z, #2 (reply to #1)
 
 Which format?
 

@@ -1480,13 +1480,39 @@ impl Runner {
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::UnusedSave { repo, head } => json(serde_json::to_value(git.unused_save(
+                    &repo,
+                    ticket,
+                    head.as_ref(),
+                )?)),
+                GitCall::RestoreSaved { worktree } => {
+                    json(serde_json::to_value(git.restore_saved(&worktree)?))
+                }
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    kept: true,
+                    ..
+                } => json(serde_json::to_value(
+                    git.bundle_kept(&repo, ticket, outgoing)?,
+                )),
                 GitCall::Bundle {
                     repo,
                     outgoing,
                     whole,
+                    entire,
+                    kept: false,
                 } => json(serde_json::to_value(
-                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                    git.bundle_with(&repo, ticket, outgoing, whole, entire)?,
                 )),
+                GitCall::BundlePart { repo, offset } => {
+                    json(serde_json::to_value(git.bundle_part(
+                        &repo,
+                        ticket,
+                        offset,
+                        crate::ports::git::live::bundle::BUNDLE_PART_MAX,
+                    )?))
+                }
                 GitCall::ClosedWorkflows { repo } => {
                     json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }

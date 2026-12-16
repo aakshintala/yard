@@ -183,6 +183,7 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
                     .into(),
@@ -192,6 +193,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                ci_verdict: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
             },

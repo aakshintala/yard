@@ -752,3 +752,42 @@ fn an_unparked_failed_close_is_ordinary_work_to_admission() {
         shared.lock().on_host.remove(&id);
     }
 }
+
+/// A close requested before another pass's park is still in force: the park
+/// does not refuse it (t-895). The close's own park, at `after_merge`, and
+/// the owner's Stop do.
+#[test]
+fn a_park_after_a_close_request_admits_the_close_unless_the_close_or_owner_parked() {
+    let (config, _dir) = config("close-past-a-park");
+    let clock: Arc<dyn Clock> =
+        Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let store = Store::open(&config.database, clock).unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let close = json!({"reason": "abandon", "by": "owner"});
+    let parks = [
+        (json!({"reason": "merge_conflict", "step": "check"}), true),
+        (
+            json!({"reason": "job_failed", "step": "after_merge"}),
+            false,
+        ),
+        (json!({"reason": "stopped", "step": "check"}), false),
+    ];
+    for (park, admitted) in parks {
+        let id = ticket(&store, &format!("{park}"), &[]).id;
+        store.append_event(id, "close.requested", &close).unwrap();
+        store.append_event(id, "parked", &park).unwrap();
+        assert_eq!(store.close_requested().unwrap().contains(&id), admitted);
+        let let_in = admit(
+            &store,
+            &config,
+            &Failing,
+            &shared,
+            id,
+            None,
+            &mut Default::default(),
+        );
+        assert_eq!(let_in.unwrap().is_ok(), admitted, "{park}");
+        shared.lock().running.remove(&id);
+        shared.lock().on_host.remove(&id);
+    }
+}

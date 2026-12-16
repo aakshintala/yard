@@ -16,11 +16,6 @@
   "last_at": 1796219700000,
   "last_from": "flywheel",
   "last_id": 215,
-  "members": [
-    "flywheel",
-    "owner"
-  ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,7 +28,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
@@ -45,6 +39,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "t-38 parked twice on the same step: merge conflict after updating from main.",
@@ -56,12 +51,16 @@
   "reading": [],
   "repliers": [],
   "replies": 0,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "flywheel",
+    "owner"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -70,6 +69,7 @@
     "upto": null
   },
   "ticket": "t-38",
+  "ticket_repo": "example/fiber",
   "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "to": "owner",
   "triage_note": false,

@@ -165,6 +165,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     lane.relay.as_ref().unwrap().cut(Some(&addr));
@@ -197,6 +198,7 @@ fn a_yardd_restarted_mid_build_leaves_the_build_recorded_once() {
         workers: shared.workers.clone(),
         host: "lane-host".to_string(),
         main: "main".to_string(),
+        home: live.git,
     };
     let lane = in_thread(move || {
         use crate::service::{Ports, run_pass};
@@ -310,6 +312,7 @@ fn a_connection_dropped_for_longer_than_a_wait_slice_keeps_the_claim() {
                 jobs: &lane.jobs,
                 store: &store,
                 ticket: lane.ticket,
+                spacing: &lane.spacing,
             };
             let jobs = Slices {
                 jobs: &ends,

@@ -25,12 +25,17 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(crate) mod rail;
+mod post_link;
+
+pub(super) use post_link::{fade, layer as menu};
+pub use post_link::open_at;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, mark};
+use super::{Device, Screen, State, cards, home, image, links, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -91,10 +96,16 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Its rail's panel is dropped under the bar (`rail.rs`).
+    rail_open: bool,
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
     quoting: Option<u64>,
+    /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
+    /// marked, with the time its mark goes (app.md, Links in a post).
+    goto: Option<u64>,
+    lit: Option<(u64, f64)>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
     /// The controls on `yardd`'s cards to the owner: a write out, and what the last came to.
@@ -260,20 +271,21 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
-    open_with(st, origin, id, title, None);
+    open_with(st, origin, id, title, None, None);
 }
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
 pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
-    open_with(st, origin, id, title, Some(Find::new(words)));
+    open_with(st, origin, id, title, Some(Find::new(words)), None);
 }
 
-fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
+fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>, goto: Option<u64>) {
     if let Screen::Thread(t) = st.top_mut()
         && t.id == id
     {
-        if find.is_some() {
-            t.find = find;
+        if find.is_some() || goto.is_some() {
+            t.find = find.or(t.find.take());
+            t.goto = goto;
             refresh(st, id);
         }
         return;
@@ -319,8 +331,11 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        rail_open: false,
         find,
         quoting: None,
+        goto,
+        lit: None,
         cards,
         owner: Default::default(),
     };
@@ -413,6 +428,7 @@ pub fn refresh(st: &mut State, id: u64) {
 /// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
 /// landed keeps what is drawn.
 fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client::Thread>, tx: &mut Tx) {
+    let now = st.clock;
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
@@ -430,7 +446,10 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         };
     }
     let (first, answered) = match answer {
-        Some(thread) => land(t, thread),
+        Some(thread) => {
+            let (first, answered) = land(t, thread);
+            (first.or_else(|| post_link::arrive(t, now, tx)), answered)
+        }
         None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
         None => {
             t.read = Read::Failed;
@@ -1030,7 +1049,14 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         Some(head) if !open => head,
         _ => p.text.as_str(),
     };
-    let shown = super::ticket_link::link(shown);
+    let ticket_repo = match &t.read {
+        Read::Ready(r) => r.ticket_repo.as_deref(),
+        _ => None,
+    };
+    let shown = links::link(
+        shown,
+        &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
+    );
     let markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
@@ -1038,7 +1064,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(super::ticket_link::press)
+        .on_link_tx(links::press)
         .build(k);
     let mut out = col()
         .w_full()
@@ -1170,7 +1196,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if grouped && owner {
         text_row = text_row.child(tick_mark(p, k));
     }
-    out.child(main.child(text_row))
+    post_link::dress(t, p.id, out.child(main.child(text_row)), k)
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.
@@ -1416,7 +1442,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .key("thread")
         .w_full()
         .h_full()
-        .child(bar::bar(t, ready, back, k))
+        .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k))
         .child(middle)
         .children(finder::bar(t, k))
         .child(reply(t, k, device))
