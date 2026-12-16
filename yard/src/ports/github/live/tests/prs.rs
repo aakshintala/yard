@@ -188,6 +188,32 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
 }
 
 #[test]
+fn fetch_pr_counts_an_in_progress_check_with_a_conclusion_as_finished() {
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[
+            ("ok", "in_progress", r#""success""#),
+            ("bad", "in_progress", r#""failure""#),
+        ]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-in-progress-conclusion");
+
+    let pr = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let states: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.state))
+        .collect();
+    assert_eq!(
+        states,
+        [("ok", CheckState::Passed), ("bad", CheckState::Failed)]
+    );
+}
+
+#[test]
 fn fetch_pr_reads_the_mergeable_state_and_a_dirty_merge_state_as_a_conflict() {
     let mergeable =
         |fields: &str| pull(7, "open", "null", "c1").replacen('{', &format!("{{{fields}, "), 1);

@@ -11,6 +11,13 @@ impl Conductor<'_> {
         facts: &Facts,
         pr: Option<&PrRead>,
     ) -> Result<(), Halt> {
+        // An approved unpark records `push.done` itself, so the push step
+        // that drops the kept head never runs: the next step drops it.
+        if step != Step::Push
+            && let (Some(pushed), Some(worktree)) = (&facts.pushed, &facts.worktree)
+        {
+            self.drop_parked(ticket, worktree, pushed)?;
+        }
         // The families that wrote the change: a review or verify may not run
         // on one of them.
         let authors = self.store.author_families(ticket.id)?;
@@ -170,7 +177,7 @@ impl Conductor<'_> {
                         remote,
                         &edits,
                     )?;
-                    return Err(Halt::Park(workflow_edit(step, head, &edits, question)));
+                    return Err(self.park_held(step, ticket, head, &edits, question, &branch));
                 }
                 // An open PR's body is written again at every push: the
                 // latest fix's blocks and the role decisions recorded since
@@ -216,7 +223,7 @@ impl Conductor<'_> {
                     let branch = pr_branch(ticket, worktree);
                     self.store
                         .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
-                    return Err(Halt::Park(workflow_edit(step, head, &edits, None)));
+                    return Err(self.park_held(step, ticket, head, &edits, None, &branch));
                 }
                 let commit = match (pushed, &ticket.branch) {
                     (Err(PortError::BranchMissing { .. }), Some(branch)) => {
@@ -243,6 +250,8 @@ impl Conductor<'_> {
                     self.append(ticket.id, &rebuilt)?;
                     self.git.move_branch(worktree, head, &commit)?;
                 }
+                // The branch is at the head a held push kept, if any.
+                self.drop_parked(ticket, worktree, &commit)?;
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
@@ -633,5 +642,66 @@ impl Conductor<'_> {
             slot: None,
         };
         self.job(step, run, &spec, on)
+    }
+
+    /// The `workflow_edit` park of a held push, after keeping its `head` in
+    /// yardd's own clone as the parked ref of `branch` (parks.md section 3b,
+    /// D-816-1). A head the clone could not keep is recorded as
+    /// `parked_save.failed` and the park stands; only the store failing
+    /// halts the pass otherwise. Out of `step`, whose frame is at its limit.
+    fn park_held(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        head: &CommitSha,
+        edits: &super::super::WorkflowEdits,
+        question: Option<i64>,
+        branch: &str,
+    ) -> Halt {
+        let kept = match self.keep_head(ticket, head, branch) {
+            Ok(kept) => kept,
+            Err(halt) => return halt,
+        };
+        Halt::Park(workflow_edit(step, head, edits, question, branch, kept))
+    }
+
+    /// Keep `head` in yardd's clone under the parked ref of `branch`: the
+    /// clone's path, or the error that kept it out, recorded as
+    /// `parked_save.failed` (the park stands either way). Only the store
+    /// failing is a `Halt`.
+    pub(super) fn keep_head(
+        &self,
+        ticket: &Ticket,
+        head: &CommitSha,
+        branch: &str,
+    ) -> Result<Result<PathBuf, String>, Halt> {
+        match self.git.save_parked(&ticket.repo, ticket.id, head, branch) {
+            Ok(clone) => Ok(Ok(clone)),
+            Err(error) => {
+                let error = error.to_string();
+                let payload =
+                    serde_json::json!({ "commit": head.0, "branch": branch, "error": error });
+                self.store.append_held(
+                    self.held(ticket.id),
+                    crate::store::PARKED_SAVE_FAILED,
+                    &payload,
+                )?;
+                Ok(Err(error))
+            }
+        }
+    }
+
+    /// Drop the head a held push kept for the lane's branch once the branch
+    /// is at `commit` (D-816-1).
+    fn drop_parked(
+        &self,
+        ticket: &Ticket,
+        lane: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<(), Halt> {
+        let branch = pr_branch(ticket, lane);
+        Ok(self
+            .git
+            .delete_parked(&ticket.repo, &branch, Some(commit))?)
     }
 }
