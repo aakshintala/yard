@@ -320,6 +320,25 @@ impl Worker {
     /// writes, is never asked for, since the token goes to the runner where
     /// jobs run.
     pub(super) fn github_token(&self, repo: &str) -> Result<String, String> {
+        // A worker with a `url` or a `socket` asks that address itself, in
+        // this process: no child inherits an address from the environment
+        // (t-905). Only a worker with neither, on `yardd`'s host, runs
+        // `yard gh-token`, which reaches `yardd` by the config its own
+        // environment names.
+        if self.config.url.is_some() || self.config.socket.is_some() {
+            let command = crate::cli::Command::GhToken(crate::cli::GhTokenArgs {
+                repo: repo.to_string(),
+                workflows: false,
+                read_only: true,
+                job: None,
+            });
+            let token = super::link::ask_yardd(&self.config, &self.token(), command)
+                .map_err(|error| format!("yardd gave no GitHub token for {repo}: {error}"))?;
+            return match token.is_empty() {
+                true => Err(format!("yardd gave no GitHub token for {repo}")),
+                false => Ok(token),
+            };
+        }
         let output = self
             .github_token_command(repo)
             .output()
