@@ -30,7 +30,6 @@ fn post(
                 body: body.to_string(),
             },
             &[],
-            &[],
             (sender != "owner" && kind != PostKind::Question)
                 .then(|| body.lines().next().unwrap_or_default()),
         )
@@ -255,7 +254,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 1_796_216_700_000,
                 "yardd",
                 "button",
-                "You replied to surveyor"
+                "You replied in a thread"
             ),
             row(
                 1_796_211_600_000,

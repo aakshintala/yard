@@ -8,7 +8,7 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
 
-use yard::cli::stop_jobs;
+use yard::cli::{JobStop, stop_jobs};
 use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
@@ -131,7 +131,8 @@ impl World {
         let during = |inner: &FakeJobRunner| {
             let by = Some("admin".to_string());
             stop_jobs(&self.store, ticket, &by, "testing", None, &|key| {
-                Ok(inner.stop(key)?)
+                inner.stop(key)?;
+                Ok(JobStop::Stopped)
             })
             .unwrap();
         };
@@ -182,6 +183,7 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
                     .into(),
@@ -191,6 +193,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                ci_verdict: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
             },
@@ -480,7 +483,9 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     let ticket = world.ticket();
     let by = Some("admin".to_string());
 
-    let refused = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| Ok(()));
+    let refused = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
+        Ok(JobStop::Stopped)
+    });
 
     let Err(error) = refused else {
         panic!("a stop with no job running succeeded");
@@ -511,7 +516,7 @@ fn a_job_that_fails_to_stop_records_nothing_and_the_others_are_stopped() {
             }
             .into());
         }
-        Ok(())
+        Ok(JobStop::Stopped)
     });
 
     assert!(result.is_err());
@@ -552,7 +557,7 @@ fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
             })
             .collect();
         seen.borrow_mut().push((key.to_string(), recorded));
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap();
 
@@ -583,7 +588,7 @@ fn a_job_that_ended_by_itself_is_named_and_fails() {
                 .unwrap();
             world.clock.advance(Duration::from_secs(1));
         }
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap_err()
     .to_string();
@@ -618,7 +623,7 @@ fn a_job_that_ends_because_of_its_stop_is_recorded_as_stopped() {
             .store
             .finish_job(job.id, JobState::Failed, "", None)
             .unwrap();
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap();
 
@@ -655,7 +660,7 @@ fn an_ended_job_is_named_even_when_another_stop_fails() {
             }
             .into());
         }
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap_err()
     .to_string();
@@ -707,7 +712,7 @@ fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
         &by,
         "wrong approach",
         Some(state),
-        &|_| Ok(()),
+        &|_| Ok(JobStop::Stopped),
     )
     .unwrap();
 
@@ -763,11 +768,16 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
     world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let by = Some("flywheel".to_string());
 
-    let blank = stop_jobs(&world.store, ticket, &by, "  ", None, &|_| Ok(()));
+    let blank = stop_jobs(&world.store, ticket, &by, "  ", None, &|_| {
+        Ok(JobStop::Stopped)
+    });
     assert!(blank.is_err(), "a stop with no reason went through");
     assert!(world.events(ticket).is_empty());
 
-    stop_jobs(&world.store, ticket, &by, "done with it", None, &|_| Ok(())).unwrap();
+    stop_jobs(&world.store, ticket, &by, "done with it", None, &|_| {
+        Ok(JobStop::Stopped)
+    })
+    .unwrap();
     let reports = world
         .store
         .read_posts(&PostFilter {
@@ -824,7 +834,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
             &Some(by.to_string()),
             "wrong approach",
             None,
-            &|_| Ok(()),
+            &|_| Ok(JobStop::Stopped),
         )
         .unwrap();
     };
@@ -923,7 +933,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
         &Some("surveyor".to_string()),
         "wrong approach",
         None,
-        &|_| Ok(()),
+        &|_| Ok(JobStop::Stopped),
     )
     .unwrap();
     let reports = |to: &str| {

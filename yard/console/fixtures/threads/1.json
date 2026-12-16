@@ -6,6 +6,7 @@
   "from": "coordinator",
   "to": "owner",
   "ticket": null,
+  "ticket_repo": null,
   "label": "eval",
   "keep_list": false,
   "title": "Create the 22 eval repos now?",
@@ -17,10 +18,9 @@
   "last": "Create the 22 eval repos now?",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "eval",
   "headline": "Create the 22 eval repos now?",
-  "members": [
+  "subscribers": [
     "coordinator",
     "owner"
   ],
@@ -88,8 +88,8 @@
       "card_answer": null,
       "headline": "Create the 22 eval repos now?",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": {
         "context": [

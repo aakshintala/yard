@@ -50,6 +50,7 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    NoPost: no_post,
     Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
@@ -73,6 +74,7 @@ pub mod cards;
 pub mod compose;
 pub mod enrol;
 mod hide;
+pub mod links;
 pub mod mac;
 pub mod mark;
 mod owner_cards;
@@ -81,7 +83,6 @@ mod phone_box;
 pub mod signin;
 pub mod split;
 mod system_page;
-pub mod ticket_link;
 
 #[cfg(test)]
 mod foot_tests;
@@ -153,6 +154,8 @@ pub struct State {
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
+    /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
+    rail: thread::rail::Open,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
     /// late answer can not undo the owner's last press (`hide.rs`).
     hiding: Vec<String>,
@@ -173,6 +176,8 @@ pub struct State {
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
+    /// The post whose menu is open, and where it opened.
+    post_menu: Option<(u64, rune::PointerPress)>,
     /// When Home reads again by itself.
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
@@ -290,6 +295,7 @@ impl State {
             device,
             about: false,
             channel_more: false,
+            rail: thread::rail::Open::default(),
             hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
@@ -301,6 +307,7 @@ impl State {
             screens: vec![(0, screen)],
             next: 1,
             clock: 0.0,
+            post_menu: None,
             due: None,
             opened: 0,
             needs_said: None,
@@ -478,6 +485,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= thread::fade(st, now);
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
@@ -766,8 +774,10 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     phone_box::menu(st, &k, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
+    thread::menu(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
+    thread::rail::layer(st, &k, cx, &mut layer);
     enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
@@ -956,7 +966,7 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             search::open(st);
             true
         }
-        Key::Escape => search::escape(st),
+        Key::Escape => thread::rail::escape(st) || search::escape(st),
         Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
             search::key(st, &ev.key, tx)
         }

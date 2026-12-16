@@ -299,6 +299,7 @@ fn bad_arguments_are_refused_before_the_store_is_touched() {
             "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
         ],
         &["ticket", "close", "t-1"],
+        &["ticket", "close", "t-1", "--note", "x", "--into", "t-x"],
         &["ticket", "block", "t-1"],
         &["claim", "t-1", "--holder", "lane-a"],
         &["post"],
@@ -316,6 +317,7 @@ fn by_is_optional_and_still_parses() {
         &["answer", "t-1", "--text", "A"],
         &["settle", "t-1", "3", "--text", "R"],
         &["ticket", "close", "t-1", "--note", "x"],
+        &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
@@ -649,9 +651,7 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         topic: Some(3),
         decision: None,
         tags: Vec::new(),
-        cc: Vec::new(),
         headline: None,
-        quiet: false,
         detail: None,
         card: None,
         card_text: None,
@@ -843,7 +843,6 @@ fn topic_reopen_opens_a_closed_thread_for_a_member_that_says_why() {
     let id: i64 = root.parse().unwrap();
     let topic = world.store.topic(id).unwrap();
     assert!(topic.open);
-    assert_eq!(topic.owes, None);
     // `--why` is required by the parser.
     let args = ["yard", "--config", "c", "topic", "reopen", "1"];
     assert!(Cli::try_parse_from(args).is_err());

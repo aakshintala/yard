@@ -88,8 +88,12 @@ impl Lanes for Stops {
         }
     }
 
-    fn stop_job(&self, _: TicketId, _: &str) -> Result<(), crate::conductor::ConductorError> {
-        Ok(())
+    fn stop_job(
+        &self,
+        _: TicketId,
+        _: &str,
+    ) -> Result<crate::cli::JobStop, crate::conductor::ConductorError> {
+        Ok(crate::cli::JobStop::Stopped)
     }
 
     fn worktree_state(
@@ -190,7 +194,6 @@ fn world_from(
         triage: "surveyor".to_string(),
         yardd_replies_to: None,
         workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
-        quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
         silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
         stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
         start_command: None,
@@ -234,7 +237,6 @@ fn world_from(
             triage: "surveyor".to_string(),
             yardd_replies_to: None,
             workflow_diff_max_lines: crate::config::DEFAULT_WORKFLOW_DIFF_MAX_LINES,
-            quota_warn_pct: crate::config::DEFAULT_QUOTA_WARN_PCT,
             silent_minutes: crate::config::DEFAULT_SILENT_MINUTES,
             stuck_minutes: crate::config::DEFAULT_STUCK_MINUTES,
             start_command: None,
@@ -1242,7 +1244,7 @@ fn a_write_needs_the_consoles_own_origin() {
 
 #[test]
 fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
-    let world = world("slow", Duration::from_secs(3));
+    let world = world("slow", Duration::from_millis(300));
     let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let slow: Vec<_> = (0..MAX_CONNECTIONS)
         .map(|_| {
@@ -1251,9 +1253,9 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
             std::thread::spawn(move || {
                 // One byte of a head that never ends, every thirtieth of a
                 // timeout: a per-read timeout fires only if this thread
-                // stalls for the whole 3 s.
+                // stalls for the whole 300 ms.
                 while !stop.load(Ordering::SeqCst) && stream.write_all(b"x").is_ok() {
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(10));
                 }
             })
         })
@@ -1305,6 +1307,7 @@ mod dismiss;
 mod drops;
 mod fiber_end;
 mod files;
+mod fuel;
 mod hidden;
 mod parks;
 mod passkey;
@@ -1350,6 +1353,7 @@ fn api_system_applies_the_workers_ceiling_to_the_caps() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     assert_eq!(caps(), (json!(1), json!(0)));
 }
