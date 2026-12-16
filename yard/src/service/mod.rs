@@ -60,9 +60,8 @@ use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
 
-pub use pass::{
-    LOST_ON_REGISTER, Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on, stop_jobs,
-};
+pub use crate::store::LOST_ON_REGISTER;
+pub use pass::{Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on, stop_jobs};
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and

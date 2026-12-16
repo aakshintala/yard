@@ -1225,8 +1225,8 @@ impl Listener {
         slots.reconcile_jobs(&keys);
         if host != REVIEW_WORKER {
             // A registration after the first: a job it no longer has is lost.
-            super::pass::end_lost(&self.config.get(), host, &self.shared, listed);
-            return Ok(());
+            return super::pass::end_lost(&self.config.get(), host, &self.shared, listed)
+                .map_err(ServiceError::from);
         }
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         super::pass::hold_review_jobs(&store, &self.config.get(), &slots, listed, guards)

@@ -13,7 +13,7 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
-use crate::store::{NOT_STARTED, Store, StoreError, UnfinishedJob};
+use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
 use std::rc::Rc;
@@ -377,24 +377,25 @@ pub fn reserve_unfinished(
 }
 
 /// `end_lost_jobs` on a registration of `host` after its first, telling
-/// each job it ended. A failure is told, and the worker still registers.
-pub(super) fn end_lost(config: &Config, host: &str, shared: &Shared, listed: &[JobEntry]) {
+/// each job it ended. A failure is returned, so the registration is
+/// refused and the worker registers again: a job left running would loop its
+/// ticket for as long as the worker stays connected.
+pub(super) fn end_lost(
+    config: &Config,
+    host: &str,
+    shared: &Shared,
+    listed: &[JobEntry],
+) -> Result<(), StoreError> {
     if shared.lock().awaiting.contains(host) {
-        return;
+        return Ok(());
     }
     let clock = Arc::new(crate::ports::clock::SystemClock);
-    let lost = Store::open_configured(config, clock)
-        .and_then(|store| end_lost_jobs(&store, host, shared, listed));
-    match lost {
-        Ok(keys) => keys
-            .iter()
-            .for_each(|key| eprintln!("yardd: {host} registered without job {key}: ended as lost")),
-        Err(error) => eprintln!("yardd: ending {host}'s lost jobs: {error}"),
+    let store = Store::open_configured(config, clock)?;
+    for key in end_lost_jobs(&store, host, shared, listed)? {
+        eprintln!("yardd: {host} registered without job {key}: ended as lost");
     }
+    Ok(())
 }
-
-/// The log of a job ended because its host registered again without it.
-pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
 
 /// On a worker host's registration after its first since yardd started,
 /// listing `listed`: end as lost each job the store has unfinished there

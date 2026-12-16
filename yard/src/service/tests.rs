@@ -384,3 +384,18 @@ fn a_job_stop_on_a_host_with_no_worker_ends_the_job_only_past_its_lease() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// D-857-1: a registration whose lost jobs cannot be ended (the store cannot
+/// be opened) fails, so the worker is refused and registers again, rather
+/// than staying connected with jobs left running.
+#[test]
+fn a_registration_whose_lost_jobs_cannot_be_ended_fails() {
+    let dir = temp_dir("lost-unreadable");
+    let mut config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    // A directory is no database.
+    config.database = dir.clone();
+    let shared = Shared::new(1);
+    let error = super::pass::end_lost(&config, "lane-host", &shared, &[]);
+    assert!(error.is_err(), "{error:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
