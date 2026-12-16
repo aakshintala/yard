@@ -166,6 +166,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                ci_verdict: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
             },

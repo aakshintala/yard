@@ -5,6 +5,7 @@
 //! Each request is passed to a logging hook, and an answer that says "rate
 //! limited" is retried after the wait it gives, a bounded number of times.
 
+mod artifact;
 mod auth;
 mod main_read;
 mod port;
