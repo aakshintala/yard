@@ -376,8 +376,19 @@ impl Conductor<'_> {
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
         let failed = failed_names(pr);
+        // A repo with `ci_verdict` has had each test judged against main's
+        // failures already: its unforgiven tests are the new failures, and
+        // a failed check stays one, whatever main's own red names.
+        let verdict = self.config().ci_verdict.is_some();
+        let new = match verdict {
+            true => self
+                .last_verdict(ticket.id, &commit)?
+                .map(|posted| posted.new)
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
         // The ticket marked to fix main fixes main's failures too.
-        let red = match ticket.fixes_main {
+        let red = match ticket.fixes_main || verdict {
             true => None,
             false => self.main_read(ticket)?.0,
         };
@@ -401,6 +412,7 @@ impl Conductor<'_> {
                 commit,
                 checks,
                 rerun_failed,
+                new,
             },
         )?;
         Ok(true)

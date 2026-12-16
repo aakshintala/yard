@@ -144,6 +144,8 @@ From the second round on the same failing test, the brief adds the earlier round
 
 The review-findings fix brief drops "The whole suite runs on main after merge, not before", which stopped being true when PR CI came back. The same line goes from build.md, the deploy briefs for yard, worker.md section 6d and pipeline.md section 5.
 
+With a verdict, `wait_ci.failed` carries the unforgiven tests in `new` and every failed check in `checks`: main's own red does not remove a check, since the verdict judged it test by test, and the brief names each new test and leaves the rest of a job's log to main. A `blocked` round is the `flake` kind; an `environment` or `denied` block parks for its taker and spends no round (parks.md). A `fix_ci` job's `fix_ci.flake` and its `wait_ci.rerun` land in one write.
+
 Built (t-860), as pipeline.md section 1 describes. Until section 1 is built, "the new failures" are the failed checks less those main's own red run failed, unless the ticket fixes main; with section 1 they are the verdict's unforgiven ones. Not yet built: sending a `mac_checks`-only failure to the Mac host, so such a `fix_ci` runs where the ticket's other jobs run. Measure 3 reads `parks[].total_secs` for `ci_failed` and `fix_ci_rounds` of `GET /api/rounds`.
 
 ## 4. The local check catches what CI would

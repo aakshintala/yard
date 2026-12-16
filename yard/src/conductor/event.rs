@@ -310,6 +310,10 @@ pub enum Event {
         checks: Vec<String>,
         #[serde(default)]
         rerun_failed: bool,
+        /// For a repo with `ci_verdict`: each failing test the verdict did
+        /// not forgive, by full identity.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        new: Vec<String>,
     },
     /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
     /// saying `what`: it could not make the failure happen locally and the
@@ -1061,12 +1065,13 @@ mod tests {
             commit: CommitSha("c1".to_string()),
             checks: vec!["test".to_string()],
             rerun_failed: true,
+            new: vec!["t::a".to_string()],
         };
         let (name, payload) = failed.to_row().unwrap();
         assert_eq!(name, "wait_ci.failed");
         assert_eq!(
             payload,
-            json!({"commit": "c1", "checks": ["test"], "rerun_failed": true})
+            json!({"commit": "c1", "checks": ["test"], "rerun_failed": true, "new": ["t::a"]})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
         let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));

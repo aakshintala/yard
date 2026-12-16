@@ -339,6 +339,9 @@ pub struct CiFailure {
     pub checks: Vec<String>,
     /// The flake rerun the last `fix_ci` round asked failed too.
     pub rerun_failed: bool,
+    /// The failing tests the `ci_verdict` did not forgive, each by full
+    /// identity; empty for a repo with no verdict.
+    pub new: Vec<String>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge

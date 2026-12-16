@@ -91,30 +91,43 @@ impl Conductor<'_> {
             commit: commit.clone(),
             what,
         };
+        // The round and the rerun it asks for land together: a stop between
+        // them would count the commit as rerun with no run to track.
+        let record = |events: &[Event]| -> Result<(), Halt> {
+            let rows = events
+                .iter()
+                .map(|event| event.to_record())
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(StoreError::Json)
+                .map_err(ConductorError::from)?;
+            self.store
+                .append_held_all(self.held(ticket.id), &rows)
+                .map_err(ConductorError::from)?;
+            Ok(())
+        };
         if facts.flake_rerun.as_ref() == Some(commit) {
-            let checks = facts
+            let (checks, new) = facts
                 .ci_failure
                 .as_ref()
-                .map(|failure| failure.checks.clone())
+                .map(|failure| (failure.checks.clone(), failure.new.clone()))
                 .unwrap_or_default();
-            self.append(ticket.id, &suspected)?;
             let again = Event::CiFailed {
                 commit: commit.clone(),
                 checks,
                 rerun_failed: true,
+                new,
             };
-            return Ok(self.append(ticket.id, &again)?);
+            return record(&[suspected, again]);
         }
         let github = self.github.for_ticket(ticket.id);
         match github.rerun_failed(&ticket.repo, commit)? {
             Rerun::Requested { runs, tests } => {
-                self.append(ticket.id, &suspected)?;
                 let event = Event::RerunRequested {
                     commit: commit.clone(),
                     tests,
                     runs,
                 };
-                self.append(ticket.id, &event)?;
+                record(&[suspected, event])?;
                 Err(Halt::Wait(Step::WaitCi, Wait::Rerun))
             }
             Rerun::NotYet => Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone)),
@@ -174,7 +187,21 @@ impl Conductor<'_> {
             }
             false => String::new(),
         };
-        let mut log_text = format!(
+        let mut log_text = String::new();
+        if !failure.new.is_empty() {
+            log_text.push_str(&format!(
+                "### The new failures\n\nThese tests fail here and not on main; they are yours, \
+                 each by full identity:\n\n{}\n\nAny other failing test in the logs below fails \
+                 on main too and is not this job's: leave it.\n\n",
+                failure
+                    .new
+                    .iter()
+                    .map(|test| format!("- `{test}`"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        log_text.push_str(&format!(
             "### The failed checks\n\n{}\n",
             failure
                 .checks
@@ -182,9 +209,9 @@ impl Conductor<'_> {
                 .map(|check| format!("- `{check}`"))
                 .collect::<Vec<_>>()
                 .join("\n")
-        );
+        ));
         if logs.is_empty() {
-            log_text.push_str("\nGitHub gave no failed job's log.\n");
+            log_text.push_str("\nGitHub gave no log for these checks.\n");
         }
         for FailedLog { job, log } in &logs {
             let tail = match log.is_empty() {
@@ -239,7 +266,8 @@ impl Conductor<'_> {
 }
 
 /// The logs of `checks` among `logs`: a log whose job a check names. When
-/// none matches (GitHub names a check's job differently), every log.
+/// none matches (GitHub names a check's job differently), none: a log of
+/// another failure is not this job's.
 fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
     let named = |log: &FailedLog| {
         checks
@@ -248,7 +276,7 @@ fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
     };
     match logs.iter().any(named) {
         true => logs.into_iter().filter(named).collect(),
-        false => logs,
+        false => Vec::new(),
     }
 }
 
@@ -264,7 +292,7 @@ mod tests {
     }
 
     /// The job is sent only the logs of the checks it fixes; when GitHub
-    /// names none of them, every log.
+    /// names none of them, none.
     #[test]
     fn a_fix_ci_job_gets_the_logs_of_its_checks_only() {
         let jobs = |logs: Vec<FailedLog>| logs.into_iter().map(|l| l.job).collect::<Vec<_>>();
@@ -275,7 +303,7 @@ mod tests {
         );
         assert_eq!(
             jobs(fix_ci_logs(vec![log("build"), log("lint")], &checks)),
-            ["build", "lint"]
+            Vec::<String>::new()
         );
     }
 }

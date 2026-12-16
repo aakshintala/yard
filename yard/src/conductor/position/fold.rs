@@ -741,6 +741,7 @@ impl Facts {
                     commit,
                     checks,
                     rerun_failed,
+                    new,
                 } => {
                     // A failure at the merge step undoes the green, as a
                     // rerun there does: the walk leaves `wait_ci` by `fail`.
@@ -751,6 +752,7 @@ impl Facts {
                         commit: commit.clone(),
                         checks: checks.clone(),
                         rerun_failed: *rerun_failed,
+                        new: new.clone(),
                     });
                 }
                 // A suspected flake is a round: its failed jobs run once

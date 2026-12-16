@@ -15,6 +15,7 @@ fn ci_failed(commit: &str, rerun_failed: bool) -> Event {
         commit: sha(commit),
         checks: vec!["check-1".to_string()],
         rerun_failed,
+        new: Vec::new(),
     }
 }
 
