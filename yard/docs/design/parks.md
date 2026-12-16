@@ -77,7 +77,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `nothing_built` (#124) | surveyor | The ticket is done already, or says too little to build |
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
-| `ci_failed` | flywheel | The same |
+| `ci_failed` | flywheel | The same. It parks after yardd's own CI fix round (repos.md, `rerun_failed_checks`): when the round's head fails CI again, the fix job says the failure is not the change's, or no failed check is an Actions job. Or on a shared failure: a failing test also failed in the last 6 hours on another ticket's unrelated head, and `seen` names the tests and tickets |
 | `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check after the one repair it sends the lane's last build or fix; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |

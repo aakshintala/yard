@@ -64,7 +64,7 @@ impl Shape {
 
     /// The next round, about to start, under the limit of the pipeline's
     /// rounds node.
-    fn starting(self, facts: &Facts) -> Rounds {
+    pub(crate) fn starting(self, facts: &Facts) -> Rounds {
         self.pipeline
             .rounds_limit()
             .starting(self.round(facts) + 1, facts.acknowledged)

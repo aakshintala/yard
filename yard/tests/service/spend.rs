@@ -736,3 +736,53 @@ fn the_spend_brake_compares_a_ticket_with_its_own_repos_median() {
     let events = world.store.events(large).unwrap();
     assert!(events.iter().all(|event| event.name != "spend.stopped"));
 }
+
+/// A ticket waiting on the CI of a rerun that the spend brake stops at
+/// admission carries what the pass was about to do, as one the conductor
+/// stops does (repos.md, `rerun_failed_checks`; t-847).
+#[test]
+fn the_admission_brake_notes_the_ci_fix_round_a_failed_rerun_would_get() {
+    let mut world = World::new("brake-ci-fix-note");
+    merged_at_a_dollar(&world);
+    for merged in 1..=3 {
+        world.store.close_ticket(TicketId(merged)).unwrap();
+    }
+    let waiting = world.ticket("waiting", TicketKind::Task);
+    spent_on(
+        &world.store,
+        waiting,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(FACTOR + 0.5),
+    );
+    for (name, payload) in [
+        ("push.done", json!({"commit": "c1"})),
+        (
+            "wait_ci.rerun",
+            json!({"commit": "c1", "tests": [], "checks": ["ci", "lint"], "runs": []}),
+        ),
+    ] {
+        world.store.append_event(waiting, name, &payload).unwrap();
+    }
+    // A ticket with no rerun on its head has nothing to note.
+    let plain = world.ticket("plain", TicketKind::Task);
+    spent_on(
+        &world.store,
+        plain,
+        JobKind::Build,
+        Some(Tier::Normal),
+        Some(FACTOR + 0.5),
+    );
+
+    assert_eq!(world.tick(), Vec::<TicketId>::new());
+    let events = world.store.events(waiting).unwrap();
+    let stop = events.last().unwrap();
+    assert_eq!(stop.name, "spend.stopped");
+    assert_eq!(
+        stop.payload["note"],
+        "(was about to send a CI fix round for ci, lint)"
+    );
+    let events = world.store.events(plain).unwrap();
+    assert_eq!(events.last().unwrap().name, "spend.stopped");
+    assert!(events.last().unwrap().payload.get("note").is_none());
+}

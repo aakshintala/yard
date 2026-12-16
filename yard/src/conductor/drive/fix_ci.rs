@@ -38,7 +38,7 @@ impl Conductor<'_> {
         // A suspected flake whose rerun GitHub did not take yet: ask again,
         // with no new job (its round is counted).
         if facts.flake_owed.as_ref() == Some(&commit) {
-            return self.request_rerun(ticket, &commit);
+            return self.request_rerun(ticket, &commit, failure.checks.clone());
         }
         let round = facts.fix_ci_rounds + 1;
         let section = self.fix_ci_brief(ticket, failure, round)?;
@@ -161,20 +161,31 @@ impl Conductor<'_> {
             return self.append_all(ticket.id, &[suspected, again]);
         }
         self.append_all(ticket.id, &[suspected])?;
-        self.request_rerun(ticket, commit)
+        let checks = facts
+            .ci_failure
+            .as_ref()
+            .map(|failure| failure.checks.clone())
+            .unwrap_or_default();
+        self.request_rerun(ticket, commit, checks)
     }
 
     /// Ask GitHub to rerun the failed jobs on `commit` for a suspected
     /// flake whose round is recorded. Until GitHub takes the request the
     /// rerun stays owed (`flake_owed`): the next pass asks again and starts
     /// no fix job.
-    fn request_rerun(&self, ticket: &Ticket, commit: &CommitSha) -> Result<(), Halt> {
+    fn request_rerun(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        checks: Vec<String>,
+    ) -> Result<(), Halt> {
         let github = self.github.for_ticket(ticket.id);
         match github.rerun_failed(&ticket.repo, commit)? {
             Rerun::Requested { runs, tests } => {
                 let event = Event::RerunRequested {
                     commit: commit.clone(),
                     tests,
+                    checks,
                     runs,
                 };
                 self.append_all(ticket.id, &[event])?;

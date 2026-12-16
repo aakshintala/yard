@@ -1,10 +1,11 @@
-//! `cache.suspect` at a `ci_failed` park (repos.md section 6; t-728, D-728-1).
+//! `cache.suspect` when CI fails for good, at a `ci_failed` park or yardd's
+//! own CI fix round (repos.md section 6; t-728, D-728-1; t-847).
 
 use super::*;
 
 /// A ticket whose local check passed `c1` and whose one check `ci` failed
 /// there for good, on `platform`, the rerun refused; its failed job's log is
-/// `log`. The pass parks `ci_failed`.
+/// `log`. The pass sends yardd's own CI fix round (t-847).
 fn parked_red(platform: Option<&str>, log: &str) -> (World, TicketId) {
     parked_red_marked(platform, log, None)
 }
@@ -50,10 +51,8 @@ fn parked_red_after(
     world
         .github
         .answer_next_rerun(Rerun::Refused("no".to_string()));
-    let Outcome::Park(report) = world.conductor(lane).run(ticket).unwrap().outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::CiFailed);
+    world.conductor(lane).run(ticket).unwrap();
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     (world, ticket)
 }
 
@@ -108,6 +107,7 @@ fn the_test_that_failed_the_rerun_decides_not_the_first_attempts() {
             world.append(
                 ticket,
                 &Event::RerunRequested {
+                    checks: Vec::new(),
                     commit: sha("c1"),
                     tests: vec!["cache::a".to_string()],
                     runs: Vec::new(),
@@ -128,8 +128,7 @@ fn the_test_that_failed_the_rerun_decides_not_the_first_attempts() {
     assert_eq!(suspect.payload["tests"], serde_json::json!(["cache::b"]));
 }
 
-/// A repo with reruns off parks a failed check at once; the pass is still
-/// counted.
+/// A repo with reruns off asks for no rerun; the pass is still counted.
 #[test]
 fn a_repo_with_reruns_off_still_counts_a_failed_test_after_a_local_pass() {
     let world = World::new().parking_ci();
@@ -149,10 +148,8 @@ fn a_repo_with_reruns_off_still_counts_a_failed_test_after_a_local_pass() {
         .unwrap();
     let mut conductor = world.conductor("lane-a");
     conductor.config.rerun_failed_checks = false;
-    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::CiFailed);
+    conductor.run(ticket).unwrap();
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     assert_eq!(suspects(&world, ticket), 1);
 }
 

@@ -85,6 +85,8 @@ pub struct Facts {
     pub rerun: Option<CommitSha>,
     /// The failed tests that rerun's first attempt named.
     pub rerun_tests: Vec<String>,
+    /// The failed checks that rerun was asked for.
+    pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
     pub rerun_runs: Vec<RunAttempt>,
     /// The Actions runs cancelled for a red main's fix, each at the attempt
@@ -171,6 +173,13 @@ pub struct Facts {
     /// runs before either brake parks again, and after `ci_failed` it runs
     /// in place of the rerun. Cleared by the fix, or by CI passing.
     pub fix_owed: Option<ParkReason>,
+    /// Yardd sent its one CI fix round (`ci_fix.sent`) since CI last
+    /// passed: a check that fails again parks `ci_failed`. Cleared by CI
+    /// passing.
+    pub ci_fix_sent: bool,
+    /// The `ci_fix.sent` the next fix answers. Cleared by the fix or an
+    /// unpark: a ruling's fix gets the ruling's brief.
+    pub ci_fix: Option<CiFix>,
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
     pub merge_refusals: u32,
@@ -365,6 +374,34 @@ impl Facts {
         head.is_some() && self.ci_failure.as_ref().map(|failure| &failure.commit) == head
     }
 
+    /// What a brake says yardd was about to do, in the one wording: a CI fix
+    /// round for the failed checks (D-847-1). With `live` checks, the ones
+    /// just read from CI, it names them. With none (the admission brake,
+    /// which reads no CI) it applies only at wait_ci with a failed rerun
+    /// recorded on the head and no round sent, and names the checks that
+    /// rerun was asked for.
+    pub fn ci_fix_note(&self, live: &[&str]) -> Option<String> {
+        let named: Vec<&str> = match live.is_empty() {
+            false => live.to_vec(),
+            true => {
+                let head = self.pushed.as_ref()?;
+                if self.rerun.as_ref() != Some(head)
+                    || self.ci_passed.as_ref() == Some(head)
+                    || self.ci_fix_sent
+                {
+                    return None;
+                }
+                self.rerun_checks.iter().map(String::as_str).collect()
+            }
+        };
+        (!named.is_empty()).then(|| {
+            format!(
+                "(was about to send a CI fix round for {})",
+                named.join(", ")
+            )
+        })
+    }
+
     /// The merge a ruling owed is settled: it was made, or the check ran.
     pub(super) fn settle_owed(&mut self) {
         self.merge_owed = false;
@@ -410,6 +447,19 @@ impl Facts {
 }
 
 /// A failed local check waiting on its repair job.
+/// The automatic CI fix round's subject, from its `ci_fix.sent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFix {
+    /// The head whose checks failed.
+    pub commit: CommitSha,
+    /// The failed Actions jobs, each with a log.
+    pub checks: Vec<String>,
+    /// The failed tests their logs named.
+    pub tests: Vec<String>,
+    /// The failed checks with no log.
+    pub no_log: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckFailed {
     /// The check job that failed. A repair job started for this failure has a
