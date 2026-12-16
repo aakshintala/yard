@@ -1376,3 +1376,5 @@
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
+# t-863: the settings read lists repos.<name>.fix_cancel_after_secs, with its bound and test
+2935 yard/src/settings.rs
