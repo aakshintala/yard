@@ -92,6 +92,7 @@
 6759 yard/src/config.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 # t-548: placement reads a dispatch stop for the node of the ticket's current step (stop_target, stop_fit), under its configured pipeline
+# t-848: the guard tick sweeps each host's holds and the set-aside build directories (D-848-1), 11 lines on top of main
 408 yard/src/dispatcher.rs
 397 yard/src/dispatcher.rs
 # yard set and yard settings show the owner as holder and the file settings (t-324)
@@ -1438,7 +1439,7 @@
 # t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard tests (a still-marked guard with an exited command, D-848-4) and the worker-host tests stay beside the deadline code they cover
 2185 yard/src/service/slot.rs
 # t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its round-trip test follows, on top of main's growth
-1625 yard/src/worker/protocol.rs
+1634 yard/src/worker/protocol.rs
 # t-848 (review fixes): the runner passes the hold's start to expiry, on top of main's growth
 1864 yard/src/worker/runner.rs
 # t-747: the fake git keeps and restores a save, can fail the unused-save look and stop after a delete
