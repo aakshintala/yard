@@ -1000,6 +1000,24 @@ impl LiveGit {
         Ok(output.success.then(|| output.stdout.trim().to_string()))
     }
 
+    /// Whether `path` is taken in any of the trees `at`: by a file or a
+    /// directory there, or because a directory above it is a file.
+    fn occupied(&self, dir: &Path, at: &[&str], path: &str) -> Result<bool, PortError> {
+        let mut prefix = String::new();
+        for part in path.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            for tree in at {
+                if self.blob_named(dir, &format!("{tree}:{prefix}"))?.is_some() {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
     /// The tree of the change `save` made to its parent, merged onto the
     /// commit `onto`. A conflict in a text file is written with its markers.
     /// Git cannot mark a binary file or the like: the tree keeps `onto`'s
@@ -1038,9 +1056,27 @@ impl LiveGit {
             ) else {
                 continue;
             };
-            let text = self.git(dir, &["cat-file", "blob", &merged])?;
-            if merged != saved && !text.lines().any(|line| line.starts_with("<<<<<<< ")) {
-                beside.push((format!("{path}.yard-saved"), saved));
+            // Git writes markers into a text conflict, and the file then
+            // differs from both sides. A file that kept `onto`'s bytes while
+            // the save's differ was one git could not mark.
+            let kept_onto =
+                self.blob_named(dir, &format!("{onto}:{path}"))? == Some(merged.clone());
+            if kept_onto && merged != saved {
+                let mut n = 0;
+                let target = loop {
+                    let name = match n {
+                        0 => format!("{path}.yard-saved"),
+                        _ => format!("{path}.yard-saved.{n}"),
+                    };
+                    let taken = beside
+                        .iter()
+                        .any(|(taken, _): &(String, String)| *taken == name);
+                    if !taken && !self.occupied(dir, &[&tree, onto, save], &name)? {
+                        break name;
+                    }
+                    n += 1;
+                };
+                beside.push((target, saved));
             }
         }
         if beside.is_empty() {

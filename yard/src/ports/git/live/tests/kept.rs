@@ -362,3 +362,57 @@ fn a_save_the_pushed_head_does_not_hold_is_unused() {
         None
     );
 }
+
+#[test]
+fn a_binary_conflict_keeps_a_file_already_named_like_its_sidecar() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "bin", "\0base");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "committed", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, "bin", "\0save");
+    sandbox.write(&worktree.path, "bin.yard-saved", "other work\n");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", "bin", "\0main");
+    let worktree = locate_wip(&sandbox);
+    sandbox.git.merge_main(&worktree).unwrap();
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    assert_eq!(fs::read(worktree.path.join("bin")).unwrap(), b"\0main");
+    assert_eq!(
+        fs::read(worktree.path.join("bin.yard-saved")).unwrap(),
+        b"other work\n"
+    );
+    assert_eq!(
+        fs::read(worktree.path.join("bin.yard-saved.1")).unwrap(),
+        b"\0save"
+    );
+}
+
+#[test]
+fn a_binary_conflict_with_a_marker_line_in_main_still_keeps_the_save() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "bin", "\0base");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "committed", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, "bin", "\0save");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", "bin", "\0main\n<<<<<<< x\n");
+    let worktree = locate_wip(&sandbox);
+    sandbox.git.merge_main(&worktree).unwrap();
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    assert_eq!(
+        fs::read(worktree.path.join("bin.yard-saved")).unwrap(),
+        b"\0save"
+    );
+}
