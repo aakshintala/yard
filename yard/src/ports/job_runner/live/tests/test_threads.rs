@@ -115,8 +115,9 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
     let job = runner.launch("t-3-build-1-2", &order).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     let threads = fs::read_to_string(setup.bin("run-2.threads")).unwrap();
+    let inherited = std::env::var("RUST_TEST_THREADS").unwrap_or_else(|_| "11".to_string());
+    assert_eq!(threads, inherited);
     assert_ne!(threads, "9973");
-    assert!(threads.parse::<usize>().is_ok(), "{threads}");
 
     config.test_threads = 4;
 
@@ -129,4 +130,22 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
     let job = runner.launch("t-3-build-1-3", &order).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     assert_eq!(fs::read_to_string(setup.bin("run-3.threads")).unwrap(), "4");
+}
+
+/// A bare `RUST_TEST_THREADS` entry passes on the worker's own value, exactly,
+/// and sets nothing when the worker has none; an assignment is as given, even
+/// empty.
+#[test]
+fn a_bare_test_threads_entry_inherits_the_workers_own_value() {
+    let path = std::ffi::OsString::from("/pinned");
+    let own = |name: &str| (name == "RUST_TEST_THREADS").then(|| "6".into());
+    let values = check_env_values_from(["RUST_TEST_THREADS"].into_iter(), &path, own);
+    assert_eq!(
+        values,
+        [("RUST_TEST_THREADS", std::ffi::OsString::from("6"))]
+    );
+    let values = check_env_values_from(["RUST_TEST_THREADS"].into_iter(), &path, |_| None);
+    assert!(values.is_empty());
+    let values = check_env_values_from(["RUST_TEST_THREADS="].into_iter(), &path, own);
+    assert_eq!(values, [("RUST_TEST_THREADS", std::ffi::OsString::new())]);
 }

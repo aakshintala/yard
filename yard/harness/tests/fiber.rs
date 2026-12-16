@@ -819,4 +819,15 @@ fn the_hosts_test_threads_reach_the_session_in_its_environment() {
         .unwrap()
         .to_string();
     assert!(!prompt.contains("RUST_TEST_THREADS"), "{prompt}");
+
+    // An explicitly empty value is sent as it is, not dropped.
+    let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
+    let mut s = spec(&h);
+    s.env.push(("RUST_TEST_THREADS".into(), String::new()));
+    harness::run(&s, &Handle::default(), &mut |_| {});
+    let cmds = commands(&h);
+    assert_eq!(
+        named(&cmds, "start")[0]["args"]["env"],
+        json!(["RUST_TEST_THREADS="])
+    );
 }

@@ -180,7 +180,6 @@ fn session_env(spec: &Spec) -> Vec<String> {
         .iter()
         .rev()
         .find(|(k, _)| k == "RUST_TEST_THREADS")
-        .filter(|(_, v)| !v.is_empty())
         .map(|(k, v)| format!("{k}={v}"))
         .into_iter()
         .collect()

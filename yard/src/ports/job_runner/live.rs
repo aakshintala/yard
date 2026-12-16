@@ -912,6 +912,15 @@ fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
     path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
+    check_env_values_from(entries, path, |name| std::env::var_os(name))
+}
+
+/// [`check_env_values`] with the worker's own environment given as `own`.
+fn check_env_values_from<'a>(
+    entries: impl Iterator<Item = &'a str>,
+    path: &OsString,
+    own: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
@@ -920,7 +929,7 @@ fn check_env_values<'a>(
             Some((name, value)) => (name, Some(value.into())),
             None => match entry {
                 "PATH" => (entry, Some(path.into())),
-                _ => (entry, std::env::var_os(entry)),
+                _ => (entry, own(entry)),
             },
         };
         if let Some(value) = value {
