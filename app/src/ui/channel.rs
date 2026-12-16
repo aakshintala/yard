@@ -190,8 +190,9 @@ pub struct Channel {
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
-    /// How far the list can scroll, as the last layout since its rows changed reported it.
-    reach: Rc<Cell<Option<f32>>>,
+    /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
+    /// rows changed reported it.
+    reach: Rc<Cell<Option<[f32; 2]>>>,
     /// The console its rows were read from: the root's images are read from there.
     origin: String,
 }
@@ -288,10 +289,12 @@ fn find(st: &mut State) -> Option<&mut Channel> {
         })
 }
 
-/// How far the open channel's list scrolls (`0` when no taller than its view), once it is laid
-/// out with its rows.
-pub(super) fn list_reach(st: &mut State) -> Option<f32> {
-    find(st).and_then(|c| c.reach.get())
+/// Where the open channel's list is and how far it scrolls, `[offset, max]` (`0` max when no taller
+/// than its view), once its threads are read and it is laid out with them, and whether older
+/// threads are yet to be read.
+pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
+    let c = find(st).filter(|c| matches!(c.read, Read::Ready))?;
+    Some((c.reach.get()?, c.next_before.is_some() || c.older))
 }
 
 /// Opens `place` from Home, and reads its threads.
@@ -504,7 +507,7 @@ fn reload(st: &mut State) {
 }
 
 /// The top of the list is on screen: read the page of older threads, when there is one.
-fn top_shown(st: &mut State) {
+pub(super) fn top_shown(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
@@ -948,7 +951,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
-        .on_scroll_offset(move |at: ScrollPos| reach.set(Some(at.max[1])))
+        .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {

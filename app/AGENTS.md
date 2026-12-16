@@ -82,7 +82,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
 | `src/main.rs` | Parses the app's own flags, exiting 2 on a bad one, and starts the app with `ui::start`, which opens the prefs the flags name |
 | `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`, read as OS strings; an empty `--data-dir` is an error; every other argument is Rune's |
-| `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden (a window hide, not Command-H), minimised, or the longest channel scrolled foot to top and back, said only once the state is seen, or exit 3 when no list scrolls; the window calls go through its `Window` trait so a test records them |
+| `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden (a window hide, not Command-H), minimised, or the longest channel that scrolls, foot to its real top (every older page read) and back, said only once the state is seen, or exit 3 when no list scrolls; the window calls go through its `Window` trait so a test records them |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
