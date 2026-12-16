@@ -1337,6 +1337,7 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
+        into: None,
         by: Some("surveyor".to_string()),
     });
     let jobs = During {
@@ -1517,6 +1518,7 @@ fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
     let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
+        into: None,
         by: Some("surveyor".to_string()),
     });
     let second = std::cell::RefCell::new(None);

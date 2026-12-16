@@ -271,7 +271,8 @@ impl Store {
     /// is appended, so of two first sightings of one test the later one sees
     /// the earlier and files. A test whose ticket ([`Store::flake_ticket`])
     /// is open is not filed again; a sighting of it opens that ticket again
-    /// when it was closed quiet (move.md, section 4a). A ticket closed for
+    /// when it was closed quiet (move.md, section 4a), and is noted on it
+    /// when a flake ticket closed into it. A ticket closed for
     /// any other reason stays closed: a test sighted again after that close,
     /// counting only the sightings since it, gets a new ticket whose body
     /// names the closed one (D-478-1).
@@ -293,6 +294,7 @@ impl Store {
                     }
                     let Some(close) = self.closed_not_quiet(known)? else {
                         self.note_sighting_in_close(known, test)?;
+                        self.note_sighting_closed_into(known, test)?;
                         continue;
                     };
                     if self.sighted_after(seen, test, close.seq)? {
@@ -954,6 +956,88 @@ mod tests {
         assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
         let filed = sight("c5");
         assert_eq!(filed.len(), 1);
+    }
+
+    /// `old` closed into `into` by `yard ticket close --into`.
+    fn close_into(store: &Store, old: TicketId, into: TicketId) -> Result<(), StoreError> {
+        let close = json!({"reason": "duplicate of the open one", "by": "surveyor"});
+        store
+            .close_or_request(old, Some(into), "close.requested", &close, || Ok(()))
+            .map(|_| ())
+    }
+
+    /// A flake ticket closed into an open ticket hands its test over: later
+    /// sightings file nothing and are noted on the target, and when the
+    /// target closes the test follows that close.
+    #[test]
+    fn a_flake_ticket_closed_into_an_open_one_is_tracked_there() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        let target = ticket(&store, "Each read is drawn", &[]).id;
+
+        close_into(&store, old, target).unwrap();
+
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+        let asked = store.events(old).unwrap();
+        let asked = asked.iter().find(|e| e.name == "close.requested").unwrap();
+        assert_eq!(asked.payload["into"], json!(target));
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(target));
+        assert!(sight("c3").is_empty());
+        assert!(sight("c4").is_empty());
+        let noted = store.events(target).unwrap();
+        let noted: Vec<_> = noted.iter().filter(|e| e.name == "flake.sighted").collect();
+        assert_eq!(noted.len(), 2);
+        assert_eq!(noted[0].payload, json!({"test": "a"}));
+        let line = &store.flake_list(Timestamp(0)).unwrap()[0];
+        assert_eq!((line.ticket, line.closed), (Some(target), false));
+
+        // The target closes as fixed: the test follows that close.
+        let fixed = json!({"reason": "fixed", "by": "surveyor"});
+        store
+            .close_or_request(target, None, "close.requested", &fixed, || Ok(()))
+            .unwrap();
+        assert!(sight("c5").is_empty());
+        let filed = sight("c6");
+        assert_eq!(filed.len(), 1);
+        let body = store.ticket(filed[0]).unwrap().body;
+        assert!(
+            body.contains(&format!("after {target} closed as fixed")),
+            "{body}"
+        );
+    }
+
+    /// `--into` refuses the ticket itself, a closed target and a target of
+    /// another repo, and writes nothing then.
+    #[test]
+    fn a_close_into_refuses_itself_a_closed_ticket_and_another_repo() {
+        let (store, _) = store();
+        let (old, _) = filed_flake(&store);
+        let closed = ticket(&store, "closed", &[]).id;
+        store.close_ticket(closed).unwrap();
+        let mut elsewhere = new_ticket("elsewhere", &[]);
+        elsewhere.repo = "example/gadgets".to_string();
+        let elsewhere = store.new_ticket(&elsewhere).unwrap().id;
+
+        for (into, says) in [
+            (old, "cannot close into itself"),
+            (closed, "is closed"),
+            (elsewhere, "is of repo example/gadgets"),
+        ] {
+            let error = close_into(&store, old, into).unwrap_err();
+            assert!(error.to_string().contains(says), "{error}");
+        }
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
+        let names: Vec<_> = store
+            .events(old)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(
+            !names.iter().any(|name| name == "close.requested"),
+            "{names:?}"
+        );
     }
 
     #[test]
