@@ -70,6 +70,7 @@ mod parks;
 mod pause;
 mod permissions;
 pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
+mod fuel;
 mod pickups;
 mod pictures;
 mod posts;
@@ -120,6 +121,8 @@ mod tokens;
 mod tools;
 pub use tools::{JobOnTools, ToolsMove, ToolsWanted};
 mod triage;
+mod verdicts;
+pub use verdicts::{Forgave, VERDICT_MASKED, VERDICT_POSTED, VerdictMeasures};
 mod waits;
 mod wal;
 mod workflow_edits;
@@ -174,6 +177,7 @@ pub use files::{
     clean_name, files_report, kind_of, sync_files,
 };
 pub use flakes::{CAPTURE_FILED, ISSUE_REOPENED, QUIET, SightingHeld, TICKET_REOPENED};
+pub use fuel::{Fuel, reset_words};
 pub use github_calls::GithubCall;
 pub use handoffs::{
     AUTHOR_NODES, CONFIGURED_FORM, Handoff, JOB_ENDED, SESSION_NODES, earlier_handoffs_section,
@@ -201,8 +205,9 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
-    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
+    ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
+    open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -232,7 +237,7 @@ pub use review_trust::{
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
-pub use runs::{Job, NOT_STARTED, Run, Spent, TokenSum};
+pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
@@ -1165,10 +1170,8 @@ pub(crate) mod testing {
                 body: body.to_string(),
                 topic: Some(topic),
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
                 headline: Some(headline.to_string()),
-                quiet: false,
                 detail: Some(detail.to_string()),
                 card: None,
                 card_text: None,

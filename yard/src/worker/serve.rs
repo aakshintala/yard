@@ -30,6 +30,7 @@ impl Worker {
             skip_next: AtomicBool::new(false),
             rotation: Mutex::new(Rotation::default()),
             rotate_rest: ROTATE_REST,
+            rotate_pause: BACKOFF_MIN,
             #[cfg(test)]
             rotate_with: Mutex::new(None),
             #[cfg(test)]
@@ -499,7 +500,7 @@ impl Worker {
             // `.next` was not taken, so the rotate failed.
             let mut rotation = self.rotation.lock().unwrap_or_else(PoisonError::into_inner);
             if std::mem::take(&mut rotation.registering) {
-                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                let pause = self.rotate_pause(rotation.failed);
                 rotation.failed = Some((Instant::now(), pause));
             }
             drop(rotation);
@@ -522,10 +523,18 @@ impl Worker {
         Ok(())
     }
 
+    /// The pause before the next rotate after one that failed, `last` the
+    /// failure before it: [`backoff`]'s, from [`Worker::rotate_pause`].
+    fn rotate_pause(&self, last: Option<(Instant, Duration)>) -> Duration {
+        last.map_or(self.rotate_pause, |(_, pause)| {
+            (pause * 2).min(BACKOFF_MAX.max(self.rotate_pause))
+        })
+    }
+
     /// With fewer than [`rotate::ROTATE_DAYS`] left on the token yardd says
     /// expires at `expires_at`, rotate it on its own thread: never within a
     /// [`Worker::rotate_rest`] of a rotate that ended in `registered`, and
-    /// after one that failed, again once its [`backoff`] pause is over.
+    /// after one that failed, again once its [`Worker::rotate_pause`] is over.
     pub(super) fn consider_rotate(self: &Arc<Worker>, number: u64, expires_at: i64) {
         let now = i64::try_from(epoch_ms(SystemTime::now())).unwrap_or(i64::MAX);
         if !rotate::due(expires_at, now) {
@@ -554,7 +563,7 @@ impl Worker {
                 .unwrap_or_else(PoisonError::into_inner);
             rotation.busy = false;
             if !rotated {
-                let pause = backoff(rotation.failed.map(|(_, pause)| pause));
+                let pause = worker.rotate_pause(rotation.failed);
                 rotation.failed = Some((Instant::now(), pause));
             }
         });
@@ -726,6 +735,7 @@ impl Worker {
             refuse_harness: self.config.refuse_harness.clone(),
             check_env: self.config.check_env.clone(),
             test_threads: Some(self.config.test_threads),
+            os: Some(crate::config::own_os().to_string()),
         });
     }
 

@@ -8,6 +8,13 @@ use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
 use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
 
+/// The log of a job ended because its host registered again without it.
+pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
+
+/// The log of a job whose dir or `exit` file was missing when yardd read it,
+/// with no supervisor running it (D-883-1).
+pub const LOST_UNREAD: &str = "lost: its job dir or exit file is missing and no supervisor runs it";
+
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {

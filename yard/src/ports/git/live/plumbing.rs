@@ -365,21 +365,17 @@ impl LiveGit {
         let mut child = command
             .spawn()
             .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
-        let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(5)),
-                Ok(None) => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(failed(format!(
-                        "{shown}: timed out after {:?}",
-                        self.timeout
-                    )));
-                }
-                Err(error) => return Err(failed(format!("{shown}: {error}"))),
+        let status = match wait_within(&mut child, self.timeout) {
+            Ok(Some(status)) => status,
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(failed(format!(
+                    "{shown}: timed out after {:?}",
+                    self.timeout
+                )));
             }
+            Err(error) => return Err(failed(format!("{shown}: {error}"))),
         };
         Ok(Output {
             success: status.success(),
@@ -684,6 +680,17 @@ impl LiveGit {
     pub(super) fn wip_commit(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
         let path = &worktree.path;
         let head = self.head(path)?;
+        if let Some((_, save)) = self.pending_save(path)? {
+            // A save a reroot kept aside and no job has laid over yet (or a
+            // repair's merge deferred): the worktree's files do not hold it,
+            // and a save that left it out would replace the one ref that
+            // does. The new save is the worktree's files with it merged in.
+            let files = self.snapshot(path, WIP_SUBJECT)?;
+            let tree = self.merge_save(path, &files.0, &save)?;
+            let message = format!("{WIP_SUBJECT}\n\n{WIP_TRAILER}");
+            let args = ["commit-tree", &tree, "-p", &head.0, "-m", &message];
+            return self.git(path, &args).map(CommitSha);
+        }
         let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
         Ok(match status.is_empty() {
             true => head,
@@ -967,6 +974,237 @@ impl LiveGit {
         Ok(())
     }
 
+    /// Where the worktree at `path` keeps the save a reroot left out
+    /// ([`KEPT_SAVE`]).
+    pub(super) fn kept_save(&self, path: &Path) -> Result<PathBuf, PortError> {
+        let dir = self.git(path, &["rev-parse", "--absolute-git-dir"])?;
+        Ok(PathBuf::from(dir).join(KEPT_SAVE))
+    }
+
+    /// The save the worktree at `path` keeps aside for its next job, with the
+    /// file that holds it. A file that cannot be read is an error, never "no
+    /// save": the job would start without the work and a later save would
+    /// replace the ref that still holds it.
+    pub(super) fn pending_save(&self, path: &Path) -> Result<Option<(PathBuf, String)>, PortError> {
+        let kept = self.kept_save(path)?;
+        match fs::read_to_string(&kept) {
+            Ok(save) => Ok(Some((kept, save.trim().to_string()))),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(failed(format!("{}: {error}", kept.display()))),
+        }
+    }
+
+    /// The blob `spec` names, or none when it names nothing.
+    pub(super) fn blob_named(&self, dir: &Path, spec: &str) -> Result<Option<String>, PortError> {
+        let output = self.run(dir, &["rev-parse", "--verify", "--quiet", spec])?;
+        Ok(output.success.then(|| output.stdout.trim().to_string()))
+    }
+
+    /// Whether `path` is taken in any of the trees `at`: by a file or a
+    /// directory there, or because a directory above it is a file.
+    fn occupied(&self, dir: &Path, at: &[&str], path: &str) -> Result<bool, PortError> {
+        let mut prefix = String::new();
+        for part in path.split('/') {
+            if !prefix.is_empty() {
+                prefix.push('/');
+            }
+            prefix.push_str(part);
+            for tree in at {
+                let kind = self.run(dir, &["cat-file", "-t", &format!("{tree}:{prefix}")])?;
+                // The path itself is taken by anything; a directory above it
+                // is no collision, a file there is.
+                let last = prefix.len() == path.len();
+                if kind.success && (last || kind.stdout.trim() == "blob") {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Lays the saved `tree` over a worktree whose merge is not yet committed,
+    /// without touching its index (the merge's resolution). A path the merge
+    /// has not touched takes the saved file; a path it has touched keeps the
+    /// merge's, and the saved file comes beside it as `<path>.yard-saved`
+    /// (`.yard-saved-deleted` for a deletion).
+    pub(super) fn lay_beside_merge(&self, dir: &Path, tree: &str) -> Result<(), PortError> {
+        let listed = self.git(
+            dir,
+            &[
+                "diff-tree",
+                "-r",
+                "--no-renames",
+                "--name-status",
+                "-z",
+                "HEAD",
+                tree,
+            ],
+        )?;
+        let mut fields = listed.split('\0');
+        let mut changes = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if !status.is_empty() && !path.is_empty() {
+                changes.push((status.to_string(), path.to_string()));
+            }
+        }
+        let git_dir = PathBuf::from(self.git(dir, &["rev-parse", "--absolute-git-dir"])?);
+        let index = git_dir.join("yard-merge-index");
+        let _ = fs::remove_file(&index);
+        let env = [("GIT_INDEX_FILE", index.as_os_str())];
+        let mut beside: Vec<(String, String)> = Vec::new();
+        for (status, path) in &changes {
+            let touched = !self
+                .git(
+                    dir,
+                    &["status", "--porcelain", "--untracked-files=all", "--", path],
+                )?
+                .is_empty();
+            match (status.starts_with('D'), touched) {
+                (true, false) => {
+                    let file = dir.join(path);
+                    fs::remove_file(&file)
+                        .map_err(|error| failed(format!("{}: {error}", file.display())))?;
+                }
+                (false, false) => {
+                    let source = format!("--source={tree}");
+                    self.git(dir, &["restore", &source, "--worktree", "--", path])?;
+                }
+                (true, true) => {
+                    let note = self.deleted_note(dir)?;
+                    let name =
+                        self.beside_name(dir, &["HEAD"], &beside, path, ".yard-saved-deleted")?;
+                    beside.push((name, note));
+                }
+                (false, true) => {
+                    let blob = self.git(dir, &["rev-parse", &format!("{tree}:{path}")])?;
+                    let name =
+                        self.beside_name(dir, &["HEAD", tree], &beside, path, ".yard-saved")?;
+                    beside.push((name, blob));
+                }
+            }
+        }
+        let made = (|| {
+            for (name, blob) in &beside {
+                let entry = format!("100644,{blob},{name}");
+                self.git_env(dir, &["update-index", "--add", "--cacheinfo", &entry], &env)?;
+                self.git_env(dir, &["checkout-index", "--", name], &env)?;
+            }
+            Ok(())
+        })();
+        let _ = fs::remove_file(&index);
+        made
+    }
+
+    /// A name for a file kept beside `path`: `path` and `suffix`, then
+    /// `suffix.N`, the first that no tree in `at` and no name in `taken` uses.
+    pub(super) fn beside_name(
+        &self,
+        dir: &Path,
+        at: &[&str],
+        taken: &[(String, String)],
+        path: &str,
+        suffix: &str,
+    ) -> Result<String, PortError> {
+        let mut n = 0;
+        loop {
+            let name = match n {
+                0 => format!("{path}{suffix}"),
+                _ => format!("{path}{suffix}.{n}"),
+            };
+            if !taken.iter().any(|(taken, _)| *taken == name) && !self.occupied(dir, at, &name)? {
+                return Ok(name);
+            }
+            n += 1;
+        }
+    }
+
+    /// The blob of the note kept where the save deleted a file that the head
+    /// changed.
+    pub(super) fn deleted_note(&self, dir: &Path) -> Result<String, PortError> {
+        let git_dir = PathBuf::from(self.git(dir, &["rev-parse", "--absolute-git-dir"])?);
+        let file = git_dir.join("yard-saved-note");
+        fs::write(
+            &file,
+            "The saved work deleted the file this one is named for, and the branch changed it,\nso the file was kept. Delete it if the deletion still stands.\n",
+        )
+        .map_err(|error| failed(format!("{}: {error}", file.display())))?;
+        let made = self.git(dir, &["hash-object", "-w", &file.to_string_lossy()]);
+        let _ = fs::remove_file(&file);
+        made
+    }
+
+    /// The tree of the change `save` made to its parent, merged onto the
+    /// commit `onto`. A conflict in a text file is written with its markers.
+    /// Git cannot mark a binary file or the like: the tree keeps `onto`'s
+    /// bytes there, and the save's come beside them as `<path>.yard-saved`,
+    /// so that no saved work is dropped without a trace.
+    pub(super) fn merge_save(
+        &self,
+        dir: &Path,
+        onto: &str,
+        save: &str,
+    ) -> Result<String, PortError> {
+        let base = format!("--merge-base={save}^");
+        let args = [
+            "merge-tree",
+            "--write-tree",
+            "--name-only",
+            "-z",
+            &base,
+            onto,
+            save,
+        ];
+        let output = self.run(dir, &args)?;
+        // Exit 1 is a conflict: the tree is written all the same.
+        if !matches!(output.code, Some(0 | 1)) {
+            return Err(output.failure(&args));
+        }
+        // `tree NUL`, then with a conflict its paths, each ended by a NUL, and
+        // an empty entry before the messages.
+        let mut fields = output.stdout.split('\0');
+        let tree = fields.next().unwrap_or_default().to_string();
+        let mut beside: Vec<(String, String)> = Vec::new();
+        for path in fields.take_while(|path| !path.is_empty()) {
+            let Some(merged) = self.blob_named(dir, &format!("{tree}:{path}"))? else {
+                continue;
+            };
+            let saved = self.blob_named(dir, &format!("{save}:{path}"))?;
+            // Git writes markers into a text conflict, and the file then
+            // differs from both sides. A file that kept `onto`'s bytes while
+            // the save's differ was one git could not mark; so is a file the
+            // save deleted and `onto` changed (a modify/delete conflict).
+            let kept_onto =
+                self.blob_named(dir, &format!("{onto}:{path}"))? == Some(merged.clone());
+            if !kept_onto || saved.as_ref() == Some(&merged) {
+                continue;
+            }
+            let (suffix, blob) = match saved {
+                Some(saved) => (".yard-saved", saved),
+                None => (".yard-saved-deleted", self.deleted_note(dir)?),
+            };
+            let target = self.beside_name(dir, &[&tree, onto, save], &beside, path, suffix)?;
+            beside.push((target, blob));
+        }
+        if beside.is_empty() {
+            return Ok(tree);
+        }
+        let git_dir = PathBuf::from(self.git(dir, &["rev-parse", "--absolute-git-dir"])?);
+        let index = git_dir.join("yard-merge-index");
+        let _ = fs::remove_file(&index);
+        let env = [("GIT_INDEX_FILE", index.as_os_str())];
+        let made = self
+            .git_env(dir, &["read-tree", &tree], &env)
+            .and_then(|_| {
+                for (path, blob) in &beside {
+                    let entry = format!("100644,{blob},{path}");
+                    self.git_env(dir, &["update-index", "--add", "--cacheinfo", &entry], &env)?;
+                }
+                self.git_env(dir, &["write-tree"], &env)
+            });
+        let _ = fs::remove_file(&index);
+        made
+    }
+
     /// Lays the files saved in `files` over the worktree at `dir` as
     /// uncommitted changes, then moves it to `path`: the worktree takes the
     /// saved tree, and the index goes back to the head.
@@ -979,6 +1217,16 @@ impl LiveGit {
     ) -> Result<(), PortError> {
         self.git(dir, &["read-tree", "-m", "-u", "HEAD", files])?;
         self.git(dir, &["reset", "--quiet"])?;
+        self.move_into_place(clone, dir, path)
+    }
+
+    /// Moves the worktree at `dir` to `path`.
+    pub(super) fn move_into_place(
+        &self,
+        clone: &Path,
+        dir: &Path,
+        path: &Path,
+    ) -> Result<(), PortError> {
         let args: [&OsStr; 4] = [
             "worktree".as_ref(),
             "move".as_ref(),
@@ -1184,5 +1432,40 @@ impl LiveGit {
         Ok(self
             .run(dir, &["rev-parse", "--verify", "--quiet", &commit])?
             .success)
+    }
+}
+
+/// Wait for `child` to end, up to `timeout`: its status, or `None` when it
+/// still runs at `timeout`, unreaped so the caller can kill it. A thread
+/// blocks in `waitid` with `WNOWAIT`, which sees the exit without reaping,
+/// so the caller learns of it at once instead of at its next poll, and the
+/// pid stays the child's until the caller's own `wait`: a kill after the
+/// timeout can never reach a process that took the pid over.
+pub(super) fn wait_within(
+    child: &mut std::process::Child,
+    timeout: Duration,
+) -> std::io::Result<Option<std::process::ExitStatus>> {
+    let pid = child.id() as libc::id_t;
+    let (ended, exited) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        loop {
+            // SAFETY: waitid writes only into `info`, which lives on this
+            // thread's stack for the call.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let options = libc::WEXITED | libc::WNOWAIT;
+            let result = unsafe { libc::waitid(libc::P_PID, pid, &mut info, options) };
+            if result == -1
+                && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+            {
+                continue;
+            }
+            // Ended, or already reaped by the caller after a timeout.
+            let _ = ended.send(());
+            return;
+        }
+    });
+    match exited.recv_timeout(timeout) {
+        Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => child.wait().map(Some),
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => child.try_wait(),
     }
 }

@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 15;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -285,6 +285,10 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    MergeBase {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ConflictMarkers {
         worktree: Worktree,
         paths: Vec<String>,
@@ -330,6 +334,16 @@ pub enum GitCall {
     },
     Uncommitted {
         worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::restore_saved`].
+    RestoreSaved {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::unused_save`].
+    UnusedSave {
+        repo: String,
+        #[serde(default)]
+        head: Option<CommitSha>,
     },
     WorktreeDiff {
         worktree: Worktree,
@@ -397,6 +411,23 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Leave nothing out, not even what the base branch held: yardd
+        /// keeps a `workflow_edit` park's head in a clone that may lack it
+        /// (parks.md section 3b, D-816-1).
+        #[serde(default)]
+        entire: bool,
+        /// Keep the bundle (always whole) in a file and answer its size in
+        /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
+        /// reply passes the cap on a worker's line.
+        #[serde(default)]
+        kept: bool,
+    },
+    /// The next part of the bundle a `bundle` call with `kept` kept: up to
+    /// 4 MiB from `offset`. The runner answers a `BundlePart`, and removes
+    /// the file once a part reaches its end.
+    BundlePart {
+        repo: String,
+        offset: u64,
     },
 }
 
@@ -420,6 +451,7 @@ impl GitCall {
             | GitCall::MoveBranch { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
+            | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -432,6 +464,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::RestoreSaved { worktree }
             | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
@@ -446,10 +479,12 @@ impl GitCall {
             | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
+            | GitCall::UnusedSave { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
-            | GitCall::Bundle { .. } => None,
+            | GitCall::Bundle { .. }
+            | GitCall::BundlePart { .. } => None,
         }
     }
 
@@ -480,7 +515,8 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// removals, clearing its build output, reading its wip ref for an unused
+    /// save before the branch's delete removes it, deleting its saved ref 30 days
     /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
@@ -490,6 +526,7 @@ impl GitCall {
             self,
             GitCall::RemoveWorktree { .. }
                 | GitCall::ClearBuild { .. }
+                | GitCall::UnusedSave { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }
@@ -498,6 +535,7 @@ impl GitCall {
                     outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
+                | GitCall::BundlePart { .. }
         )
     }
 }
@@ -650,6 +688,11 @@ pub enum Message {
         /// (worker.md section 6c), 0 for none; absent from an older worker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         test_threads: Option<u32>,
+        /// The host's OS, from the worker's build target: `mac` for macOS,
+        /// `linux` (worker.md section 6, the placement by label). Absent
+        /// from an older worker: its host is of no kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused { reason: String },
@@ -1450,6 +1493,7 @@ mod tests {
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
             test_threads: Some(4),
+            os: Some("mac".to_string()),
         };
         round_trip(message, "capacity");
     }

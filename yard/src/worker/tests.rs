@@ -605,6 +605,7 @@ impl Lane {
             workers: workers.clone(),
             host: "lane-host".to_string(),
             main: "main".to_string(),
+            home: live.git,
         };
         let jobs = RemoteJobRunner {
             lane_token: no_lane_token(),

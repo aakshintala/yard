@@ -16,14 +16,7 @@
   "last_at": 1796200000000,
   "last_from": "owner",
   "last_id": 102,
-  "members": [
-    "flywheel",
-    "owner"
-  ],
-  "muted": false,
-  "owes": [
-    "flywheel"
-  ],
+  "owes": [],
   "park_offer": null,
   "posts": [
     {
@@ -33,7 +26,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -45,6 +37,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
@@ -56,12 +49,16 @@
   "reading": [],
   "repliers": [],
   "replies": 0,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "flywheel",
+    "owner"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -70,6 +67,7 @@
     "upto": null
   },
   "ticket": "t-58",
+  "ticket_repo": "example/fiber",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "to": "flywheel",
   "triage_note": false,

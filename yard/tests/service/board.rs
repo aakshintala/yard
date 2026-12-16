@@ -336,7 +336,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         "why?",
     ])
     .unwrap();
-    assert_eq!(reply.value["addressee"], "surveyor");
+    assert_eq!(reply.value["addressee"], "all");
     assert!(
         yard(&[
             "post",
@@ -349,33 +349,36 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
             "--text",
             "x",
         ])
-        .is_err()
+        .is_ok(),
+        "any role posts in any thread"
     );
 
     let topic = yard(&["read", "--topic", "2"]).unwrap();
     let lines: Vec<&str> = topic.text.lines().collect();
-    // The owner owes the unanswered question through its own replies, and
-    // surveyor the reply to the owner's.
-    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor");
+    // Every poster is subscribed, whoever the thread was first for.
+    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor,flywheel");
     assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
-    assert_eq!(lines[3], "seen: 2");
-    assert_eq!(lines.len(), 4);
+    assert!(lines[3].starts_with("3\t"));
+    assert_eq!(lines[4], "seen: 3");
+    assert_eq!(lines.len(), 5);
 
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
     assert_eq!(
         listed.text,
         format!(
-            "1\tquestion\t{t}\tsurveyor\towner,surveyor\t{}",
+            "1\tquestion\t{t}\tsurveyor,flywheel\tunread\t{}",
             question("Tier?")
         )
     );
 
     let closed = yard(&["close", "1", "--by", "owner", "--text", "settled"]).unwrap();
-    assert_eq!(closed.text, "3");
+    assert_eq!(closed.text, "4");
     assert_eq!(closed.value["kind"], "closed");
     let topic = yard(&["read", "--topic", "1"]).unwrap();
     assert!(
-        topic.text.starts_with("topic\t1\tclosed\t-\n"),
+        topic
+            .text
+            .starts_with("topic\t1\tclosed\towner,surveyor,flywheel\n"),
         "{}",
         topic.text
     );
