@@ -615,18 +615,25 @@ fn a_worktree_made_before_its_claim_was_done_is_cleared_too() {
 }
 
 /// A close request that parked and was cancelled by an unpark is ordinary
-/// work again: the next build's output stays.
+/// work again: the next build's output stays. Another pass's park after the
+/// request leaves the ticket closing (t-895).
 #[test]
 fn a_cancelled_close_request_does_not_keep_a_ticket_closing() {
     let rig = rig("builds-cancelled", 0);
     let id = rig.worktree("cancelled close");
     rig.event(id, "close.requested", json!({}));
-    rig.park(id);
+    // The close's own park: its save failed at `after_merge`.
+    let park = json!({ "reason": "job_failed", "step": "after_merge" });
+    rig.event(id, "parked", park);
     rig.event(id, "unparked", json!({}));
     assert_eq!(rig.clear(), Vec::<TicketId>::new());
     let reopened = rig.worktree("reopened");
     rig.event(reopened, "close.requested", json!({}));
-    assert_eq!(rig.clear(), vec![reopened]);
+    let other = rig.worktree("parked by another pass");
+    rig.event(other, "close.requested", json!({}));
+    rig.park(other);
+    rig.event(other, "unparked", json!({}));
+    assert_eq!(rig.clear(), vec![reopened, other]);
 }
 
 /// A clear of a day-old park counts its bytes in the host's reading, so the
