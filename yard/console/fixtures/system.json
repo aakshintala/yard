@@ -232,22 +232,38 @@
     {
       "name": "Claude",
       "left": 58,
-      "reset": "resets Mon 09:00"
+      "reset": "resets Mon 09:00",
+      "resets_at": 1796608800000,
+      "rate_per_day": 9.0,
+      "at_reset": 18,
+      "runs_out_at": null
     },
     {
       "name": "Codex",
       "left": 31,
-      "reset": "resets Fri 00:00"
+      "reset": "resets Fri 00:00",
+      "resets_at": 1796392800000,
+      "rate_per_day": 6.0,
+      "at_reset": 19,
+      "runs_out_at": null
     },
     {
       "name": "OpenCode",
       "left": 74,
-      "reset": "resets in 3 h"
+      "reset": "resets in 3 h",
+      "resets_at": 1796230800000,
+      "rate_per_day": 20.0,
+      "at_reset": 72,
+      "runs_out_at": null
     },
     {
       "name": "Muse",
       "left": 88,
-      "reset": "resets Dec 14"
+      "reset": "resets Dec 14",
+      "resets_at": 1797256800000,
+      "rate_per_day": null,
+      "at_reset": null,
+      "runs_out_at": null
     }
   ],
   "models": {

@@ -520,10 +520,10 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `quota[].name` | string | Subscription | `quota_readings` (Fuel) |
 | `quota[].left` | integer | Percent left | `quota_readings` (Fuel) |
 | `quota[].reset` | string | When it resets, in words | `quota_readings` (Fuel) |
-| `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset; not built (t-453) | `quota_readings.resets_at` |
-| `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings; not built (t-453) | `quota_readings` (Fuel) |
-| `quota[].at_reset` | number or null | Projected percent left at reset, rounded to a whole number, below zero when it runs out; null with too few readings or no reset; not built (t-453) | `quota_readings` (Fuel) |
-| `quota[].runs_out_at` | ms or null | When it runs out, `now` plus `left` divided by the rate in days; null when it lasts, with too few readings or no reset; not built (t-453) | `quota_readings` (Fuel) |
+| `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset | `quota_readings.resets_at` |
+| `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings | `quota_history` (Fuel) |
+| `quota[].at_reset` | number or null | Projected percent left at reset, rounded to a whole number, below zero when it runs out; null with too few readings or no reset | `quota_history` (Fuel) |
+| `quota[].runs_out_at` | ms or null | When it runs out, `now` plus `left` divided by the rate in days; null when it lasts, with too few readings or no reset | `quota_history` (Fuel) |
 | `backup.last_at` | ms or null | Newest `VACUUM INTO` copy | the backup directory's newest file |
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push that worked at every destination: the oldest of each destination's last push that worked, null while one has none; null when `backup_push` is empty | `backup_pushed` events |
@@ -573,7 +573,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `silent[].since` | ms | When the oldest such post was written | posts.at |
 | `start_command` | string or null | `[console] start_command`, the command that starts `yardd`; null with none set, and the page then names no command | configuration |
 
-Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
+With no subscription read from the quota source, `quota` is `[]` and the app shows "Not known". `quota[]` is ordered by `at_reset`, least first, then rows with no `at_reset` by `left`. System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
 System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts) or a role is tagged in it (a reply from the triage role alone does not clear it, and a duplicate, which is not placed, stays); it opens no thread and does not repeat. `system.state` does not change for either.
 
@@ -1730,7 +1730,7 @@ Quota is the fuel yard burns to do work; spend is what work cost, in dollars, an
 
 | Item | Rule |
 |---|---|
-| Readings | `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_readings` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days |
+| Readings | `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_history` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days. It is a table of its own because `quota_readings` holds each provider's current reading, which picks read and each feed read replaces. A provider's own reading (its tightest limit) is not recorded: the limit it follows can change between reads |
 | The burn rate | Over the readings of the last 24 hours, in order: the sum of each drop from one reading to the next, where a rise (a reset) counts as zero, divided by the hours the readings span and multiplied by 24. Projected at reset: `percent_left` minus the rate times the days to `resets_at`. Below zero, it runs out in `percent_left` divided by the rate, in days |
 | Too few readings | With fewer than two readings in the window the row shows "<n>% left" alone: no rate, no runway, and the row is not counted as running out |
 | What the app derives | The heading's count is the rows whose `runs_out_at` is set. "lasts, <n>% to spare" is `at_reset`. "<n> days early" is `resets_at` minus `runs_out_at`, rounded down to whole days, and "less than a day early" below one. The tooltip gives `rate_per_day` as "<n>% a day". `reset` stays for the frozen page; the app formats `resets_at` itself |

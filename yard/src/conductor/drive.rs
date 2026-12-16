@@ -52,6 +52,7 @@ pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
 mod checks;
+mod ci_verdict;
 mod close;
 mod conditions;
 mod dispatch;
@@ -172,6 +173,9 @@ pub struct Config {
     /// The repo's `file_flake_tickets`: whether a test's second sighting
     /// files a flake ticket. Sightings are recorded either way.
     pub file_flake_tickets: bool,
+    /// The repo's `ci_verdict` and `ci_test_jobs`: set, yardd decides the
+    /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
+    pub ci_verdict: Option<crate::config::CiVerdictGate>,
 }
 
 pub struct Conductor<'a> {
@@ -702,6 +706,9 @@ impl Conductor<'_> {
                 }
                 (pr, _) => pr,
             };
+            // A repo that sets `ci_verdict` reads its CI from `yard/ci`,
+            // decided now and posted once the claim is held.
+            let (pr, verdict) = self.with_verdict(ticket, pr)?;
             let derived = place(self.shape(ticket), &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
@@ -711,6 +718,9 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
+                if let Some(verdict) = &verdict {
+                    self.post_verdict(ticket, verdict, facts.pr)?;
+                }
                 if facts.close_reason.is_some() && self.unparked_head(ticket, &facts)? {
                     continue;
                 }

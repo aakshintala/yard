@@ -19,6 +19,7 @@ pub mod review_gate;
 pub(crate) mod rounds;
 mod step;
 mod supersede;
+mod verdict;
 mod workflow_edit;
 
 pub use adopt::adopt;
