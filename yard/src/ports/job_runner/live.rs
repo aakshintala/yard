@@ -1060,6 +1060,31 @@ fn libtest_failed_in(log: &str, test: &str) -> bool {
     libtest_line(log, test, "FAILED")
 }
 
+/// How many tests a libtest run in `--quiet` mode passed: the sum of its
+/// `test result: ok. <n> passed` lines, when the log has no per-test
+/// `test <name> ... <verdict>` line (quiet mode prints dots instead). `None`
+/// when it has one, as a rerun that prints its tests does.
+fn quiet_passed(log: &str) -> Option<usize> {
+    let per_test = |text: &str| {
+        let text = text.trim_end();
+        text.contains("test ")
+            && [" ... ok", " ... FAILED", " ... ignored"]
+                .iter()
+                .any(|end| text.ends_with(end))
+    };
+    if log.lines().any(per_test) {
+        return None;
+    }
+    Some(
+        log.lines()
+            .filter_map(|text| {
+                let rest = text.split("test result: ok. ").nth(1)?;
+                rest.split(" passed").next()?.trim().parse::<usize>().ok()
+            })
+            .sum(),
+    )
+}
+
 fn libtest_line(log: &str, test: &str, verdict: &str) -> bool {
     let line = format!("test {test} ... {verdict}");
     log.lines().any(|text| {

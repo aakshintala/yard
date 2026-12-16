@@ -1,7 +1,8 @@
 //! t-638: a repo that sets `test_report` has its check's failed and flaky
 //! tests read from the run's JUnit report, never from its log's text.
 //! t-864: with none set, a rerun by name that runs no failed test leaves it
-//! failed, and a failure of another runner is flaky when the rerun exits 0.
+//! failed, and a failure of another runner is flaky when the rerun exits 0; a
+//! `--quiet` rerun is read by its count of passed tests.
 
 use super::*;
 
@@ -268,4 +269,57 @@ fn a_rerun_that_passes_makes_a_failure_of_another_runner_flaky() {
     };
     assert_eq!(flaky, ["store::b", "drawing the card"]);
     assert_eq!(failed, ["widgets::a"]);
+}
+
+/// A rerun in libtest's `--quiet` mode prints dots, no `ok` line per test: it
+/// shows the first run's failures passed when its `test result: ok` lines
+/// count at least that many passed tests, and shows nothing when they count
+/// none (t-864).
+#[test]
+fn a_quiet_rerun_makes_a_failure_flaky_only_when_it_passed_tests() {
+    for (rerun, flaky, failed) in [
+        (
+            "echo '..'; echo 'test result: ok. 2 passed; 0 failed'",
+            vec!["widgets::a", "widgets::b"],
+            vec![],
+        ),
+        (
+            "echo 'running 0 tests'; echo 'test result: ok. 0 passed; 0 failed'",
+            vec![],
+            vec!["widgets::a", "widgets::b"],
+        ),
+    ] {
+        let setup = Setup::new("check-rerun-quiet");
+        let lane = setup.repo();
+        let mut config = setup.config();
+        config.check = setup.script(
+            "check.sh",
+            "echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101\n",
+        );
+        config.check_tests = Some(setup.script("check_tests.sh", &format!("{rerun}\n")));
+        let runner = LiveJobRunner::new(config);
+        let spec = JobSpec {
+            models: None,
+            head: None,
+            token: None,
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start("t-3-check-1-1", &spec).unwrap();
+        runner.wait_for(&job, MINUTE).unwrap();
+        let JobOutput::Check {
+            failed: got_failed,
+            flaky: got_flaky,
+            ..
+        } = runner.result(&job).unwrap().output
+        else {
+            panic!("expected a check");
+        };
+        let owned = |names: Vec<&str>| names.into_iter().map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            (got_flaky, got_failed),
+            (owned(flaky), owned(failed)),
+            "{rerun}"
+        );
+    }
 }
