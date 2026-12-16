@@ -52,7 +52,13 @@ pub struct Sampler {
 impl Sampler {
     /// Start sampling group `group`; the first sample is a second from now.
     pub fn watch(group: u32) -> Sampler {
-        Sampler::with(EVERY, move || sample(group))
+        Sampler::watch_every(group, EVERY)
+    }
+
+    /// [`Sampler::watch`] sampling every `every` instead of every second,
+    /// as a supervisor given `--sample-every-ms` does (tests shorten it).
+    pub fn watch_every(group: u32, every: Duration) -> Sampler {
+        Sampler::with(every, move || sample(group))
     }
 
     /// Start calling `probe` every `every`, for the KB it reads; the first
