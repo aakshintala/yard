@@ -110,15 +110,15 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "waiting on CI" 1028 746 68 12 bg=#e0e0e0 ink=#606060
 - "box" 1106 746 19 12 bg=#e0e0e0 ink=#606060
 - "0 min" 1135 746 29 12 bg=#e0e0e0 ink=#606060
-- "Fuel" 336 782 28 21 bg=#e0e0e0 ink=#202020
+- "Fuel" 336 782 28 21 cut by the foot
 - "0 of 2 run out before their reset" 372 787 792 12 bg=#e0e0e0 ink=#606060
-- "Claude" 336 812 90 20 empty
-- "58% left" 436 816 64 12 empty
-- "now" 510 821 134 12 empty
-- "reset" 644 821 26 12 empty
-- "lasts, 17% to spare" 680 816 97 12 empty
-- "resets Mon 09:00" 787 816 92 12 empty
-- "Codex" 336 841 90 20 empty
-- "44% left" 436 845 64 12 empty
-- "lasts, 32% to spare" 680 845 100 12 empty
-- "resets Fri 00:00" 790 845 82 12 empty
+- "Claude" 336 812 90 20 cut by the foot
+- "58% left" 436 816 64 12 cut by the foot
+- "now" 510 821 134 12 cut by the foot
+- "reset" 644 821 26 12 cut by the foot
+- "lasts, 17% to spare" 680 816 97 12 cut by the foot
+- "resets Mon 09:00" 787 816 92 12 cut by the foot
+- "Codex" 336 841 90 20 cut by the foot
+- "44% left" 436 845 64 12 cut by the foot
+- "lasts, 32% to spare" 680 845 100 12 cut by the foot
+- "resets Fri 00:00" 790 845 82 12 cut by the foot

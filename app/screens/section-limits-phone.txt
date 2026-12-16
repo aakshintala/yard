@@ -54,18 +54,18 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "\"surveyor\"" 305 814 56 12 under the bar
 - "›" 369 810 5 20 under the bar
 - "Default \"surveyor\". The file's value" 0 840 390 20 under the bar
-- "console.workflow_diff_max_lines" 16 870 316 20 empty
-- "200" 340 874 21 12 empty
-- "›" 369 870 5 20 empty
-- "Default 200. The file's value" 0 900 390 20 empty
-- "merge_lock_lease_secs" 16 930 323 20 empty
-- "60" 347 934 14 12 empty
-- "›" 369 930 5 20 empty
-- "Default 60. The file's value" 0 960 390 20 empty
-- "service.lane_wait_move_secs" 16 990 312 20 empty
-- "1800" 336 994 25 12 empty
-- "›" 369 990 5 20 empty
-- "Default 1800. The file's value" 0 1020 390 20 empty
+- "console.workflow_diff_max_lines" 16 870 316 20 cut by the foot
+- "200" 340 874 21 12 cut by the foot
+- "›" 369 870 5 20 cut by the foot
+- "Default 200. The file's value" 0 900 390 20 cut by the foot
+- "merge_lock_lease_secs" 16 930 323 20 cut by the foot
+- "60" 347 934 14 12 cut by the foot
+- "›" 369 930 5 20 cut by the foot
+- "Default 60. The file's value" 0 960 390 20 cut by the foot
+- "service.lane_wait_move_secs" 16 990 312 20 cut by the foot
+- "1800" 336 994 25 12 cut by the foot
+- "›" 369 990 5 20 cut by the foot
+- "Default 1800. The file's value" 0 1020 390 20 cut by the foot
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

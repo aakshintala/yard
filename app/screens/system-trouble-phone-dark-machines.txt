@@ -61,31 +61,31 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Waiting 0" 198 793 58 20 under the bar
 - "t-49" 16 831 44 12 under the bar
 - "Console 46: System: the page" 70 827 304 20 under the bar
-- "in review" 70 849 46 12 empty
-- "box" 126 849 19 12 empty
-- "0 min" 156 849 29 12 empty
-- "t-41" 16 875 44 12 empty
-- "Console 45: System: what is running" 70 871 304 20 empty
-- "building" 70 893 41 12 empty
-- "box" 121 893 19 12 empty
-- "0 min" 150 893 29 12 empty
-- "t-39" 16 919 44 12 empty
-- "Retry the flaky upload test" 70 915 304 20 empty
-- "waiting on CI" 70 937 68 12 empty
-- "box" 148 937 19 12 empty
-- "0 min" 177 937 29 12 empty
-- "Fuel" 16 969 28 21 empty
-- "0 of 2 run out before their reset" 52 974 322 12 empty
-- "Claude" 16 999 90 20 empty
-- "58% left" 116 1003 64 12 empty
-- "now" 190 1008 134 12 empty
-- "reset" 324 1008 26 12 empty
-- "lasts, 17% to spare" 16 1030 97 12 empty
-- "resets Mon 09:00" 123 1030 92 12 empty
-- "Codex" 16 1050 90 20 empty
-- "44% left" 116 1054 64 12 empty
-- "lasts, 32% to spare" 16 1080 100 12 empty
-- "resets Fri 00:00" 126 1080 82 12 empty
+- "in review" 70 849 46 12 cut by the foot
+- "box" 126 849 19 12 cut by the foot
+- "0 min" 156 849 29 12 cut by the foot
+- "t-41" 16 875 44 12 cut by the foot
+- "Console 45: System: what is running" 70 871 304 20 cut by the foot
+- "building" 70 893 41 12 cut by the foot
+- "box" 121 893 19 12 cut by the foot
+- "0 min" 150 893 29 12 cut by the foot
+- "t-39" 16 919 44 12 cut by the foot
+- "Retry the flaky upload test" 70 915 304 20 cut by the foot
+- "waiting on CI" 70 937 68 12 cut by the foot
+- "box" 148 937 19 12 cut by the foot
+- "0 min" 177 937 29 12 cut by the foot
+- "Fuel" 16 969 28 21 cut by the foot
+- "0 of 2 run out before their reset" 52 974 322 12 cut by the foot
+- "Claude" 16 999 90 20 cut by the foot
+- "58% left" 116 1003 64 12 cut by the foot
+- "now" 190 1008 134 12 cut by the foot
+- "reset" 324 1008 26 12 cut by the foot
+- "lasts, 17% to spare" 16 1030 97 12 cut by the foot
+- "resets Mon 09:00" 123 1030 92 12 cut by the foot
+- "Codex" 16 1050 90 20 cut by the foot
+- "44% left" 116 1054 64 12 cut by the foot
+- "lasts, 32% to spare" 16 1080 100 12 cut by the foot
+- "resets Fri 00:00" 126 1080 82 12 cut by the foot
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
