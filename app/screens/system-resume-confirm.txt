@@ -86,12 +86,16 @@ system-list "" 300 76 900 724 bg=#c0c0c0 ink=#202020
 - "Nothing is running." 336 383 828 20 bg=#c0c0c0 ink=#202020
 - "Fuel" 336 419 28 21 bg=#c0c0c0 ink=#202020
 - "0 of 2 run out before their reset" 372 424 792 12 bg=#c0c0c0 ink=#202020
-- "Codex" 336 448 90 20 bg=#c0c0c0 ink=#202020
-- "44% left" 436 452 64 12 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 510 452 82 12 bg=#e0e0e0 ink=#404040
-- "Claude" 336 476 90 20 bg=#c0c0c0 ink=#202020
-- "58% left" 436 480 64 12 bg=#c0c0c0 ink=#202020
-- "resets Mon 09:00" 510 480 92 12 bg=#c0c0c0 ink=#404040
+- "Claude" 336 449 90 20 bg=#c0c0c0 ink=#202020
+- "58% left" 436 453 64 12 bg=#e0e0e0 ink=#202020
+- "now" 510 458 134 12 bg=#a0a0a0 ink=#606060
+- "reset" 644 458 26 12 bg=#a0a0a0 ink=#606060
+- "lasts, 17% to spare" 680 453 97 12 bg=#e0e0e0 ink=#404040
+- "resets Mon 09:00" 787 453 92 12 bg=#c0c0c0 ink=#404040
+- "Codex" 336 478 90 20 bg=#c0c0c0 ink=#202020
+- "44% left" 436 482 64 12 bg=#c0c0c0 ink=#202020
+- "lasts, 32% to spare" 680 482 100 12 bg=#c0c0c0 ink=#404040
+- "resets Fri 00:00" 790 482 82 12 bg=#c0c0c0 ink=#404040
 - "Resume Yard?" 432 358 336 16 bg=#e0e0e0 ink=#202020
 - "main is red in yard" 432 390 336 20 bg=#e0e0e0 ink=#202020
 - "Cancel" 444 420 43 20 bg=#e0e0e0 ink=#202020

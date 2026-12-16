@@ -93,9 +93,13 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "0 min" 1135 410 29 12 bg=#202020 ink=#a0a0a0
 - "Fuel" 336 446 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 2 run out before their reset" 372 451 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 475 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 436 479 64 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 510 479 82 12 bg=#202020 ink=#a0a0a0
-- "Claude" 336 503 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 436 507 64 12 bg=#202020 ink=#e0e0e0
-- "resets Mon 09:00" 510 507 92 12 bg=#202020 ink=#a0a0a0
+- "Claude" 336 476 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 436 480 64 12 bg=#202020 ink=#e0e0e0
+- "now" 510 485 134 12 bg=#202020 ink=#808080
+- "reset" 644 485 26 12 bg=#202020 ink=#808080
+- "lasts, 17% to spare" 680 480 97 12 bg=#202020 ink=#a0a0a0
+- "resets Mon 09:00" 787 480 92 12 bg=#202020 ink=#a0a0a0
+- "Codex" 336 505 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 436 509 64 12 bg=#202020 ink=#e0e0e0
+- "lasts, 32% to spare" 680 509 100 12 bg=#202020 ink=#a0a0a0
+- "resets Fri 00:00" 790 509 82 12 bg=#202020 ink=#a0a0a0

@@ -61,6 +61,8 @@ thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 884 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+thread-rail "" 1133 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1179 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -368 408 16 empty
 - "Wed 2 Dec 2026" 936 -340 88 12 empty

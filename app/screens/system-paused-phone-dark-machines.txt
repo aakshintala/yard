@@ -58,12 +58,16 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Nothing is running." 16 635 358 20 bg=#202020 ink=#a0a0a0
 - "Fuel" 16 671 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 2 run out before their reset" 52 676 322 12 bg=#202020 ink=#a0a0a0
-- "Codex" 16 700 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 116 704 64 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 190 704 82 12 bg=#202020 ink=#a0a0a0
-- "Claude" 16 728 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 116 732 64 12 bg=#202020 ink=#e0e0e0
-- "resets Mon 09:00" 190 732 92 12 bg=#202020 ink=#a0a0a0
+- "Claude" 16 701 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 116 705 64 12 bg=#202020 ink=#e0e0e0
+- "now" 190 710 134 12 bg=#202020 ink=#808080
+- "reset" 324 710 26 12 bg=#202020 ink=#808080
+- "lasts, 17% to spare" 16 732 97 12 bg=#202020 ink=#a0a0a0
+- "resets Mon 09:00" 123 732 92 12 bg=#202020 ink=#a0a0a0
+- "Codex" 16 752 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 116 756 64 12 bg=#202020 ink=#e0e0e0
+- "lasts, 32% to spare" 16 782 100 12 under the bar
+- "resets Fri 00:00" 126 782 82 12 under the bar
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0

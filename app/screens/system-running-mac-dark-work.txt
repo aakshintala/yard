@@ -113,15 +113,20 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "0 min" 1135 734 29 12 bg=#202020 ink=#a0a0a0
 - "Fuel" 336 770 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 4 run out before their reset" 372 775 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 799 90 20 bg=#202020 ink=#202020
-- "31% left" 436 803 64 12 empty
-- "resets Fri 00:00" 510 803 82 12 empty
-- "Claude" 336 827 90 20 empty
-- "58% left" 436 831 64 12 empty
-- "resets Mon 09:00" 510 831 92 12 empty
-- "OpenCode" 336 855 90 20 empty
-- "74% left" 436 859 64 12 empty
-- "resets in 3 h" 510 859 64 12 empty
-- "Muse" 336 883 90 20 empty
-- "88% left" 436 887 64 12 empty
-- "resets Dec 14" 510 887 70 12 empty
+- "Claude" 336 800 90 20 empty
+- "58% left" 436 804 64 12 empty
+- "now" 510 809 134 12 empty
+- "reset" 644 809 26 12 empty
+- "lasts, 17% to spare" 680 804 97 12 empty
+- "resets Mon 09:00" 787 804 92 12 empty
+- "Codex" 336 829 90 20 empty
+- "31% left" 436 833 64 12 empty
+- "lasts, 19% to spare" 680 833 98 12 empty
+- "resets Fri 00:00" 788 833 82 12 empty
+- "OpenCode" 336 857 90 20 empty
+- "74% left" 436 861 64 12 empty
+- "lasts, 70% to spare" 680 861 99 12 empty
+- "resets in 3 h" 789 861 64 12 empty
+- "Muse" 336 885 90 20 empty
+- "88% left" 436 889 64 12 empty
+- "resets Dec 14" 510 889 70 12 empty

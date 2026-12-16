@@ -42,76 +42,81 @@ system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "System" 316 42 50 21 bg=#e0e0e0 ink=#202020
 - "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 358 17 806 21 cut by the top
-- "✓" 338 55 10 12 cut by the top
-- "yardd up 6 h 20 min" 355 55 104 12 cut by the top
-- "✓" 473 55 10 12 cut by the top
-- "main green" 490 55 58 12 cut by the top
-- "✓" 562 55 10 12 cut by the top
-- "backup 0 min ago" 579 55 93 12 cut by the top
-- "✓" 687 55 10 12 cut by the top
-- "2 machines connected" 703 55 118 12 cut by the top
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 84 828 12 bg=#e0e0e0 ink=#808080
-- "!" 353 121 3 12 bg=#a04040 ink=#e0e0e0
-- "mac is past its disk guard" 372 120 780 20 bg=#e0e0e0 ink=#202020
-- "No new lane starts there until it is back under." 372 142 780 12 bg=#e0e0e0 ink=#606060
-- "t-49 is running longer than it should" 372 170 780 20 bg=#e0e0e0 ink=#202020
-- "It holds its lane until it ends." 372 192 780 12 bg=#e0e0e0 ink=#606060
-- "github" 372 220 780 20 bg=#e0e0e0 ink=#202020
-- "Switchyard has it; t-41, t-49 wait on it." 372 242 780 12 bg=#e0e0e0 ink=#606060
-- "Failed: test (run 7 on ubuntu-latest)." 372 270 780 20 bg=#e0e0e0 ink=#202020
-- "Flywheel has it; t-39 wait on it." 372 292 780 12 bg=#e0e0e0 ink=#606060
-- "Design has no daily budget" 372 320 780 20 bg=#e0e0e0 ink=#202020
-- "3 posts to it since 2 Dec 09:50 started nothing." 372 342 780 12 bg=#e0e0e0 ink=#606060
-- "A topic waits for Surveyor to triage it" 372 370 780 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 372 392 780 12 bg=#e0e0e0 ink=#606060
-- "Machines" 336 428 65 21 bg=#e0e0e0 ink=#202020
-- "2 connected" 409 433 755 12 bg=#e0e0e0 ink=#606060
-- "Machine" 336 457 80 12 bg=#e0e0e0 ink=#808080
-- "Lanes" 424 457 110 12 bg=#e0e0e0 ink=#808080
-- "Builds" 542 457 80 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 630 457 90 12 bg=#e0e0e0 ink=#808080
-- "Disk" 728 457 100 12 bg=#e0e0e0 ink=#808080
-- "Memory" 836 457 100 12 bg=#e0e0e0 ink=#808080
-- "Worker" 944 457 150 12 bg=#e0e0e0 ink=#808080
-- "box" 336 475 80 20 bg=#e0e0e0 ink=#202020
-- "+2 waiting" 468 479 54 12 bg=#e0e0e0 ink=#806000
-- "not known" 728 479 54 12 bg=#e0e0e0 ink=#808080
-- "not known" 836 479 54 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 944 479 79 12 bg=#e0e0e0 ink=#606060
-- "mac" 336 505 80 20 bg=#e0e0e0 ink=#202020
-- "!" 733 509 3 12 bg=#a04040 ink=#e0e0e0
-- "12 GB free" 747 509 54 12 bg=#e0e0e0 ink=#202020
-- "✓" 838 509 10 12 bg=#008020 ink=#e0e0e0
-- "6 GB free" 855 509 49 12 bg=#e0e0e0 ink=#202020
-- "0.1.0, 2 threads" 944 501 139 12 bg=#e0e0e0 ink=#606060
-- "token expires in 3 days" 963 516 120 12 bg=#e0e0e0 ink=#202020
-- "Work" 336 547 35 21 bg=#e0e0e0 ink=#202020
-- "4 running, 2 parked, 3 waiting" 379 551 524 12 bg=#e0e0e0 ink=#606060
-- "Running 4" 924 547 63 20 bg=#e0e0e0 ink=#202020
-- "Parked 2" 1013 547 55 20 bg=#e0e0e0 ink=#202020
-- "Waiting 3" 1094 547 58 20 bg=#e0e0e0 ink=#202020
-- "t-47" 336 585 44 12 bg=#e0e0e0 ink=#606060
-- "Lane cap per host" 390 581 407 20 bg=#e0e0e0 ink=#202020
-- "The builder has questions before it can go on" 807 585 235 12 bg=#e0e0e0 ink=#606060
-- "Surveyor" 1052 585 47 12 bg=#e0e0e0 ink=#606060
-- "2 h 43 min" 1109 585 55 12 bg=#e0e0e0 ink=#606060
-- "t-52" 336 615 44 12 bg=#e0e0e0 ink=#606060
-- "Pick the backup disk" 390 611 485 20 bg=#e0e0e0 ink=#202020
-- "Which disk takes the nightly backup" 885 615 187 12 bg=#e0e0e0 ink=#606060
-- "You" 1082 615 20 12 bg=#e0e0e0 ink=#606060
-- "3 h 17 min" 1112 615 52 12 bg=#e0e0e0 ink=#606060
-- "Fuel" 336 651 28 21 bg=#e0e0e0 ink=#202020
-- "0 of 4 run out before their reset" 372 656 792 12 bg=#e0e0e0 ink=#606060
-- "Codex" 336 680 90 20 bg=#e0e0e0 ink=#202020
-- "31% left" 436 684 64 12 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 510 684 82 12 bg=#e0e0e0 ink=#606060
-- "Claude" 336 708 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 436 712 64 12 bg=#e0e0e0 ink=#202020
-- "resets Mon 09:00" 510 712 92 12 bg=#e0e0e0 ink=#606060
+- "Yard is running, with 6 things to watch." 358 15 806 21 cut by the top
+- "✓" 338 53 10 12 cut by the top
+- "yardd up 6 h 20 min" 355 53 104 12 cut by the top
+- "✓" 473 53 10 12 cut by the top
+- "main green" 490 53 58 12 cut by the top
+- "✓" 562 53 10 12 cut by the top
+- "backup 0 min ago" 579 53 93 12 cut by the top
+- "✓" 687 53 10 12 cut by the top
+- "2 machines connected" 703 53 118 12 cut by the top
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 336 82 828 12 bg=#e0e0e0 ink=#808080
+- "!" 353 119 3 12 bg=#a04040 ink=#e0e0e0
+- "mac is past its disk guard" 372 118 780 20 bg=#e0e0e0 ink=#202020
+- "No new lane starts there until it is back under." 372 140 780 12 bg=#e0e0e0 ink=#606060
+- "t-49 is running longer than it should" 372 168 780 20 bg=#e0e0e0 ink=#202020
+- "It holds its lane until it ends." 372 190 780 12 bg=#e0e0e0 ink=#606060
+- "github" 372 218 780 20 bg=#e0e0e0 ink=#202020
+- "Switchyard has it; t-41, t-49 wait on it." 372 240 780 12 bg=#e0e0e0 ink=#606060
+- "Failed: test (run 7 on ubuntu-latest)." 372 268 780 20 bg=#e0e0e0 ink=#202020
+- "Flywheel has it; t-39 wait on it." 372 290 780 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 372 318 780 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 372 340 780 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 372 368 780 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 372 390 780 12 bg=#e0e0e0 ink=#606060
+- "Machines" 336 426 65 21 bg=#e0e0e0 ink=#202020
+- "2 connected" 409 431 755 12 bg=#e0e0e0 ink=#606060
+- "Machine" 336 455 80 12 bg=#e0e0e0 ink=#808080
+- "Lanes" 424 455 110 12 bg=#e0e0e0 ink=#808080
+- "Builds" 542 455 80 12 bg=#e0e0e0 ink=#808080
+- "Jobs" 630 455 90 12 bg=#e0e0e0 ink=#808080
+- "Disk" 728 455 100 12 bg=#e0e0e0 ink=#808080
+- "Memory" 836 455 100 12 bg=#e0e0e0 ink=#808080
+- "Worker" 944 455 150 12 bg=#e0e0e0 ink=#808080
+- "box" 336 473 80 20 bg=#e0e0e0 ink=#202020
+- "+2 waiting" 468 477 54 12 bg=#e0e0e0 ink=#806000
+- "not known" 728 477 54 12 bg=#e0e0e0 ink=#808080
+- "not known" 836 477 54 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 4 threads" 944 477 79 12 bg=#e0e0e0 ink=#606060
+- "mac" 336 503 80 20 bg=#e0e0e0 ink=#202020
+- "!" 733 507 3 12 bg=#a04040 ink=#e0e0e0
+- "12 GB free" 747 507 54 12 bg=#e0e0e0 ink=#202020
+- "✓" 838 507 10 12 bg=#008020 ink=#e0e0e0
+- "6 GB free" 855 507 49 12 bg=#e0e0e0 ink=#202020
+- "0.1.0, 2 threads" 944 499 139 12 bg=#e0e0e0 ink=#606060
+- "token expires in 3 days" 963 514 120 12 bg=#e0e0e0 ink=#202020
+- "Work" 336 545 35 21 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 379 549 524 12 bg=#e0e0e0 ink=#606060
+- "Running 4" 924 545 63 20 bg=#e0e0e0 ink=#202020
+- "Parked 2" 1013 545 55 20 bg=#e0e0e0 ink=#202020
+- "Waiting 3" 1094 545 58 20 bg=#e0e0e0 ink=#202020
+- "t-47" 336 583 44 12 bg=#e0e0e0 ink=#606060
+- "Lane cap per host" 390 579 407 20 bg=#e0e0e0 ink=#202020
+- "The builder has questions before it can go on" 807 583 235 12 bg=#e0e0e0 ink=#606060
+- "Surveyor" 1052 583 47 12 bg=#e0e0e0 ink=#606060
+- "2 h 43 min" 1109 583 55 12 bg=#e0e0e0 ink=#606060
+- "t-52" 336 613 44 12 bg=#e0e0e0 ink=#606060
+- "Pick the backup disk" 390 609 485 20 bg=#e0e0e0 ink=#202020
+- "Which disk takes the nightly backup" 885 613 187 12 bg=#e0e0e0 ink=#606060
+- "You" 1082 613 20 12 bg=#e0e0e0 ink=#606060
+- "3 h 17 min" 1112 613 52 12 bg=#e0e0e0 ink=#606060
+- "Fuel" 336 649 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 4 run out before their reset" 372 654 792 12 bg=#e0e0e0 ink=#606060
+- "Claude" 336 679 90 20 bg=#e0e0e0 ink=#202020
+- "58% left" 436 683 64 12 bg=#e0e0e0 ink=#202020
+- "now" 510 688 134 12 bg=#e0e0e0 ink=#808080
+- "reset" 644 688 26 12 bg=#e0e0e0 ink=#808080
+- "lasts, 17% to spare" 680 683 97 12 bg=#e0e0e0 ink=#606060
+- "resets Mon 09:00" 787 683 92 12 bg=#e0e0e0 ink=#606060
+- "Codex" 336 708 90 20 bg=#e0e0e0 ink=#202020
+- "31% left" 436 712 64 12 bg=#e0e0e0 ink=#202020
+- "lasts, 19% to spare" 680 712 98 12 bg=#e0e0e0 ink=#606060
+- "resets Fri 00:00" 788 712 82 12 bg=#e0e0e0 ink=#606060
 - "OpenCode" 336 736 90 20 bg=#e0e0e0 ink=#202020
 - "74% left" 436 740 64 12 bg=#e0e0e0 ink=#202020
-- "resets in 3 h" 510 740 64 12 bg=#e0e0e0 ink=#606060
+- "lasts, 70% to spare" 680 740 99 12 bg=#e0e0e0 ink=#606060
+- "resets in 3 h" 789 740 64 12 bg=#e0e0e0 ink=#606060
 - "Muse" 336 764 90 20 bg=#e0e0e0 ink=#202020
 - "88% left" 436 768 64 12 bg=#e0e0e0 ink=#202020
 - "resets Dec 14" 510 768 70 12 bg=#e0e0e0 ink=#606060

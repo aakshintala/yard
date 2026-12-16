@@ -44,6 +44,7 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
         yard: PathBuf::from("yard"),
         shared: shared.clone(),
         silence: SILENCE,
+        register_timeout: REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     let keys = |store: &Store| -> Vec<String> {
@@ -61,8 +62,11 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
     });
     // The reconnect names the live guard only.
     let _second = register_with(&addr, Some(vec![live.key.clone()]));
+    // The store row goes before the in-memory slot, on the listener's
+    // thread, so wait for both rather than read the slots at once.
     wait_until("the dead hold to be freed", || {
         keys(&store) == vec![live.key.clone()]
+            && shared.slots("lane-host").number(&dead.key).is_none()
     });
     assert_eq!(shared.slots("lane-host").number(&dead.key), None);
     assert_eq!(shared.slots("lane-host").number(&live.key), Some(2));
@@ -123,6 +127,7 @@ impl Beating {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         Beating {

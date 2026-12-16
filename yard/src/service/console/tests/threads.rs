@@ -1,6 +1,6 @@
 //! The thread reads and writes of console-api.md ticket 15 through a
 //! socket: `GET /api/nav`, the thread list's queries, a thread, Direct, and
-//! the writes that start, place, mute and continue a thread and open a
+//! the writes that start, place, unsubscribe and continue a thread and open a
 //! piece of work or a stream, each in its tier.
 
 use std::collections::BTreeSet;
@@ -152,7 +152,6 @@ fn placed(world: &World, sender: &str, to: &str, work: &str, key: Option<&str>, 
         .new_post_placed(
             &post(sender, to, PostKind::Note, None, body),
             &[],
-            &[],
             Some(work),
             key,
         )
@@ -228,7 +227,6 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
                 &question("Ship it?"),
             ),
             &[],
-            &[],
             Some("eval"),
             None,
         )
@@ -239,7 +237,7 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "Run the eval on 3 repos.", "work": "eval", "tags": ["flywheel"], "cc": ["surveyor"]}),
+        json!({"text": "Run the eval on 3 repos.", "work": "eval", "tags": ["flywheel", "surveyor"]}),
     )["topic"]
         .as_i64()
         .unwrap();
@@ -328,7 +326,7 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         .store
         .new_post(&post("surveyor", "owner", PostKind::Note, None, "Look."))
         .unwrap();
-    // yardd's alert and a general thread the owner muted.
+    // yardd's alert and a general thread the owner unsubscribed from.
     world
         .store
         .new_post(&post(
@@ -343,15 +341,15 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "Who owns docs?", "cc": ["flywheel"]}),
+        json!({"text": "Who owns docs?", "tags": ["flywheel"]}),
     )["topic"]
         .as_i64()
         .unwrap();
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{general}/mute"),
-        json!({"muted": true}),
+        &format!("/api/topics/{general}/unsubscribe"),
+        json!({}),
     );
 
     // A question with the design's card, answered by its button.
@@ -443,7 +441,6 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
                 &question("Go?"),
             ),
             &[],
-            &[],
             Some("eval"),
             None,
         )
@@ -501,7 +498,7 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "Who owns docs?", "cc": ["flywheel"]}),
+        json!({"text": "Who owns docs?", "tags": ["flywheel"]}),
     )["topic"]
         .as_i64()
         .unwrap();
@@ -529,14 +526,16 @@ fn nav_counts_works_general_and_direct_and_states_the_system() {
     )["topic"]
         .as_i64()
         .unwrap();
-    // A tag of the owner makes it owe; a plain reply would not.
-    let hello = NewPost {
-        addressee: None,
-        ..post("flywheel", "all", PostKind::Reply, Some(direct), "Hello.")
-    };
+    // A question to the owner needs the owner; a plain reply would not.
     world
         .store
-        .new_post_tagged(&hello, &["owner".to_string()], &[])
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Question,
+            Some(direct),
+            "Hello?",
+        ))
         .unwrap();
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
@@ -623,13 +622,13 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
     )["topic"]
         .as_i64()
         .unwrap();
-    // With no role named it goes to triage; a copy makes it more than a
+    // With no role named it goes to triage; a tag makes it more than a
     // conversation with the triage role, so it is General, not Direct.
     let general = ok(
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "Docs?", "cc": ["flywheel"]}),
+        json!({"text": "Docs?", "tags": ["flywheel"]}),
     )["topic"]
         .as_i64()
         .unwrap();
@@ -675,7 +674,7 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
     let list = |query: &str| ids(&json_of(&world, &format!("/api/topics?{query}")));
     assert_eq!(list(""), [in_eval, general, direct, asked]);
     assert_eq!(list("work=eval"), [in_eval]);
-    // A stream lists its threads in full, the owner a member or not.
+    // A stream lists its threads in full, the owner subscribed or not.
     assert_eq!(list("work=flaky-tests"), [keyed]);
     // A question from one role with no piece of work is Direct with it.
     assert_eq!(list("general=1"), [general]);
@@ -686,9 +685,9 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
     );
     assert_eq!(list("role=flywheel"), [general, direct]);
 
-    // A thread the owner is no member of is readable.
+    // A thread the owner is not subscribed to is readable.
     let read = json_of(&world, &format!("/api/topics/{between}"));
-    assert_eq!(read["members"], json!(["flywheel", "surveyor"]));
+    assert_eq!(read["subscribers"], json!(["flywheel", "surveyor"]));
     assert_eq!(read["reading"], json!([]));
     assert_eq!(
         read["summary"],
@@ -699,18 +698,14 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
         1
     );
 
-    // Muted: listed with `muted`, in no count until the owner owes.
+    // Unsubscribed: in no list of the owner's and no count.
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{general}/mute"),
-        json!({"muted": true}),
+        &format!("/api/topics/{general}/unsubscribe"),
+        json!({}),
     );
-    let muted = &json_of(&world, "/api/topics?general=1")["topics"][0];
-    assert_eq!(
-        (&muted["id"], &muted["muted"]),
-        (&json!(general), &json!(true))
-    );
+    assert!(list("general=1").is_empty());
     let general_row = json_of(&world, "/api/nav")["general"].clone();
     assert_eq!(
         (
@@ -720,7 +715,7 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
         ),
         (&json!(0), &json!(0), &json!(0))
     );
-    // In a thread of three a reply owes nobody unless it tags.
+    // A role's tag of the owner subscribes it again.
     world
         .store
         .new_post_tagged(
@@ -735,47 +730,36 @@ fn the_list_queries_select_by_work_general_needs_and_all() {
                 )
             },
             &["owner".to_string()],
-            &[],
         )
         .unwrap();
-    let nav = json_of(&world, "/api/nav");
-    assert_eq!(
-        only(&nav["general"], &["open", "needs_you"]),
-        json!({"open": 1, "needs_you": 1})
-    );
-    assert_eq!(nav["needs_you"], 2);
-    // The clock stands still, so the order is by id.
-    assert_eq!(list("needs=1"), [general, asked]);
-    // Muting a thread the owner is no member of makes the owner one.
+    assert_eq!(list("general=1"), [general]);
+    // Subscribing to a thread between roles lists it; unsubscribing drops it.
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{between}/mute"),
-        json!({"muted": true}),
+        &format!("/api/topics/{between}/subscribe"),
+        json!({}),
     );
     assert!(list("").contains(&between));
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{general}/mute"),
-        json!({"muted": false}),
+        &format!("/api/topics/{between}/unsubscribe"),
+        json!({}),
     );
-    assert_eq!(
-        json_of(&world, &format!("/api/topics/{general}"))["muted"],
-        false
-    );
+    assert!(!list("").contains(&between));
     refused(
         &world,
         &phone,
-        "/api/topics/999/mute",
-        json!({"muted": true}),
+        "/api/topics/999/subscribe",
+        json!({}),
         "404",
     );
     refused(
         &world,
         &phone,
-        &format!("/api/topics/{general}/mute"),
-        json!({}),
+        &format!("/api/topics/{general}/subscribe"),
+        json!({"muted": true}),
         "400",
     );
 }
@@ -861,7 +845,7 @@ fn direct_reads_the_owners_threads_with_a_role_as_rows_30_to_a_page_in_started_o
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "Three.", "to": "flywheel", "cc": ["surveyor"]}),
+        json!({"text": "Three.", "to": "flywheel", "tags": ["surveyor"]}),
     );
 
     let page = json_of(&world, "/api/direct/flywheel");
@@ -1041,16 +1025,21 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
         json!({"text": "Thanks."}),
     );
     assert_eq!(row(&world)["unread"], false);
-    // A role's next post makes it unread again; muting hides it.
+    // A role's next post makes it unread again; unsubscribing takes it out
+    // of Direct, which holds the owner's threads with the role alone.
     reply(&world, "flywheel", note, "Done.");
     assert_eq!(row(&world)["unread"], true);
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{note}/mute"),
-        json!({"muted": true}),
+        &format!("/api/topics/{note}/unsubscribe"),
+        json!({}),
     );
-    assert_eq!(row(&world)["unread"], false);
+    assert_eq!(row(&world), Value::Null);
+    assert_eq!(
+        json_of(&world, &format!("/api/topics/{note}"))["unread"],
+        false
+    );
     assert_eq!(nav_unread(&world), 0);
 
     // A channel's count and its latest post.
@@ -1158,7 +1147,6 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
                 ..post("surveyor", "all", PostKind::Reply, Some(asked), "Flywheel?")
             },
             &["flywheel".to_string()],
-            &[],
         )
         .unwrap();
     let newer = world
@@ -1169,7 +1157,6 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
                 ..post("flywheel", "all", PostKind::Reply, Some(asked), "Me too.")
             },
             &["owner".to_string()],
-            &[],
         )
         .unwrap()
         .id;
@@ -1219,10 +1206,10 @@ fn nav_carries_each_roles_mark_and_needs_you_names_who_asked() {
     assert_eq!(flywheel_row(&world), json!("has_it"));
 }
 
-/// The asker is read with the thread's reopen event: a tag from before the
-/// close is settled, so the owner's debt is the later tagger's.
+/// A tag puts nothing in Needs you, through a close and a reopen too; a
+/// question to the owner does, asked by its writer.
 #[test]
-fn asked_by_ignores_what_a_close_and_reopen_settled() {
+fn asked_by_is_the_writer_of_the_question_not_a_tagger() {
     let (world, _phone) = enrolled_with("threads-asked-reopen", false);
     let tag = ["owner".to_string()];
     let root = world
@@ -1236,7 +1223,6 @@ fn asked_by_ignores_what_a_close_and_reopen_settled() {
                 "Look at this.",
             ),
             &tag,
-            &[],
         )
         .unwrap()
         .id;
@@ -1251,24 +1237,17 @@ fn asked_by_ignores_what_a_close_and_reopen_settled() {
             .find(|row| row["id"] == root)
             .map(|row| row["asked_by"].clone())
     };
-    // The reopen settled Surveyor's tag: the owner owes nothing yet.
+    // Surveyor's tag asks the owner nothing.
     assert_eq!(asked(&world), None);
     world
         .store
-        .new_post_tagged(
-            &NewPost {
-                addressee: None,
-                ..post(
-                    "flywheel",
-                    "all",
-                    PostKind::Reply,
-                    Some(root),
-                    "Over to you.",
-                )
-            },
-            &tag,
-            &[],
-        )
+        .new_post(&post(
+            "flywheel",
+            "owner",
+            PostKind::Question,
+            Some(root),
+            "Over to you?",
+        ))
         .unwrap();
     assert_eq!(asked(&world), Some(json!("flywheel")));
 }
@@ -1491,7 +1470,7 @@ fn place_moves_a_thread_and_refuses_what_its_row_refuses() {
         &world,
         &phone,
         "/api/topics",
-        json!({"text": "Where?", "cc": ["flywheel"]}),
+        json!({"text": "Where?", "tags": ["flywheel"]}),
     )["topic"]
         .as_i64()
         .unwrap();
@@ -1667,8 +1646,8 @@ fn with_signed_writes_on_a_stream_needs_an_assertion_and_the_session_writes_do_n
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{id}/mute"),
-        json!({"muted": true}),
+        &format!("/api/topics/{id}/unsubscribe"),
+        json!({}),
     );
     // Without a session nothing is written.
     let answer = request(
@@ -1821,17 +1800,9 @@ fn a_summary_counts_no_event_and_sightings_count_a_keyed_thread_s_role_posts_in_
         .as_i64()
         .unwrap();
     let answer = reply(&world, "flywheel", note, "Which?");
-    world
-        .store
-        .new_post_tagged(
-            &NewPost {
-                addressee: None,
-                ..post("flywheel", "all", PostKind::Reply, Some(note), "Ask them.")
-            },
-            &["surveyor".to_string()],
-            &[],
-        )
-        .unwrap();
+    reply(&world, "flywheel", note, "Ask them.");
+    // An event, `yardd`'s line, counts as no reply.
+    world.store.note_continued(note, owned).unwrap();
     let read = json_of(&world, &format!("/api/topics/{note}"));
     assert_eq!(
         read["posts"].as_array().unwrap().last().unwrap()["kind"],
@@ -1862,38 +1833,6 @@ fn a_summary_counts_no_event_and_sightings_count_a_keyed_thread_s_role_posts_in_
         .advance(std::time::Duration::from_secs(8 * 24 * 3600));
     reply(&world, "flywheel", keyed, "Seen a third time.");
     assert_eq!((seen(keyed), in_list(keyed)), (json!(1), json!(1)));
-}
-
-#[test]
-fn a_muted_note_sends_no_alert_though_a_role_has_owed_a_reply_for_an_hour() {
-    let (world, phone) = enrolled_with("threads-mute-alert", false);
-    let note = ok(
-        &world,
-        &phone,
-        "/api/topics",
-        json!({"text": "Status?", "to": "switchyard"}),
-    )["topic"]
-        .as_i64()
-        .unwrap();
-    world
-        .clock
-        .advance(std::time::Duration::from_secs(2 * 3600));
-    let notes = || {
-        json_of(&world, "/api/needs-you")["alerts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|alert| alert["topic"] == json!(note))
-            .count()
-    };
-    assert_eq!(notes(), 1);
-    ok(
-        &world,
-        &phone,
-        &format!("/api/topics/{note}/mute"),
-        json!({"muted": true}),
-    );
-    assert_eq!(notes(), 0);
 }
 
 #[test]
@@ -2094,8 +2033,9 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
         "open"
     );
 
-    // An alert to the owner is owed (D-193-1), listed once, and ends when the
-    // owner next writes in it.
+    // An alert to the owner needs the owner (D-193-1), is listed once, and
+    // stays through replies, the owner's too: only its cause ending or a
+    // dismissal ends it.
     let alert = world
         .store
         .new_post(&post(
@@ -2119,7 +2059,7 @@ fn a_roles_plain_reply_asks_the_owner_nothing_and_a_question_or_an_alert_does() 
         &format!("/api/topics/{alert}/reply"),
         json!({"text": "Thanks."}),
     );
-    assert_eq!(needs_you(), 0);
+    assert_eq!(needs_you(), 1, "the owner's reply does not end an alert");
 }
 
 #[test]
@@ -2131,8 +2071,8 @@ fn reopen_puts_a_thread_back_in_the_lists_it_was_in_and_refuses_an_open_one() {
     ok(
         &world,
         &phone,
-        &format!("/api/topics/{id}/mute"),
-        json!({"muted": true}),
+        &format!("/api/topics/{id}/unsubscribe"),
+        json!({}),
     );
     let reopen = format!("/api/topics/{id}/reopen");
     refused(&world, &phone, &reopen, json!({}), "409");
@@ -2144,18 +2084,22 @@ fn reopen_puts_a_thread_back_in_the_lists_it_was_in_and_refuses_an_open_one() {
         &format!("/api/topics/{id}/close"),
         json!({}),
     );
-    assert!(ids(&json_of(&world, "/api/topics?work=eval")).is_empty());
-    assert_eq!(ids(&json_of(&world, "/api/topics?state=closed")), [id]);
+    assert!(ids(&json_of(&world, "/api/topics?work=eval&all=1")).is_empty());
+    assert_eq!(
+        ids(&json_of(&world, "/api/topics?state=closed&all=1")),
+        [id]
+    );
     refused(&world, &phone, &reopen, json!({"why": "x"}), "400");
     refused(&world, &phone, "/api/topics/9999/reopen", json!({}), "404");
     let done = ok(&world, &phone, &reopen, json!({}));
     assert_eq!(done["text"], "Reopened");
-    // Back in its list, muted, with nothing owed.
-    let list = json_of(&world, "/api/topics?work=eval");
+    // Back in its channel (read with `all`: the owner is still unsubscribed),
+    // with nothing owed.
+    let list = json_of(&world, "/api/topics?work=eval&all=1");
     assert_eq!(ids(&list), [id]);
-    assert_eq!(list["topics"][0]["muted"], true);
+    assert_eq!(list["topics"][0]["subscribers"], json!(["surveyor"]));
     assert_eq!(list["topics"][0]["owes"], json!([]));
-    assert!(ids(&json_of(&world, "/api/topics?state=closed")).is_empty());
+    assert!(ids(&json_of(&world, "/api/topics?state=closed&all=1")).is_empty());
     let thread = json_of(&world, &format!("/api/topics/{id}"));
     assert_eq!(thread["state"], "open");
     assert_eq!(thread["closed_at"], Value::Null);
@@ -2464,7 +2408,7 @@ fn a_rename_stores_the_title_writes_the_event_and_changes_every_read() {
 }
 
 #[test]
-fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
+fn starting_a_thread_to_several_roles_tags_and_subscribes_each() {
     let (world, phone) = enrolled_with("threads-several", false);
     let open = "/api/topics";
     let posts = || {
@@ -2501,7 +2445,7 @@ fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
     assert_eq!(posts(), before);
 
     // Two roles, one named twice: addressed to `all`, each tagged once and
-    // each owes. It is in no role's Direct view.
+    // subscribed. It is in no role's Direct view.
     let reply = ok(
         &world,
         &phone,
@@ -2512,9 +2456,9 @@ fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
     let several = reply["topic"].as_i64().unwrap();
     let thread = json_of(&world, &format!("/api/topics/{several}"));
     assert_eq!(thread["to"], "all");
-    assert_eq!(thread["owes"], json!(["flywheel", "switchyard"]));
+    assert_eq!(thread["owes"], json!([]));
     assert_eq!(
-        thread["members"],
+        thread["subscribers"],
         json!(["flywheel", "owner", "switchyard"]),
         "{thread}"
     );
@@ -2535,7 +2479,7 @@ fn starting_a_thread_to_several_roles_tags_each_and_each_owes() {
         .unwrap();
     let thread = json_of(&world, &format!("/api/topics/{one}"));
     assert_eq!(thread["to"], "flywheel");
-    assert_eq!(thread["owes"], json!(["flywheel"]));
+    assert_eq!(thread["subscribers"], json!(["flywheel", "owner"]));
 }
 
 #[test]
@@ -2588,7 +2532,6 @@ fn needs_you_rows_name_their_work_and_direct_rows_their_last_post() {
                     None,
                     &question(title),
                 ),
-                &[],
                 &[],
                 work,
                 key,
@@ -2673,13 +2616,13 @@ fn the_owner_reacts_and_the_thread_reads_draw_reactions() {
     let answer = reply(&world, "flywheel", root, "Merged.");
     let path = format!("/api/posts/{answer}/reactions");
     world.store.react(root, "flywheel", "+1").unwrap();
-    // The owner is no member of this thread, reacts, and is not made one.
-    let members = world.store.members(root).unwrap();
+    // The owner is not subscribed to this thread, reacts, and is not subscribed by it.
+    let members = world.store.subscribers(root).unwrap();
     let (code, value) = sent(&world, &phone, "POST", &path, &json!({"emoji": "🎉"}));
     assert_eq!(code, "200", "{value}");
     assert_eq!(value["ok"], true);
     sent(&world, &phone, "POST", &path, &json!({"emoji": "🎉"}));
-    assert_eq!(world.store.members(root).unwrap(), members);
+    assert_eq!(world.store.subscribers(root).unwrap(), members);
     let thread = json_of(&world, &format!("/api/topics/{root}"));
     assert_eq!(
         thread["reactions"],
@@ -2924,7 +2867,7 @@ fn a_general_thread_tagging_only_the_triage_role_stays_in_general() {
     // owner picks its own role: not a triage note, so still Direct.
     let explicit = start(json!({"text": "Hi", "to": "surveyor", "tags": ["surveyor"]}));
     let read = json_of(&world, &format!("/api/topics/{tagged}"));
-    assert_eq!(read["members"], json!(["owner", "surveyor"]));
+    assert_eq!(read["subscribers"], json!(["owner", "surveyor"]));
     assert_eq!(read["root_tags"], json!(["surveyor"]));
     assert_eq!(read["triage_note"], true);
     assert_eq!(ids(&json_of(&world, "/api/topics?general=1")), [tagged]);
