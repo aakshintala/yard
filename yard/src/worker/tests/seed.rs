@@ -33,8 +33,10 @@ pub(super) fn from_template(dir: &Path, make: fn(&Path)) {
     }
 }
 
-/// Copy everything under `from` into `to`, keeping each file's and dir's mode.
+/// Copy everything under `from` into `to`, keeping each file's mode and the
+/// mode of each dir it makes.
 fn copy_tree(from: &Path, to: &Path) {
+    let made = !to.exists();
     fs::create_dir_all(to).unwrap();
     for entry in fs::read_dir(from).unwrap() {
         let entry = entry.unwrap();
@@ -48,8 +50,11 @@ fn copy_tree(from: &Path, to: &Path) {
             fs::copy(entry.path(), &target).unwrap();
         }
     }
-    let mode = fs::metadata(from).unwrap().permissions().mode();
-    fs::set_permissions(to, fs::Permissions::from_mode(mode)).unwrap();
+    // A dir already there (the seeding dir itself) keeps its own mode.
+    if made {
+        let mode = fs::metadata(from).unwrap().permissions().mode();
+        fs::set_permissions(to, fs::Permissions::from_mode(mode)).unwrap();
+    }
 }
 
 #[cfg(test)]
@@ -88,6 +93,20 @@ mod tests {
         ];
         let at = dir.to_str().unwrap();
         lines.iter().map(|line| line.replace(at, "<dir>")).collect()
+    }
+
+    #[test]
+    fn a_seeding_dir_keeps_its_own_mode_whatever_the_templates_is() {
+        let from = TempDir::new("seed", "mode-from");
+        fs::set_permissions(&*from, fs::Permissions::from_mode(0o775)).unwrap();
+        fs::create_dir(from.join("sub")).unwrap();
+        fs::set_permissions(from.join("sub"), fs::Permissions::from_mode(0o750)).unwrap();
+        let to = TempDir::new("seed", "mode-to");
+        fs::set_permissions(&*to, fs::Permissions::from_mode(0o700)).unwrap();
+        copy_tree(&from, &to);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&to), 0o700);
+        assert_eq!(mode(&to.join("sub")), 0o750);
     }
 
     #[test]

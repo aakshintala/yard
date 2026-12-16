@@ -32,25 +32,27 @@ const TIMED: &[&str] = &[
 /// Put a copy of the template at `path`, with `now` as its migrations' time,
 /// when nothing is there. Does nothing when a file is there, or when the copy
 /// cannot be made: the open then goes on as it would without a template.
-pub(super) fn seed(path: &Path, now: Timestamp) {
+/// True when this call put the copy there.
+pub(super) fn seed(path: &Path, now: Timestamp) -> bool {
     if std::fs::symlink_metadata(path).is_ok() {
-        return;
+        return false;
     }
     let Some(template) = template() else {
-        return;
+        return false;
     };
     let Some(name) = path.file_name() else {
-        return;
+        return false;
     };
     // Made beside `path` under another name and linked into place, so a
     // second opener of the same path sees no file or a whole one.
     let mut part = name.to_os_string();
     part.push(format!(".template-{}", super::next_instance()));
     let part = path.with_file_name(part);
-    if std::fs::copy(template, &part).is_ok() && retime(&part, now).is_ok() {
-        let _ = std::fs::hard_link(&part, path);
-    }
+    let linked = std::fs::copy(template, &part).is_ok()
+        && retime(&part, now).is_ok()
+        && std::fs::hard_link(&part, path).is_ok();
     let _ = std::fs::remove_file(&part);
+    linked
 }
 
 /// Set the times the migrations recorded in the store at `path` to `now`.
@@ -143,6 +145,37 @@ mod tests {
             "{migrated:?}"
         );
         assert_eq!(copied, migrated);
+    }
+
+    /// The `applied_at` of every migration in the store at `path`, read
+    /// without opening it as a Store, so no migration can run.
+    fn applied_at(path: &Path) -> Vec<i64> {
+        let conn = Connection::open(path).unwrap();
+        let mut stmt = conn.prepare("SELECT applied_at FROM migrations").unwrap();
+        stmt.query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn seeding_puts_a_migrated_store_there_before_any_open_and_reuses_one_template() {
+        let dir = crate::testing::TempDir::new("store-template", "seeded");
+        let (first, second) = (dir.join("first.db"), dir.join("second.db"));
+        assert!(seed(&first, Timestamp(1_000)));
+        assert!(seed(&second, Timestamp(2_000)));
+        // Already migrated, at each opener's own time, with no Store opened.
+        let (one, two) = (applied_at(&first), applied_at(&second));
+        assert!(!one.is_empty());
+        assert_eq!(one.len(), two.len());
+        assert!(one.iter().all(|at| *at == 1_000), "{one:?}");
+        assert!(two.iter().all(|at| *at == 2_000), "{two:?}");
+        // A file already there is left alone.
+        assert!(!seed(&first, Timestamp(3_000)));
+        assert!(applied_at(&first).iter().all(|at| *at == 1_000));
+        // One template for the process: the same file both times.
+        assert_eq!(template(), template());
+        assert!(template().is_some());
     }
 
     #[test]
