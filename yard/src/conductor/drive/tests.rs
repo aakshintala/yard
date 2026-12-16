@@ -785,6 +785,11 @@ fn t849_runner(
                     id,
                     ok: serde_json::to_value(&ended).unwrap(),
                 },
+                // The job is not there (t-888: a stop that failed asks first).
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
                 Message::Cancel { id, .. } => Message::Error {
                     id,
                     error: CallError {
