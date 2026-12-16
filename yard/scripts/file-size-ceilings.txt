@@ -1319,7 +1319,7 @@
 # t-861: the worker runs the MergeBase call
 1812 yard/src/worker/runner.rs
 # t-883: yardd makes a lost job's dir before writing the exit it was sent, lets a lost job with no files through, and reads its copy of `exit` for recorded_lost (D-883-1)
-1537 yard/src/ports/job_runner/remote.rs
+1542 yard/src/ports/job_runner/remote.rs
 # t-880: the bundle_part call that reads a kept park bundle in parts
 1570 yard/src/worker/protocol.rs
 # t-880: the runner keeps a park bundle and answers bundle_part
