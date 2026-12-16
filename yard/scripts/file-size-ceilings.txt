@@ -1364,3 +1364,9 @@
 1837 yard/src/worker/runner.rs
 # t-816: grew 1576 -> 1581 lines (PROTOCOL 14 merge)
 1581 yard/src/worker/protocol.rs
+# t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
+1778 yard/src/ports/git/fake.rs
+# t-747: the merge of main (PROTOCOL 15) leaves the protocol file at its merged size
+1595 yard/src/worker/protocol.rs
+# t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
+1838 yard/src/worker/runner.rs
