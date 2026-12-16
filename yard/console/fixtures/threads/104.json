@@ -16,11 +16,10 @@
   "last_at": 1796214800000,
   "last_from": "yardd",
   "last_id": 105,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,7 +32,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,
@@ -70,7 +68,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,

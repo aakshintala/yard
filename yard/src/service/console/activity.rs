@@ -101,13 +101,14 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
 }
 
 /// The line for one of the owner's own writes, or `None` for a kind the
-/// owner's buttons do not write.
+/// owner's buttons do not write. A reply or a close goes to the thread's
+/// subscribers, so it names no one.
 fn owner_text(post: &Post) -> Option<String> {
     let to = &post.addressee;
     Some(match post.kind {
-        PostKind::Reply => format!("You replied to {to}"),
+        PostKind::Reply => "You replied in a thread".to_string(),
         PostKind::Answer => format!("You answered {to}'s question"),
-        PostKind::Closed => format!("You closed a topic with {to}"),
+        PostKind::Closed => "You closed a thread".to_string(),
         PostKind::Note => format!("You left a note for {to}"),
         _ => return None,
     })
