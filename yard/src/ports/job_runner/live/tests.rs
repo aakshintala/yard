@@ -22,7 +22,6 @@ use crate::testing::wait::{self, wait_until};
 use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
 mod browser_to_ci;
-mod check_end;
 mod every_job;
 mod measure;
 mod merge_generated;
@@ -1723,7 +1722,6 @@ fn the_check_does_not_inherit_the_runners_environment() {
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
     let names: Vec<&str> = log
         .lines()
@@ -1751,7 +1749,6 @@ fn the_check_does_not_inherit_the_runners_environment() {
         "CARGO_PKG_NAME",
         "TMPDIR",
         "YARD_WORKTREE",
-        // The mark that finds what the check started (t-755).
         "YARD_CHECK_ID",
     ];
     for name in names {
@@ -2207,29 +2204,6 @@ fn a_check_whose_supervisor_died_is_killed_before_it_is_reported_failed() {
     let exit = fs::read_to_string(setup.root.join(format!("state/{key}/exit"))).unwrap();
     assert_eq!(exit, "lost");
     assert!(!setup.root.join("tmp").join(key).exists());
-}
-
-/// t-755: a check that ends on its own leaves nothing it started running. The
-/// check starts one sleeper in its own process group and one that has left its
-/// session, then exits 0. Both are gone when the job has ended.
-#[test]
-fn a_check_that_ends_leaves_no_process_it_started_running() {
-    let setup = Setup::new("check-leaves-children");
-    let mut config = setup.config();
-    let (same, escaped) = (setup.root.join("same"), setup.root.join("escaped"));
-    config.check = format!(
-        "sleep 300 & echo $! > '{same}.tmp' && mv '{same}.tmp' '{same}'; {escaped}",
-        same = same.display(),
-        escaped = check_end::escaped_sleeper(&escaped, false),
-    );
-    let runner = LiveJobRunner::new(config);
-    let job = runner
-        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
-        .unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let (same, escaped) = (check_end::reap(&same), check_end::reap(&escaped));
-    assert!(!same, "the check ended but its background child still runs");
-    assert!(!escaped, "the check ended but its setsid child still runs");
 }
 
 /// Round 4: the supervisor is killed right after it spawns the check, before

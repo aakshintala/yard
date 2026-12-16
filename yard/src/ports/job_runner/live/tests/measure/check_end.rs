@@ -221,3 +221,26 @@ fn a_detached_process_whose_environment_is_hidden_is_named() {
         "{number} still ran and the log does not name it: {log}"
     );
 }
+
+/// t-755: a check that ends on its own leaves nothing it started running. The
+/// check starts one sleeper in its own process group and one that has left its
+/// session, then exits 0. Both are gone when the job has ended.
+#[test]
+fn a_check_that_ends_leaves_no_process_it_started_running() {
+    let setup = Setup::new("check-leaves-children");
+    let mut config = setup.config();
+    let (same, escaped) = (setup.root.join("same"), setup.root.join("escaped"));
+    config.check = format!(
+        "sleep 300 & echo $! > '{same}.tmp' && mv '{same}.tmp' '{same}'; {escaped}",
+        same = same.display(),
+        escaped = escaped_sleeper(&escaped, false),
+    );
+    let runner = LiveJobRunner::new(config);
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    let (same, escaped) = (reap(&same), reap(&escaped));
+    assert!(!same, "the check ended but its background child still runs");
+    assert!(!escaped, "the check ended but its setsid child still runs");
+}

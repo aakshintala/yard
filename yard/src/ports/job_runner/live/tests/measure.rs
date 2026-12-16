@@ -4,6 +4,8 @@
 use super::*;
 use crate::ports::job_runner::BuildMeasure;
 
+mod check_end;
+
 fn measure_of(setup: &Setup, key: &str) -> BuildMeasure {
     let text = fs::read_to_string(setup.root.join("state").join(key).join("measure")).unwrap();
     serde_json::from_str(&text).unwrap()
