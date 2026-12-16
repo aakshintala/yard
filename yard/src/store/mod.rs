@@ -97,6 +97,8 @@ mod session_log;
 mod session_read;
 mod severity;
 mod supersede;
+#[cfg(test)]
+mod template;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
@@ -205,8 +207,9 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
-    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
+    ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
+    open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -640,6 +643,8 @@ impl Store {
     /// Open, or create, the database file in WAL mode and bring its schema up
     /// to date.
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        template::seed(path, clock.now());
         Store::prepare(Store::connect(path)?, clock)
     }
 
@@ -655,6 +660,8 @@ impl Store {
         clock: Arc<dyn Clock>,
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        template::seed(path, clock.now());
         let conn = Store::connect(path)?;
         if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
             return Store::prepare(conn, clock);
@@ -731,6 +738,9 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
+        // A test store never outlives an OS crash (template.rs).
+        #[cfg(test)]
+        conn.pragma_update(None, "synchronous", "OFF")?;
         Ok(conn)
     }
 

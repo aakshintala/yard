@@ -9,7 +9,26 @@ impl Git for LiveGit {
         ticket: TicketId,
         outgoing: bundle::Outgoing,
     ) -> Result<Option<bundle::Bundled>, PortError> {
-        self.bundle_with(repo, ticket, outgoing, true)
+        self.bundle_with(repo, ticket, outgoing, true, false)
+    }
+
+    fn save_parked(
+        &self,
+        repo: &str,
+        _ticket: TicketId,
+        commit: &CommitSha,
+        branch: &str,
+    ) -> Result<PathBuf, PortError> {
+        self.keep_parked(repo, commit, branch)
+    }
+
+    fn delete_parked(
+        &self,
+        repo: &str,
+        branch: &str,
+        commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        self.drop_parked(repo, branch, commit)
     }
 
     fn worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
@@ -119,6 +138,8 @@ impl Git for LiveGit {
         };
         let pushed = fetch(&heads, format!("refs/remotes/{REMOTE}/{remote}"))?;
         let local = format!("refs/heads/{}", located.branch);
+        // A save the start is not built on, kept for the next job all the same.
+        let mut aside = None;
         let from = match start {
             Start::Wip => {
                 let saved = fetch(&wip, wip.clone())?;
@@ -126,7 +147,21 @@ impl Git for LiveGit {
                     (None, None) => None,
                     (Some(start), None) | (None, Some(start)) => Some(start),
                     (Some(pushed), Some(saved)) => {
-                        Some(self.saved_or_branch(&clone, &pushed, &saved)?)
+                        let start = self.saved_or_branch(&clone, &pushed, &saved)?;
+                        // A merge of main moves the branch past the commit a
+                        // save was made on, and the save is no descendant of
+                        // the pushed head then: its change still applies to
+                        // it (`restore_saved`), so it is kept, not dropped
+                        // before a job can have it.
+                        if start == pushed
+                            && self.is_save(&clone, &saved)?
+                            && self.contains(&clone, &format!("{saved}^"), &pushed)?
+                        {
+                            aside = Some(
+                                self.git(&clone, &["rev-parse", &format!("{saved}^{{commit}}")])?,
+                            );
+                        }
+                        Some(start)
                     }
                 }
             }
@@ -153,14 +188,16 @@ impl Git for LiveGit {
             return Ok(Located::Missing);
         };
         let from = self.git(&clone, &["rev-parse", &format!("{from}^{{commit}}")])?;
-        // Saved uncommitted work starts from its parent, with its files laid
-        // over as changes, as `worktree` restores it (parks.md section 3).
+        // Saved uncommitted work starts from its parent, clean: its files
+        // are laid over only when a job starts (`restore_saved`). A step of
+        // yardd's runs git here first, and a merge of main refuses to run
+        // over changes (parks.md section 3, t-747).
         let (from, over) = match self.is_save(&clone, &from)? {
             true => (
                 self.git(&clone, &["rev-parse", &format!("{from}^")])?,
                 Some(from),
             ),
-            false => (from, None),
+            false => (from, aside),
         };
         let staging = restoring(&located.path);
         self.git(&clone, &["worktree", "prune"])?;
@@ -185,8 +222,10 @@ impl Git for LiveGit {
             fs::create_dir_all(parent)
                 .map_err(|error| failed(format!("{}: {error}", parent.display())))?;
         }
-        // Files go over a worktree that is moved into place only once they
-        // are. `--force`: the branch may still be checked out at the old
+        // A worktree that keeps a save is made beside its path, with the
+        // note of the save in its git dir, and moved into place once both
+        // are there: a crash never leaves the real path usable without the
+        // note. `--force`: the branch may still be checked out at the old
         // root of this clone, which is not this one's to remove.
         let dir = if over.is_some() {
             &staging
@@ -202,8 +241,11 @@ impl Git for LiveGit {
             located.branch.as_ref(),
         ];
         self.git::<&OsStr>(&clone, &add)?;
-        if let Some(files) = over {
-            self.lay_over(&clone, dir, &located.path, &files)?;
+        if let Some(save) = over {
+            let kept = self.kept_save(dir)?;
+            fs::write(&kept, format!("{save}\n"))
+                .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+            self.move_into_place(&clone, dir, &located.path)?;
         }
         // The lock is held: set the clone's extension here, the rest in the worktree.
         self.git(&clone, &["config", "extensions.worktreeConfig", "true"])?;
@@ -213,6 +255,75 @@ impl Git for LiveGit {
             worktree: located,
             commit,
         })
+    }
+
+    fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
+        let path = &worktree.path;
+        let Some((kept, save)) = self.pending_save(path)? else {
+            return Ok(None);
+        };
+        // The save's change against its parent, merged onto the head as it is
+        // now.
+        let tree = self.merge_save(path, "HEAD", &save)?;
+        // A merge in progress (a repair job's) keeps the index its job
+        // resolves: the files go beside it, and what the merge touches comes
+        // as `.yard-saved` files.
+        let merging = self
+            .run(path, &["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])?
+            .success;
+        if merging {
+            self.lay_beside_merge(path, &tree)?;
+            fs::remove_file(&kept)
+                .map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+            return Ok(Some(CommitSha(save)));
+        }
+        // A stop after the files were laid and before the note was removed
+        // leaves them in the worktree, and `read-tree` refuses to lay them
+        // again: a worktree that already holds the tree is not laid over.
+        let status = self.git(path, &["status", "--porcelain", "--untracked-files=all"])?;
+        let laid = match status.is_empty() {
+            true => false,
+            false => {
+                let files = self.snapshot(path, WIP_SUBJECT)?;
+                self.git(path, &["rev-parse", &format!("{}^{{tree}}", files.0)])? == tree
+            }
+        };
+        if !laid {
+            self.git(path, &["read-tree", "-m", "-u", "HEAD", &tree])?;
+        }
+        self.git(path, &["reset", "--quiet"])?;
+        fs::remove_file(&kept).map_err(|error| failed(format!("{}: {error}", kept.display())))?;
+        Ok(Some(CommitSha(save)))
+    }
+
+    fn unused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let _clone = self.lock_clone(&relative)?;
+        let wip = wip_ref(&self.located(&relative, ticket).branch);
+        if self.git(&clone, &["ls-remote", REMOTE, &wip])?.is_empty() {
+            return Ok(None);
+        }
+        let refspec = format!("+{wip}:{wip}");
+        self.git(&clone, &["fetch", "--quiet", REMOTE, &refspec])?;
+        let save = self.git(&clone, &["rev-parse", &format!("{wip}^{{commit}}")])?;
+        if !self.is_save(&clone, &save)? {
+            return Ok(None);
+        }
+        // A head this clone does not hold cannot hold the save either.
+        let held = match head {
+            Some(head) => {
+                let args = ["merge-base", "--is-ancestor", &save, &head.0];
+                self.run(&clone, &args)?.code == Some(0)
+            }
+            None => false,
+        };
+        Ok((!held).then_some(CommitSha(save)))
     }
 
     fn changed(&self, worktree: &Worktree) -> Result<bool, PortError> {
@@ -498,6 +609,14 @@ impl Git for LiveGit {
             commit: self.head(path)?,
             renumbers,
         }))
+    }
+
+    fn clamp_ceilings(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        self.clamp_ceilings_in(worktree, merge)
     }
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {

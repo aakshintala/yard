@@ -9,6 +9,9 @@ impl Dispatcher {
     pub(super) fn read_main(&self) {
         for repo in self.config.repos.keys() {
             let ci = self.lanes.main_ci(repo);
+            if ci.is_ok() {
+                self.main_answered(repo);
+            }
             let finished = matches!(ci, Ok(BaseCi::Red));
             let red = match ci {
                 Ok(BaseCi::Red) => match self.counted_red(repo, false) {
@@ -202,6 +205,43 @@ impl Dispatcher {
         Ok(())
     }
 
+    /// A read of main answered, so GitHub answers for `repo`: `github` and
+    /// `github:<repo>` that no ticket holds, as a failed read leaves them,
+    /// close for a repo with no `release_hold`, whose release read keeps them otherwise (t-904). One a
+    /// ticket holds is that ticket's, closed by its pass or the sweep.
+    fn main_answered(&self, repo: &str) {
+        // A repo with a `release_hold` has its release read keep both, and
+        // that read's failure holds them open; `github` also stays while any
+        // repo's release read may hold it.
+        let reads_release = |repo: &str| {
+            self.config
+                .repos
+                .get(repo)
+                .is_some_and(|settings| settings.release_hold.is_some())
+        };
+        if reads_release(repo) {
+            return;
+        }
+        let mut names = vec![format!("github:{repo}")];
+        if !self.config.repos.keys().any(|of| reads_release(of)) {
+            names.push("github".to_string());
+        }
+        let held = match self.store.open_conditions() {
+            Ok(open) => open,
+            Err(error) => {
+                eprintln!("yardd: reading the github conditions: {error}");
+                return;
+            }
+        };
+        for open in held.iter().filter(|open| names.contains(&open.name)) {
+            if open.tickets.is_empty()
+                && let Err(error) = self.store.condition_close(&open.name)
+            {
+                eprintln!("yardd: the {} condition: {error}", open.name);
+            }
+        }
+    }
+
     /// A ticket that is closed or stopped waits on nothing, and the one
     /// marked as main's fix is not held by its red (unless an earlier-marked
     /// fix still holds its merge, which is a wait on main), nor one that admission
@@ -223,7 +263,16 @@ impl Dispatcher {
                 // marked for it waits on it no more (D-164-1).
                 let unmarked = crate::store::harness_host(&open.name)
                     .is_some_and(|host| ticket.host_mark.as_deref() != Some(host));
+                // A GitHub outage is held by a ticket whose wait is on
+                // GitHub: one whose pass ended another way holds it no more
+                // (t-904).
+                let github_over = (open.name == "github" || open.name.starts_with("github:"))
+                    && self
+                        .store
+                        .open_wait(id)?
+                        .is_none_or(|wait| wait.reason != "github");
                 let idle = ticket.state == TicketState::Closed
+                    || github_over
                     || unmarked
                     || stopped(&self.store.events(id)?).is_some()
                     || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)

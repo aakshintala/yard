@@ -32,7 +32,9 @@ impl Conductor<'_> {
     /// the ticket was edited since `spec`'s brief was built, the brief begins
     /// with the new text. The revision is read in the transaction that appends
     /// the start, so an edit lands wholly before the brief or wholly after the
-    /// start. Returns `None`, with nothing appended, when the job's inputs
+    /// start. A job whose start is already recorded on this revision and
+    /// model, one a full job cap held unstarted, appends no second start.
+    /// Returns `None`, with nothing appended, when the job's inputs
     /// were written for another revision by a pass that died before the
     /// supervisor took them, for an entry the ticket's `not-harness:`
     /// marks pass over now, or when those marks changed since the pick: the
@@ -189,6 +191,16 @@ impl Conductor<'_> {
                 self.mark_briefed(job, &mut started)?;
                 if let Some(node) = node {
                     self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
+                }
+                // A job an earlier pass recorded the start of, on this
+                // revision and this model, and that a host's job cap held
+                // unstarted since, records no second start: the event is the
+                // job's start, once (t-899).
+                let picked = model.as_ref().map(|(model, ..)| model.model.clone());
+                if started_at(rows, job.id) == Some(started.revision)
+                    && picked_model(rows, job.id) == picked
+                {
+                    return Ok((Some(started), None));
                 }
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
