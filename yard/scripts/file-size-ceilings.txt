@@ -1260,10 +1260,10 @@
 1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
-# t-763: the merge of main (base 1822 lines) and this branch's runtime_args, which starts the app from its arguments for the --data-dir tests
-1838 app/src/ui_tests.rs
+# t-763: the merge of main (base 1822 lines), this branch's runtime_args, which starts the app from its arguments for the --data-dir tests, and until_within, which the measure tests wait with
+1884 app/src/ui_tests.rs
 # t-763: the channel's list reports how far it scrolls (reach), so --measure-state scrolling can say no list scrolls instead of measuring nothing
-2199 app/src/ui/channel.rs
+2187 app/src/ui/channel.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (fake)
 1572 yard/src/ports/git/fake.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (the Push call carries it)
