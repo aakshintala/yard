@@ -8,6 +8,9 @@ impl Dispatcher {
             apply_caps(&self.store, &self.config, &self.shared, host)?;
         }
         apply_review_job_cap(&self.shared);
+        // Before placement: a moved ticket is placed on its new host and
+        // starts there this tick.
+        self.move_waited()?;
         let state = self.shared.lock().clone();
         // Held tickets run on the host that holds them; ready ones are
         // placed below; a requested close drops the claim and may have open
@@ -133,6 +136,27 @@ impl Dispatcher {
                     Some(_) => None,
                     None => pinned(&self.store.events(id)?, &self.config),
                 };
+                // The repo's `host_for_label` now keeps it off the host it is
+                // placed on or holds a claim on (set, or changed, since): it
+                // waits there, and its worktree is not moved from under it. A
+                // pass already running is not interrupted, and a close runs.
+                if !closing.contains(&id)
+                    && !busy.contains(&id)
+                    && let Some(on) = host.clone().or_else(|| pinned.clone())
+                    && self.config.hosts.contains_key(&on)
+                    && let Some(why) = kind_rule(&self.config, &ticket)
+                        .bars_placed(&on, host_kind(&self.config, &self.shared, &on))
+                {
+                    if !backing_off {
+                        let row = match state.paused {
+                            true => paused_row(id)?,
+                            false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
+                        };
+                        rows.push((id, row));
+                    }
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                    continue;
+                }
                 match pinned {
                     // Its host left the config: it waits, as on a host that is
                     // down, and is never run here instead.
@@ -148,9 +172,24 @@ impl Dispatcher {
                         unplaced.insert(id, (ticket.repo.clone(), why));
                         continue;
                     }
-                    // A close of a placed ticket runs where it is placed, whether
-                    // or not any host could place it anew.
+                    // A close runs whether or not any host could place the
+                    // ticket anew: a placed ticket's where it is placed, an
+                    // unplaced one's (no worktree to save) on the service
+                    // host, or on any connected host listing its repo while
+                    // that one is down. A close needs no lane, no fit and no
+                    // free host, so a ticket waiting for a lane still closes
+                    // (t-830).
                     Some(_) if closing.contains(&id) => {}
+                    None if closing.contains(&id) => {
+                        let service = self.config.service.host.as_str();
+                        let up = |on: &str| {
+                            connected(&self.config, &self.shared, on)
+                                && serves(&self.config, &self.shared, on, &ticket.repo)
+                        };
+                        if host.is_none() && !up(service) {
+                            host = self.config.hosts.keys().find(|on| up(on)).cloned();
+                        }
+                    }
                     // A ready ticket that is already placed runs where it is
                     // placed; one no connected host lists is unplaced all the
                     // same.
@@ -269,6 +308,10 @@ impl Dispatcher {
                 {
                     // Its own pass, running, records its own waits.
                     let row = self.refusal_row(why, id, &keys, &lane_given, taking.contains(&id));
+                    // A lane wait the repo's `host_for_label` kept on one
+                    // kind of host says so (worker.md section 6).
+                    let rule = kind_rule(&self.config, &ticket);
+                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted
@@ -382,7 +425,7 @@ impl Dispatcher {
     /// order, which is order.md section 3's. Each with its key, which names
     /// why one went before another (section 6b); `ready` gives the ready
     /// list's keys.
-    fn lane_order(
+    pub(super) fn lane_order(
         &self,
         waiting: Vec<(TicketId, Option<String>)>,
         ready: &[(Ticket, crate::store::Effective)],

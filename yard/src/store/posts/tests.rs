@@ -27,11 +27,6 @@ fn answer(sender: &str, reply_to: i64, body: &str) -> NewPost {
     }
 }
 
-/// Who owes the next post in the topic of `id`, or none once closed.
-fn owes(store: &Store, id: i64) -> Option<String> {
-    store.topic(id).unwrap().owes
-}
-
 fn filter(addressee: &str) -> PostFilter<'_> {
     PostFilter {
         addressee,
@@ -256,7 +251,6 @@ fn a_post_body_headline_and_title_are_redacted_on_write() {
         .new_post_headed(
             &post("surveyor", "owner", PostKind::Note, "body"),
             &[],
-            &[],
             Some(leak),
         )
         .unwrap();
@@ -383,7 +377,6 @@ fn a_github_token_yardd_holds_is_redacted_from_a_post() {
         .new_post_headed(
             &post("surveyor", "owner", PostKind::Note, "body"),
             &[],
-            &[],
             Some(&leak),
         )
         .unwrap();
@@ -483,45 +476,137 @@ fn a_role_is_silent_once_a_post_it_owes_on_waits_longer_than_the_minutes() {
     );
     // The bound is the one given: at 10 minutes, already silent.
     assert_eq!(store.silent(&roles, 10).unwrap(), [silent]);
-    // Answering the oldest leaves the later one, 91 minutes old.
+    // Answering the oldest settles the later one too: a post by the role
+    // clears every owed post older than it, in any topic (t-832).
     store
         .new_post(&reply("surveyor", first.id, "looked"))
         .unwrap();
-    assert_eq!(store.silent(&roles, 120).unwrap(), []);
+    assert_eq!(store.silent(&roles, 10).unwrap(), []);
+    // A post after that is owed again, from its own time.
+    clock.advance(minute);
+    let again = store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "and t-6"))
+        .unwrap();
+    clock.advance(minute * 11);
     assert_eq!(
-        store.silent(&roles, 90).unwrap(),
+        store.silent(&roles, 10).unwrap(),
         [Silent {
             role: "surveyor".to_string(),
-            since: later.at,
+            since: again.at,
         }]
     );
     // A closed thread owes nothing.
+    store.close_topic(again.id, "owner", None).unwrap();
     store.close_topic(later.id, "owner", None).unwrap();
     assert_eq!(store.silent(&roles, 10).unwrap(), []);
 }
 
+/// t-832: a role that posted a minute ago, anywhere, is not silent, and a
+/// post to it older than the limit with nothing after shows that post's age.
 #[test]
-fn a_reply_goes_to_the_other_party_and_the_one_that_did_not_write_last_owes() {
+fn a_role_that_posted_a_minute_ago_is_not_silent() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+    store
+        .new_post(&post(
+            "coordinator",
+            "surveyor",
+            PostKind::Note,
+            "elsewhere",
+        ))
+        .unwrap();
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a command the role runs over the socket, which uses its token,
+/// clears an older owed post as a post would.
+#[test]
+fn a_socket_command_by_the_role_clears_an_older_owed_post() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let token = store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "role:coordinator".to_string(),
+                hash: "ab".repeat(32),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+    assert!(store.token_used(token.id, "socket:1000").unwrap());
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a role sent nothing is idle, not silent, however long it says
+/// nothing.
+#[test]
+fn a_role_sent_nothing_is_never_silent() {
+    let (store, clock) = store();
+    store
+        .new_post(&post("owner", "surveyor", PostKind::Note, "not to it"))
+        .unwrap();
+    clock.advance(std::time::Duration::from_secs(60 * 60 * 24 * 30));
+    assert_eq!(store.silent(&["coordinator"], 10).unwrap(), []);
+}
+
+#[test]
+fn a_reply_goes_to_all_and_answers_what_waited_on_its_writer() {
     let (store, _) = store();
     let root = store
         .new_post(&post("owner", "surveyor", PostKind::Note, "look at t-3"))
         .unwrap();
-    assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
+    let waits = |name| {
+        store
+            .topic(root.id)
+            .unwrap()
+            .waiting_on(name)
+            .map(|post| post.id)
+    };
+    assert_eq!(waits("surveyor"), Some(root.id));
     let first = store
         .new_post(&reply("surveyor", root.id, "looked"))
         .unwrap();
     assert_eq!(
         (first.addressee.as_str(), first.topic),
-        ("owner", Some(root.id))
+        ("all", Some(root.id))
     );
-    // A plain reply to the owner asks it nothing: nobody owes.
-    assert_eq!(owes(&store, root.id), None);
+    // A reply to everyone waits on no one.
+    assert_eq!(waits("surveyor"), None);
+    assert_eq!(waits("owner"), None);
     let second = store.new_post(&reply("owner", first.id, "and?")).unwrap();
-    assert_eq!(second.addressee, "surveyor");
-    assert_eq!(owes(&store, root.id).as_deref(), Some("surveyor"));
-    // Two posts in a row by one party: the other still owes.
-    store.new_post(&reply("owner", root.id, "well?")).unwrap();
-    assert_eq!(owes(&store, second.id).as_deref(), Some("surveyor"));
+    assert_eq!(
+        (second.addressee.as_str(), second.topic),
+        ("all", Some(root.id))
+    );
 }
 
 #[test]
@@ -546,28 +631,24 @@ fn a_reply_to_a_reply_joins_the_roots_topic() {
 }
 
 #[test]
-fn only_the_two_parties_may_reply_and_a_given_addressee_must_be_the_other() {
+fn any_configured_role_may_reply_and_a_reply_names_no_addressee() {
     let (store, _) = store();
     let root = store
         .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
         .unwrap();
-    assert!(matches!(
-        store.new_post(&reply("flywheel", root.id, "me too")),
-        Err(StoreError::NotAParty { name, topic }) if name == "flywheel" && topic == root.id
-    ));
-    let to_self = NewPost {
-        addressee: Some("owner".to_string()),
-        ..reply("owner", root.id, "x")
-    };
-    assert!(matches!(
-        store.new_post(&to_self),
-        Err(StoreError::WrongAddressee { derived, .. }) if derived == "surveyor"
-    ));
+    let joined = store
+        .new_post(&reply("flywheel", root.id, "me too"))
+        .unwrap();
+    assert_eq!(joined.addressee, "all");
+    assert!(store.is_subscribed(root.id, "flywheel").unwrap());
     let named = NewPost {
         addressee: Some("surveyor".to_string()),
         ..reply("owner", root.id, "x")
     };
-    assert_eq!(store.new_post(&named).unwrap().addressee, "surveyor");
+    assert!(matches!(
+        store.new_post(&named),
+        Err(StoreError::Board(message)) if message.contains("drop --to")
+    ));
     assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
 }
 
@@ -621,10 +702,11 @@ fn an_answer_closes_a_question_and_may_name_any_post_in_its_topic() {
     let why = store
         .new_post(&reply("owner", question.id, "why?"))
         .unwrap();
-    assert!(matches!(
-        store.new_post(&answer("flywheel", why.id, "normal")),
-        Err(StoreError::NotAParty { .. })
-    ));
+    let refused = store.new_post(&answer("flywheel", why.id, "normal"));
+    assert!(
+        matches!(refused, Err(StoreError::MayNotClose { .. })),
+        "{refused:?}"
+    );
     let made = store.new_post(&answer("owner", why.id, "normal")).unwrap();
     assert_eq!(
         (made.addressee.as_str(), made.topic),
@@ -632,7 +714,6 @@ fn an_answer_closes_a_question_and_may_name_any_post_in_its_topic() {
     );
     let topic = store.topic(question.id).unwrap();
     assert!(!topic.open);
-    assert_eq!(topic.owes, None);
     let note = store
         .new_post(&post("owner", "surveyor", PostKind::Note, "x"))
         .unwrap();
@@ -712,7 +793,7 @@ fn the_author_or_the_recipient_may_close_a_topic_and_no_one_else() {
             by_author.body.as_str(),
             by_author.topic
         ),
-        (PostKind::Closed, "surveyor", "done", Some(one.id))
+        (PostKind::Closed, "all", "done", Some(one.id))
     );
     let first = store.new_post(&reply("owner", two.id, "hm")).unwrap();
     let by_recipient = store.close_topic(first.id, "owner", None).unwrap();
@@ -724,11 +805,11 @@ fn the_author_or_the_recipient_may_close_a_topic_and_no_one_else() {
             by_recipient.reply_to,
             by_recipient.topic
         ),
-        ("owner", "surveyor", "", Some(first.id), Some(two.id))
+        ("owner", "all", "", Some(first.id), Some(two.id))
     );
     for id in [one.id, two.id] {
         let topic = store.topic(id).unwrap();
-        assert!(!topic.open && topic.owes.is_none(), "{topic:?}");
+        assert!(!topic.open, "{topic:?}");
     }
 }
 
@@ -778,13 +859,11 @@ fn a_topic_for_all_takes_a_reply_from_anyone_and_only_its_author_closes_it() {
     let root = store
         .new_post(&post("owner", "all", PostKind::Question, "who?"))
         .unwrap();
-    assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
     let from_lane = store.new_post(&reply("lane-t-3", root.id, "me")).unwrap();
-    assert_eq!(from_lane.addressee, "owner");
-    assert_eq!(owes(&store, root.id), None);
+    assert_eq!(from_lane.addressee, "all");
     let from_author = store.new_post(&reply("owner", from_lane.id, "ok")).unwrap();
     assert_eq!(from_author.addressee, "all");
-    assert_eq!(owes(&store, root.id).as_deref(), Some("all"));
+    assert!(store.topic(root.id).unwrap().needs("all").is_some());
     assert!(matches!(
         store.close_topic(root.id, "lane-t-3", None),
         Err(StoreError::MayNotClose { .. })
@@ -855,7 +934,6 @@ fn open_topics_reads_roots_and_replies_in_one_snapshot() {
         fire_at.store(k, Ordering::SeqCst);
         for topic in store.open_topics("owner").unwrap() {
             assert!(topic.open, "closed topic listed at call {k}: {topic:?}");
-            assert!(topic.owes.is_some(), "no one owes at call {k}: {topic:?}");
         }
     }
     fire_at.store(usize::MAX, Ordering::SeqCst);
@@ -908,7 +986,7 @@ fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
                 topic.root.kind,
                 topic.root.ticket,
                 topic.others("owner"),
-                topic.owes.clone(),
+                topic.needs("owner").is_some(),
             )
         })
         .collect();
@@ -920,14 +998,14 @@ fn open_topics_are_the_ones_a_name_takes_part_in_oldest_first() {
                 PostKind::Question,
                 Some(t),
                 "surveyor".to_string(),
-                Some("owner".to_string())
+                true
             ),
             (
                 second.id,
                 PostKind::Note,
                 None,
                 "flywheel".to_string(),
-                None
+                false
             ),
         ]
     );
@@ -957,4 +1035,140 @@ fn a_question_body_is_an_object_not_a_positional_array() {
     assert!(QuestionBody::parse(array).is_err());
     let option_array = r#"{"topic": "yard", "keep_list": false, "title": "T", "context": [], "options": [["A", "L", true, [], []]], "recommendation": "A"}"#;
     assert!(QuestionBody::parse(option_array).is_err());
+}
+
+/// t-832: a later post from the role in another topic clears an older owed post.
+#[test]
+fn a_post_by_the_role_in_another_topic_clears_an_older_owed_post() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    store
+        .new_post(&post(
+            "coordinator",
+            "owner",
+            PostKind::Note,
+            "unrelated topic",
+        ))
+        .unwrap();
+    clock.advance(minute);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap(), []);
+}
+
+/// t-832: a role's post sent in the same millisecond as the owed post that
+/// follows it does not clear that newer post.
+#[test]
+fn a_post_sent_after_the_roles_last_post_in_the_same_millisecond_stays_owed() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+}
+
+/// t-832: in an open park the owner took, a reply the owner sends after the
+/// role's last act is owed even though the root is cleared.
+#[test]
+fn a_reply_in_a_taken_park_after_the_roles_last_act_is_owed() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let id = ticket(&store, "one", &[]).id;
+    store
+        .append_event(
+            id,
+            "parked",
+            &serde_json::json!({"step": "build", "reason": "job_failed", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    let taker = store.open_topics("flywheel").unwrap();
+    let root = taker[0].root.clone();
+    store
+        .new_post(&post("flywheel", "owner", PostKind::Note, "elsewhere"))
+        .unwrap();
+    let more = store
+        .new_post(&reply("owner", root.id, "and another"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["flywheel"], 120).unwrap(),
+        [Silent {
+            role: "flywheel".to_string(),
+            since: more.at,
+        }]
+    );
+}
+
+/// t-832, D-832-2: a command in the millisecond of an owed post does not
+/// clear it.
+#[test]
+fn a_command_in_the_millisecond_of_an_owed_post_does_not_clear_it() {
+    let (store, clock) = store();
+    let minute = std::time::Duration::from_secs(60);
+    let token = store
+        .issue_token(
+            &crate::store::NewToken {
+                identity: "role:coordinator".to_string(),
+                hash: "cd".repeat(32),
+                scope: serde_json::json!({}),
+                bind_uid: None,
+                ticket: None,
+                claim_gen: None,
+                expires_at: None,
+            },
+            "admin",
+        )
+        .unwrap();
+    let asked = store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look at t-3"))
+        .unwrap();
+    assert!(store.token_used(token.id, "socket:1000").unwrap());
+    clock.advance(minute * 200);
+    assert_eq!(
+        store.silent(&["coordinator"], 120).unwrap(),
+        [Silent {
+            role: "coordinator".to_string(),
+            since: asked.at,
+        }]
+    );
+}
+
+/// t-832, D-832-2: a post and the role's post in one millisecond are
+/// ordered by id, both orders.
+#[test]
+fn posts_in_one_millisecond_are_ordered_by_id() {
+    let minute = std::time::Duration::from_secs(60);
+    // The role's post comes first: the later owed post stays owed.
+    let (store, clock) = crate::store::testing::store();
+    store
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    store
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look"))
+        .unwrap();
+    clock.advance(minute * 200);
+    assert_eq!(store.silent(&["coordinator"], 120).unwrap().len(), 1);
+    // The owed post comes first: the role's post clears it.
+    let (store2, clock2) = crate::store::testing::store();
+    store2
+        .new_post(&post("owner", "coordinator", PostKind::Note, "look"))
+        .unwrap();
+    store2
+        .new_post(&post("coordinator", "owner", PostKind::Note, "mine"))
+        .unwrap();
+    clock2.advance(minute * 200);
+    assert_eq!(store2.silent(&["coordinator"], 120).unwrap(), []);
 }

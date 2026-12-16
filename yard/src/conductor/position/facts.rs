@@ -138,6 +138,12 @@ pub struct Facts {
     /// gave a finding the cause `environment`.
     pub verify_job: Option<JobId>,
     pub verify_reading: Option<String>,
+    /// The last verify's failed command and last error line, by each
+    /// finding it gave the cause `environment` (t-819).
+    pub verify_failed: Vec<(FindingId, String)>,
+    /// The findings the last verify added to `left_open`: an unpark of an
+    /// `environment` park undoes those and no other count (t-819).
+    pub verify_counted: Vec<FindingId>,
     /// The findings surveyor settled. Settlement is final: a verify that
     /// names one, before or after, does not open it again.
     pub settled: Vec<FindingId>,
@@ -223,6 +229,11 @@ pub struct Facts {
     /// and round; in a run of fixes the verifies, reviews and what a fix
     /// appends with its end neither join nor break it (t-803).
     pub repeated: Option<(Event, u32)>,
+    /// The head the newest check results ran on, and how many results in a
+    /// row it has, with no event between but wip saves and job bookkeeping:
+    /// a pass that ended without moving the head (t-762). `unparked` ends it,
+    /// as any other event does.
+    pub same_head_checks: Option<(CommitSha, u32)>,
     /// The model jobs started once more because they never reached a model:
     /// each kind, the head it ran on, and the rule that matched.
     pub retried: Vec<(JobKind, Option<CommitSha>, String)>,
@@ -290,6 +301,9 @@ pub struct Facts {
     /// The node a role last put the ticket at (`yard ticket place`): the
     /// walk starts there.
     pub placed: Option<String>,
+    /// A repair (or a repair that changed nothing) ended since the last
+    /// placement: a walk placed at a repair node finds it done.
+    pub placed_repaired: bool,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:

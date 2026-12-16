@@ -117,7 +117,7 @@ pub struct Condition {
     pub detail: Option<String>,
 }
 
-/// A subscription's fuel. `rate` (percent a day) and `resets_at` come with Fuel's readings;
+/// A subscription's fuel. `rate` (served as `rate_per_day`, percent a day) and `resets_at` come with Fuel's readings;
 /// without them the row shows only what is left.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Quota {
@@ -125,7 +125,7 @@ pub struct Quota {
     pub left: u32,
     /// When it resets, in words: "resets Mon 09:00".
     pub reset: String,
-    #[serde(default)]
+    #[serde(default, alias = "rate_per_day")]
     pub rate: Option<f64>,
     #[serde(default)]
     pub resets_at: Option<i64>,
@@ -426,7 +426,9 @@ pub struct Main {
 pub struct Trouble {
     /// `unstarted`, `untriaged`, or a kind the app does not know yet.
     pub kind: String,
-    pub role: String,
+    /// Null for a trouble no role owns, such as `backup_push`.
+    #[serde(default)]
+    pub role: Option<String>,
     pub count: u32,
     pub since: i64,
     /// The thread it links to, when it has one.
@@ -438,6 +440,15 @@ pub struct Trouble {
 mod tests {
     use super::*;
     use crate::fixtures::{Fake, Passkeys};
+
+    #[test]
+    fn a_quota_reads_the_served_rate_per_day() {
+        let q: Quota = serde_json::from_str(
+            r#"{"name":"c","left":50,"reset":"x","resets_at":5,"rate_per_day":4.5,"at_reset":1,"runs_out_at":null}"#,
+        )
+        .unwrap();
+        assert_eq!(q.rate, Some(4.5));
+    }
 
     #[test]
     fn a_host_with_no_job_cap_and_a_worker_with_no_threads_are_read() {

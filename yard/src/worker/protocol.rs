@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 14;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -130,6 +130,7 @@ impl CallError {
             PortError::Failed { message, .. } => ("failed", message.clone(), None),
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
+            PortError::MergeBlocked { message, .. } => ("merge_blocked", message.clone(), None),
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -150,6 +151,7 @@ impl CallError {
             "not_mergeable" => PortError::NotMergeable { port, message },
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
+            "merge_blocked" => PortError::MergeBlocked { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -224,6 +226,10 @@ pub enum GitCall {
     },
     Push {
         worktree: Worktree,
+        /// The commit this ticket last pushed, the only remote head a head
+        /// that rewrote it may be rebuilt on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_last_push: Option<CommitSha>,
     },
     SaveWip {
         worktree: Worktree,
@@ -233,6 +239,10 @@ pub enum GitCall {
     },
     AbortMerge {
         worktree: Worktree,
+    },
+    TakeMain {
+        worktree: Worktree,
+        paths: Vec<String>,
     },
     RenumberMigrations {
         worktree: Worktree,
@@ -260,11 +270,22 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::move_branch`]: the branch moved to a
+    /// rebuilt commit once its push is recorded.
+    MoveBranch {
+        worktree: Worktree,
+        from: CommitSha,
+        to: CommitSha,
+    },
     Parents {
         worktree: Worktree,
         commit: CommitSha,
     },
     Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    MergeBase {
         worktree: Worktree,
         commit: CommitSha,
     },
@@ -390,6 +411,18 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Keep the bundle (always whole) in a file and answer its size in
+        /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
+        /// reply passes the cap on a worker's line.
+        #[serde(default)]
+        kept: bool,
+    },
+    /// The next part of the bundle a `bundle` call with `kept` kept: up to
+    /// 4 MiB from `offset`. The runner answers a `BundlePart`, and removes
+    /// the file once a part reaches its end.
+    BundlePart {
+        repo: String,
+        offset: u64,
     },
 }
 
@@ -400,17 +433,20 @@ impl GitCall {
             GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CurrentHead { worktree }
-            | GitCall::Push { worktree }
+            | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::TakeMain { worktree, .. }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
+            | GitCall::MoveBranch { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
+            | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -442,7 +478,8 @@ impl GitCall {
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
-            | GitCall::Bundle { .. } => None,
+            | GitCall::Bundle { .. }
+            | GitCall::BundlePart { .. } => None,
         }
     }
 
@@ -493,6 +530,7 @@ impl GitCall {
                     outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
+                | GitCall::BundlePart { .. }
         )
     }
 }
@@ -645,6 +683,11 @@ pub enum Message {
         /// (worker.md section 6c), 0 for none; absent from an older worker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         test_threads: Option<u32>,
+        /// The host's OS, from the worker's build target: `mac` for macOS,
+        /// `linux` (worker.md section 6, the placement by label). Absent
+        /// from an older worker: its host is of no kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused { reason: String },
@@ -1171,6 +1214,7 @@ mod tests {
             ending: None,
             every_job: None,
             token_limit: None,
+            measure_build: false,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
@@ -1444,6 +1488,7 @@ mod tests {
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
             test_threads: Some(4),
+            os: Some("mac".to_string()),
         };
         round_trip(message, "capacity");
     }
@@ -1525,6 +1570,10 @@ mod tests {
                 held_by: crate::ports::HeldBy::Port,
             },
             PortError::BranchMissing {
+                port,
+                message: message.clone(),
+            },
+            PortError::MergeBlocked {
                 port,
                 message: message.clone(),
             },

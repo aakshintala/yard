@@ -3,6 +3,18 @@
 use super::*;
 
 impl Conductor<'_> {
+    /// Lays a save a reroot kept aside over the worktree of an author job.
+    /// Apart from `run_job`, whose frame it would grow past the stack limit.
+    #[inline(never)]
+    fn restore_kept_save(&self, spec: &JobSpec) -> Result<(), ConductorError> {
+        if author_node(spec).is_some()
+            && let Some(worktree) = self.worktree_of(spec.ticket)?
+        {
+            self.git.restore_saved(&worktree)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -23,11 +35,7 @@ impl Conductor<'_> {
         // Saved work a reroot kept aside is laid over the worktree now, at a
         // job's start, and never before a step of yardd's (parks.md section
         // 3, t-747).
-        if author_node(spec).is_some()
-            && let Some(worktree) = self.worktree_of(spec.ticket)?
-        {
-            self.git.restore_saved(&worktree)?;
-        }
+        self.restore_kept_save(spec)?;
         let mut filled = spec.clone();
         self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
@@ -216,7 +224,23 @@ impl Conductor<'_> {
         // The merge lock is kept by its own keeper, not renewed here.
         let state = loop {
             let (holder, lease) = (&self.config().holder, self.config().lease);
-            match self.jobs.wait_for(&handle, lease / 2)? {
+            let waited = match self.jobs.wait_for(&handle, lease / 2) {
+                Ok(waited) => waited,
+                // The host registered again without the job and yardd ended
+                // it as lost: the host's doing, not the ticket's, so no
+                // failure counts and the next pass starts a new job
+                // (D-857-1).
+                Err(error) => {
+                    let lost = self.store.jobs(spec.ticket)?.iter().any(|row| {
+                        row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER)
+                    });
+                    if lost {
+                        return Err(Halt::Wait(step, Wait::HostDown(self.config().host.clone())));
+                    }
+                    return Err(error.into());
+                }
+            };
+            match waited {
                 Some(state) => break state,
                 // The host marks are read at every renewal, so a mark set,
                 // changed or cleared while the job runs ends the pass at the
@@ -603,6 +627,7 @@ impl Conductor<'_> {
                     elsewhere,
                     quotes,
                     titles,
+                    failed,
                     ..
                 }) => JobOutput::Verify {
                     reading: reading.filter(|_| !open.is_empty()),
@@ -615,6 +640,7 @@ impl Conductor<'_> {
                     elsewhere,
                     quotes,
                     titles,
+                    failed,
                 },
                 Ok(output) => output,
                 // Checked when the job ended: a form that no longer reads,

@@ -2,8 +2,11 @@
 
 use super::*;
 
+mod ci_verdict;
+mod generated;
 mod models_and_roles;
 mod sections;
+mod subjects;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
@@ -466,7 +469,7 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
     assert_eq!(service.host, "lane-host");
     assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
     assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
-    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 24));
+    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
     assert_eq!(
         (service.worker_lease_secs, service.host_alert_secs),
         (7_200, 3_600)
@@ -507,6 +510,89 @@ fn red_main_holds_merges_loads_and_defaults_to_true() {
     assert_ne!(off, text);
     let config = Config::parse(&off, Path::new("")).unwrap();
     assert!(!config.repos["example/widgets"].red_main_holds_merges);
+}
+
+/// A repo's flake keys default to today's behaviour, and each loads on its
+/// own; an unknown policy is refused.
+#[test]
+fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
+    assert!(repo.file_flake_tickets);
+
+    let set = |keys: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\n{keys}"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("flake = \"fail\"\n"), Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::Fail);
+    assert!(repo.file_flake_tickets);
+
+    let off = set("file_flake_tickets = false\n");
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
+    assert!(!repo.file_flake_tickets);
+
+    let unknown = set("flake = \"retry\"\n");
+    assert!(Config::parse(&unknown, Path::new("")).is_err());
+}
+
+/// `host_for_label` loads a label's host kind (worker.md section 6),
+/// defaults to none, and refuses a kind that is not `mac` or `linux`.
+#[test]
+fn host_for_label_loads_and_refuses_an_unknown_kind() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].host_for_label.is_empty());
+
+    let set = |kind: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\nhost_for_label = {{ \"area:app\" = \"{kind}\" }}\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("mac"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Mac));
+    let config = Config::parse(&set("linux"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Linux));
+
+    for refused in ["windows", "macos", "Mac"] {
+        assert!(
+            Config::parse(&set(refused), Path::new("")).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+/// `rerun_failed_checks` loads, default `true` (repos.md section 2).
+#[test]
+fn rerun_failed_checks_loads_and_defaults_to_true() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].rerun_failed_checks);
+
+    let off = text.replacen(
+        "main_checks = [\"ci\"]\n",
+        "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+        1,
+    );
+    assert_ne!(off, text);
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    assert!(!config.repos["example/widgets"].rerun_failed_checks);
 }
 
 /// F9: `pull_requests` loads with its defaults, a full table loads, and
@@ -983,6 +1069,29 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
     let bad = with("migrations = { dir = \"m\", version = \"YYYY\" }");
     assert!(Config::parse(&bad, Path::new("")).is_err());
 
+    // `merge_method` is `squash` unless a repo names `merge`; `rebase` and
+    // `queue` are refused (t-653, D-653-1).
+    use crate::ports::github::MergeMethod;
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_method,
+        MergeMethod::Squash
+    );
+    let config = Config::parse(&with("merge_method = \"merge\""), Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_method,
+        MergeMethod::Merge
+    );
+    for refused in ["rebase", "queue"] {
+        let bad = with(&format!("merge_method = \"{refused}\""));
+        let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not supported; see t-653"), "{error}");
+    }
+    let error = Config::parse(&with("merge_method = \"fast\""), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("merge_method"), "{error}");
+
     // `format` is unset unless a repo names one (t-540).
     let config = Config::parse(&text, Path::new("")).unwrap();
     assert_eq!(config.repos["example/widgets"].format, None);
@@ -1038,7 +1147,9 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
+        merge_method: Default::default(),
         migrations: None,
+        generated: Vec::new(),
         base_branch: "main".to_string(),
         check: "true".to_string(),
         check_tests: None,
@@ -1069,6 +1180,12 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         export: Export::default(),
         release_hold: None,
         red_main_holds_merges: true,
+        flake: FlakePolicy::PassOnRerun,
+        file_flake_tickets: true,
+        ci_verdict: None,
+        ci_test_jobs: Vec::new(),
+        close_issue: Default::default(),
+        rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
         second_review: None,
         lanes: None,
@@ -1079,11 +1196,14 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         pipeline: None,
         ticket_template: None,
         pr_template: None,
+        pr_title: None,
+        commit_message: None,
         briefs: None,
         job_build_dir: JobBuildDir::Slot,
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        host_for_label: Default::default(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
@@ -1123,3 +1243,31 @@ const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n
 
 /// The key the step test's second questions entry ends on.
 const WEEKLY: &str = "quota_key = \"weekly\"";
+
+/// `job_build_dir` takes `slot`, `worktree` and `slot_copy`; any other value
+/// fails the load, naming it (repos.md section 3).
+#[test]
+fn job_build_dir_takes_slot_copy_and_refuses_other_values() {
+    let text = testing::text("yard.db");
+    let with = |value: &str| {
+        let changed = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\njob_build_dir = \"{value}\"\n"),
+            1,
+        );
+        assert_ne!(changed, text);
+        Config::parse(&changed, Path::new(""))
+    };
+    for (value, dir) in [
+        ("slot", JobBuildDir::Slot),
+        ("worktree", JobBuildDir::Worktree),
+        ("slot_copy", JobBuildDir::SlotCopy),
+    ] {
+        let config = with(value).unwrap();
+        assert_eq!(config.repos["example/widgets"].job_build_dir, dir);
+    }
+    for value in ["copy", "slot-copy", "Slot_copy"] {
+        let error = with(value).unwrap_err().to_string();
+        assert!(error.contains(value), "{value}: {error}");
+    }
+}

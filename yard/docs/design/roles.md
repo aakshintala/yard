@@ -209,6 +209,8 @@ Admin only.
 | Open topics | Each open topic addressed to the role is closed by `yardd`, with a `closed` post saying the role was removed |
 | The reload | As `yard config reload` |
 | The record | `role.removed` {`name`, `by`, `tokens_revoked`, `topics_closed`} |
+| One transaction | After the reload, the last check of the role's work, the revoking, the closing and the record are one write transaction: a failure in any takes the role back |
+| After it | A park or commitment written for the role is refused, naming it: the write reads the latest `config.reloaded` (its `roles`) or `role.removed` inside its own transaction, so a request that checked the config from before the removal cannot leave work nobody takes (t-731) |
 
 The role's posts, decisions, lessons and journal stay in the store under its name. A post to the name is refused as one to any name that is not a role. The console drops its Direct row; its threads stay in search.
 
@@ -511,7 +513,7 @@ The session ends when its process exits. The preamble tells it to stop once the 
 | End reason | When |
 |---|---|
 | `settled` | The topic is closed, the post answered or ratified, the note answered by a post that replies to it, the ticket unparked or closed, the commitment done or dropped, the self-improvement run's report written; for a fire of a repeating commitment, the session exited without `timeout` or `failed`, since the commitment itself stays open |
-| `waiting` | The subject is a topic and the other party owes the next post, or the activation opened a topic to another role about its subject's ticket and that role owes the next post |
+| `waiting` | The subject is an open topic the role has posted in, nothing after its last post there is addressed to it or tags it, and another name is subscribed to it; or the activation opened a topic to another role about its subject's ticket and the same holds there |
 | `unsettled` | Neither |
 | `timeout` | Stopped at `activation_max_minutes` |
 | `failed` | The job failed (`delegate` status other than `DONE` or `DONE_WITH_CONCERNS`) |
@@ -882,7 +884,7 @@ What changed since `shown_seq`, in a boundary prompt:
 - Each decision, by any role, that part 7 of a brief built now would carry and that was recorded after `shown_seq`, whole, within `decisions_max_bytes`, with the part's left-out line.
 - Each lesson matching the subject that was added, rescoped or retired after `shown_seq`, within `lessons_matched_max_bytes`.
 
-What is new on its subject, in a boundary prompt: a post addressed to the role, tagging it, or replying to one of its posts is given whole. Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is a member of it from then on, and the topic's later traffic is mostly not its business; it is not woken by that traffic (console-api.md, a reply's addressee), and it should not pay to read it all on its next wake either.
+What is new on its subject, in a boundary prompt: a post addressed to the role, tagging it, replying to one of its posts, or written in a thread whose only subscribers are the role and the writer is given whole (a reply names no addressee, so in a thread of two it is to the role). Every other post since `shown_seq` is one line, as a headline is, with `yard read --topic <id>` for the text. A role brought into a topic for one question is a member of it from then on, and the topic's later traffic is mostly not its business; it is not woken by that traffic (console-api.md, a reply's addressee), and it should not pay to read it all on its next wake either.
 
 A boundary prompt opens with how long ago the session last ran and the line "read a file or document again before you rely on what you read earlier". The store's changes are in the prompt; a checkout's are not.
 

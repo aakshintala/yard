@@ -604,6 +604,7 @@ impl Worker {
                 repo: repo.to_string(),
                 outgoing,
                 whole: false,
+                kept: false,
             };
             let message = Message::Git {
                 id: 0,
@@ -685,7 +686,7 @@ impl Worker {
             .unwrap_or_else(PoisonError::into_inner)
             .push(worker_token.to_string());
         match call {
-            GitCall::Push { worktree } => {
+            GitCall::Push { worktree, .. } => {
                 let repo = worktree_repo(&worktree)?;
                 let pushed = pushed(&repo, Outgoing::Head, &branch_to)?;
                 json(serde_json::to_value(pushed.ok_or_else(missing)?))

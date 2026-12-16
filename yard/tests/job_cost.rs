@@ -59,6 +59,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
         cache_max_gb: None,
+        measure_build: false,
         running_test_pattern: None,
         test_report: None,
         job_timeout: None,
@@ -339,8 +340,11 @@ fn a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read(
             .replace("STATUS: DONE", "STATUS: BLOCKED");
         fs::write(root.join("played"), blocked).unwrap();
         let program = root.join("claude");
+        // The harness holds standard input open until the turn ends, so
+        // the script reads only the prompt's one stream-json line. Not
+        // `timeout`: stock macOS has none, and the prompt was left empty.
         let script = format!(
-            "#!/bin/sh\ntimeout 2 cat > '{}'\ncat '{}'\n",
+            "#!/bin/sh\nhead -n 1 > '{}'\ncat '{}'\n",
             root.join("prompt").display(),
             root.join("played").display()
         );

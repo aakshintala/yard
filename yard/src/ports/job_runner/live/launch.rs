@@ -62,6 +62,7 @@ impl LiveJobRunner {
             ending: None,
             every_job: None,
             token_limit: spec.token_limit,
+            measure_build: false,
         };
         if spec.kind == JobKind::Check {
             let mut check = CheckOrder {
@@ -126,6 +127,11 @@ impl LiveJobRunner {
             return Ok(order);
         }
         order.model = Some(self.model(spec, refused)?);
+        // A lane's model job ends by measuring the build output its worktree
+        // holds, where the repo's builds belong in a slot (repos.md
+        // section 6). A review job sent to the review worker runs in a
+        // checkout of its own, which is not measured.
+        order.measure_build = self.config.measure_build;
         // The author's jobs end by formatting their change; a merge repair
         // does not, so the resolution its review measures is its own.
         if matches!(spec.kind, JobKind::Build | JobKind::Fix) && spec.conflict.is_none() {
@@ -144,6 +150,13 @@ impl LiveJobRunner {
         let template = briefs.read(&name).map_err(failed)?;
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
+        let generated = match spec.conflict.as_ref().map(|conflict| &conflict.generated) {
+            Some(generated) if !generated.is_empty() => {
+                let section = briefs.read(MERGE_GENERATED_BRIEF).map_err(failed)?;
+                generated_section(&section, generated)
+            }
+            _ => String::new(),
+        };
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
             let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
@@ -164,7 +177,7 @@ impl LiveJobRunner {
             // ticket and its own work already.
             if let Some(news) = &spec.lane.news {
                 let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
-                let end = fill(end, &spec, &self.config.base_branch);
+                let end = fill(end, &spec, &self.config.base_branch, &generated);
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
@@ -180,7 +193,7 @@ impl LiveJobRunner {
             spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
-        order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
+        order.prompt = Some(fill(&template, &spec, &self.config.base_branch, &generated));
         Ok(order)
     }
 

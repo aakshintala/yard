@@ -5,7 +5,8 @@ use super::*;
 impl Conductor<'_> {
     /// Finish a merged ticket, or one asked to close with no merge, in
     /// sub-steps: close the PR (a close request only), post the resolution
-    /// note, close the issue, remove the worktree, delete the remote branch,
+    /// note, close the issue unless the repo's `close_issue` leaves it open,
+    /// remove the worktree, delete the remote branch,
     /// then close the ticket. Each sub-step's event is appended
     /// after its work, so a pass that dies resumes at the first sub-step the
     /// record does not show. Posting the note is idempotent by its marker, so
@@ -104,7 +105,10 @@ impl Conductor<'_> {
                 github.post_resolution(&ticket.repo, issue, &marker, &note)?;
                 self.append(ticket.id, &Event::ResolutionNoted { issue })?;
             }
-            if !facts.issue_closed {
+            // The repo's `close_issue` may leave the issue open: the note
+            // above says what yard did, and nothing is recorded, so the
+            // sync neither closes the issue nor reads it as reopened.
+            if !facts.issue_closed && self.config().close_issue.closes(merged) {
                 let how = match merged {
                     true => IssueClose::Completed,
                     false => IssueClose::NotPlanned,

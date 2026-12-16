@@ -127,3 +127,166 @@ fn rewritten_on_a_head_that_descends_adopts_as_without_it() {
     assert_eq!(payload["rewritten"], false);
     assert_eq!(payload["abandoned"], serde_json::Value::Null);
 }
+
+/// t-798: CI failed on the pushed `c1`, and a job amended it as `a1`, a head
+/// that does not descend from it, with the remote branch then at `remote`.
+/// The names of the rows the pass after the unpark appends, and its outcome.
+fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outcome) {
+    rerun_then(world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::CiFailed);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    world.git.set_remote_head(Some(remote));
+    world.git.rebuild_next_push(sha("b1"));
+    world.git.set_head(sha("a1"));
+    world.git.leave_unchanged();
+    unpark(world, ticket);
+    let before = world.record(ticket).len();
+    let outcome = world.run(ticket).outcome;
+    (world.record(ticket)[before..].to_vec(), outcome)
+}
+
+#[test]
+fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let (rows, outcome) = amended(&world, ticket, "c1");
+
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert_eq!(
+        rows,
+        ["worktree.moved", "check.done", "push.rebuilt", "push.done"]
+    );
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("b1")]);
+    let events = world.store.events(ticket).unwrap();
+    let rebuilt = events.iter().find(|e| e.name == "push.rebuilt").unwrap();
+    assert_eq!(rebuilt.payload["replaced"], "a1");
+    assert_eq!(rebuilt.payload["remote"], "c1");
+    assert_eq!(rebuilt.payload["commit"], "b1");
+    let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+    assert_eq!(pushed.payload["commit"], "b1");
+
+    // The rebuilt head holds the checked tree: the next pass checks nothing.
+    let pending = FakeGitHub::snapshot(&sha("b1"), CheckState::Pending);
+    world.github.set_pr(PrNumber(1), pending).unwrap();
+    let before = world.record(ticket).len();
+    assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
+    assert!(!world.record(ticket)[before..].contains(&"check.done".to_string()));
+}
+
+#[test]
+fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothing() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // Someone else pushed x1 over c1.
+    let (_, outcome) = amended(&world, ticket, "x1");
+
+    let Outcome::Park(report) = outcome else {
+        panic!("expected a park: {outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::HeadMoved);
+    assert!(report.seen.contains("x1"), "{}", report.seen);
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+}
+
+/// t-798: the ticket is checked and parked at the push on `a1`, an amended
+/// `c1`, with the remote branch at `remote`.
+fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
+    rerun_then(world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    world.git.set_remote_head(Some(remote));
+    world.git.set_head(sha("a1"));
+    world.git.leave_unchanged();
+    unpark(world, ticket);
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+}
+
+#[test]
+fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is_retried() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(_) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    world.git.set_remote_head(Some("c1"));
+    world.git.rebuild_next_push(sha("b1"));
+    world.git.set_head(sha("a1"));
+    world.git.leave_unchanged();
+    world.git.fail_next_push();
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    // The pass fails at the push: nothing is recorded for it.
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(!rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"push.done".to_string()), "{rows:?}");
+    assert_eq!(world.git.pushed(), [sha("c1")]);
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("a1")
+    );
+
+    // The next pass retries: the same tree, so the check is not run again.
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.iter().skip(1).any(|r| r == "check.done"), "{rows:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("b1")]);
+}
+
+#[test]
+fn a_push_that_landed_without_its_event_is_recorded_and_the_branch_moved_with_receipts_kept() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    parked_at_push(&world, ticket, "x1");
+    // The push put b1, a1's tree on c1, on the remote and the process
+    // stopped: the branch is still at a1 and nothing was recorded.
+    world.git.set_parents("b1", &["c1"]);
+    world.git.set_tree("b1", "tree-a1");
+    world.git.set_remote_head(Some("b1"));
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"review.done".to_string()), "{rows:?}");
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("b1")
+    );
+}
+
+#[test]
+fn a_rebuild_whose_branch_was_moved_but_event_lost_is_recorded_not_taken_for_new_work() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    parked_at_push(&world, ticket, "x1");
+    world.git.set_parents("b1", &["c1"]);
+    world.git.set_tree("b1", "tree-a1");
+    world.git.set_remote_head(Some("b1"));
+    world.git.set_head(sha("b1"));
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+}

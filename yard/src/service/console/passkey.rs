@@ -342,9 +342,14 @@ impl Console {
                 | Target::End(_)
                 | Target::Open
                 | Target::Place(_)
-                | Target::Mute(_)
-                // Hiding a channel changes what the owner sees, like a mute.
+                | Target::Subscribe(_)
+                | Target::Unsubscribe(_)
+                // Hiding a channel changes what the owner sees, like an
+                // unsubscribe.
                 | Target::Hidden(_)
+                // Dismissing alerts changes what Needs you counts, and
+                // resolves nothing (console-api.md, Needs you, Dismiss).
+                | Target::Dismiss
                 | Target::Summary(_)
                 | Target::Seen(_)
                 | Target::Title(_)
@@ -585,7 +590,10 @@ impl Console {
         let session = request.session.map(|value| sha256_hex(value.as_bytes()));
         let done = match route {
             "enrol/options" => self.enrol_options(&webauthn, &body),
-            "enrol" => self.enrol(&webauthn, &body),
+            // The app's enrolment comes from `https://<rp_id>`, as its
+            // sign-in does (`docs/design/app.md`, Sign-in); the one-time code
+            // still gates it.
+            "enrol" => self.enrol(self.app_webauthn().as_ref().unwrap_or(&webauthn), &body),
             "login/options" => self.login_options(&webauthn),
             "login" => return self.login(&webauthn, &body),
             "logout" => return self.logout(session.as_deref(), request.bearer),

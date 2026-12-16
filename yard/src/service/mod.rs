@@ -8,17 +8,19 @@
 
 pub mod actor;
 pub mod authz;
+pub mod backup_push;
 pub mod console;
 mod daemon;
 pub mod dead_holds;
 pub mod deploy_pick;
+pub mod drops;
 pub mod gate;
 pub mod hold;
 pub mod hosts;
 mod lines;
 mod live_lanes;
 pub mod owner;
-mod pass;
+pub(crate) mod pass;
 pub mod quick_check;
 pub mod reload;
 pub mod roles_d;
@@ -37,6 +39,7 @@ use serde::Serialize;
 
 use crate::conductor::{ConductorError, Report};
 use crate::config::Config;
+use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
 use crate::ports::git::Git;
 use crate::ports::github::live::TokenCache;
@@ -57,6 +60,7 @@ use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
 
+pub use crate::store::LOST_ON_REGISTER;
 pub use pass::{Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on, stop_jobs};
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
@@ -102,6 +106,9 @@ pub struct Shared {
     /// What the console tells the notification sender: which device's
     /// console is in view, and the tests asked for.
     pub push: Arc<crate::push::Hub>,
+    /// The log of dropped and refused connections, one line per peer and
+    /// reason per minute.
+    pub drops: drops::Drops,
 }
 
 /// The longest reason a pause may carry, in bytes.
@@ -322,6 +329,7 @@ impl Shared {
             tokens: TokenCache::default(),
             read_local_gauges: std::sync::atomic::AtomicBool::new(false),
             push: Arc::default(),
+            drops: drops::Drops::default(),
         }
     }
 
@@ -414,6 +422,17 @@ pub trait Lanes: Send + Sync {
     /// Whether the repo allows GitHub's auto-merge, as `yard review
     /// trust-on` reads it (identities.md, the amendment of 2026-12-06). An
     /// implementation that cannot read it answers an error, never "off".
+    /// Main's red run for its fix ticket (pipeline.md section 5), unless
+    /// `filed` says its head was. None where it cannot be read.
+    fn main_run(
+        &self,
+        _: &str,
+        _: &[String],
+        _: &dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        Ok(None)
+    }
+
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
         Err(ConductorError::Port(PortError::Failed {
             port: "github",
@@ -473,9 +492,23 @@ pub trait Lanes: Send + Sync {
         Ok(())
     }
 
+    /// Remove `ticket`'s worktree of `repo` on `host`, which the ticket was
+    /// moved off (parks.md section 3, Moved after a lane wait): through the
+    /// host's worker when it has one. Lanes with no worktrees have none to
+    /// remove.
+    fn remove_worktree(
+        &self,
+        _host: &str,
+        _repo: &str,
+        _ticket: TicketId,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+
     /// Stop the ticket's job started under `key` on this host, through the
-    /// runner its passes use, and return once it no longer runs.
-    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+    /// runner its passes use, and return once it no longer runs:
+    /// [`crate::cli::JobStop::Gone`] when the host had no such job.
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let _ = ticket;
         Err(ConductorError::Port(PortError::Failed {
             port: "job_runner",

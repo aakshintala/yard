@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// One `[repos.<name>] generated` entry: the files `paths` matches are
+/// written by `regenerate`, a shell command run in the worktree, and never
+/// merged as text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generated {
+    pub paths: Glob,
+    pub regenerate: String,
+}
+
+impl Generated {
+    /// The first entry of `generated` whose glob matches `path`.
+    pub fn matching<'a>(generated: &'a [Generated], path: &str) -> Option<&'a Generated> {
+        generated.iter().find(|entry| entry.paths.matches(path))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
@@ -46,6 +63,10 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
+    /// (repos.md section 2). `rebase` and `queue` fail config load.
+    #[serde(default)]
+    pub merge_method: crate::ports::github::MergeMethod,
     /// Optional: the repo's migrations, `{ dir = "<path>", version =
     /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
     /// renumbers a migration the branch adds that takes a version main's
@@ -53,6 +74,14 @@ pub struct Repo {
     /// is renumbered.
     #[serde(default)]
     pub migrations: Option<crate::ports::git::Migrations>,
+    /// Optional: files a command writes, `[{ paths = "<glob>", regenerate =
+    /// "<command>" }]` (repos.md section 2). A merge of main that conflicts
+    /// in a file one glob matches takes main's copy of it, and the
+    /// entry's command, run in the worktree once the rest is resolved,
+    /// writes it again from the merged code (contracts.md, the merge step).
+    /// Unset: generated files are merged as text, as any other.
+    #[serde(default)]
+    pub generated: Vec<Generated>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
@@ -165,11 +194,44 @@ pub struct Repo {
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
+    /// What a check that failed and passed its rerun counts as (repos.md
+    /// section 2): `pass_on_rerun`, a pass, or `fail`, a failure as a real
+    /// one is. Either way its flaky tests are recorded as sightings.
+    #[serde(default)]
+    pub flake: FlakePolicy,
+    /// Whether a test's second sighting files a "Flaky test: X" ticket (or
+    /// opens one closed quiet). `false` still records every sighting.
+    /// Default `true`.
+    #[serde(default = "default_file_flake_tickets")]
+    pub file_flake_tickets: bool,
+    /// Whether yardd decides the repo's CI and posts it as `yard/ci`
+    /// (ci-throughput.md section 1): unset, the checks decide as before;
+    /// `known_failing`, failures main has now are forgiven; `strict`, any
+    /// failed test fails it.
+    #[serde(default)]
+    pub ci_verdict: Option<CiVerdict>,
+    /// The repo's test jobs, each with the artifact it uploads its JUnit
+    /// report and binary list in (D-858-1). A job named here that ran and
+    /// has no such artifact fails the verdict; a job not named is judged
+    /// by its conclusion alone.
+    #[serde(default)]
+    pub ci_test_jobs: Vec<TestJob>,
+    /// Whether a failed Actions check is rerun once, after main is merged
+    /// in, before its ticket parks `ci_failed` (repos.md section 2).
+    /// `false`: the failed check parks with no rerun. Default `true`.
+    #[serde(default = "default_rerun_failed_checks")]
+    pub rerun_failed_checks: bool,
     /// `[repos.<repo>.pull_requests]` (move.md, Amendment 2026-12-12, F9):
     /// whether yard opens the repo's PRs as drafts, with which labels, and
     /// the checks a draft's head is judged against. Absent: PRs open ready.
     #[serde(default)]
     pub pull_requests: PullRequests,
+    /// Whether yard closes a ticket's issue when the ticket closes
+    /// (repos.md section 2): `always`, `merged` (only on a merge) or
+    /// `never`. The resolution note is posted whichever it is. Default
+    /// `always`.
+    #[serde(default)]
+    pub close_issue: CloseIssue,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
     /// paths"): the path prefixes whose change waits at merge for a review
     /// from a third model family or the approval of `role`. Absent: no head
@@ -180,6 +242,12 @@ pub struct Repo {
     /// own cap (repos.md section 5). Unset, it may use the whole host.
     #[serde(default)]
     pub lanes: Option<u32>,
+    /// `host_for_label = { "area:app" = "mac" }` (worker.md section 6): a
+    /// ticket carrying a named label is placed only on a host of that kind,
+    /// and a ticket carrying none prefers the other kinds. A kind other
+    /// than `mac` or `linux` fails load. Empty: placement ignores labels.
+    #[serde(default)]
+    pub host_for_label: BTreeMap<String, HostKind>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub builds: Option<u32>,
@@ -207,6 +275,13 @@ pub struct Repo {
     pub ticket_template: Option<PathBuf>,
     #[serde(default)]
     pub pr_template: Option<PathBuf>,
+    /// The PR's title and the squash commit's subject (repos.md section
+    /// 2), templates over `{id}`, `{title}` and `{issue}`. Unset: the
+    /// ticket's title, and the PR's title.
+    #[serde(default)]
+    pub pr_title: Option<crate::subjects::Subject>,
+    #[serde(default)]
+    pub commit_message: Option<crate::subjects::Subject>,
     /// This repo's own briefs directory (repos.md, "A repo's own briefs"),
     /// resolved as `[jobs] briefs` is: a file in it wins over the same file
     /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.
@@ -214,7 +289,8 @@ pub struct Repo {
     pub briefs: Option<PathBuf>,
     /// Where a build a job runs through `yard slot run` keeps its output
     /// (repos.md section 3): `slot`, the slot's directory through
-    /// `check_env`; `worktree`, the lane's worktree, taking only the slot.
+    /// `check_env`; `worktree`, the lane's worktree, taking only the slot;
+    /// `slot_copy`, the slot's own copy of the job's files.
     #[serde(default)]
     pub job_build_dir: JobBuildDir,
     /// The most a slot directory (`{slot_dir}`) may hold, in GB: one over it
@@ -238,9 +314,126 @@ pub enum JobBuildDir {
     #[default]
     Slot,
     Worktree,
+    /// The command runs in `{slot_dir}/src`, a copy of the job's worktree.
+    SlotCopy,
+}
+
+/// `[repos.<name>] close_issue`: which closes of a ticket close its issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIssue {
+    /// Every close: `completed` on a merge, `not_planned` without one.
+    #[default]
+    Always,
+    /// A merge closes it `completed`; a close without a merge leaves it open.
+    Merged,
+    /// No close does: the issue is left open for the repo's people.
+    Never,
+}
+
+impl CloseIssue {
+    /// Whether a ticket closing, `merged` or not, closes its issue.
+    pub fn closes(self, merged: bool) -> bool {
+        match self {
+            CloseIssue::Always => true,
+            CloseIssue::Merged => merged,
+            CloseIssue::Never => false,
+        }
+    }
 }
 
 fn default_red_main_holds_merges() -> bool {
+    true
+}
+
+fn default_file_flake_tickets() -> bool {
+    true
+}
+
+/// A host's kind, as its worker reports its OS (`capacity.os`), and as
+/// `[repos.<name>] host_for_label` names one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostKind {
+    /// macOS.
+    Mac,
+    Linux,
+}
+
+impl HostKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            HostKind::Mac => "mac",
+            HostKind::Linux => "linux",
+        }
+    }
+
+    /// The kind `os`, as a worker reports it, names; `None` for any other.
+    pub fn of(os: &str) -> Option<HostKind> {
+        match os {
+            "mac" => Some(HostKind::Mac),
+            "linux" => Some(HostKind::Linux),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for HostKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// The OS this binary was built for, as a worker reports it in `capacity`
+/// and an in-process host is taken to run: `mac` for macOS, else the build
+/// target's own name (`linux`).
+pub fn own_os() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "mac",
+        other => other,
+    }
+}
+
+/// `[repos.<name>] flake`: what a pass on rerun counts as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakePolicy {
+    /// A check or CI that failed and passed its rerun passes.
+    #[default]
+    PassOnRerun,
+    /// It fails, as a check whose rerun failed too would.
+    Fail,
+}
+
+/// `[repos.<name>] ci_verdict` (ci-throughput.md section 1, Settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiVerdict {
+    /// A failed test main fails now, by its full identity, is forgiven.
+    KnownFailing,
+    /// Any failed test fails the verdict.
+    Strict,
+}
+
+/// One entry of `[repos.<name>] ci_test_jobs`: a test job, by its name as
+/// the Actions API gives it, and the artifact it uploads, named
+/// `<suite>-junit-<os>` (D-858-1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestJob {
+    pub job: String,
+    pub artifact: String,
+}
+
+/// What the conductor reads of a repo's verdict settings: `None` when
+/// `ci_verdict` is unset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiVerdictGate {
+    pub mode: CiVerdict,
+    pub test_jobs: Vec<TestJob>,
+}
+
+fn default_rerun_failed_checks() -> bool {
     true
 }
 
@@ -386,6 +579,11 @@ impl SecondReview {
 /// The prefix every repo's check-change gate holds: GitHub Actions workflows.
 pub const WORKFLOW_PATH: &str = ".github/workflows";
 
+/// The files besides the workflows that decide a repo's CI verdict: a
+/// head that changes one is held as a workflow change is, for a repo that
+/// sets `ci_verdict`.
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine.txt"];
+
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
 /// key's `check_paths` and the files the repo's commands name), and the
@@ -491,9 +689,12 @@ pub struct Import {
     /// A regex: a sentence or list item it matches is a blocking sentence.
     #[serde(default = "default_blocked_marker")]
     pub blocked_marker: String,
-    /// The role that triages: takes the parks of unmapped issues and gates.
-    #[serde(default = "default_triage_role")]
-    pub triage: String,
+    /// The role that triages the repo: takes the parks of unmapped issues
+    /// and gates, its bugs' milestone asks and its unclaimed `spec_gap`
+    /// parks. Unset, `[console] triage` does; read it through
+    /// [`crate::config::Config::repo_triage`] (D-741-1).
+    #[serde(default)]
+    pub triage: Option<String>,
     /// The role that takes a park file's park when it names none.
     #[serde(default = "default_scheduler_role")]
     pub scheduler: String,
@@ -514,7 +715,7 @@ impl Default for Import {
             ruling_pattern: None,
             plan_pattern: None,
             blocked_marker: default_blocked_marker(),
-            triage: default_triage_role(),
+            triage: None,
             scheduler: default_scheduler_role(),
         }
     }
@@ -529,10 +730,6 @@ fn default_kind() -> crate::store::TicketKind {
 
 fn default_blocked_marker() -> String {
     DEFAULT_BLOCKED_MARKER.to_string()
-}
-
-fn default_triage_role() -> String {
-    "surveyor".to_string()
 }
 
 fn default_scheduler_role() -> String {
@@ -826,6 +1023,33 @@ impl Repo {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
     }
 
+    /// What `ci_verdict` needs beside it. Without `ci_test_jobs` no test
+    /// job's report would be read and `yard/ci` could go green on nothing;
+    /// without `second_review` nothing would hold a change to the files the
+    /// verdict reads (`VERDICT_PATHS`).
+    pub fn check_ci_verdict(&self) -> Result<(), String> {
+        if self.ci_test_jobs.is_empty() {
+            return Err("ci_verdict needs ci_test_jobs, at least one test job".to_string());
+        }
+        if self.second_review.is_none() {
+            return Err(
+                "ci_verdict needs a second_review section: it holds a change to the files \
+                 that decide which tests run"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    }
+
+    /// The repo's verdict settings as the conductor reads them, or `None`
+    /// when `ci_verdict` is unset.
+    pub fn ci_verdict_gate(&self) -> Option<CiVerdictGate> {
+        Some(CiVerdictGate {
+            mode: self.ci_verdict?,
+            test_jobs: self.ci_test_jobs.clone(),
+        })
+    }
+
     /// The repo's second review as the merge step reads it, or `None` when
     /// it sets none. A command names a file when its first word holds a
     /// `/`: `scripts/check --all` names `scripts/check`. Yard reads no
@@ -835,6 +1059,12 @@ impl Repo {
         // A workflow file defines the required checks: a change under it is
         // always a check change, listed or not (D-630-1, item 2 (a)).
         let mut check_paths = vec![WORKFLOW_PATH.to_string()];
+        // The files that decide which tests run and how they are retried
+        // are the verdict's inputs (ci-throughput.md section 1, "What a
+        // lane cannot change").
+        if self.ci_verdict.is_some() {
+            check_paths.extend(VERDICT_PATHS.iter().map(|p| p.to_string()));
+        }
         for path in &second.check_paths {
             if !check_paths.contains(path) {
                 check_paths.push(path.clone());

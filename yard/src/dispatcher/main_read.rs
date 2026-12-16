@@ -8,7 +8,9 @@ impl Dispatcher {
     /// keeps what it had.
     pub(super) fn read_main(&self) {
         for repo in self.config.repos.keys() {
-            let red = match self.lanes.main_ci(repo) {
+            let ci = self.lanes.main_ci(repo);
+            let finished = matches!(ci, Ok(BaseCi::Red));
+            let red = match ci {
                 Ok(BaseCi::Red) => match self.counted_red(repo, false) {
                     Some(red) => red,
                     None => continue,
@@ -55,6 +57,14 @@ impl Dispatcher {
             }
             if let Err(error) = self.keep_main(repo, red) {
                 eprintln!("yardd: the main:{repo} condition: {error}");
+            }
+            // A finished push run that leaves main red files its fix
+            // (pipeline.md section 5, "A red main files its fix").
+            if red
+                && finished
+                && let Err(error) = self.file_main_fix(repo)
+            {
+                eprintln!("yardd: filing the fix of main of {repo}: {error}");
             }
             // Each read of a green main closes an open red-main thread for
             // it: the turn to green, and at startup one left open. The

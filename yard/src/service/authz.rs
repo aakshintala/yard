@@ -178,6 +178,7 @@ pub fn authorize(
                 Owner | ReviewWorker => refuse("create a ticket"),
                 Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
                 Lane(_) if new.fixes_main => refuse("mark a ticket as fixing main"),
+                Lane(_) if new.host.is_some() => refuse("mark a ticket for a host"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
@@ -454,6 +455,11 @@ pub fn authorize(
             Admin => Ok(()),
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
+        },
+        Command::Finding { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("correct a finding's cause: only a role or admin rules"),
         },
         // Only a lane or a reviewer job ends a job, and yardd refuses it any
         // job but the one its token names (`docs/design/pipeline.md`,
@@ -937,15 +943,35 @@ pub fn marks_fixes_main(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` files a ticket with a `host:` mark (`ticket new
+/// --host`). A lane is refused it under every `enforce` value, as it is
+/// `ticket mark` (`docs/design/identities.md`, section 3).
+pub fn sets_host_mark(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Ticket { command: TicketCommand::New(new) } if new.host.is_some()
+    )
+}
+
+/// Whether `command` is a post to the lane: a note to the job doing a
+/// ticket's work (`docs/design/harness.md` section 2).
+pub fn notes_the_lane(command: &Command) -> bool {
+    matches!(command, Command::Post(PostArgs { to: Some(to), .. }) if to == crate::store::LANE)
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
+    // `ticket new --host` is `ticket mark` at filing: its row holds under
+    // every `enforce` value, for every caller the table refuses.
+    if sets_host_mark(command) {
+        return true;
+    }
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
-    // `enforce`.
-    if let Command::Post(PostArgs { to: Some(to), .. }) = command
-        && to == crate::store::LANE
-    {
+    // `enforce`. A lane's own post is refused in `Server::refuse`
+    // (console-api.md, The board, "Who may post").
+    if notes_the_lane(command) {
         return true;
     }
     matches!(

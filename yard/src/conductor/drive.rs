@@ -18,7 +18,7 @@ use super::position::{
 };
 use super::review_gate::{self, Act, ReviewGate};
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{Docs, EnvironmentHint, MergeMeasure, touches_deep};
+use crate::config::{Docs, EnvironmentHint, FlakePolicy, MergeMeasure, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
@@ -52,11 +52,13 @@ pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
 mod checks;
+mod ci_verdict;
 mod close;
 mod conditions;
 mod dispatch;
 mod filing;
 mod forms;
+mod generated;
 mod merging;
 mod pick;
 mod pr;
@@ -113,12 +115,21 @@ pub struct Config {
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
+    /// The repo's `merge_method`: how the merge step merges the PR.
+    pub merge_method: crate::ports::github::MergeMethod,
     /// The repo's `migrations`: set, a merge of main renumbers the
     /// branch's migrations that collide with main's. `None`: none is.
     pub migrations: Option<crate::ports::git::Migrations>,
+    /// The repo's `generated`: a merge of main that conflicts in a file one
+    /// glob matches takes main's copy, and the entry's command writes it
+    /// again. Empty: generated files merge as text.
+    pub generated: Vec<crate::config::Generated>,
     /// How long the repo's merge lock lasts without renewal; renewed at a
     /// third of it. Taken only when `merge_check` is set (t-473).
     pub merge_lock_lease: Duration,
+    /// The repo's `rerun_failed_checks`: `false`, a failed check parks
+    /// `ci_failed` once main is in the branch, with no rerun asked for.
+    pub rerun_failed_checks: bool,
     /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
     /// labels, and the checks a draft's head is judged against (move.md,
     /// Amendment 2026-12-12, F9).
@@ -131,6 +142,8 @@ pub struct Config {
     pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
+    /// The repo's `pr_title` and `commit_message` (repos.md section 2).
+    pub subjects: crate::subjects::Subjects,
     /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
     /// for the job-facing text the conductor adds to a brief.
     pub briefs: crate::briefs::Briefs,
@@ -148,9 +161,21 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// The repo's `close_issue`: which closes of a ticket close its issue
+    /// (repos.md section 2).
+    pub close_issue: crate::config::CloseIssue,
     /// `[limits]` as they were when the pass began: a `yard set` during the
     /// pass is taken by the next one (settings.md, D-265-1).
     pub limits: crate::config::Limits,
+    /// The repo's `flake`: whether a check or CI that failed and passed its
+    /// rerun passes or fails (repos.md section 2).
+    pub flake: crate::config::FlakePolicy,
+    /// The repo's `file_flake_tickets`: whether a test's second sighting
+    /// files a flake ticket. Sightings are recorded either way.
+    pub file_flake_tickets: bool,
+    /// The repo's `ci_verdict` and `ci_test_jobs`: set, yardd decides the
+    /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
+    pub ci_verdict: Option<crate::config::CiVerdictGate>,
 }
 
 pub struct Conductor<'a> {
@@ -681,6 +706,9 @@ impl Conductor<'_> {
                 }
                 (pr, _) => pr,
             };
+            // A repo that sets `ci_verdict` reads its CI from `yard/ci`,
+            // decided now and posted once the claim is held.
+            let (pr, verdict) = self.with_verdict(ticket, pr)?;
             let derived = place(self.shape(ticket), &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
@@ -690,6 +718,9 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
+                if let Some(verdict) = &verdict {
+                    self.post_verdict(ticket, verdict, facts.pr)?;
+                }
                 if facts.close_reason.is_some() && self.unparked_head(ticket, &facts)? {
                     continue;
                 }
@@ -808,6 +839,19 @@ impl Conductor<'_> {
                             on: Wait::NoTools(host),
                         }
                     }
+                    // Git refused a merge of main for the worktree's own
+                    // files: no pass gets past it until someone cleans the
+                    // worktree, so it parks once with git's message
+                    // (D-762-1). A plain unpark tries the merge again.
+                    Err(Halt::Error(ConductorError::Port(PortError::MergeBlocked {
+                        message,
+                        ..
+                    }))) => Outcome::Park(ParkReport {
+                        step,
+                        reason: ParkReason::Environment,
+                        seen: message,
+                        logs: Vec::new(),
+                    }),
                     Err(Halt::Error(error)) => return Err(error),
                 },
             };

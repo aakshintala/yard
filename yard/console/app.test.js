@@ -86,18 +86,18 @@ test("fixture paging follows closing-post ids, even with one closed_at", async (
 
 test("a General thread whose one tag is the triage role is not Direct and is listed in General (t-439)", async () => {
   const page = boot({ fixtures: true, fetch: down });
-  const row = (id, root_tags, triage_note = true) => ({ id, work: null, state: "open", owes: [], members: ["owner", "surveyor"], root_tags, triage_note });
+  const row = (id, root_tags, triage_note = true) => ({ id, work: null, state: "open", owes: [], subscribers: ["owner", "surveyor"], root_tags, triage_note });
   const all = JSON.stringify({ topics: [row(1, ["surveyor"]), row(2, []), row(3, ["surveyor"], false)] });
   assert.equal(page.run(`isDirect(${JSON.stringify(row(1, ["surveyor"]))})`), false, "tagged triage note: General");
   assert.equal(page.run(`isDirect(${JSON.stringify(row(2, []))})`), true, "untagged: Direct, as before");
   assert.equal(page.run(`isDirect(${JSON.stringify(row(3, ["surveyor"], false))})`), true, "sent to the role and tagging it: still Direct");
-  assert.equal(page.run(`isDirect({ work: null, members: ["owner", "surveyor"] })`), true, "a row without root_tags reads as before");
+  assert.equal(page.run(`isDirect({ work: null, subscribers: ["owner", "surveyor"] })`), true, "a row without root_tags reads as before");
   assert.deepEqual(JSON.parse(page.run(`fixtureThreads("threads?general=1", ${JSON.stringify(all)})`)).topics.map(t => t.id), [1]);
 });
 
 test("fixture threads under state=any page by the last post id, newest first, open and closed together", async () => {
   const page = boot({ fixtures: true, fetch: down });
-  const all = JSON.stringify({ topics: closedTopics(45, { members: ["owner"], work: null }).map((t, i) => ({ ...t, state: i % 2 ? "open" : "closed", last_id: 5000 + ((i * 7) % 45) })) });
+  const all = JSON.stringify({ topics: closedTopics(45, { subscribers: ["owner"], work: null }).map((t, i) => ({ ...t, state: i % 2 ? "open" : "closed", last_id: 5000 + ((i * 7) % 45) })) });
   const seen = [];
   let before = "";
   for (let i = 0; i < 5; i++) {
@@ -126,7 +126,7 @@ test("a ticket page with more than one page of closed topics can show the rest",
   const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down() });
   await tick();
   page.run(`state.open = { kind: "t", id: "t-49" }`);
-  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], steps: [], decisions: [] };
+  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], decisions: [] };
   const first = JSON.parse(page.run(`fixtureTopics("topics?state=closed&ticket=t-49", ${JSON.stringify(JSON.stringify({ topics: closed }))})`));
   assert.equal(first.topics.length, 20);
   const html = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, ${JSON.stringify(first)}])`);
@@ -138,7 +138,7 @@ test("a ticket page with more than one page of closed topics can show the rest",
 
 test("a park topic the owner owes offers unpark and move; each is a signed write behind a sheet", async () => {
   const park = `{ id: 7, kind: "park", state: "open", from: "yardd", to: "owner", owes: ["owner"], title: "t-5 parked", ticket: "t-5", label: "yard",
-    keep_list: false, question: null, replies: 0, posts: [], members: ["owner", "yardd"], work: null, summary: null, continues: null,
+    keep_list: false, question: null, replies: 0, posts: [], subscribers: ["owner", "yardd"], work: null, summary: null, continues: null,
     continued_in: [], reading: [] }`;
   const shown = page => page.run(`topicView(${park})`);
   const sent = [];
@@ -183,7 +183,7 @@ test("a park topic the owner owes offers unpark and move; each is a signed write
 
 test("a workflow_edit park offers no bare continue: a held push is sent back with a ruling, a close's is only handed on", async () => {
   const park = offer => `{ id: 7, kind: "park", state: "open", from: "yardd", to: "owner", owes: ["owner"], title: "t-5 parked", ticket: "t-5", label: "yard",
-    keep_list: false, question: null, replies: 0, posts: [], members: ["owner", "yardd"], work: null, summary: null, continues: null,
+    keep_list: false, question: null, replies: 0, posts: [], subscribers: ["owner", "yardd"], work: null, summary: null, continues: null,
     continued_in: [], reading: [], park_offer: "${offer}" }`;
   const sent = [];
   const page = boot({ fixtures: false, get: async () => ({ toJSON: () => ({ id: "cred" }) }), fetch: async (url, opt) => {
@@ -611,32 +611,35 @@ const order = (html, ids) => ids.map(id => html.indexOf(`data-row="${id}"`));
 test("the fixtures cover every case the screen draws", () => {
   const threads = fixture("threads.json").topics, one = id => fixture(`threads/${id}.json`);
   const posts = threads.flatMap(t => one(t.id).posts);
-  assert.ok(threads.some(t => t.members.filter(m => !["owner", "yardd"].includes(m)).length >= 3), "a thread with three roles");
+  assert.ok(threads.some(t => t.subscribers.filter(m => !["owner", "yardd"].includes(m)).length >= 3), "a thread with three roles");
   assert.ok(posts.some(p => p.question && p.answered == null) && posts.some(p => p.question && p.answered != null), "a question answered and unanswered");
   assert.ok(posts.some(p => p.reply_to != null && p.kind === "reply"), "a quoted reply");
   assert.ok(posts.some(p => p.kind === "event"), "events");
-  assert.ok(posts.some(p => p.tags.length) && posts.some(p => p.cc.length), "a tag and a copy");
+  assert.ok(posts.some(p => p.tags.length), "a tag");
   assert.ok(threads.some(t => one(t.id).summary && one(t.id).summary.pending) && threads.some(t => one(t.id).summary && one(t.id).summary.text && !one(t.id).summary.pending), "a summary pending and done");
   assert.ok(threads.some(t => one(t.id).reading.length), "a role reading");
   const nav = fixture("nav.json");
   assert.ok(nav.works.some(w => w.kind === "work" && w.open) && nav.works.some(w => w.kind === "stream"), "a piece of work and a stream");
   assert.ok(threads.filter(t => t.sightings_7d != null).length >= 2, "a stream with keyed threads");
-  assert.ok(threads.some(t => !t.work && t.members.length > 2), "General");
+  assert.ok(threads.some(t => !t.work && t.subscribers.length > 2), "General");
   assert.ok(fixture("direct/coordinator.json").topics.length, "a Direct conversation");
-  assert.ok(threads.some(t => !t.members.includes("owner") && one(t.id).posts.some(p => p.sender !== "yardd" && Buffer.byteLength(p.text) > 2000)),
+  assert.ok(threads.some(t => !t.subscribers.includes("owner") && one(t.id).posts.some(p => p.sender !== "yardd" && Buffer.byteLength(p.text) > 2000)),
     "a role's post past 2,000 bytes in a thread the owner is not in");
 });
 
-test("Needs you: rows that need the owner first, then yours, then Muted at the foot; a muted thread the owner owes is lifted back", async () => {
+test("Needs you: rows that need the owner first, then the rest; a thread the owner is not subscribed to is no group of its own", async () => {
   const page = await at("#needs");
   const html = page.el("#list").innerHTML;
-  const [owed60, owed1, owed10, rest90, rest70, rest30, muted75] = order(html, [60, 1, 10, 90, 70, 30, 75]);
-  const yours = html.indexOf("Yours, nothing needed"), muted = html.indexOf("<h2>Muted</h2>");
-  assert.ok(Math.max(owed60, owed1, owed10) < yours && yours < Math.min(rest90, rest70, rest30) && Math.max(rest90, rest70, rest30) < muted && muted < muted75, html);
+  const [owed60, owed1, owed10, rest90, rest70, rest30] = order(html, [60, 1, 10, 90, 70, 30]);
+  const yours = html.indexOf("Yours, nothing needed");
+  assert.ok(Math.max(owed60, owed1, owed10) < yours && yours < Math.min(rest90, rest70, rest30), html);
+  assert.doesNotMatch(html, /Muted|is-muted/, "no Muted group");
+  // 75 the owner is not subscribed to and owes nothing in: it is in its channel, not here. 60 waits on the owner, so it stays.
+  assert.doesNotMatch(html, /data-row="75"/, "an unsubscribed thread that needs nothing is not listed");
   // A role's plain reply to the owner's note asks nothing: the thread is under "Yours" and unread.
   assert.match(html, /class="t[^"]* unread" data-open="topic" data-id="90"/);
   assert.doesNotMatch(html, /data-row="50"/, "a stream's thread stays out of the default list");
-  assert.match(html, /class="trow is-muted" data-row="60"/);
+  assert.match(html, /<div class="trow" data-row="60">[\s\S]*?<span class="mlabel" title="Not subscribed">/, "an unsubscribed thread is drawn as any other, with a glyph after its title");
   // Colour is never the only mark: each row that needs the owner says so in words.
   // Three threads, and two permission requests (topics 100 and 104, ticket 35).
   assert.equal((html.match(/class="needs-tag">Needs you\.</g) || []).length, 5);
@@ -714,7 +717,7 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.doesNotMatch(html, /Show the detail/);
   assert.match(html, /id="post-38"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "the owner's quote");
   assert.match(html, /id="post-37"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "a role's quote");
-  assert.match(html, /tagged flywheel and coordinator, copied design/);
+  assert.match(html, /tagged flywheel and coordinator</);
   assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<section class="question done folded"/);
   await page.click({ dataset: { unfold: "34" } });
   const open = page.el("#posts").innerHTML;
@@ -858,7 +861,7 @@ test("a report's full body in the role sheet draws Markdown, and a done-when ite
 test("an older question draws its for, then against lines as plain paragraphs with no label; a headline and an option label stay text", async () => {
   const page = boot({ fixtures: true, fetch: down });
   await tick();
-  const p = { id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "**Ship** it?", headline: "**Ship** it?", tags: [], cc: [], reply_to: null, answered: null,
+  const p = { id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "**Ship** it?", headline: "**Ship** it?", tags: [], reply_to: null, answered: null,
     question: { context: ["See `yard read`"], recommendation: "A: **now**", options: [{ key: "A", label: "**x**", recommended: true, for: ["It is *fast*"], against: ["- one\n- two"] }] } };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
   assert.match(html, /<p class="head">\*\*Ship\*\* it\?<\/p>/);
@@ -869,7 +872,7 @@ test("an older question draws its for, then against lines as plain paragraphs wi
 });
 
 /* ---------- Console 58: the question card in prose, folded when answered ---------- */
-const qpost = (question, extra = {}) => ({ id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "Ship it?", headline: "Ship it?", tags: [], cc: [], reply_to: null, answered: null, question: { context: [], diffs: undefined, ...question }, ...extra });
+const qpost = (question, extra = {}) => ({ id: 7, at: 1, sender: "design", kind: "question", to: "owner", text: "Ship it?", headline: "Ship it?", tags: [], reply_to: null, answered: null, question: { context: [], diffs: undefined, ...question }, ...extra });
 const card = (page, p, posts = []) => page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: ${JSON.stringify(posts)}, ids: new Set() })`);
 
 test("an option in prose draws its key, its label as a heading and its body paragraphs inset; the recommendation sits on the recommended option", async () => {
@@ -927,7 +930,7 @@ test("an answer that matches no option draws no chip, and its post stays in the 
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const opts = { recommendation: "", options: [{ key: "A", label: "Yes", recommended: true, body: ["P."] }, { key: "B", label: "No", recommended: false, body: ["Q."] }] };
-  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], cc: [], reply_to: 7, answered: null, question: null, to: null });
+  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], reply_to: 7, answered: null, question: null, to: null });
   const words = card(page, qpost(opts, { answered: 8 }), [ans("Neither: wait a week.")]);
   assert.match(words, /question done folded/);
   assert.doesNotMatch(words, /qchip|qnote/);
@@ -945,7 +948,7 @@ test("a question's diffs draw under The whole change, cut at shown lines with th
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const text = ["@@ -0,0 +1,3 @@", "+on: push", "+permissions:", "+  contents: <read>"].join("\n") + "\n";
-  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], reply_to: null, answered: null,
     question: { context: [], recommendation: "R", options: [], diffs: [{ path: ".github/workflows/app.yml", text, shown: 2 }] } };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
   assert.match(html, /<p><b>The whole change<\/b><\/p><p><code>\.github\/workflows\/app\.yml<\/code><\/p><pre><code>@@ -0,0 \+1,3 @@\n\+on: push<\/code><\/pre>/);
@@ -960,7 +963,7 @@ test("on a question with a whole change, the answer buttons follow the change", 
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const opt = k => ({ key: k, label: "L" + k, for: [], against: [], recommended: false });
-  const p = { id: 9, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+  const p = { id: 9, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], reply_to: null, answered: null,
     question: { context: [], recommendation: "R", options: [opt("A"), opt("B")], diffs: [{ path: "w.yml", text: "+a\n", shown: 1 }] } };
   const t = { state: "open", owes: ["owner"], posts: [p] };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, ${JSON.stringify(t)}, { thread: ${JSON.stringify(t)}, posts: [], ids: new Set() })`);
@@ -1002,7 +1005,7 @@ test("the owner's post, a ticket's body and every full decision text draw Markdo
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const ctx = `{ posts: [], ids: new Set() }`;
-  const post = extra => JSON.stringify({ id: 9, at: 1, sender: "owner", kind: "reply", text: "**yes**\nnow", headline: null, tags: [], cc: [], reply_to: null, question: null, answered: null, to: null, ...extra });
+  const post = extra => JSON.stringify({ id: 9, at: 1, sender: "owner", kind: "reply", text: "**yes**\nnow", headline: null, tags: [], reply_to: null, question: null, answered: null, to: null, ...extra });
   assert.match(page.run(`postHtml(${post()}, ${ctx})`), /<div class="text md"><p><strong>yes<\/strong><br>\s*now<\/p>/);
   assert.match(page.run(`postHtml(${post({ sender: "yardd", kind: "event" })}, ${ctx})`), /<p class="event" id="post-9">\*\*yes\*\*\nnow<\/p>/);
   assert.match(page.run(`postHtml(${post({ kind: "closed" })}, ${ctx})`), /“\*\*yes\*\*\nnow”/);
@@ -1075,18 +1078,19 @@ test("Reply on a post quotes it, and the reply carries reply_to", async () => {
   assert.match(page.el(".ctop").innerHTML, /Replying to Design: The touch only stops an agent/);
   box(page, 10, "Why not both?");
   await page.click({ dataset: { send: "10" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [], cc: [] }, false]]);
+  assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [] }, false]]);
   assert.ok(!("quiet" in posts[0][1]), "the owner's reply is never quiet");
   assert.doesNotMatch(src, /\bquiet\s*:/, "no write the page makes names quiet");
   assert.doesNotMatch(page.el(".ctop").innerHTML, /Replying to/, "the quote clears once sent");
 });
 
-test("typing @ opens the panel; a pick writes @name and is a tag; the line says who will start; Copy writes cc @name", async () => {
+test("typing @ opens the panel; a pick writes @name and is a tag; the line says who will start; the panel has no Copy", async () => {
   const posts = [];
   const page = await liveAt("#w/fiber-cutover/topic/30", posts);
   const ta = boxNow(page, 30);
   typeIn(page, ta, "@");
-  assert.match(panelOf(page), /<ul class="picker" aria-label="Roles">[\s\S]*data-tag="design"[\s\S]*data-cc="design" aria-label="Copy Design in">Copy</);
+  assert.match(panelOf(page), /<ul class="picker" aria-label="Roles">[\s\S]*data-tag="design"/);
+  assert.doesNotMatch(panelOf(page), /data-cc=|>Copy</, "a post copies no one in");
   await page.click({ dataset: { tag: "design" } });
   assert.equal(ta.value, "@design ");
   assert.equal(page.run("state.panel"), null, "a pick closes the panel");
@@ -1095,14 +1099,14 @@ test("typing @ opens the panel; a pick writes @name and is a tag; the line says 
   typeIn(page, ta, "and @");
   await page.click({ dataset: { tag: "flywheel" } });
   typeIn(page, ta, "@");
-  await page.click({ dataset: { cc: "switchyard" } });
-  assert.equal(ta.value, "@design and @flywheel cc @switchyard ");
+  await page.click({ dataset: { tag: "switchyard" } });
+  assert.equal(ta.value, "@design and @flywheel @switchyard ");
   const line = page.el(".cfoot").innerHTML;
   assert.match(line, /Flywheel is already reading, so nothing new starts\./);
-  assert.match(line, /Switchyard is copied in and starts nothing\./);
+  assert.doesNotMatch(line, /copied/);
   typeIn(page, ta, "have a look");
   await page.click({ dataset: { send: "30" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/30/reply", { text: "@design and @flywheel cc @switchyard have a look", reply_to: null, tags: ["design", "flywheel"], cc: ["switchyard"] }, false]]);
+  assert.deepEqual(posts, [["api/topics/30/reply", { text: "@design and @flywheel @switchyard have a look", reply_to: null, tags: ["design", "flywheel", "switchyard"] }, false]]);
   assert.equal(page.run(`store.get(PICKS("30"))`), null, "a sent draft's picks go with it");
 });
 
@@ -1115,7 +1119,6 @@ test("a Direct box lists its own role only, under a line pointing to a channel; 
     typeIn(page, ta, "@");
     assert.deepEqual(rowsOf(page), ["coordinator"], hash);
     assert.ok(panelOf(page).endsWith(`${NOTE}</ul>`), hash + ": the line is under the role");
-    assert.deepEqual([...panelOf(page).matchAll(/data-cc="([^"]*)"/g)].map(m => m[1]), ["coordinator"], hash + ": no Copy for another role");
     typeIn(page, ta, "des");
     assert.deepEqual(rowsOf(page), [], hash);
     assert.match(panelOf(page), new RegExp(`<ul class="picker" aria-label="Roles">${NOTE}</ul>`), hash + ": the line alone");
@@ -1128,14 +1131,14 @@ test("a Direct box lists its own role only, under a line pointing to a channel; 
     assert.equal(ta.value, "@design and @coordinator ");
     page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
     await page.click({ dataset: { send: id }, disabled: false });
-    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "@design and @coordinator", reply_to: null, tags: ["coordinator"], cc: [] }, false], hash);
+    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "@design and @coordinator", reply_to: null, tags: ["coordinator"] }, false], hash);
   }
 });
 
 test("a draft restored into a Direct box drops its picks of other roles and keeps its text", async () => {
   for (const [hash, id] of [["#dm/coordinator", "dm.coordinator"], ["#dm/coordinator/topic/90", "90"]]) {
-    const posts = [], store = new Map(), text = "@design cc @flywheel cc @coordinator look";
-    store.set(`yard.picks.${id}`, JSON.stringify([{ kind: "tag", name: "design", at: 0 }, { kind: "cc", name: "flywheel", at: 8 }, { kind: "cc", name: "coordinator", at: 21 }]));
+    const posts = [], store = new Map(), text = "@design @flywheel @coordinator look";
+    store.set(`yard.picks.${id}`, JSON.stringify([{ kind: "tag", name: "design", at: 0 }, { kind: "tag", name: "flywheel", at: 8 }, { kind: "tag", name: "coordinator", at: 18 }]));
     const page = await liveAt(hash, posts, undefined, { store });
     page.run(`draft.set(${JSON.stringify(id)}, ${JSON.stringify(text)})`);
     page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
@@ -1143,7 +1146,7 @@ test("a draft restored into a Direct box drops its picks of other roles and keep
     page.run("syncComposer()");
     assert.doesNotMatch(page.el(".cfoot").innerHTML, /Design|Flywheel/, hash + ": the line names no other role");
     await page.click({ dataset: { send: id }, disabled: false });
-    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [], cc: ["coordinator"] }, false], hash);
+    assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: ["coordinator"] }, false], hash);
   }
 });
 
@@ -1155,20 +1158,19 @@ test("a pick of another role dropped from a Direct box stays dropped when the th
   page.run(`data["direct/coordinator"] && (data["direct/coordinator"].standing = 90)`);
   box(page, "90", text);
   page.run("syncComposer()");
-  page.run(`data["topics/90"].members = ["owner", "coordinator", "design"]`);
+  page.run(`data["topics/90"].subscribers = ["owner", "coordinator", "design"]`);
   page.run("syncComposer()");
   await page.click({ dataset: { send: "90" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [], cc: [] }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text, reply_to: null, tags: [] }, false]);
 });
 
-test("in a channel thread and a new thread's box the panel lists every role, each with Copy", async () => {
+test("in a channel thread and a new thread's box the panel lists every role", async () => {
   const all = ["surveyor", "flywheel", "switchyard", "coordinator", "design"];
   for (const [hash, id] of [["#w/fiber-cutover/topic/30", "30"], ["#needs/topic/10", "10"], ["#dm/design/new/thread", "new"], ["#needs/new/thread", "new"]]) {
     for (const open of [liveAt, phoneAt]) {
       const page = await open(hash, []);
       typeIn(page, boxNow(page, id), "@");
       assert.deepEqual(rowsOf(page), all, hash);
-      assert.deepEqual([...panelOf(page).matchAll(/data-cc="([^"]*)"/g)].map(m => m[1]), all, hash);
       assert.doesNotMatch(panelOf(page), /class="note"/, hash);
     }
   }
@@ -1201,15 +1203,16 @@ test("no Done control is on a row, in a swipe, in the thread's bar or in a done 
   }
 });
 
-test("Mute and Unmute are one control on each row and in the thread's ⋯ menu", async () => {
+test("Unsubscribe and Subscribe are one control on each row and in the thread's ⋯ menu; no Mute is left", async () => {
   const posts = [];
   const page = await liveAt("#needs/topic/75", posts);
   await page.click({ dataset: { more: "75" } });
-  assert.match(page.el("#sheet-body").innerHTML, /data-mute="75" data-muted="true">Unmute</);
-  assert.match(page.el("#list").innerHTML, /data-mute="10" data-muted="false" aria-label="Mute"/);
-  await page.click({ dataset: { mute: "75", muted: "true" } });
-  await page.click({ dataset: { mute: "10", muted: "false" } });
-  assert.deepEqual(posts, [["api/topics/75/mute", { muted: false }, false], ["api/topics/10/mute", { muted: true }, false]]);
+  assert.match(page.el("#sheet-body").innerHTML, /data-sub="75" data-subbed="false">Subscribe</);
+  assert.match(page.el("#list").innerHTML, /data-sub="10" data-subbed="true" aria-label="Unsubscribe"/);
+  assert.doesNotMatch(page.el("#list").innerHTML + page.el("#sheet-body").innerHTML, /data-mute|Mute/);
+  await page.click({ dataset: { sub: "75", subbed: "false" } });
+  await page.click({ dataset: { sub: "10", subbed: "true" } });
+  assert.deepEqual(posts, [["api/topics/75/subscribe", {}, false], ["api/topics/10/unsubscribe", {}, false]]);
 });
 
 test("New thread is an empty thread with the box only, opens with its channel picked, and sends where the picks say", async () => {
@@ -1222,7 +1225,7 @@ test("New thread is an empty thread with the box only, opens with its channel pi
   assert.equal(page.run(`draft.get("new")`), "#eval ");
   typeIn(page, boxNow(page, "new"), "Can passkeys sync?");
   await page.click({ dataset: { send: "new" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics", { text: "#eval Can passkeys sync?", work: "eval", to: null, tags: [], cc: [], continues: null }, false]]);
+  assert.deepEqual(posts, [["api/topics", { text: "#eval Can passkeys sync?", work: "eval", to: null, tags: [], continues: null }, false]]);
   assert.equal(page.ctx.location.hash, "w/eval/topic/99");
 });
 
@@ -1247,7 +1250,7 @@ test("a done thread has a box that reopens it; it and the one continuing it link
   assert.match(page.el("#thread").innerHTML, /Continues “Sign-in page wording”/);
   typeIn(page, boxNow(page, "new"), "Second pass");
   await page.click({ dataset: { send: "new" }, disabled: false });
-  assert.deepEqual(posts[0], ["api/topics", { text: "#identities Second pass", work: "identities", to: null, tags: [], cc: [], continues: 80 }, false]);
+  assert.deepEqual(posts[0], ["api/topics", { text: "#identities Second pass", work: "identities", to: null, tags: [], continues: 80 }, false]);
 });
 
 test("Move places a thread in a piece of work after a confirm", async () => {
@@ -1393,7 +1396,7 @@ test("a write's text clears only when what was sent is still in the box", async 
 
 /* ---------- review fixes ---------- */
 const countWrites = el => { let html = el.innerHTML, writes = 0; Object.defineProperty(el, "innerHTML", { get: () => html, set: v => { writes++; html = v; }, configurable: true }); return () => writes; };
-const post = (o = {}) => ({ id: 5, at: 1, sender: "design", kind: "reply", headline: null, text: "x", tags: [], cc: [], reply_to: null, answered: null, question: null, to: null, ...o });
+const post = (o = {}) => ({ id: 5, at: 1, sender: "design", kind: "reply", headline: null, text: "x", tags: [], reply_to: null, answered: null, question: null, to: null, ...o });
 
 const systemWith = (posts, change) => async (url, opt) => {
   const u = String(url).replace("https://yard.example/", "");
@@ -1459,6 +1462,12 @@ test("System's Workers card gives a host's worker token one line and a refused w
   assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; })).el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
 });
 
+test("System's Workers card names a host that serves none of the ready repos, in the warning colour (D-820-1)", async () => {
+  assert.doesNotMatch((await systemAt(() => {})).el("#thread").innerHTML, /takes nothing/, "a host serving a ready repo says nothing");
+  const none = await systemAt(j => { j.hosts[1].serves_none = "Serves none of yard (no clone)"; });
+  assert.match(none.el("#thread").innerHTML, /<dt>Mac, takes nothing<\/dt><dd class="bad">Serves none of yard \(no clone\)<\/dd>/);
+});
+
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
@@ -1469,6 +1478,19 @@ test("System states each role with no daily budget whose posts started nothing, 
   assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
   const none = await systemAt(j => { j.trouble = []; });
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
+});
+
+test("System states a nightly backup push that failed, and one that has not worked in 25 hours, at the top", async () => {
+  const page = await systemAt(j => { j.trouble = [
+    { kind: "backup_push", role: null, count: 2, since: 1796205000000, topic: null },
+    { kind: "backup_push_stale", role: null, count: 1, since: 1796200000000, topic: null },
+  ]; });
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /The nightly backup push has failed at 2 destinations since \d\d:\d\d\./);
+  assert.match(html, /No nightly backup push has worked since \d\d:\d\d\./);
+  assert.ok(html.indexOf("nightly backup push") < html.indexOf("<h2>System</h2>"), "the lines are at the top");
+  const one = await systemAt(j => { j.trouble = [{ kind: "backup_push", role: null, count: 1, since: 1796205000000, topic: null }]; });
+  assert.match(one.el("#thread").innerHTML, /failed at 1 destination since/);
 });
 
 test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
@@ -1740,7 +1762,7 @@ test("All threads lists a topic of a finished piece of work that the default lis
   const page = await liveAt("#all/topic/50", posts);
   assert.match(page.el("#thread").innerHTML, /Write in this thread, which adds you to it/);
   assert.equal(posts.length, 0, "opening a thread the owner is not in writes nothing");
-  assert.ok(!fixture("threads/50.json").members.includes("owner"), "still not a member until the write");
+  assert.ok(!fixture("threads/50.json").subscribers.includes("owner"), "still not a member until the write");
   box(page, 50, "I'm here");
   await page.click({ dataset: { send: "50" }, disabled: false });
   assert.deepEqual(posts.map(p => p[0]), ["api/topics/50/reply"], "the first write goes out");
@@ -1825,7 +1847,7 @@ test("a card naming a role to ask offers Ask <role>, which starts a thread to it
   await page.click({ dataset: { ask: "flywheel", asked: "Builder failed twice" } });
   page.go(page.ctx.location.hash); await settle();
   assert.equal(page.run(`draft.get("new")`), "> Builder failed twice\n\n@flywheel ");
-  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(newThreadTo(boxOf("new")))`)), { work: null, to: "flywheel", tags: [], cc: [] }, "@flywheel is picked: the thread is to it");
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(newThreadTo(boxOf("new")))`)), { work: null, to: "flywheel", tags: [] }, "@flywheel is picked: the thread is to it");
   assert.match(page.ctx.location.hash, /new\/thread$/);
 });
 
@@ -1968,12 +1990,12 @@ test("Direct with an open thread and no standing topic replies in the newest ope
   page.run(`data["direct/coordinator"].standing = null`);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "hello", reply_to: null, tags: [], cc: [] }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics/90/reply", { text: "hello", reply_to: null, tags: [] }, false]);
   // Of several open threads, the one started last; a closed thread started later is passed over.
   page.run(`const t0 = data["direct/coordinator"].topics[0]; data["direct/coordinator"] = { ...data["direct/coordinator"], topics: [{ ...t0, id: 120, state: "closed" }, { ...t0, id: 95 }, t0] }`);
   box(page, "dm.coordinator", "again");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "again", reply_to: null, tags: [], cc: [] }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "again", reply_to: null, tags: [] }, false]);
 });
 
 test("Direct with no open thread starts a note with the role", async () => {
@@ -1982,7 +2004,7 @@ test("Direct with no open thread starts a note with the role", async () => {
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], standing: null, topics: data["direct/coordinator"].topics.map(t => ({ ...t, state: "closed" })) }`);
   box(page, "dm.coordinator", "hello");
   await page.click({ dataset: { send: "dm.coordinator" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], cc: [], continues: null }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: null, to: "coordinator", tags: [], continues: null }, false]);
 });
 
 test("a Direct poll redraws the rows and leaves the composer alone", async () => {
@@ -2067,7 +2089,7 @@ test("the switch and other controls with no border keep the focus outline", () =
 const sectionsOf = html => { const r = parseHtml(html), s = r.kids.find(n => n.attrs.class === "screen"); return (s || r).kids.filter(n => n.attrs["data-part"]); };
 const parts = html => sectionsOf(html).map(n => n.attrs["data-part"]);
 
-test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
+test("a ticket page leads with its problem and outcome and ends with its threads", async () => {
   const page = boot({ fixtures: true, fetch: down, wide: true });
   await tick();
   /* Through renderOpen, the path the app takes: what the test reads is what was mounted in the thread column. */
@@ -2084,15 +2106,13 @@ test("a ticket page leads with its problem and outcome and ends with its steps, 
   const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
   const t44 = fixture("tickets/t-44.json");
   const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
-  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics"]);
   const spent = view({ ...t44, spend: fixture("tickets/t-33.json").spend }, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions", "steps"]);   // Spend, when a job gave any, after Review
+  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions"]);   // Spend, when a job gave any, after Review
   before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
   const t49 = fixture("tickets/t-49.json");
   const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions", "steps"]);
-  assert.match(parked, /data-part="steps" open>/);
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions"]);
   before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
 });
 
@@ -2112,20 +2132,13 @@ function parseHtml(html) {
   return root;
 }
 
-test("the ticket page drawn into the thread column has its sections in order, and Steps open only while parked", async () => {
+test("the ticket page drawn into the thread column has its sections in order, with no steps", async () => {
   const sections = async id => {
     const page = await at(`#needs/t/${id}`);
-    const parts = sectionsOf(page.el("#thread").innerHTML);
-    return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
+    return sectionsOf(page.el("#thread").innerHTML).map(n => n.attrs["data-part"]);
   };
-  const flight = await sections("t-44");
-  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "sessions", "steps"]);
-  assert.equal(flight.steps.tag, "details");
-  assert.equal("open" in flight.steps.attrs, false);
-  const parked = await sections("t-49");
-  assert.deepEqual(parked.order, ["intro", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.equal(parked.steps.tag, "details");
-  assert.equal("open" in parked.steps.attrs, true);
+  assert.deepEqual(await sections("t-44"), ["problem", "after", "done-when", "review", "decisions", "sessions"]);
+  assert.deepEqual(await sections("t-49"), ["intro", "review", "decisions", "sessions", "topics"]);
 });
 
 test("a ticket with no topic shows no Threads section", async () => {
@@ -2973,27 +2986,27 @@ test("with two unread threads in a channel, opening the newer leaves it marked a
   assert.doesNotMatch(navClass(page, "w/identities"), /unread/);
 });
 
-test("the bar's members are every member's mark, the owner first, and their count; they name everyone and a press lists them", async () => {
+test("the bar's subscribers are every subscriber's mark, the owner first, and their count; they name everyone and a press lists them", async () => {
   const page = await at("#w/identities/topic/10");
   const head = page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0];
   const btn = head.match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0];
   const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
-  assert.match(btn, new RegExp(`aria-label="6 members: ${names}"`), "focusing the marks names every member");
+  assert.match(btn, new RegExp(`aria-label="6 subscribers: ${names}"`), "focusing the marks names every member");
   assert.match(btn, new RegExp(`<span class="tip" role="tooltip" aria-hidden="true">${names}</span>`), "and so does hovering them");
   assert.deepEqual([...btn.matchAll(/data-role="([^"]+)"/g)].map(m => m[1]), ["owner", "surveyor", "design", "switchyard", "flywheel", "coordinator"], "the owner's mark first, then a mark for every member, six here");
   assert.match(btn, /<span class="n" aria-hidden="true">6<\/span>/, "the count is every member");
-  // The owner not a member: no owner's mark, the members in the thread's order.
-  const two = page.run(`threadHead({ ...data["topics/10"], members: ["design", "flywheel"] }, "")`).match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0];
+  // The owner not subscribed: no owner's mark, the subscribers in the thread's order.
+  const two = page.run(`threadHead({ ...data["topics/10"], subscribers: ["design", "flywheel"] }, "")`).match(/<button type="button" class="people"[\s\S]*?<\/button>/)[0];
   assert.deepEqual([...two.matchAll(/data-role="([^"]+)"/g)].map(m => m[1]), ["design", "flywheel"]);
-  assert.match(two, /aria-label="2 members: Design and Flywheel"/);
+  assert.match(two, /aria-label="2 subscribers: Design and Flywheel"/);
   // A press, which is what Enter or Space on the focused button gives, lists them in a sheet.
   page.document.activeElement = { dataset: { people: "10" } };
   assert.equal(page.key("Enter").prevented, false, "Enter on the focused marks is left to the button, which presses it");
-  page.run(`data["topics/10"] = { ...data["topics/10"], members: ["design", "flywheel"] }`);
+  page.run(`data["topics/10"] = { ...data["topics/10"], subscribers: ["design", "flywheel"] }`);
   await page.click({ dataset: { people: "10" } });
   assert.equal(page.el("#sheet").open, true);
   const sheet = page.el("#sheet-body").innerHTML;
-  assert.match(sheet, /<h3 id="sheet-title">2 members<\/h3>/);
+  assert.match(sheet, /<h3 id="sheet-title">2 subscribers<\/h3>/);
   assert.deepEqual([...sheet.matchAll(/<li>[\s\S]*?<span>([^<]+)<\/span><\/li>/g)].map(m => m[1]), ["Design", "Flywheel"]);
 });
 
@@ -3003,9 +3016,9 @@ test("Direct with a standing topic replies into it whatever else is open; with n
   assert.equal(page.run(`data["direct/coordinator"].standing`), 90);
   page.run(`data["direct/coordinator"] = { ...data["direct/coordinator"], topics: data["direct/coordinator"].topics.concat([{ ...data["direct/coordinator"].topics[0], id: 95, title: "Split out" }]) }; renderPane()`);
   const send = async text => { box(page, "dm.coordinator", text); await page.click({ dataset: { send: "dm.coordinator" }, disabled: false }); return posts.pop(); };
-  assert.deepEqual(await send("to the standing topic"), ["api/topics/90/reply", { text: "to the standing topic", reply_to: null, tags: [], cc: [] }, false]);
+  assert.deepEqual(await send("to the standing topic"), ["api/topics/90/reply", { text: "to the standing topic", reply_to: null, tags: [] }, false]);
   page.run(`data["direct/coordinator"].standing = null`);
-  assert.deepEqual(await send("old rule"), ["api/topics/95/reply", { text: "old rule", reply_to: null, tags: [], cc: [] }, false], "with none, the newest open thread");
+  assert.deepEqual(await send("old rule"), ["api/topics/95/reply", { text: "old rule", reply_to: null, tags: [] }, false], "with none, the newest open thread");
 });
 
 test("Direct: a post of a split-out thread, picked with its Reply control, is answered in that thread, not the standing topic", async () => {
@@ -3018,7 +3031,7 @@ test("Direct: a post of a split-out thread, picked with its Reply control, is an
   await page.click({ dataset: { sel: "96" } });
   box(page, 95, "into the split-out thread");
   await page.click({ dataset: { send: "95" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "into the split-out thread", reply_to: 96, tags: [], cc: [] }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics/95/reply", { text: "into the split-out thread", reply_to: 96, tags: [] }, false]);
 });
 
 test("t-<n> links to a ticket yardd holds, in a body and a headline; an unknown id stays text", async () => {
@@ -3036,7 +3049,7 @@ test("t-<n> links to a ticket yardd holds, in a body and a headline; an unknown 
 
 test("a channel list's rows link t-<n> in a headline once the ticket is known", async () => {
   const page = await at("#needs");
-  const row = h => page.run(`threadRow({ id: 10, title: "T", muted: false, state: "closed", members: ["owner"], owes: [], kind: "note", last_from: "design", last_at: 1, last: "plain", headline: ${JSON.stringify(h)}, activity: null }, true)`);
+  const row = h => page.run(`threadRow({ id: 10, title: "T", state: "closed", subscribers: ["owner"], owes: [], kind: "note", last_from: "design", last_at: 1, last: "plain", headline: ${JSON.stringify(h)}, activity: null }, true)`);
   assert.match(row("Fixed t-49"), /Fixed t-49<\/span>/, "text until the ticket is known");
   await page.run(`askTicket("t-49")`);
   assert.match(row("Fixed t-49"), /Fixed <a href="#inbox\/t\/t-49" data-ticket="t-49">t-49<\/a><\/span>/);
@@ -3171,8 +3184,8 @@ test("System shows a builds row per repo and host, a dash for no data, and one l
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<h3>Builds, last 7 days<\/h3><table><thead><tr><th>Repo<\/th><th>Host<\/th><th>Checks per ticket, mean \/ p90<\/th><th>Check, min<\/th>/);
-  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td>/);
-  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td>/);
+  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td><td>2<\/td><td>1\.4 \/ 3\.1<\/td><\/tr>/);
+  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td><td>0<\/td><td>–<\/td><\/tr>/);
   page.run("data.system.repo_hosts = []");
   assert.match(page.run("systemHtml(data.system)"), /<h3>Builds, last 7 days<\/h3><p>No checks in the last 7 days<\/p>/);
 });
@@ -3309,7 +3322,7 @@ test("a quote line is drawn from quote alone, for a role's post and the owner's,
   assert.deepEqual(quoted(html(76)), ["Flywheel: Long ago &lt;b&gt;"]);
   assert.match(html(76), /data-goquote="7"/);
   // A Direct conversation has no root: its first message quoted from further down keeps the quote; the post above does not.
-  const d = { id: 80, work: null, members: ["owner", "design"], posts: [
+  const d = { id: 80, work: null, subscribers: ["owner", "design"], posts: [
     post({ id: 80, kind: "note", text: "Opening", headline: "Opening" }),
     post({ id: 81, sender: "owner", text: "Ok" }),
     post({ id: 82, sender: "owner", text: "Back to the start", reply_to: 80, quote: Q(80, "design", "Opening") }),
@@ -3544,7 +3557,7 @@ async function phoneAt(hash, posts) {
 }
 const phoneCss = () => { const css = fs.readFileSync(path.join(__dirname, "app.css"), "utf8"); return [css.slice(0, css.indexOf("@media (max-width: 899px)")), css.slice(css.indexOf("@media (max-width: 899px)"))]; };
 
-test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works; under 900px the sheet starts with the place and the members", async () => {
+test("⋯ opens Rename, Move, Unsubscribe and Done at 390px and 1280px, and each works; under 900px the sheet starts with the place and the subscribers", async () => {
   const [wideCss, phone] = phoneCss();
   assert.match(phone, /\.thread > header \.place, \.thread > header \.sep, \.thread > header \.people \{ display: none; \}/, "under 900px the bar holds no place or members");
   assert.match(wideCss, /\.swipe, \.rowmenu \{ display: none; \}/);
@@ -3555,11 +3568,11 @@ test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works;
   const page = wide ? await liveAt("#needs/topic/10", posts) : await phoneAt("#needs/topic/10", posts);
   const head = page.el("#thread").innerHTML.match(/<header class="one">[\s\S]*?<\/header>/)[0];
   assert.match(head, /<button type="button" class="ico dots" data-more="10" aria-haspopup="dialog" aria-label="Thread actions" title="Thread actions"><span aria-hidden="true">⋯<\/span><\/button>/);
-  assert.doesNotMatch(head, /data-rename=|data-move=|data-mute=|data-archive=|data-done=|>More</, "the bar has one control for the thread's actions");
+  assert.doesNotMatch(head, /data-rename=|data-move=|data-sub=|data-archive=|data-done=|>More</, "the bar has one control for the thread's actions");
   const more = async () => { await page.click({ dataset: { more: "10" } }); assert.equal(page.el("#sheet").open, true); return page.el("#sheet-body").innerHTML; };
   const sheet = await more();
   const actions = [...sheet.matchAll(/<button [^>]*>([\s\S]*?)<\/button>/g)].map(m => m[1].replace(/<[^>]+>/g, "").replace("✓", "").trim());
-  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Mute", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
+  assert.deepEqual(actions, ["Rename", "Move", "Summarise", "Unsubscribe", "Done", "Your picture", "Cancel"]);   // the owner's picture is a sixth entry (Amendment 2026-12-05 (6))
   if (wide) assert.match(sheet, /^<h3 id="sheet-title">/, "from 900px the bar names the place and the members");
   else assert.match(sheet, /^<p class="where sheetplace"><a class="place" href="#w\/identities" data-place>Identities<\/a><\/p><p class="where">You, Surveyor, Design, Switchyard, Flywheel and Coordinator<\/p><h3 id="sheet-title">/, "under 900px the sheet's first lines are the place, as a link, and the members");
   if (!wide) { await page.click({ dataset: { place: "" } }); assert.equal(page.el("#sheet").open, false, "the place's link closes the sheet on its way"); }
@@ -3590,8 +3603,8 @@ test("⋯ opens Rename, Move, Mute and Done at 390px and 1280px, and each works;
   assert.match(await more(), /data-sum="10">Hide summary<\/button>/);
   await page.click({ dataset: { sum: "10" } });
   assert.deepEqual(posts.splice(0), [], "hiding sends nothing");
-  // Mute and Done: one press each, and the sheet closes.
-  for (const [ds, want] of [[{ mute: "10", muted: "false" }, ["api/topics/10/mute", { muted: true }, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
+  // Unsubscribe and Done: one press each, and the sheet closes.
+  for (const [ds, want] of [[{ sub: "10", subbed: "true" }, ["api/topics/10/unsubscribe", {}, false]], [{ done: "10" }, ["api/topics/10/close", {}, false]]]) {
     await more();
     await page.click({ dataset: ds });
     assert.equal(page.el("#sheet").open, false, JSON.stringify(ds));
@@ -3621,14 +3634,14 @@ test("answer buttons are in the question's card and nothing is pinned above the 
   assert.doesNotMatch(answered, /data-pick/);
 });
 
-test("under 900px a row has no buttons of its own: it swipes right to Mute, and a long press gives it", async () => {
+test("under 900px a row has no buttons of its own: it swipes right to Unsubscribe, and a long press gives it", async () => {
   const [wideCss, phone] = phoneCss();
   assert.match(phone, /\.rowacts \{ display: none; \}/, "no icon buttons on a row under 900px");
   assert.match(wideCss, /\.trow:hover \.rowacts, \.trow:focus-within \.rowacts \{ opacity: 1; \}/, "from 900px they show on hover and focus");
   const posts = [];
   const page = await phoneAt("#needs", posts);
   const row10 = page.el("#list").innerHTML.match(/<div class="trow[^"]*" data-row="10">[\s\S]*?<\/span><\/div>/)[0];
-  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw mute" tabindex="-1" data-mute="10" data-muted="false">Mute<\/button><\/span>/);
+  assert.match(row10, /<span class="swipe" aria-hidden="true"><button type="button" class="sw unsub" tabindex="-1" data-sub="10" data-subbed="true">Unsubscribe<\/button><\/span>/);
   assert.doesNotMatch(row10, /data-done=/, "a row has no Done: not in its hover controls, not in its swipe");
   const row = id => { const t = { style: {} }; return { dataset: { row: String(id) }, offsetWidth: 390, querySelector: () => t, t }; };
   const swipe = (r, dx, dy = 0) => {
@@ -3637,19 +3650,19 @@ test("under 900px a row has no buttons of its own: it swipes right to Mute, and 
     const moves = [page.fire("touchmove", { target, touches: [{ clientX: 200 + dx / 2, clientY: 100 + dy / 2 }] }), page.fire("touchmove", { target, touches: [{ clientX: 200 + dx, clientY: 100 + dy }] })];
     return { moves, end: page.fire("touchend", { target }) };
   };
-  // A full swipe right is Mute; Unmute on a muted row. A swipe left does nothing.
+  // A full swipe right is Unsubscribe; Subscribe on a row the owner is not subscribed to. A swipe left does nothing.
   swipe(row(10), -300); await settle();
   swipe(row(10), 300); await settle();
   swipe(row(75), 300); await settle();
-  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false], ["api/topics/75/mute", { muted: false }, false]]);
+  assert.deepEqual(posts.splice(0), [["api/topics/10/unsubscribe", {}, false], ["api/topics/75/subscribe", {}, false]]);
   // A shorter swipe uncovers the action and does nothing yet; the uncovered button does it.
   const r = row(10), s = swipe(r, 80);
-  assert.equal(r.dataset.swiped, "mute");
+  assert.equal(r.dataset.swiped, "unsub");
   assert.equal(r.t.style.transform, "translateX(96px)");
   assert.ok(s.moves[1].prevented && s.end.prevented, "a sideways swipe neither scrolls nor opens the thread");
   assert.deepEqual(posts, []);
-  await page.click({ dataset: { mute: "10", muted: "false" } });
-  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false]]);
+  await page.click({ dataset: { sub: "10", subbed: "true" } });
+  assert.deepEqual(posts.splice(0), [["api/topics/10/unsubscribe", {}, false]]);
   const left = row(10); swipe(left, -80);
   assert.equal(left.dataset.swiped, undefined, "a short swipe left uncovers nothing");
   // A mostly vertical move is a scroll.
@@ -3683,12 +3696,12 @@ test("under 900px a row has no buttons of its own: it swipes right to Mute, and 
   assert.equal(page.el("#sheet").open, false, "nothing opens before the hold time");
   timers.find(([, ms]) => ms === 1)[0]();   // the hold timer, run by hand
   assert.equal(page.el("#sheet").open, true);
-  assert.match(page.el("#sheet-body").innerHTML, /data-mute="10" data-muted="false">Mute<\/button>/);
+  assert.match(page.el("#sheet-body").innerHTML, /data-sub="10" data-subbed="true">Unsubscribe<\/button>/);
   assert.doesNotMatch(page.el("#sheet-body").innerHTML, /data-done=/);
   assert.ok(page.fire("touchend", { target }).prevented);
-  await page.click({ dataset: { mute: "10", muted: "false" } });
+  await page.click({ dataset: { sub: "10", subbed: "true" } });
   assert.equal(page.el("#sheet").open, false);
-  assert.deepEqual(posts.splice(0), [["api/topics/10/mute", { muted: true }, false]]);
+  assert.deepEqual(posts.splice(0), [["api/topics/10/unsubscribe", {}, false]]);
 });
 
 /* ---------- the box: @ and # name where a message goes (Amendment 2026-12-07 (17), ticket 53) ---------- */
@@ -3716,7 +3729,7 @@ const picker = {
     assert.ok(e.prevented, "Enter picks; it does not send");
   },
   async touch(page, ta, kind, name) {
-    await page.click({ dataset: kind === "tag" ? { tag: name } : kind === "cc" ? { cc: name } : { chan: kind === "general" ? "" : name } });
+    await page.click({ dataset: kind === "tag" ? { tag: name } : { chan: kind === "general" ? "" : name } });
   }
 };
 const sentBy = async (page, posts, id) => { await page.click({ dataset: { send: String(id) }, disabled: false }); return posts.splice(0).map(p => p[1]); };
@@ -3743,7 +3756,7 @@ for (const how of ["keyboard", "touch"]) {
     assert.equal(ta.value, "Over to @design ");
     assert.equal(page.run("state.panel"), null);
     typeIn(page, ta, "please");
-    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Over to @design please", reply_to: null, tags: ["design"], cc: [] }]);
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Over to @design please", reply_to: null, tags: ["design"] }]);
   });
 
   test(`@ by ${how}: Escape picks nothing; two @ name two roles; a whole name and a space is a pick`, async () => {
@@ -3764,7 +3777,7 @@ for (const how of ["keyboard", "touch"]) {
     typeIn(page, ta, "and @ ");
     assert.equal(page.run("state.panel"), null, "a space straight after the @ closes it");
     typeIn(page, ta, "x");
-    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "@surveyor and @design and @flywheel and @coordinator and @ x", reply_to: null, tags: ["design", "flywheel", "coordinator"], cc: [] }],
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "@surveyor and @design and @flywheel and @coordinator and @ x", reply_to: null, tags: ["design", "flywheel", "coordinator"] }],
       "@surveyor typed after Escape is plain text");
   });
 
@@ -3778,7 +3791,7 @@ for (const how of ["keyboard", "touch"]) {
     editTo(page, ta, "Please ask " + ta.value.slice(4), "Please ask ".length);   // an edit before the name
     editTo(page, ta, ta.value + ", today");               // and one after it
     assert.equal(ta.value, "Please ask @surveyor and @design now, today");
-    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Please ask @surveyor and @design now, today", reply_to: null, tags: ["design"], cc: [] }]);
+    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "Please ask @surveyor and @design now, today", reply_to: null, tags: ["design"] }]);
     // Each edit leaves the caret where it ends, as a browser does, so only the edit itself can take the pick away.
     const at = (v, from, to) => [v.replace(from, to), v.indexOf(from) + to.length];
     for (const [what, edit] of [["deleted", v => at(v, "@design ", "")], ["changed", v => at(v, "@design", "@designer")], ["cut short", v => at(v, "@design", "@desig")]]) {
@@ -3788,31 +3801,6 @@ for (const how of ["keyboard", "touch"]) {
       editTo(page, page.el("#reply-text"), ...edit(page.el("#reply-text").value));
       assert.deepEqual((await sentBy(page, posts, 10)).map(b => b.tags), [[]], what);
     }
-  });
-
-  test(`Copy by ${how}: a row's Copy writes cc @name and sends the role in cc, not tags; picking it the other way replaces the first`, async () => {
-    const { page, posts, ta } = await open("#needs/topic/10", 10);
-    typeIn(page, ta, "@");
-    if (how === "keyboard") page.key("ArrowDown");
-    await page.click({ dataset: { cc: "design" } });   // Copy is a button of its own, reached by Tab from the row
-    assert.equal(ta.value, "cc @design ");
-    assert.equal(page.run("state.panel"), null);
-    typeIn(page, ta, "fyi");
-    assert.deepEqual(await sentBy(page, posts, 10), [{ text: "cc @design fyi", reply_to: null, tags: [], cc: ["design"] }]);
-    // Tagged, then copied: copied only, and the @design goes.
-    typeIn(page, boxNow(page, 10), "@");
-    await picker[how](page, page.el("#reply-text"), "tag", "design");
-    typeIn(page, page.el("#reply-text"), "look, @");
-    await page.click({ dataset: { cc: "design" } });
-    assert.equal(page.el("#reply-text").value, "look, cc @design ");
-    assert.deepEqual((await sentBy(page, posts, 10)).map(b => [b.tags, b.cc]), [[[], ["design"]]]);
-    // Copied, then tagged: tagged only.
-    typeIn(page, boxNow(page, 10), "@");
-    await page.click({ dataset: { cc: "flywheel" } });
-    typeIn(page, page.el("#reply-text"), "and @");
-    await picker[how](page, page.el("#reply-text"), "tag", "flywheel");
-    assert.equal(page.el("#reply-text").value, "and @flywheel ");
-    assert.deepEqual((await sentBy(page, posts, 10)).map(b => [b.tags, b.cc]), [[["flywheel"], []]]);
   });
 
   test(`# by ${how}: a new thread's # opens the channels; a hidden one shows only once letters are typed; a second pick replaces the first; # in a reply opens nothing`, async () => {
@@ -3832,7 +3820,7 @@ for (const how of ["keyboard", "touch"]) {
     await picker[how](page, ta, "work", "eval");
     assert.equal(ta.value, "Two places? #eval ", "one channel: the second pick replaces the first and its text");
     typeIn(page, ta, "No.");
-    assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "Two places? #eval No.", work: "eval", to: null, tags: [], cc: [], continues: null }]);
+    assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "Two places? #eval No.", work: "eval", to: null, tags: [], continues: null }]);
     page.go("needs/topic/10"); await settle();
     typeIn(page, boxNow(page, 10), "see #");
     assert.equal(page.run("state.panel"), null, "# in a reply is plain text");
@@ -3841,11 +3829,11 @@ for (const how of ["keyboard", "touch"]) {
 }
 
 test("a new thread opens with #<slug> picked in a channel, #general in General, @<role> on a role's page, and empty from home", async () => {
-  const cases = [["#w/flaky-tests/new/thread", "#flaky-tests ", { work: "flaky-tests", to: null, tags: [], cc: [] }],
-    ["#general/new/thread", "#general ", { work: null, to: null, tags: [], cc: [] }],
-    ["#dm/design/new/thread", "@design ", { work: null, to: "design", tags: [], cc: [] }],
-    ["#needs/new/thread", "", { work: null, to: null, tags: [], cc: [] }],
-    ["#system/new/thread", "", { work: null, to: null, tags: [], cc: [] }]];
+  const cases = [["#w/flaky-tests/new/thread", "#flaky-tests ", { work: "flaky-tests", to: null, tags: [] }],
+    ["#general/new/thread", "#general ", { work: null, to: null, tags: [] }],
+    ["#dm/design/new/thread", "@design ", { work: null, to: "design", tags: [] }],
+    ["#needs/new/thread", "", { work: null, to: null, tags: [] }],
+    ["#system/new/thread", "", { work: null, to: null, tags: [] }]];
   for (const [hash, text, to] of cases) {
     const posts = [];
     const page = await liveAt(hash, posts);
@@ -3874,7 +3862,7 @@ test("Continue on a role's page starts with @<role>, not the continued thread's 
   page.go("dm/design/new/thread"); await settle();
   assert.equal(page.run(`draft.get("new")`), "@design ");
   typeIn(page, boxNow(page, "new"), "Again");
-  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "@design Again", work: null, to: "design", tags: [], cc: [], continues: 80 }]);
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "@design Again", work: null, to: "design", tags: [], continues: 80 }]);
   page.go("needs"); await settle();
   page.run(`state.continues = { id: 80, title: "Sign-in page wording", work: "eval" }`);
   page.go("needs/new/thread"); await settle();
@@ -3892,11 +3880,11 @@ test("a draft keeps its picked role and channel after leaving the thread and aft
   page.go("needs/topic/10"); await settle();
   page.go("needs/new/thread"); await settle();
   assert.equal(page.run(`draft.get("new")`), "#identities Can @design look?", "left and back");
-  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(newThreadTo(boxOf("new")))`)), { work: "identities", to: null, tags: ["design"], cc: [] });
+  assert.deepEqual(JSON.parse(page.run(`JSON.stringify(newThreadTo(boxOf("new")))`)), { work: "identities", to: null, tags: ["design"] });
   page = await liveAt("#needs/new/thread", posts, undefined, { store });   // a reload: a new page over the same storage
   assert.match(page.el("#thread").innerHTML, /<textarea[^>]*>#identities Can @design look\?<\/textarea>/);
   typeIn(page, boxNow(page, "new"), " Thanks");
-  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities Can @design look? Thanks", work: "identities", to: null, tags: ["design"], cc: [], continues: null }]);
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities Can @design look? Thanks", work: "identities", to: null, tags: ["design"], continues: null }]);
   // In a thread too: the reply's draft keeps its pick.
   page.go("needs/topic/10"); await settle();
   typeIn(page, boxNow(page, 10), "@");
@@ -3910,10 +3898,10 @@ test("a draft keeps its picked role and channel after leaving the thread and aft
   page = await liveAt("#needs/new/thread", posts, undefined, { store });
   assert.equal(page.run(`draft.get("new")`), "#identities Can @design look?");
   boxNow(page, "new");
-  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities Can @design look?", work: null, to: null, tags: [], cc: [], continues: null }]);
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities Can @design look?", work: null, to: null, tags: [], continues: null }]);
 });
 
-test("General sends no work; a piece of work whose slug is general sends its work; a tag and a copy send to and cc", async () => {
+test("General sends no work; a piece of work whose slug is general sends its work; a tag sends to", async () => {
   const posts = [];
   const page = await liveAt("#needs/new/thread", posts);
   page.run(`data.nav.works.push({ slug: "general", name: "General ledger", kind: "work" })`);
@@ -3928,16 +3916,8 @@ test("General sends no work; a piece of work whose slug is general sends its wor
   page.go("needs"); await settle(); page.go("needs/new/thread"); await settle();
   typeIn(page, boxNow(page, "new"), "@");
   await page.click({ dataset: { tag: "design" } });
-  typeIn(page, page.el("#reply-text"), "@");
-  await page.click({ dataset: { cc: "flywheel" } });
-  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [["design", [], ["flywheel"]]]);
-  page.go("needs"); await settle(); page.go("needs/new/thread"); await settle();
-  typeIn(page, boxNow(page, "new"), "@");
-  await page.click({ dataset: { tag: "design" } });
-  typeIn(page, page.el("#reply-text"), "@");
-  await page.click({ dataset: { cc: "design" } });
-  assert.equal(page.el("#reply-text").value, "cc @design ");
-  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [[null, [], ["design"]]], "copying a tagged role makes it copied only");
+  typeIn(page, page.el("#reply-text"), "x");
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, "cc" in b]), [["design", [], false]], "no cc is sent");
 });
 
 test("a new-thread draft of picks only keeps them after leaving the thread and after a reload", async () => {
@@ -3954,7 +3934,7 @@ test("a new-thread draft of picks only keeps them after leaving the thread and a
   page = await liveAt("#needs/new/thread", posts, undefined, { store });   // a reload
   assert.match(page.el("#thread").innerHTML, /<textarea[^>]*>#identities @design <\/textarea>/);
   typeIn(page, boxNow(page, "new"), "Look?");
-  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities @design Look?", work: "identities", to: null, tags: ["design"], cc: [], continues: null }]);
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "#identities @design Look?", work: "identities", to: null, tags: ["design"], continues: null }]);
   // Started in a channel, the same picks are kept there too.
   page = await liveAt("#w/eval/new/thread", posts, undefined, { store });
   const tb = boxNow(page, "new");
@@ -3977,7 +3957,7 @@ test("Ask <role> drops a channel pick and its #slug from a draft with words, so 
   page.go(page.ctx.location.hash); await settle();
   assert.equal(page.run(`draft.get("new")`), "> A card\n\n@design half a thought");
   boxNow(page, "new");
-  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "> A card\n\n@design half a thought", work: null, to: "design", tags: [], cc: [], continues: null }]);
+  assert.deepEqual(await sentBy(page, posts, "new"), [{ text: "> A card\n\n@design half a thought", work: null, to: "design", tags: [], continues: null }]);
 });
 
 test("#general and a space picks the marked row when its slug is general: a piece of work, or General marked by ↓", async () => {
@@ -3998,17 +3978,13 @@ test("#general and a space picks the marked row when its slug is general: a piec
   assert.deepEqual((await sentBy(page, posts, "new")).map(b => b.work), [null], "the marked General row");
 });
 
-test("each row of Where a new thread goes sends its work, to, tags and cc", async () => {
+test("each row of Where a new thread goes sends its work, to and tags", async () => {
   const rows = [
-    ["a piece of work, a tag and a copy", [["chan", "eval"], ["tag", "design"], ["cc", "flywheel"]], { work: "eval", to: null, tags: ["design"], cc: ["flywheel"] }],
-    ["no channel and no tag, a copy only", [["cc", "flywheel"]], { work: null, to: null, tags: [], cc: ["flywheel"] }],
-    ["General, a copy of the triage role only", [["chan", ""], ["cc", "surveyor"]], { work: null, to: null, tags: [], cc: ["surveyor"] }],
-    ["no channel, one tag, nothing copied", [["tag", "design"]], { work: null, to: "design", tags: [], cc: [] }],
-    ["General, one tag, nothing copied", [["chan", ""], ["tag", "design"]], { work: null, to: null, tags: ["design"], cc: [] }],
-    ["General, one tag and copies", [["chan", ""], ["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: null, tags: ["design"], cc: ["flywheel", "switchyard"] }],
-    ["no channel, one tag and copies", [["tag", "design"], ["cc", "flywheel"], ["cc", "switchyard"]], { work: null, to: "design", tags: [], cc: ["flywheel", "switchyard"] }],
-    ["General, several tags", [["chan", ""], ["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
-    ["no channel, several tags", [["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [], cc: [] }],
+    ["a piece of work and a tag", [["chan", "eval"], ["tag", "design"]], { work: "eval", to: null, tags: ["design"] }],
+    ["no channel, one tag", [["tag", "design"]], { work: null, to: "design", tags: [] }],
+    ["General, one tag", [["chan", ""], ["tag", "design"]], { work: null, to: null, tags: ["design"] }],
+    ["General, several tags", [["chan", ""], ["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [] }],
+    ["no channel, several tags", [["tag", "design"], ["tag", "flywheel"]], { work: null, to: ["design", "flywheel"], tags: [] }],
   ];
   for (const [what, picks, want] of rows) {
     const posts = [];
@@ -4019,7 +3995,8 @@ test("each row of Where a new thread goes sends its work, to, tags and cc", asyn
       typeIn(page, boxNow(page, "new"), "x ");
     }
     const [b] = await sentBy(page, posts, "new");
-    assert.deepEqual({ work: b.work, to: b.to, tags: b.tags, cc: b.cc }, want, what);
+    assert.deepEqual({ work: b.work, to: b.to, tags: b.tags }, want, what);
+    assert.ok(!("cc" in b), what + ": no cc");
   }
 });
 
@@ -4088,7 +4065,7 @@ test("the owner's closing post carries a grey tick; a role's closing post carrie
   const page = await at("#w/identities/topic/80");
   const closed = page.el("#thread").innerHTML.match(/<p class="event" id="post-82">[^]*?<\/p>/)[0];
   assert.match(closed, /You marked this thread done at [^.]*\.<span class="tick" role="img" aria-label="Sent"/);
-  assert.doesNotMatch(page.run(`postHtml({ id: 9, at: 1, sender: "flywheel", kind: "closed", text: "", tags: [], cc: [], picked_up: [], picked_up_by_all: false }, threadCtx({ id: 1, posts: [] }))`), /tick/);
+  assert.doesNotMatch(page.run(`postHtml({ id: 9, at: 1, sender: "flywheel", kind: "closed", text: "", tags: [], picked_up: [], picked_up_by_all: false }, threadCtx({ id: 1, posts: [] }))`), /tick/);
 });
 
 test("the activity line: the indicator, then the names in the list's order, at the foot of the thread and on its row", async () => {
@@ -4115,7 +4092,7 @@ test("the activity line: the indicator, then the names in the list's order, at t
 test("the activity line goes when the role posts, and Direct draws it too", async () => {
   const page = await liveAt("#w/fiber-cutover/topic/30", []);
   assert.match(page.el("#thread").innerHTML, /id="activity"/);
-  page.run(`data["topics/30"] = { ...data["topics/30"], activity: [], posts: data["topics/30"].posts.concat([{ id: 39, at: 1796209000000, sender: "flywheel", kind: "reply", text: "Moved.", headline: "Moved.", tags: [], cc: [], reply_to: 38, question: null, answered: null, to: null, picked_up: [], picked_up_by_all: false }]) }; renderOpen(false)`);
+  page.run(`data["topics/30"] = { ...data["topics/30"], activity: [], posts: data["topics/30"].posts.concat([{ id: 39, at: 1796209000000, sender: "flywheel", kind: "reply", text: "Moved.", headline: "Moved.", tags: [], reply_to: 38, question: null, answered: null, to: null, picked_up: [], picked_up_by_all: false }]) }; renderOpen(false)`);
   assert.match(page.el("#posts").innerHTML, /Moved\./);
   assert.doesNotMatch(page.el("#posts").innerHTML, /id="activity"/);
   const dm = await liveAt("#dm/coordinator", []);
@@ -4124,9 +4101,9 @@ test("the activity line goes when the role posts, and Direct draws it too", asyn
 
 /* ---------- one layout for every post (console-api.md, Amendment 2026-12-05 (7), ticket 33) ---------- */
 const MIN = 60 * 1000;
-const mkPost = (id, sender, at, extra = {}) => ({ id, at, sender, kind: sender === "owner" ? "reply" : "reply", text: `Post ${id} *text*`, headline: null, tags: [], cc: [], reply_to: null,
+const mkPost = (id, sender, at, extra = {}) => ({ id, at, sender, kind: sender === "owner" ? "reply" : "reply", text: `Post ${id} *text*`, headline: null, tags: [], reply_to: null,
   question: null, answered: null, to: null, ...(sender === "owner" ? { picked_up: [], picked_up_by_all: false } : {}), ...extra });
-const thread = (posts, extra = {}) => ({ id: posts[0].id, state: "open", owes: [], reading: [], members: ["owner", "design", "flywheel"], posts, activity: [], title: "A thread", continues: null, continued_in: [], ...extra });
+const thread = (posts, extra = {}) => ({ id: posts[0].id, state: "open", owes: [], reading: [], subscribers: ["owner", "design", "flywheel"], posts, activity: [], title: "A thread", continues: null, continued_in: [], ...extra });
 
 test("the owner's post and a role's post are drawn by one code path: mark, name, time, then the text at full width", async () => {
   const page = await liveAt("#needs", []);
@@ -4337,10 +4314,10 @@ test("the bar is one row: the place, the title on one line, the members and ⋯;
 test("the bar's place: the piece of work; a Direct thread's role, linking to their Direct conversation; else General (D-382-1)", async () => {
   const page = await at("#needs");
   const place = t => page.run(`placeLink(${t})`);
-  assert.equal(place(`{ work: "fiber-cutover", members: ["owner", "design"] }`), '<a class="place" href="#w/fiber-cutover" data-place>Fiber cutover</a>');
-  assert.equal(place(`{ work: null, members: ["owner", "coordinator"] }`), '<a class="place" href="#dm/coordinator" data-place>Coordinator</a>', "the owner and one role");
-  assert.equal(place(`{ work: null, members: ["owner", "flywheel", "surveyor"] }`), '<a class="place" href="#general" data-place>General</a>');
-  assert.equal(place(`{ work: null, members: ["flywheel", "surveyor"] }`), '<a class="place" href="#general" data-place>General</a>', "two roles with no work");
+  assert.equal(place(`{ work: "fiber-cutover", subscribers: ["owner", "design"] }`), '<a class="place" href="#w/fiber-cutover" data-place>Fiber cutover</a>');
+  assert.equal(place(`{ work: null, subscribers: ["owner", "coordinator"] }`), '<a class="place" href="#dm/coordinator" data-place>Coordinator</a>', "the owner and one role");
+  assert.equal(place(`{ work: null, subscribers: ["owner", "flywheel", "surveyor"] }`), '<a class="place" href="#general" data-place>General</a>');
+  assert.equal(place(`{ work: null, subscribers: ["flywheel", "surveyor"] }`), '<a class="place" href="#general" data-place>General</a>', "two roles with no work");
 });
 
 test("the first block holds the ticket and continuation lines when the thread has them, and no title, members or \"is next\"", async () => {
@@ -4398,7 +4375,7 @@ test("under 900px a post has no bar and a long press opens Reply, Copy text and 
   assert.match(page.el(".ctop").innerHTML, /Replying to Design: The touch only stops an agent/, "the box shows the post quoted");
   box(page, 10, "Why not both?");
   await page.click({ dataset: { send: "10" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [], cc: [] }, false]]);
+  assert.deepEqual(posts, [["api/topics/10/reply", { text: "Why not both?", reply_to: 12, tags: [] }, false]]);
 });
 
 test("a focused post's menu key and Shift+F10 open its sheet at 390px and its menu under ⋯ at 1280px, with Reply, Copy text and Copy link", async () => {
@@ -4438,14 +4415,14 @@ test("a focused post's menu key and Shift+F10 open its sheet at 390px and its me
     assert.match(page.el(".ctop").innerHTML, /Replying to /, `${at}: the reply quotes the post`);
     box(page, 10, "Agreed.");
     await page.click({ dataset: { send: "10" }, disabled: false });
-    assert.deepEqual(posts, [["api/topics/10/reply", { text: "Agreed.", reply_to: 14, tags: [], cc: [] }, false]], `${at}: the reply carries reply_to`);
+    assert.deepEqual(posts, [["api/topics/10/reply", { text: "Agreed.", reply_to: 14, tags: [] }, false]], `${at}: the reply carries reply_to`);
   }
 });
 
 test("a role's post in a thread the owner is not in is drawn in full, with Show more past 2,000 bytes; only a card from yardd keeps Show the detail", async () => {
   const { page } = await menuAt("#needs/topic/50", [], true);
   const t = page.run(`data["topics/50"]`);
-  assert.ok(!t.members.includes("owner") && t.state === "open");
+  assert.ok(!t.subscribers.includes("owner") && t.state === "open");
   const html = page.el("#thread").innerHTML;
   assert.match(postOf(html, 51), /<div class="text md"><p>Seen again on the box, in a merge this time\.[^]*<div class="fold" data-whole><button [^>]*>Show more<\/button>/, "the long post is whole up to its cut, then Show more");
   assert.match(postOf(html, 52), /<div class="text md"><p>The path was too long for Linux\. Fixed in the config\.<\/p>/);
@@ -4498,7 +4475,7 @@ test("a code excerpt's rest ends with Show less, and Enter and Space on a fold's
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const text = Array.from({ length: 9 }, (_, i) => `+line ${i}`).join("\n");
-  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], cc: [], reply_to: null, answered: null,
+  const p = { id: 8, at: 1, sender: "yardd", kind: "question", to: "owner", text: "T", headline: "T", tags: [], reply_to: null, answered: null,
     question: { context: [], recommendation: "R", options: [], diffs: [{ path: "a.yml", text, shown: 2 }, { path: "b.yml", text, shown: 3 }] } };
   const html = page.run(`questionHtml(${JSON.stringify(p)}, { id: null }, { posts: [], ids: new Set() })`);
   assert.match(html, />7 more lines<\/button><div class="foldrest" id="fold-q8_d0" hidden><pre><code>\+line 2[^]*\+line 8<\/code><\/pre><button [^>]*data-fold="q8\.d0" data-fold-to="close" aria-expanded="true"[^>]*>Show less<\/button><\/div>/);
@@ -4666,7 +4643,7 @@ test("Quote writes > lines and an empty line after what is in the box, focuses i
   assert.equal(ta.value, "First, my own words.\n\n> The prompt proves\n> your device\n\nAgreed with that.\n\n> Fine by me.\n\n");
   assert.equal(page.run("state.sel"), 15, "the reply answers the post of the last part quoted");
   await page.click({ dataset: { send: "10" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/10/reply", { text: "First, my own words.\n\n> The prompt proves\n> your device\n\nAgreed with that.\n\n> Fine by me.", reply_to: 15, tags: [], cc: [] }, false]]);
+  assert.deepEqual(posts, [["api/topics/10/reply", { text: "First, my own words.\n\n> The prompt proves\n> your device\n\nAgreed with that.\n\n> Fine by me.", reply_to: 15, tags: [] }, false]]);
 });
 
 test("Reply on a whole post keeps what is in the box", async () => {
@@ -4866,7 +4843,7 @@ test("a pasted @ opens no panel and a name typed after it is plain text", async 
   assert.deepEqual((await sentBy(page, posts, 10)).map(b => b.tags), [[]]);
 });
 
-test("Ask <role> makes the role the one tagged, over an old tag, a copy of it, and a quote already there", async () => {
+test("Ask <role> makes the role the one tagged, over an old tag, its own tag, and a quote already there", async () => {
   const posts = [];
   const page = await liveAt("#needs/new/thread", posts);
   const quote = "> A card\n\n";
@@ -4874,13 +4851,13 @@ test("Ask <role> makes the role the one tagged, over an old tag, a copy of it, a
   typeIn(page, page.el("#reply-text"), "@");
   await page.click({ dataset: { tag: "flywheel" } });
   typeIn(page, page.el("#reply-text"), "and @");
-  await page.click({ dataset: { cc: "design" } });
+  await page.click({ dataset: { tag: "design" } });
   page.go("needs"); await settle();
   await page.click({ dataset: { ask: "design", asked: "A card" } });
   page.go(page.ctx.location.hash); await settle();
   assert.equal(page.run(`draft.get("new")`), `${quote}@design and `);
   boxNow(page, "new");
-  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags, b.cc]), [["design", [], []]]);
+  assert.deepEqual((await sentBy(page, posts, "new")).map(b => [b.to, b.tags]), [["design", []]]);
 });
 
 test("Ctrl+Enter or Cmd+Enter with the panel open sends; plain Enter picks the marked row", async () => {
@@ -5017,7 +4994,7 @@ test("an entry shows the root text, cut with Show more, and the reply line with 
   await page.click({ dataset: { whole: "85" } });
   assert.match(entryOf(chatNow(page), 85), />Show more</);
   assert.doesNotMatch(e10, /showmore/, "a root that was not cut has no Show more");
-  assert.match(e10, /<span class="rowacts"><button[^>]*data-mute="10"[^>]*>[\s\S]*?<\/button><\/span>/, "an open entry has Mute alone on hover and focus");
+  assert.match(e10, /<span class="rowacts"><button[^>]*data-sub="10"[^>]*>[\s\S]*?<\/button><\/span>/, "an open entry has Unsubscribe alone on hover and focus");
   assert.doesNotMatch(e10, /data-done/, "and no Done");
   assert.doesNotMatch(entryOf(html, 80), /data-done|rowacts/, "a done entry has no row actions");
 });
@@ -5119,24 +5096,24 @@ test("the box at the foot starts a thread in that channel, in General, or with t
   assert.match(page.el("#thread").innerHTML, /aria-label="Start a thread in Identities"/);
   box(page, "chan.identities", "hello");
   await page.click({ dataset: { send: "chan.identities" }, disabled: false });
-  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: "identities", to: null, tags: [], cc: [], continues: null }, false]);
+  assert.deepEqual(posts.pop(), ["api/topics", { text: "hello", work: "identities", to: null, tags: [], continues: null }, false]);
   // A role picked with @ is tagged in the channel's thread; `to` stays unset with `work`.
   store.set("yard.picks.chan.identities", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
   box(page, "chan.identities", "@design look at this");
   await page.click({ dataset: { send: "chan.identities" }, disabled: false });
-  assert.deepEqual(posts.pop()[1], { text: "@design look at this", work: "identities", to: null, tags: ["design"], cc: [], continues: null });
+  assert.deepEqual(posts.pop()[1], { text: "@design look at this", work: "identities", to: null, tags: ["design"], continues: null });
   const general = await liveAt("#general", posts, undefined, { store });
   box(general, "general", "where does this go?");
   await general.click({ dataset: { send: "general" }, disabled: false });
-  assert.deepEqual(posts.pop()[1], { text: "where does this go?", work: null, to: null, tags: [], cc: [], continues: null });
+  assert.deepEqual(posts.pop()[1], { text: "where does this go?", work: null, to: null, tags: [], continues: null });
   store.set("yard.picks.general", JSON.stringify([{ kind: "tag", name: "design", at: 0 }]));
   box(general, "general", "@design one thing");
   await general.click({ dataset: { send: "general" }, disabled: false });
-  assert.deepEqual(posts.pop()[1], { text: "@design one thing", work: null, to: "design", tags: [], cc: [], continues: null }, "one tagged role in General: to that role");
+  assert.deepEqual(posts.pop()[1], { text: "@design one thing", work: null, to: "design", tags: [], continues: null }, "one tagged role in General: to that role");
   const dm = await liveAt("#dm/design", posts, undefined, { store });
   box(dm, "dm.design", "just you");
   await dm.click({ dataset: { send: "dm.design" }, disabled: false });
-  assert.deepEqual(posts.pop()[1], { text: "just you", work: null, to: "design", tags: [], cc: [], continues: null });
+  assert.deepEqual(posts.pop()[1], { text: "just you", work: null, to: "design", tags: [], continues: null });
 });
 
 test("General's box and the box of a channel whose slug is general keep their own drafts and picks", async () => {
@@ -5262,7 +5239,7 @@ test("the box attaches files, shows each with its name and a remove control, say
   // Files alone send a reply (D-319-1, 1), and what was sent leaves the draft.
   box(again, 10, "");
   await again.click({ dataset: { send: "10" }, disabled: false });
-  assert.deepEqual(posts, [["api/topics/10/reply", { text: "", reply_to: null, tags: [], cc: [], files: [7] }, false]]);
+  assert.deepEqual(posts, [["api/topics/10/reply", { text: "", reply_to: null, tags: [], files: [7] }, false]]);
   assert.equal(store.has("yard.files.10"), false);
 });
 
@@ -5338,7 +5315,7 @@ function lostReply(posts, world, uploads = []) {
     if (world.sent && u === "api/topics/10") {
       if (world.down) return { ok: false, status: 502, text: async () => "" };
       const t = JSON.parse(await (await rest(url, opt)).text());
-      if (world.took) t.posts.push({ id: 9999, at: Date.now() + 1000, sender: "owner", kind: "reply", text: world.took.text, tags: [], cc: [], reply_to: null,
+      if (world.took) t.posts.push({ id: 9999, at: Date.now() + 1000, sender: "owner", kind: "reply", text: world.took.text, tags: [], reply_to: null,
         files: world.took.files.map(id => ({ id, name: "shot.png", kind: "png", size: 2048, width: 10, height: 10, removed: false, missing: false })) });
       return { ok: true, status: 200, text: async () => JSON.stringify(t) };
     }
@@ -5469,7 +5446,7 @@ test("an answer keyed with a hyphen matches; \"<key>, <label>\" keeps the label 
   const page = boot({ fixtures: true, fetch: down });
   await tick();
   const opts = { recommendation: "", options: [{ key: "ship-now", label: "Ship", recommended: true, body: ["P."] }, { key: "A", label: "Keep", recommended: false, body: ["Q."] }] };
-  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], cc: [], reply_to: 7, answered: null, question: null, to: null });
+  const ans = text => ({ id: 8, at: 2, sender: "owner", kind: "answer", text, headline: null, tags: [], reply_to: 7, answered: null, question: null, to: null });
   const dash = card(page, qpost(opts, { answered: 8 }), [ans("ship-now. Ship")]);
   assert.match(dash, /<span class="qchip">ship-now\. Ship<\/span>/);
   assert.doesNotMatch(dash, /qnote/);
@@ -6017,7 +5994,7 @@ test("the place and the open thread are restored from the address after a reload
 
 test("Needs you lists every thread the owner owes, seven of them, with no limit", async () => {
   const base = fixture("threads.json"), t = base.topics.find(x => x.id === 60);
-  const seven = Array.from({ length: 7 }, (_, i) => ({ ...t, id: 6000 + i, title: `Owed thread ${i}`, owes: ["owner"], muted: false, last_at: t.last_at + i }));
+  const seven = Array.from({ length: 7 }, (_, i) => ({ ...t, id: 6000 + i, title: `Owed thread ${i}`, owes: ["owner"], last_at: t.last_at + i }));
   const page = boot({ fixtures: true, wide: true, hash: "#needs", fetch: async url => /fixtures\/threads\.json$/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ ...base, topics: seven }) } : fromFixtures(url) });
   await settle();
   const ids = [...page.el("#list").innerHTML.matchAll(/data-open="topic" data-id="(\d+)"/g)].map(m => Number(m[1]));

@@ -366,7 +366,6 @@ impl Store {
                 body: body.clone(),
             },
             &[],
-            &[],
             Some(&card.first),
         )?;
         let post = self.set_detail(post, Some(card.stored_detail()))?;

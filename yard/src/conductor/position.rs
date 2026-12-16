@@ -134,6 +134,17 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 shape.limits.no_progress
             ),
         )
+    } else if let Some((head, count)) = &facts.same_head_checks
+        && *count >= shape.limits.no_progress
+    {
+        park(
+            next_step(shape, facts),
+            ParkReason::NoProgress,
+            format!(
+                "the last {} checks ran on {} and nothing else happened between them",
+                shape.limits.no_progress, head
+            ),
+        )
     } else if facts.merged || state == Some(PrState::Merged) || facts.close_reason.is_some() {
         Position::Run(Step::AfterMerge)
     } else if let Some(node) = shape.pipeline.gone(facts) {
@@ -518,6 +529,9 @@ pub fn spec_gap_seen(
             if let Some(text) = first_line(id) {
                 line.push_str(&format!(" {text}"));
             }
+            if let Some((_, failed)) = facts.verify_failed.iter().find(|(known, _)| *known == id) {
+                line.push_str(&format!("\n  failed: {failed}"));
+            }
             line
         })
         .collect();
@@ -543,6 +557,9 @@ pub fn environment_seen(
             };
             if let Some(text) = first_line(id) {
                 line.push_str(&format!(" {text}"));
+            }
+            if let Some((_, failed)) = facts.verify_failed.iter().find(|(known, _)| *known == id) {
+                line.push_str(&format!("\n  failed: {failed}"));
             }
             line
         })

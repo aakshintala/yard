@@ -211,6 +211,10 @@ impl Conductor<'_> {
         // that died between the two would find the receipt, and
         // pass the check with its sightings lost.
         let flakes = Self::local_flakes(ticket, state, &result);
+        // The repo's `flake = fail`: the pass on rerun fails the check.
+        if !flakes.is_empty() && self.config().flake == FlakePolicy::Fail {
+            return self.rerun_pass_failed(ticket, facts, job, commit, result);
+        }
         let event = Event::Checked {
             job,
             commit: commit.clone(),
@@ -244,7 +248,10 @@ impl Conductor<'_> {
         // waits for main, with no rerun, fix or park: once main is
         // green the merge below takes its fix in and CI runs again.
         // The ticket marked to fix main is not held by its own red.
+        // A repo with `ci_verdict` has no such wait: its verdict already
+        // forgave what fails on main, test by test.
         if !ticket.fixes_main
+            && self.config().ci_verdict.is_none()
             && let Some(PrRead::Ready(snapshot)) = pr
         {
             let failed: Vec<&str> = snapshot
@@ -253,12 +260,38 @@ impl Conductor<'_> {
                 .filter(|check| check.state == CheckState::Failed)
                 .map(|check| check.name.as_str())
                 .collect();
-            if !failed.is_empty()
-                && let Some(red) = self.red_main(ticket)?
-                && red.covers(&failed)
-            {
+            if !failed.is_empty() {
                 let step = next_step(self.shape(ticket), facts);
-                return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                let (red, running) = self.main_read(ticket)?;
+                if let Some(red) = red
+                    && red.covers(&failed)
+                {
+                    return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                }
+                // A newer main commit still running its push run lists no
+                // failed check yet: the head is compared with main's newest
+                // red commit, as order.md section 4 says.
+                if running {
+                    match self.newest_red_main(ticket)? {
+                        Some(red) if red.covers(&failed) => {
+                            return Err(Halt::Wait(step, Wait::MainRed(red.what())));
+                        }
+                        // A red that does not cover what failed: the
+                        // head's own failure.
+                        Some(_) => {}
+                        // No red commit to compare with (the adapter cannot
+                        // list main's commits): a head that already waits on
+                        // the red holds `main:<repo>` until main reads
+                        // green, so it keeps waiting.
+                        None => {
+                            let waiting = format!("main:{}", ticket.repo);
+                            if self.store.conditions_held(ticket.id)?.contains(&waiting) {
+                                let what = "the checks still running on main".to_string();
+                                return Err(Halt::Wait(step, Wait::MainRed(what)));
+                            }
+                        }
+                    }
+                }
             }
         }
         if self.merge_main_before_rerun(ticket.id, worktree)? {
@@ -268,10 +301,26 @@ impl Conductor<'_> {
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
             return Err(Halt::Park(ParkReport {
                 step: next_step(self.shape(ticket), facts),
                 reason: ParkReason::CiFailed,
                 seen,
+                logs: Vec::new(),
+            }));
+        }
+        // A repo that turned reruns off parks a failed check as it is: the
+        // ruling on the park is its fix round (repos.md section 2).
+        if !self.config().rerun_failed_checks {
+            let failed = failed_names(pr);
+            self.note_cache_suspect(ticket, facts, pr)?;
+            return Err(Halt::Park(ParkReport {
+                step: next_step(self.shape(ticket), facts),
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "failed checks, not rerun (rerun_failed_checks is off): {}",
+                    failed.join(", ")
+                ),
                 logs: Vec::new(),
             }));
         }
@@ -291,15 +340,8 @@ impl Conductor<'_> {
             }
             Rerun::NotYet => Err(Halt::Wait(Step::WaitCi, Wait::FailedRunNotDone)),
             Rerun::Refused(reason) => {
-                let failed: Vec<&str> = match pr {
-                    Some(PrRead::Ready(snapshot)) => snapshot
-                        .checks
-                        .iter()
-                        .filter(|check| check.state == CheckState::Failed)
-                        .map(|check| check.name.as_str())
-                        .collect(),
-                    _ => Vec::new(),
-                };
+                let failed = failed_names(pr);
+                self.note_cache_suspect(ticket, facts, pr)?;
                 Err(Halt::Park(ParkReport {
                     step: next_step(self.shape(ticket), facts),
                     reason: ParkReason::CiFailed,
@@ -368,7 +410,7 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, main, paths)?;
+                self.start_merge_repair(ticket.id, worktree, main, paths)?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the
@@ -975,10 +1017,58 @@ impl Conductor<'_> {
             reading,
             quotes,
             titles,
+            mut failed,
         } = result.output
         else {
             return Err(unusable(step, JobKind::Verify, result));
         };
+        // A cause `environment` with no failed command is no evidence the
+        // host failed (t-819): the form refuses it, and one that arrives
+        // anyway (an old brief, a form bypassed) is dropped, with its
+        // rejected `failed` entry. So is an `environment` cause that stands
+        // from before the evidence was asked for, when this verify leaves it
+        // out and no verify gave it a command. The finding keeps its earlier
+        // cause, or, when that one is `environment` with no command, takes
+        // `implementation` in the store and the event alike. It needs no
+        // quote and goes to a fix; this verify does not count it toward
+        // `finding_stuck` (D-819-1).
+        let evidenced = |id: &FindingId| {
+            facts
+                .verify_failed
+                .iter()
+                .any(|(known, text)| known == id && names_the_failure(text))
+        };
+        let mut refused: Vec<FindingId> = causes
+            .iter()
+            .filter(|(id, cause)| {
+                *cause == crate::store::Cause::Environment
+                    && !failed
+                        .iter()
+                        .any(|(known, text)| known == id && names_the_failure(text))
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in &open {
+            let stands = !causes.iter().any(|(known, _)| known == id)
+                && facts.causes.iter().any(|(known, cause)| {
+                    known == id && *cause == crate::store::Cause::Environment
+                });
+            if stands && !evidenced(id) {
+                refused.push(*id);
+            }
+        }
+        causes.retain(|(id, _)| !refused.contains(id));
+        failed.retain(|(id, _)| !refused.contains(id));
+        for id in &refused {
+            let environment = facts
+                .causes
+                .iter()
+                .any(|(known, cause)| known == id && *cause == crate::store::Cause::Environment);
+            if environment {
+                causes.push((*id, crate::store::Cause::Implementation));
+            }
+        }
+        let refused: Vec<FindingId> = refused.into_iter().filter(|id| open.contains(id)).collect();
         // An open finding needs a line, quoted from the verified
         // commit, that still shows it, and why the fix's test does
         // not cover it; without both it is unverified (D-203-1). A
@@ -991,7 +1081,7 @@ impl Conductor<'_> {
                 .chain(&facts.causes)
                 .find(|(known, _)| known == id)
                 .is_some_and(|(_, cause)| *cause == crate::store::Cause::Environment);
-            if surveyor.contains(id) || environment {
+            if surveyor.contains(id) || environment || refused.contains(id) {
                 continue;
             }
             let quoted = match quotes.iter().find(|(known, _)| known == id) {
@@ -1081,6 +1171,16 @@ impl Conductor<'_> {
                     .copied()
                     .filter(|id| open.contains(id))
                     .collect(),
+                failed: failed
+                    .iter()
+                    .filter(|(id, _)| open.contains(id))
+                    .cloned()
+                    .collect(),
+                refused: refused
+                    .iter()
+                    .copied()
+                    .filter(|id| open.contains(id))
+                    .collect(),
                 open,
                 surveyor,
                 causes: causes.clone(),
@@ -1109,5 +1209,33 @@ impl Conductor<'_> {
             .record_verify(self.held(ticket.id), verdict, event)?;
         self.defer_for_red_main(ticket)?;
         Ok(())
+    }
+}
+
+/// A verify's failed evidence, as the form writes it, "`<command>`: <last
+/// error line>", with both parts filled. One that arrives without them (a
+/// form bypassed) is no evidence the host failed (t-819).
+fn names_the_failure(text: &str) -> bool {
+    let Some(rest) = text.trim().strip_prefix('`') else {
+        return false;
+    };
+    // The command may hold backticks itself, so any "`:" may be the one
+    // that ends it: the text names the failure when some split leaves both
+    // parts filled.
+    rest.match_indices("`:").any(|(at, delimiter)| {
+        !rest[..at].trim().is_empty() && !rest[at + delimiter.len()..].trim().is_empty()
+    })
+}
+
+/// The names of the failed checks on a ready read; none on any other.
+fn failed_names(pr: Option<&PrRead>) -> Vec<&str> {
+    match pr {
+        Some(PrRead::Ready(snapshot)) => snapshot
+            .checks
+            .iter()
+            .filter(|check| check.state == CheckState::Failed)
+            .map(|check| check.name.as_str())
+            .collect(),
+        _ => Vec::new(),
     }
 }

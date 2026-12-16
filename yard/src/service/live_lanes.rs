@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crate::cli::{LivePorts, live_ports as direct_ports};
 use crate::conductor::{ConductorError, Report};
 use crate::config::Config;
-use crate::dispatcher::{self};
+use crate::dispatcher::{self, MainRun};
 use crate::ports::PortError;
 use crate::ports::clock::SystemClock;
 use crate::ports::git::Git;
@@ -106,6 +106,21 @@ impl Lanes for LiveLanes {
         Ok(live.github.base_failed(repo)?)
     }
 
+    fn main_run(
+        &self,
+        repo: &str,
+        counted: &[String],
+        filed: &dispatcher::Filed<'_>,
+    ) -> Result<Option<MainRun>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        Ok(dispatcher::read_main_run(
+            &live.github,
+            repo,
+            counted,
+            filed,
+        )?)
+    }
+
     fn allows_auto_merge(&self, repo: &str) -> Result<bool, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.allows_auto_merge(repo)?)
@@ -128,6 +143,29 @@ impl Lanes for LiveLanes {
     ) -> Result<Vec<crate::ports::github::RunJob>, ConductorError> {
         let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
         Ok(live.github.run_jobs(repo, run)?)
+    }
+
+    fn remove_worktree(&self, host: &str, repo: &str, ticket: TicketId) -> Result<(), PortError> {
+        let config = self.config.get();
+        known(&config, host)?;
+        let live = live_ports(&config, &self.yard, Some(repo), &self.tokens).map_err(|error| {
+            PortError::Failed {
+                port: "git",
+                message: error.to_string(),
+            }
+        })?;
+        // The ticket is no longer this host's, so its call carries no lane
+        // token, as the removals at a worker's registration do.
+        let git: Box<dyn Git> = match config.remote(host) {
+            true => Box::new(RemoteGit {
+                workers: self.workers.clone(),
+                host: host.to_string(),
+                main: live.git.main.clone(),
+                lane_token: crate::ports::job_runner::remote::no_lane_token(),
+            }),
+            false => Box::new(live.git),
+        };
+        git.remove_worktree(repo, ticket).map(|_| ())
     }
 
     fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
@@ -344,13 +382,34 @@ impl Lanes for LiveLanes {
         Ok(git.park_bundle(&repo, ticket, outgoing)?)
     }
 
-    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?
             .with_held_tokens(self.tokens.clone());
         let repo = store.ticket(ticket)?.repo;
         let live = live_ports(&self.config.get(), &self.yard, Some(&repo), &self.tokens)?;
         let host = &ticket_host(&store, &self.config.get(), ticket)?;
-        Ok(self.jobs(host, live.jobs)?.stop(key)?)
+        let jobs = self.jobs(host, live.jobs)?;
+        // Asked before the stop, which leaves a worker a tombstone under the
+        // key. A job launched on this host that it does not have is gone
+        // (t-857); one not launched yet may be launching, and one sent to the
+        // review worker runs there.
+        let job = store
+            .unfinished_jobs(ticket)?
+            .into_iter()
+            .find(|job| job.key == key);
+        let launched_here = match &job {
+            Some(job) => {
+                (job.handle.is_some() || !store.is_claimed(ticket)?)
+                    && !store.job_to_review_worker(job.id)?
+            }
+            None => false,
+        };
+        let gone = launched_here && jobs.find(key)?.is_none();
+        jobs.stop(key)?;
+        Ok(match gone {
+            true => crate::cli::JobStop::Gone(format!("{host} has no such job")),
+            false => crate::cli::JobStop::Stopped,
+        })
     }
 }
 

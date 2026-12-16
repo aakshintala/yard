@@ -63,6 +63,7 @@ fn host_reports(world: &World) {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
@@ -621,7 +622,7 @@ fn the_network_api_answers_each_command_body() {
         row(&["resume"], No, No, Writes("launching: on")),
         row(&["gh-token", "--repo", "example/widgets"], Writes("ghs_parity"), Writes("ghs_parity"), Logged),
         row(&["ticket", "close", "t-3", "--note", "done"], No, Writes("close requested"), Skip),
-        row(&["ticket", "close", "t-2", "--note", "done"], No, No, Writes("close requested")),
+        row(&["ticket", "close", "t-2", "--note", "done"], No, No, Writes("t-2 closed")),
         prep(lost, row(&["host", "forget", "lane-host"], No, No, Writes("forgotten"))),
         // No worker is connected in this harness, so there is none to restart.
         row(&["restart", "workers"], No, No, Reads("No worker is connected")),

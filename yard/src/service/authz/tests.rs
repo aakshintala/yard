@@ -144,6 +144,34 @@ fn only_a_role_records_an_owner_answer_given_in_session() {
     ])));
 }
 
+/// `ticket new --host` files a mark as `ticket mark` does: a worker, the
+/// owner and a lane are refused it, and the row holds under every `enforce`.
+#[test]
+fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner() {
+    let facts = holding();
+    let with = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--host",
+        "h",
+    ];
+    assert!(always_applied(&command(&with)));
+    assert!(!always_applied(&command(&[
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T"
+    ])));
+    let worker = Actor::Identity("worker:h".to_string());
+    assert!(authorize(&worker, &command(&with), &facts, &config()).is_err());
+}
+
 /// A lane or worker may not queue or stop a role's activation, and the
 /// row holds under every `enforce` value: it has no warn period.
 #[test]
@@ -182,10 +210,10 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the
-/// owner's, never a lane's, under every `enforce` value; any other post
-/// keeps its warn period.
+/// owner's, never a lane's, under every `enforce` value; and so is every
+/// other post (console-api.md, The board, "Who may post").
 #[test]
-fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
+fn every_post_is_refused_to_a_lane_under_every_enforce() {
     let facts = holding();
     let note = [
         "post",
@@ -206,6 +234,9 @@ fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
     let other = [
         "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
     ];
+    row(&other, &facts, "yyyyy----");
+    // A post to a role is a lane's refusal alone, which `Server::refuse`
+    // holds whatever `enforce`; for any other caller it follows `enforce`.
     assert!(!always_applied(&command(&other)));
 }
 
@@ -421,6 +452,11 @@ fn every_row_of_the_table_for_every_column() {
     row(&["unpark", "t-1"], &facts, "yyyyyy---");
     row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
     row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+    row(
+        &["finding", "cause", "3", "implementation", "--text", "R"],
+        &facts,
+        "-yyyy----",
+    );
     // Any role or admin orders milestones; a lane never.
     row(
         &["milestone", "rank", "v1", "1", "--why", "W"],
@@ -644,6 +680,22 @@ fn the_rows_the_later_designs_added() {
         ];
         row(&post, &facts, "yyyyy----");
     }
+    // Nor a reply in any thread, which any role and the owner may post.
+    let reply = [
+        "post",
+        "--from",
+        "x",
+        "--reply-to",
+        "1",
+        "--kind",
+        "reply",
+        "--text",
+        "T",
+    ];
+    row(&reply, &facts, "yyyyy----");
+    // Subscribing and unsubscribing: a role's or the owner's, never a lane's.
+    row(&["topic", "subscribe", "1"], &facts, "yyyyy----");
+    row(&["topic", "unsubscribe", "1"], &facts, "yyyyy----");
     row(&["read", "--for", "x"], &facts, "yyyyyy---");
     row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
     // Lists are open to everyone.
@@ -895,6 +947,31 @@ fn rotate_is_for_whoever_carries_a_token_but_not_for_no_one() {
     let lane = Actor::Identity("lane:t-1".to_string());
     assert_eq!(authorize(&lane, &rotate, &holding(), &config()), Ok(()));
     assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
+}
+
+/// t-837: a role, the owner and admin upload a post's file; a lane is
+/// still refused, whatever name its upload claims.
+#[test]
+fn a_lane_is_refused_an_upload() {
+    row(
+        &["file", "begin", "--name", "a.png", "--size", "3"],
+        &holding(),
+        "yyyyy----",
+    );
+    row(
+        &[
+            "file",
+            "begin",
+            "--name",
+            "a.png",
+            "--size",
+            "3",
+            "--by",
+            "coordinator",
+        ],
+        &holding(),
+        "yyyyy----",
+    );
 }
 
 /// Descriptions D3, D-88-1: every role and admin edits any open ticket,

@@ -21,13 +21,16 @@ use crate::store::{Cause, Finding, FindingState, TicketKind};
 use crate::testing::wait::{self, wait_until};
 use crate::types::{CommitSha, FindingId, ReviewId, TicketId, Tier};
 
+mod browser_to_ci;
 mod every_job;
 mod measure;
+mod merge_generated;
 mod pasted_text;
 mod sccache;
 mod test_report;
 mod threads;
 mod witness;
+mod worktree_build;
 use witness::{Witness, wait_for_session};
 
 /// A stand-in `claude`. Run `<n>` counts itself in `claude.count` and
@@ -161,6 +164,7 @@ impl Setup {
             own_uid_sends: false,
             send_dir: None,
             cache_max_gb: None,
+            measure_build: false,
             test_threads: 4,
         }
     }
@@ -519,7 +523,7 @@ fn p(path: &Path) -> &str {
 
 /// Run `git -C dir args` with a fixed identity, returning trimmed stdout.
 fn run_git(dir: &Path, args: &[&str]) -> String {
-    let output = crate::testing::command("git")
+    let output = crate::testing::command(crate::testing::git())
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1456,7 +1460,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
-        let out = crate::testing::command("git")
+        let out = crate::testing::command(crate::testing::git())
             .current_dir(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
@@ -4457,6 +4461,7 @@ fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_file
         conflict: Some(MergeConflict {
             main: CommitSha("abc123".to_string()),
             files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };
@@ -4680,7 +4685,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         setup.record("DONE", "Done.");
         fs::write(setup.bin("claude.hold"), "").unwrap();
         let mut config = setup.config();
-        config.job_timeout = Some(Duration::from_secs(10));
+        config.job_timeout = Some(Duration::from_secs(2));
         let runner = LiveJobRunner::new(config);
         let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
         wait_for_file(&setup.job_dir(key).join("exit"));
@@ -4701,7 +4706,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("ran past its timeout of 10 s"), "{log}");
+    assert!(log.contains("ran past its timeout of 2 s"), "{log}");
 }
 
 /// H2: a resume continues the first job's harness session with the prompt
@@ -6998,6 +7003,7 @@ fn only_build_and_fix_jobs_are_ordered_to_format() {
         conflict: Some(super::super::MergeConflict {
             main: CommitSha("abc".to_string()),
             files: vec!["lib.rs".to_string()],
+            generated: Vec::new(),
         }),
         ..setup.spec(JobKind::Fix)
     };

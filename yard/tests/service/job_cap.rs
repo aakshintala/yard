@@ -370,6 +370,7 @@ fn status_shows_each_hosts_test_threads() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: Some(2),
+        os: None,
     });
     let (shown, text) = far(&world);
     assert_eq!(shown, json!(2));
@@ -424,6 +425,7 @@ fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: Some(3),
+        os: None,
     });
     let (far, text) = host(&world, "far-host");
     assert_eq!(far["version"], json!("9.8.7"));
@@ -522,6 +524,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(2, "new").is_ok());
@@ -536,6 +539,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(3, "third").is_ok());
@@ -566,6 +570,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     };
     let take = |ticket: i64, key: &str| {
         world.shared.slots(review).take_job(
@@ -853,15 +858,13 @@ fn a_close_needs_neither_a_job_slot_nor_a_build_slot() {
     let slots = world.shared.slots("lane-host");
     assert_eq!((slots.jobs_in_use(), slots.in_use()), (1, 1));
 
-    world.ask(&[
-        "ticket",
-        "close",
-        &closing.to_string(),
-        "--note",
-        "dup",
-        "--by",
-        "surveyor",
-    ]);
+    // A request already pending, as one written before D-830-1: a close
+    // asked for now of a ticket never placed is done in the command.
+    let request = json!({"reason": "dup", "by": "surveyor"});
+    world
+        .store
+        .request_close(closing, "close.requested", &request)
+        .unwrap();
     assert_eq!(world.tick(), [closing]);
     assert_eq!(world.last_event(closing), "after_merge.done");
     assert!(!world.started_a_job(closing));

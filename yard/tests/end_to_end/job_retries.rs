@@ -1263,6 +1263,7 @@ fn a_refusal_retried_on_one_commit_is_retried_again_on_a_later_commit() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
