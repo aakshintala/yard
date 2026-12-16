@@ -26,6 +26,11 @@ pub const PARK_BUNDLED: &str = "park.bundled";
 pub const WIP_SAVED: &str = "wip.saved";
 pub const WIP_FAILED: &str = "wip.failed";
 
+/// Appended by the conductor when a `workflow_edit` park's head did not
+/// reach yardd's clone (parks.md section 3b, D-816-1): `{commit, branch,
+/// error}`. The park stands.
+pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
+
 /// Appended by `yardd` when it deleted a worktree's build output
 /// (repos.md section 3): `{bytes, why}`.
 pub const BUILD_CLEARED: &str = "build.cleared";
@@ -108,6 +113,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
+        PARKED_SAVE_FAILED,
         BUILD_CLEARED,
         super::REVIEW_RECEIPT,
         super::REVIEW_RECEIPT_REFUSED,
