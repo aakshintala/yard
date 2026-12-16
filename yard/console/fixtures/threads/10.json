@@ -17,10 +17,9 @@
   "last": "Keep the touch off, given the browser gap?",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "identities",
   "headline": "Keep the touch off, given the browser gap?",
-  "members": [
+  "subscribers": [
     "owner",
     "surveyor",
     "design",
@@ -48,7 +47,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -77,7 +75,6 @@
       "card_answer": null,
       "headline": "Surveyor put this in Identities and added design.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -101,7 +98,6 @@
       "card_answer": null,
       "headline": "The touch only stops an agent on your Mac from approving its own request, and those agents could write the record directly anyway. I'd drop it.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -159,7 +155,6 @@
         "design",
         "switchyard"
       ],
-      "cc": [],
       "reply_to": 12,
       "quote": {
         "id": 12,
@@ -211,7 +206,6 @@
         "flywheel",
         "coordinator"
       ],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -235,7 +229,6 @@
       "card_answer": null,
       "headline": "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -259,7 +252,6 @@
       "card_answer": null,
       "headline": "That misses one case. An agent that drives a browser you're signed in to can click \"approve\", and nothing would stop it.",
       "tags": [],
-      "cc": [],
       "reply_to": 12,
       "quote": null,
       "question": null,
@@ -283,7 +275,6 @@
       "card_answer": null,
       "headline": "Coordinator reviewed the change and is holding the merge for your answer.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -307,7 +298,6 @@
       "card_answer": null,
       "headline": "Keep the touch off, given the browser gap?",
       "tags": [],
-      "cc": [],
       "reply_to": 10,
       "quote": null,
       "question": {

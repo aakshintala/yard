@@ -15,10 +15,9 @@
   "last": "About two hours. The ticket is ready and ninth in line.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": null,
   "headline": "About two hours. The ticket is ready and ninth in line.",
-  "members": [
+  "subscribers": [
     "owner",
     "coordinator"
   ],
@@ -42,7 +41,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -89,7 +87,6 @@
       "card_answer": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,

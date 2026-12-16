@@ -962,15 +962,16 @@ pub fn notes_the_lane(command: &Command) -> bool {
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    // A note to the lane reaches a running job as a message from yard
-    // (`docs/design/harness.md` section 2): never a lane's, whatever
-    // `enforce`.
-    if notes_the_lane(command) {
-        return true;
-    }
     // `ticket new --host` is `ticket mark` at filing: its row holds under
     // every `enforce` value, for every caller the table refuses.
     if sets_host_mark(command) {
+        return true;
+    }
+    // A note to the lane reaches a running job as a message from yard
+    // (`docs/design/harness.md` section 2): never a lane's, whatever
+    // `enforce`. A lane's own post is refused in `Server::refuse`
+    // (console-api.md, The board, "Who may post").
+    if notes_the_lane(command) {
         return true;
     }
     matches!(

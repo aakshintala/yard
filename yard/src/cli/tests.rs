@@ -30,6 +30,7 @@ mod model_move;
 mod parks;
 mod red_main_verify;
 mod spec_gap_ruling;
+mod subscriptions;
 mod tickets;
 
 /// A quote of a line that still shows each of `open`, as a Verifier
@@ -982,7 +983,6 @@ fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, P
                 reply_to: Some(question.id),
                 body: "This doesn't tell me what the change is!".to_string(),
             },
-            &[],
             &[],
         )
         .unwrap();

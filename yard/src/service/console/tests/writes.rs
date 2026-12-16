@@ -46,7 +46,7 @@ fn refused(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> S
 }
 
 #[test]
-fn a_reply_goes_to_the_other_party_and_returns_its_post() {
+fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
     let (world, phone) = enrolled("w-reply");
     let note = root(&world, "owner", "surveyor", PostKind::Note, "look at t-3");
     let theirs = world
@@ -79,7 +79,7 @@ fn a_reply_goes_to_the_other_party_and_returns_its_post() {
         ),
         (
             "owner",
-            "surveyor",
+            "all",
             PostKind::Reply,
             "thanks",
             Some(note),
@@ -106,14 +106,14 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
-    // The owner replies in any open topic, and becomes a member by it.
+    // The owner replies in any open topic, and is subscribed by it.
     let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
     let path = format!("/api/topics/{between}/reply");
     let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
     assert_eq!(status, "200");
     assert!(
         topic(&world, between)
-            .members
+            .subscribers
             .contains(&"owner".to_string())
     );
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
@@ -341,7 +341,7 @@ fn a_close_writes_a_closed_post_from_the_owner_with_or_without_text() {
             last.kind,
             last.body.as_str()
         ),
-        ("owner", "surveyor", PostKind::Closed, "")
+        ("owner", "all", PostKind::Closed, "")
     );
 
     let worded = root(&world, "owner", "flywheel", PostKind::Note, "hi");
@@ -471,7 +471,7 @@ fn a_note_opens_a_topic_with_the_role_and_returns_its_id() {
         ),
         ("owner", "flywheel", PostKind::Note, "Check the Mac's disk.")
     );
-    assert_eq!(opened.owes.as_deref(), Some("flywheel"));
+    assert!(opened.waiting_on("flywheel").is_some());
 }
 
 #[test]

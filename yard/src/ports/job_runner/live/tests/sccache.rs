@@ -180,7 +180,7 @@ fn a_timed_out_check_leaves_the_shared_sccache_server_running() {
         "sccache --start-server; touch {}; sleep 30 & wait",
         p(&started)
     );
-    config.check_timeout = Duration::from_millis(1500);
+    config.check_timeout = Duration::from_millis(500);
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let job = runner.start(key, &setup.spec(JobKind::Check)).unwrap();
@@ -261,17 +261,25 @@ fn a_failed_start_is_followed_by_a_detached_probe_that_starts_the_server() {
     let _ = runner.wait(&job);
 }
 
-/// A probe slower than the old 3 s test limit still starts the job: the
-/// runner's default limit is the product's, not a test-only cut.
+/// A slow probe still starts the job, and the runner's default limit is the
+/// product's, not a test-only cut such as the old 3 s one.
 #[test]
-fn a_probe_slower_than_three_seconds_still_starts_the_job() {
+fn a_slow_probe_still_starts_the_job_under_the_products_limit() {
     let setup = Setup::new("sccache-slow-probe");
     stub_with(
         &setup,
-        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\nsleep 4\n",
+        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\nsleep 3.3\n",
     );
     let server = Server(setup.root.join("server.pid"));
     let runner = LiveJobRunner::new(setup.config());
+    assert_eq!(
+        runner.sccache_wait,
+        crate::ports::job_runner::live::sccache::START_WAIT
+    );
+    assert!(runner.sccache_wait > Duration::from_secs(3));
+    // The limit reaches the probe: a 4 s limit lets a 3.3 s probe finish,
+    // which any cap at the old 3 s would kill.
+    let runner = runner.with_sccache_wait(Duration::from_secs(4));
     let job = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap();
@@ -288,7 +296,7 @@ fn a_probe_that_hangs_fails_the_jobs_start() {
         &setup,
         "[ \"$1\" = --show-stats ] && exec sleep 600\n[ \"$1\" = --start-server ] && exit 1\nexit 0\n",
     );
-    let runner = LiveJobRunner::new(setup.config()).with_sccache_wait(Duration::from_secs(3));
+    let runner = LiveJobRunner::new(setup.config()).with_sccache_wait(Duration::from_millis(500));
     let error = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap_err()
