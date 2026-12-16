@@ -128,9 +128,8 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             reply_to: None,
             reach: None,
             tags,
-            cc,
             ..
-        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
+        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty(),
         Command::Close(CloseArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,

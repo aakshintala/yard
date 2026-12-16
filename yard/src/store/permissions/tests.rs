@@ -22,7 +22,7 @@ fn waiting(asked: Asked) -> PermissionRequest {
 }
 
 #[test]
-fn an_ask_stores_the_request_and_a_post_the_owner_owes() {
+fn an_ask_stores_the_request_and_a_post_that_needs_the_owner() {
     let (store, _) = store();
     let activation = running(&store, "flywheel", "topic:1", None);
     let request = waiting(store.ask_permission(&ask(activation), 600_000, 5).unwrap());
@@ -39,7 +39,7 @@ fn an_ask_stores_the_request_and_a_post_the_owner_owes() {
     assert!(post.body.contains("2 values hidden"), "{}", post.body);
     let topic = store.topic(post.id).unwrap();
     assert!(topic.open);
-    assert!(topic.owed_by("owner"), "{:?}", topic.owes);
+    assert_eq!(topic.needs("owner").map(|post| post.id), Some(post.id));
     let events = store.permission_events().unwrap();
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].0, "permission.asked");
@@ -71,7 +71,7 @@ fn an_answer_is_taken_once_and_closes_the_topic() {
     assert_eq!(answered.note.as_deref(), Some("not today"));
     let topic = store.topic(request.post.unwrap()).unwrap();
     assert!(!topic.open);
-    assert!(!topic.owed_by("owner"));
+    assert!(topic.needs("owner").is_none());
     let again = store.answer_permission(request.id, true, None, "owner");
     assert!(matches!(again, Err(StoreError::PermissionAnswered(id)) if id == request.id));
     let events = store.permission_events().unwrap();
