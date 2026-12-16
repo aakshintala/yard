@@ -1107,5 +1107,6 @@ impl GitHub for LiveGitHub {
 /// create or update workflow `<path>` without `workflows` permission".
 fn refuses_workflow(message: &str) -> bool {
     let message = message.to_lowercase();
-    message.contains("workflow") && message.contains("permission")
+    message.contains("create or update workflow")
+        && message.contains("without `workflows` permission")
 }

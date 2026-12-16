@@ -316,7 +316,31 @@ fn a_403_on_a_workflow_editing_merge_is_not_a_plain_failure() {
         .github
         .merge(REPO, PrNumber(7), &head, &Squash::default())
         .unwrap_err();
-    assert!(!matches!(error, PortError::Failed { .. }), "{error}");
+    assert!(
+        matches!(error, PortError::WorkflowRefused { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_403_about_other_workflow_permissions_is_a_plain_failure() {
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            merge,
+            403,
+            r#"{"message": "workflow permissions are insufficient to access this repository"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "merge-403-other");
+    let head = CommitSha("c1".to_string());
+    let error = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &Squash::default())
+        .unwrap_err();
+    assert!(matches!(error, PortError::Failed { .. }), "{error}");
 }
 
 #[test]
