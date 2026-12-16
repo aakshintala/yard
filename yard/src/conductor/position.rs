@@ -485,17 +485,24 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
         .iter()
         .filter(|check| check.state == CheckState::Failed)
     {
-        let Check { name, run, .. } = check;
+        let Check {
+            name,
+            run,
+            conclusion,
+            ..
+        } = check;
         let Some(run) = run else {
             cannot.push(name.as_str());
             continue;
         };
         // A run cancelled for a red main's fix is no failure: it waits for
-        // its requeue, as a rerun's old attempt does.
+        // its requeue, as a rerun's old attempt does. GitHub cancels whichever
+        // attempt is current, so a later attempt ended `cancelled` is that
+        // cancel too; one that failed is judged.
         if facts
             .cancelled_runs
             .iter()
-            .any(|cancelled| cancelled.run == run.run && run.attempt <= cancelled.attempt)
+            .any(|cancelled| cancelled.hides(*run, conclusion.as_deref()))
         {
             stale = true;
             continue;

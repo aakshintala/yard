@@ -1223,7 +1223,7 @@ impl Facts {
                 // A run cancelled for a red main's fix gives no verdict: its
                 // requeue makes the next attempt (ci-throughput.md, section 6).
                 Event::Other { name, payload } if name == super::super::CI_CANCELLED_FOR_FIX => {
-                    if let Ok(run) = serde_json::from_value::<crate::ports::github::RunAttempt>(payload.clone()) {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
                         facts.cancelled_runs.retain(|known| known.run != run.run);
                         facts.cancelled_runs.push(run);
                     }
