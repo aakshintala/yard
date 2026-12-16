@@ -534,8 +534,8 @@
 1790 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 9345 yard/src/worker/tests.rs
-# t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
-1499 yard/tests/end_to_end.rs
+# t-860: grew 1499 -> 1502 lines: the fix_ci node's end-to-end world (parking_ci) and the merges of main
+1502 yard/tests/end_to_end.rs
 1462 yard/tests/end_to_end.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 2420 yard/tests/job_end.rs
