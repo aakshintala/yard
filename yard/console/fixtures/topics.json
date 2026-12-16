@@ -17,11 +17,6 @@
       "last_at": 1796190000000,
       "last_from": "switchyard",
       "last_id": 2,
-      "members": [
-        "owner",
-        "switchyard"
-      ],
-      "muted": false,
       "owes": [
         "owner"
       ],
@@ -34,6 +29,10 @@
       "root_text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "sightings_7d": null,
       "state": "open",
+      "subscribers": [
+        "owner",
+        "switchyard"
+      ],
       "ticket": null,
       "title": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
       "to": "owner",
@@ -57,14 +56,7 @@
       "last_at": 1796200000000,
       "last_from": "owner",
       "last_id": 102,
-      "members": [
-        "flywheel",
-        "owner"
-      ],
-      "muted": false,
-      "owes": [
-        "flywheel"
-      ],
+      "owes": [],
       "reactions": [],
       "repliers": [],
       "replies": 0,
@@ -74,6 +66,10 @@
       "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "sightings_7d": null,
       "state": "open",
+      "subscribers": [
+        "flywheel",
+        "owner"
+      ],
       "ticket": "t-58",
       "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "to": "flywheel",
@@ -97,14 +93,7 @@
       "last_at": 1796202000000,
       "last_from": "owner",
       "last_id": 103,
-      "members": [
-        "owner",
-        "switchyard"
-      ],
-      "muted": false,
-      "owes": [
-        "switchyard"
-      ],
+      "owes": [],
       "reactions": [],
       "repliers": [],
       "replies": 0,
@@ -114,6 +103,10 @@
       "root_text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "sightings_7d": null,
       "state": "open",
+      "subscribers": [
+        "owner",
+        "switchyard"
+      ],
       "ticket": null,
       "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
       "to": "switchyard",
@@ -137,11 +130,6 @@
       "last_at": 1796210000000,
       "last_from": "flywheel",
       "last_id": 211,
-      "members": [
-        "flywheel",
-        "owner"
-      ],
-      "muted": false,
       "owes": [],
       "reactions": [],
       "repliers": [
@@ -154,6 +142,10 @@
       "root_text": "Can t-55 go before t-56? It is the smaller change.",
       "sightings_7d": null,
       "state": "open",
+      "subscribers": [
+        "flywheel",
+        "owner"
+      ],
       "ticket": null,
       "title": "Can t-55 go before t-56? It is the smaller change.",
       "to": "flywheel",
@@ -177,11 +169,6 @@
       "last_at": 1796218500000,
       "last_from": "surveyor",
       "last_id": 214,
-      "members": [
-        "owner",
-        "surveyor"
-      ],
-      "muted": false,
       "owes": [
         "owner"
       ],
@@ -196,6 +183,10 @@
       "root_text": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "sightings_7d": null,
       "state": "open",
+      "subscribers": [
+        "owner",
+        "surveyor"
+      ],
       "ticket": "t-49",
       "title": "When a pane is renamed, should its tab show the new name only, or the name plus the running command?",
       "to": "owner",
@@ -219,11 +210,6 @@
       "last_at": 1796219700000,
       "last_from": "flywheel",
       "last_id": 215,
-      "members": [
-        "flywheel",
-        "owner"
-      ],
-      "muted": false,
       "owes": [
         "owner"
       ],
@@ -236,6 +222,10 @@
       "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "sightings_7d": null,
       "state": "open",
+      "subscribers": [
+        "flywheel",
+        "owner"
+      ],
       "ticket": "t-38",
       "title": "t-38 parked twice on the same step: merge conflict after updating from main.",
       "to": "owner",
@@ -259,11 +249,6 @@
       "last_at": 1796207000000,
       "last_from": "owner",
       "last_id": 204,
-      "members": [
-        "owner",
-        "surveyor"
-      ],
-      "muted": false,
       "owes": [],
       "reactions": [],
       "repliers": [
@@ -276,6 +261,10 @@
       "root_text": "Is t-58 small enough to skip a plan?",
       "sightings_7d": null,
       "state": "closed",
+      "subscribers": [
+        "owner",
+        "surveyor"
+      ],
       "ticket": null,
       "title": "Is t-58 small enough to skip a plan?",
       "to": "surveyor",
@@ -299,11 +288,6 @@
       "last_at": 1796204000000,
       "last_from": "owner",
       "last_id": 199,
-      "members": [
-        "owner",
-        "switchyard"
-      ],
-      "muted": false,
       "owes": [],
       "reactions": [],
       "repliers": [],
@@ -314,6 +298,10 @@
       "root_text": "Should lanes on the Mac pause while it runs on battery?",
       "sightings_7d": null,
       "state": "closed",
+      "subscribers": [
+        "owner",
+        "switchyard"
+      ],
       "ticket": null,
       "title": "Should lanes on the Mac pause while it runs on battery?",
       "to": "owner",

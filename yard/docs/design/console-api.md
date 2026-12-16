@@ -163,7 +163,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].ticket` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line; not built (t-695) | posts.body |
-| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed; not built (t-696) | subscriptions |
+| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -522,10 +522,10 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `quota[].name` | string | Subscription | `quota_readings` (Fuel) |
 | `quota[].left` | integer | Percent left | `quota_readings` (Fuel) |
 | `quota[].reset` | string | When it resets, in words | `quota_readings` (Fuel) |
-| `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset; not built (t-453) | `quota_readings.resets_at` |
-| `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings; not built (t-453) | `quota_readings` (Fuel) |
-| `quota[].at_reset` | number or null | Projected percent left at reset, rounded to a whole number, below zero when it runs out; null with too few readings or no reset; not built (t-453) | `quota_readings` (Fuel) |
-| `quota[].runs_out_at` | ms or null | When it runs out, `now` plus `left` divided by the rate in days; null when it lasts, with too few readings or no reset; not built (t-453) | `quota_readings` (Fuel) |
+| `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset | `quota_readings.resets_at` |
+| `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings | `quota_history` (Fuel) |
+| `quota[].at_reset` | number or null | Projected percent left at reset, rounded to a whole number, below zero when it runs out; null with too few readings or no reset | `quota_history` (Fuel) |
+| `quota[].runs_out_at` | ms or null | When it runs out, `now` plus `left` divided by the rate in days; null when it lasts, with too few readings or no reset | `quota_history` (Fuel) |
 | `backup.last_at` | ms or null | Newest `VACUUM INTO` copy | the backup directory's newest file |
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push that worked at every destination: the oldest of each destination's last push that worked, null while one has none; null when `backup_push` is empty | `backup_pushed` events |
@@ -575,7 +575,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `silent[].since` | ms | When the oldest such post was written | posts.at |
 | `start_command` | string or null | `[console] start_command`, the command that starts `yardd`; null with none set, and the page then names no command | configuration |
 
-Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
+With no subscription read from the quota source, `quota` is `[]` and the app shows "Not known". `quota[]` is ordered by `at_reset`, least first, then rows with no `at_reset` by `left`. System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
 System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts) or a role is tagged in it (a reply from the triage role alone does not clear it, and a duplicate, which is not placed, stays); it opens no thread and does not repeat. `system.state` does not change for either.
 
@@ -784,7 +784,7 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
 
 ### Who gets a post
 
@@ -827,7 +827,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 | Item | Rule |
 |---|---|
 | What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
-| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, members and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
+| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
 | A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
 | What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |
@@ -1730,7 +1730,7 @@ Quota is the fuel yard burns to do work; spend is what work cost, in dollars, an
 
 | Item | Rule |
 |---|---|
-| Readings | `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_readings` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days |
+| Readings | `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_history` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days. It is a table of its own because `quota_readings` holds each provider's current reading, which picks read and each feed read replaces. A provider's own reading (its tightest limit) is not recorded: the limit it follows can change between reads |
 | The burn rate | Over the readings of the last 24 hours, in order: the sum of each drop from one reading to the next, where a rise (a reset) counts as zero, divided by the hours the readings span and multiplied by 24. Projected at reset: `percent_left` minus the rate times the days to `resets_at`. Below zero, it runs out in `percent_left` divided by the rate, in days |
 | Too few readings | With fewer than two readings in the window the row shows "<n>% left" alone: no rate, no runway, and the row is not counted as running out |
 | What the app derives | The heading's count is the rows whose `runs_out_at` is set. "lasts, <n>% to spare" is `at_reset`. "<n> days early" is `resets_at` minus `runs_out_at`, rounded down to whole days, and "less than a day early" below one. The tooltip gives `rate_per_day` as "<n>% a day". `reset` stays for the frozen page; the app formats `resets_at` itself |

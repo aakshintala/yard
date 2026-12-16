@@ -16,11 +16,9 @@
   "last": "Good.",
   "closed_at": null,
   "closed_by": null,
-  "muted": true,
   "work": "identities",
   "headline": null,
-  "members": [
-    "owner",
+  "subscribers": [
     "coordinator"
   ],
   "root_tags": [],
@@ -43,7 +41,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -68,7 +65,6 @@
       "card_answer": null,
       "headline": "Merged. Your latest answer holds, wherever you gave it.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -93,7 +89,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": 75,
       "repo": null,
       "quote": {

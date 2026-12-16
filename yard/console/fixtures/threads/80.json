@@ -16,10 +16,9 @@
   "last": "",
   "closed_at": 1795977600000,
   "closed_by": "owner",
-  "muted": false,
   "work": "identities",
   "headline": null,
-  "members": [
+  "subscribers": [
     "owner",
     "design"
   ],
@@ -43,7 +42,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -68,7 +66,6 @@
       "card_answer": null,
       "headline": "Rewritten in plain words: one line on what a passkey is.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -93,7 +90,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,

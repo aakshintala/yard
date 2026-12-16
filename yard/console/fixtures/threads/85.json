@@ -18,10 +18,9 @@
   "last": "The page on localhost still talks about passkeys that can't work there.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "identities",
   "headline": null,
-  "members": [
+  "subscribers": [
     "owner",
     "design"
   ],
@@ -45,7 +44,6 @@
       "card_answer": null,
       "headline": null,
       "tags": [],
-      "cc": [],
       "reply_to": 80,
       "repo": null,
       "quote": null,

@@ -8,6 +8,9 @@ use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
 use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
 
+/// The log of a job ended because its host registered again without it.
+pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
+
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Run {

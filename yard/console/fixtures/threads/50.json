@@ -16,10 +16,9 @@
   "last": "The path was too long for Linux. Fixed in the config.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "flaky-tests",
   "headline": "The path was too long for Linux. Fixed in the config.",
-  "members": [
+  "subscribers": [
     "switchyard",
     "flywheel"
   ],
@@ -43,7 +42,6 @@
       "card_answer": null,
       "headline": "The socket test failed on the box: the path it makes is longer than Linux allows.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -70,7 +68,6 @@
       "tags": [
         "switchyard"
       ],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -95,7 +92,6 @@
       "card_answer": null,
       "headline": "The path was too long for Linux. Fixed in the config.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "repo": null,
       "quote": null,

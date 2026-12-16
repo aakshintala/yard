@@ -16,11 +16,10 @@
   "last_at": 1796216000000,
   "last_from": "flywheel",
   "last_id": 100,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,7 +32,6 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": null,

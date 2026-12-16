@@ -16,11 +16,6 @@
   "last_at": 1796219700000,
   "last_from": "flywheel",
   "last_id": 215,
-  "members": [
-    "flywheel",
-    "owner"
-  ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,7 +28,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "t-38 parked twice on the same step: merge conflict after updating from main.",
@@ -63,6 +57,10 @@
   "root_text": "t-38 parked twice on the same step: merge conflict after updating from main.",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "flywheel",
+    "owner"
+  ],
   "summary": {
     "at": null,
     "error": null,

@@ -306,6 +306,7 @@ mod tests {
                     .map(|(name, conclusion)| RunJob {
                         name: name.to_string(),
                         conclusion: Some(conclusion.to_string()),
+                        seconds: 0,
                     })
                     .collect(),
             )

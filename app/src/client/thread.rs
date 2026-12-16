@@ -48,7 +48,7 @@ pub fn reply(
     reply_to: Option<u64>,
 ) -> Result<(), WriteError> {
     let body = serde_json::json!({
-        "text": text, "reply_to": reply_to, "tags": [], "cc": [], "files": files,
+        "text": text, "reply_to": reply_to, "tags": [], "files": files,
     });
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
@@ -137,7 +137,8 @@ pub struct Thread {
     pub id: u64,
     pub title: String,
     pub state: String,
-    #[serde(default)]
+    /// The thread's subscribers (the console's `subscribers`; `members` before subscriptions).
+    #[serde(default, alias = "subscribers")]
     pub members: Vec<String>,
     /// Who owes the next move: `owner` among them while a question waits for the owner.
     #[serde(default)]
@@ -507,7 +508,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": [], "files": [3]})
+            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "files": [3]})
         );
     }
 
