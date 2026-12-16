@@ -1796,6 +1796,7 @@ mod tests {
         t["owes"] = json!([]);
     }
 
+    const ANSWER: &str = "/api/questions/18/answer";
     /// What `GET /api/topics/{id}` really gives for a waiting permission request: a thread the
     /// server's own test wrote (`yard/src/service/console/tests/topics.rs`).
     const SERVER_PERMISSION: &str = include_str!(concat!(
@@ -1871,11 +1872,7 @@ mod tests {
     fn an_answer_the_console_took_but_did_not_confirm_settles_to_answered_on_the_next_read() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
-        fake.after_write(
-            "/api/questions/18/answer",
-            "/api/topics/10",
-            edited(10, answered_elsewhere),
-        );
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_elsewhere));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         click(&mut rt, "send");
@@ -2114,11 +2111,7 @@ mod tests {
     fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_reply_box() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
-        fake.after_write(
-            "/api/questions/18/answer",
-            "/api/topics/10",
-            edited(10, answered_with_note),
-        );
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
@@ -2155,11 +2148,7 @@ mod tests {
         // Another client answered it, in other words: the owner's note was not sent.
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
-        fake.after_write(
-            "/api/questions/18/answer",
-            "/api/topics/10",
-            edited(10, answered_elsewhere),
-        );
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_elsewhere));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
@@ -2214,11 +2203,7 @@ mod tests {
         typed(&mut rt, "reply", "Only for approvals");
         // The console stores the answer, but its reply is lost, and the owner leaves first.
         fake.lose_writes(true);
-        fake.after_write(
-            "/api/questions/18/answer",
-            "/api/topics/10",
-            edited(10, answered_with_note),
-        );
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         fake.hold_writes();
         rt.click("send");
         rt.frame(1.0 / 60.0);
