@@ -587,3 +587,49 @@ fn commit_runs_reads_every_page() {
     );
     assert_eq!(last.conclusion.as_deref(), Some("failure"));
 }
+
+fn run_read(status: u16, body: &str) -> Reply {
+    reply("GET /repos/example/widgets/actions/runs/7", status, body)
+}
+
+fn cancel_run_7(stub: &Stub, test: &str) -> Result<RunAttempt, PortError> {
+    let h = harness(stub, test);
+    h.github.cancel_run(REPO, RunAttempt { run: 7, attempt: 1 })
+}
+
+#[test]
+fn a_cancel_answers_the_attempt_the_run_reports_after_it() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "POST /repos/example/widgets/actions/runs/7/cancel",
+            202,
+            "{}",
+        ),
+        run_read(200, r#"{"id": 7, "workflow_id": 1, "run_attempt": 2}"#),
+    ]);
+    let cancelled = cancel_run_7(&stub, "cancel-attempt").unwrap();
+    assert_eq!(cancelled, RunAttempt { run: 7, attempt: 2 });
+}
+
+#[test]
+fn a_cancel_whose_attempt_cannot_be_read_back_is_unconfirmed() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "POST /repos/example/widgets/actions/runs/7/cancel",
+            202,
+            "{}",
+        ),
+        run_read(500, "{}"),
+        run_read(500, "{}"),
+        run_read(200, r#"{"id": 7, "workflow_id": 1}"#),
+    ]);
+    let error = cancel_run_7(&stub, "cancel-unread").unwrap_err();
+    assert!(
+        crate::ports::github::live::is_cancel_unconfirmed(&error),
+        "{error:?}"
+    );
+}
