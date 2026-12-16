@@ -285,3 +285,54 @@ fn a_mark_cleared_after_the_diagnosis_parks_before_the_check() {
     );
     assert!(!world.job_kinds().contains(&JobKind::Check));
 }
+
+/// D-823-11: a diagnosis refused by a conflicting hand mark, then marked
+/// by hand for the diagnosed host and unparked, builds there and its check
+/// on that host is the proof; a check with the ticket marked for another
+/// host parks before it runs.
+#[test]
+fn a_hand_mark_mending_a_refusal_makes_the_check_on_that_host_the_proof() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    world
+        .store
+        .set_host_mark(ticket, Some("test-host"), "switchyard")
+        .unwrap();
+    mac_only(&world, Some("mac"));
+    let marks = [("mac", None), ("test-host", None)];
+    parked_seen(run_on(&world, ticket, "test-host", &marks));
+    world.store.release_claim(ticket, "run@test-host").unwrap();
+
+    world
+        .store
+        .set_host_mark(ticket, Some("mac"), "switchyard")
+        .unwrap();
+    let unpark = |world: &World| {
+        world
+            .store
+            .append_event(ticket, "unparked", &serde_json::json!({"by": "surveyor"}))
+            .unwrap();
+    };
+    unpark(&world);
+    // The mark moves off the diagnosed host before the check runs.
+    world
+        .store
+        .set_host_mark(ticket, Some("test-host"), "switchyard")
+        .unwrap();
+    let Outcome::Park(report) = run_on(&world, ticket, "test-host", &marks).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::NoCiJob);
+    assert!(!world.job_kinds().contains(&JobKind::Check));
+    world.store.release_claim(ticket, "run@test-host").unwrap();
+
+    // Marked for mac again, the check there is the proof.
+    world
+        .store
+        .set_host_mark(ticket, Some("mac"), "switchyard")
+        .unwrap();
+    unpark(&world);
+    assert_eq!(run_on(&world, ticket, "mac", &marks), done());
+    assert!(world.job_kinds().contains(&JobKind::Check));
+}
