@@ -86,7 +86,7 @@ fn a_ticket_marked_run_is_never_placed_or_run_until_the_mark_is_cleared() {
 /// lane, which goes to the next ready ticket.
 #[test]
 fn marking_a_parked_held_ticket_run_frees_its_lane_and_keeps_its_park() {
-    let mut world = World::new("run-mark-held");
+    let mut world = World::with("run-mark-held", |text| repo_lanes_of_eight(text, 2));
     world.pending_ci();
     let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
     assert_eq!(world.tick(), [a, b]);
