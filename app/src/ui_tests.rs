@@ -54,6 +54,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
         text_size: 100,
+        system_scale: 1.0,
     }
 }
 

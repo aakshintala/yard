@@ -130,6 +130,9 @@ pub struct Device {
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub text_size: u32,
+    /// The device's own text scale before the app's step, as last drawn (1.0 until then): the
+    /// steps screen draws its sample from it, since the kit holds the product to its top.
+    pub system_scale: f32,
 }
 
 impl Device {
@@ -147,6 +150,7 @@ impl Device {
             unsaved: false,
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
+            system_scale: 1.0,
         }
     }
 }
@@ -751,6 +755,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         band,
         unsaved: st.unsaved,
         text_size: st.text_size,
+        system_scale: device_scale,
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,

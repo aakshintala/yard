@@ -143,8 +143,9 @@ fn step_row(step: u32, now: u32, k: &Kit) -> El {
 pub fn view(s: &TextSize, k: &Kit, back: bool, device: &Device) -> El {
     let now = device.text_size;
     let shown = s.pointed.unwrap_or(now);
-    // The sample at `shown`: the kit is at `now` times the device's own size.
-    let at = k.with_text_scale(k.text_scale() * shown as f32 / now as f32);
+    // The sample at `shown` times the device's own size, not the kit's scale, which the kit has
+    // already held to its top at `now`.
+    let at = k.with_text_scale(device.system_scale * shown as f32 / 100.0);
     let mut steps = col().key("text-size-steps").w_full();
     for step in STEPS {
         steps = steps.child(step_row(step, now, k));
@@ -279,6 +280,39 @@ mod tests {
         rt.pointer_move(1.0, 1.0);
         rt.frame(1.0 / 60.0);
         assert!(shows(&rt, "Sample at 115%"));
+    }
+
+    /// The height of the sample on the steps screen with the device at `system` and the app at
+    /// `step`, with `pointed` pointed at when it is given. Pointed by the state, not the pointer:
+    /// the rows move as the sample shrinks.
+    fn sample(system: f32, step: u32, pointed: Option<u32>) -> f32 {
+        let fake = Arc::new(Fake::console());
+        let mut rt = steps_on_the_mac(&fake);
+        rt.set_system_text_scale(system);
+        while self::step(&mut rt) != step {
+            rt.update(if step > 115 { larger } else { smaller });
+        }
+        if let Some(to) = pointed {
+            rt.update(move |st, _| point(st, to, true));
+        }
+        for _ in 0..5 {
+            rt.frame(1.0 / 60.0);
+        }
+        if let Some(to) = pointed {
+            assert!(shows(&rt, &format!("Sample at {to}%")), "{:?}", texts(&rt));
+        }
+        rect(&rt, "text-size-sample")[3]
+    }
+
+    #[test]
+    fn the_sample_is_the_pointed_step_times_the_devices_size_when_the_kit_holds_the_product() {
+        // The device at 200% and the app at 200%: the product is 4, which the kit draws as 3.
+        // Pointing at 100% draws the sample as the app does once 100% is kept: at 2.0, not at
+        // the 1.5 that 3 divided by 200% and multiplied by 100% gives.
+        assert_eq!(sample(2.0, 200, Some(100)), sample(2.0, 100, None));
+        // The device at 300% and the app at 200%: pointing at 85% is 2.55, not 1.275.
+        assert_eq!(sample(3.0, 200, Some(85)), sample(3.0, 85, None));
+        assert_ne!(sample(3.0, 200, Some(85)), sample(3.0, 200, None));
     }
 
     #[test]

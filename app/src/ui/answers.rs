@@ -318,32 +318,29 @@ fn asked(c: &Cards, a: &Recorded, confirm: bool, k: &Kit) -> El {
                 .w_full(),
         )
         .child(
-            // Stacked at large text, as the card's own buttons are.
-            if k.text_scale() > 1.0 {
-                col().items_start()
-            } else {
-                row()
-            }
-            .gap(8.0)
-            .child(
-                Button::new(label)
-                    .variant(if confirm {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Danger
-                    })
-                    .disabled(c.sending)
-                    .on_press(send)
-                    .build(k)
-                    .key(format!("confirm-send-{d}")),
-            )
-            .child(
-                Button::new("Cancel")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(cancel)
-                    .build(k)
-                    .key(format!("confirm-cancel-{d}")),
-            ),
+            // The second button goes under the first when the two do not fit side by side.
+            row()
+                .flex_wrap()
+                .gap(8.0)
+                .child(
+                    Button::new(label)
+                        .variant(if confirm {
+                            ButtonVariant::Neutral
+                        } else {
+                            ButtonVariant::Danger
+                        })
+                        .disabled(c.sending)
+                        .on_press(send)
+                        .build(k)
+                        .key(format!("confirm-send-{d}")),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(cancel)
+                        .build(k)
+                        .key(format!("confirm-cancel-{d}")),
+                ),
         )
 }
 
