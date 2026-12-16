@@ -231,6 +231,7 @@ pub(in crate::ports::job_runner) fn kill_group(pid: u32, child: Option<&mut std:
         let _ = end_session(me, SIGKILL, true, STOP_WAIT);
     }
     wait_until_gone(|| {
+        reap_adopted(pid as i32);
         let alive = group_alive(pid as i32);
         if alive {
             // SAFETY: kill takes plain integers and touches no memory.
@@ -429,6 +430,33 @@ pub(in crate::ports::job_runner) fn adopt_orphans() {
     unsafe {
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     }
+}
+
+/// Reap the ended members of process group `pgid` that this process adopted
+/// (Linux, after [`adopt_orphans`]). A group counts as alive while a zombie
+/// is in it, and the adopted zombie of an orphan the check left in its group
+/// waits for this process to reap it: without this, [`kill_group`] waits for
+/// the group to empty for ever (t-755). Only members of the group are reaped,
+/// by pid, so no other child's status is taken.
+fn reap_adopted(pgid: i32) {
+    #[cfg(target_os = "linux")]
+    if let Ok(table) = process_table() {
+        let me = std::process::id() as i32;
+        for (pid, _, _) in table
+            .iter()
+            .filter(|(_, ppid, zombie)| *zombie && *ppid == me)
+        {
+            // SAFETY: getpgid and waitpid take plain integers; the status
+            // pointer is null.
+            unsafe {
+                if libc::getpgid(*pid) == pgid {
+                    libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pgid;
 }
 
 /// Kill every live descendant of this process, again until none is left or
