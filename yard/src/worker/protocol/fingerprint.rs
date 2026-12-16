@@ -330,16 +330,35 @@ fn regenerate(source: &str, now: u64) -> (String, String) {
 }
 
 /// What `UPDATE_PROTOCOL=1` does: regenerate `fingerprint.rs` and
-/// `version.rs` in `dir` for messages whose fingerprint is `now`, writing a
-/// file only when its text changes.
+/// `version.rs` in `dir` for messages whose fingerprint is `now`. A changed
+/// file is written beside itself and renamed over, so an interruption leaves
+/// each file whole; if it comes between the two renames, `fingerprint.rs` is
+/// new and `version.rs` old, and the next run, seeing the messages match the
+/// last entry, writes `version.rs` again.
 fn write_record(dir: &std::path::Path, now: u64) {
     let (this, version) = (dir.join("fingerprint.rs"), dir.join("version.rs"));
     let (text, number) = regenerate(&std::fs::read_to_string(&this).unwrap(), now);
+    let mut staged = Vec::new();
     for (path, new) in [(this, text), (version, number)] {
         if std::fs::read_to_string(&path).ok().as_deref() != Some(new.as_str()) {
-            std::fs::write(&path, new).unwrap();
+            let temp = path.with_extension("rs.new");
+            std::fs::write(&temp, new).unwrap();
+            staged.push((temp, path));
         }
     }
+    for (temp, path) in staged {
+        std::fs::rename(temp, path).unwrap();
+    }
+}
+
+/// The entry point: with `switch` (the value of `UPDATE_PROTOCOL`) `1`,
+/// record the messages in `dir` and say so; else do nothing.
+fn record_if_asked(switch: Option<&str>, dir: &std::path::Path, now: u64) -> bool {
+    let asked = switch == Some("1");
+    if asked {
+        write_record(dir, now);
+    }
+    asked
 }
 
 /// The messages are the ones `PROTOCOL` was recorded with. With
@@ -347,11 +366,9 @@ fn write_record(dir: &std::path::Path, now: u64) {
 #[test]
 fn protocol_is_raised_when_the_messages_change() {
     let (now, _) = current();
-    if crate::testing::opt_in("UPDATE_PROTOCOL").as_deref() == Some("1") {
-        write_record(
-            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol"),
-            now,
-        );
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
+    let switch = crate::testing::opt_in("UPDATE_PROTOCOL");
+    if record_if_asked(switch.as_deref(), &dir, now) {
         return;
     }
     let &(last, recorded) = HISTORY.last().unwrap();
@@ -547,5 +564,55 @@ fn writing_the_record_updates_both_files_and_only_when_the_messages_changed() {
 
     write_record(dir.path(), 0x99);
     assert_eq!(std::fs::read_to_string(&this).unwrap(), after);
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
+}
+
+/// The entry point, on fixture files: only `UPDATE_PROTOCOL=1` writes, and the
+/// files it writes are the two beside the given directory's, with no staged
+/// file left behind.
+#[test]
+fn only_the_opt_in_records_and_it_leaves_no_staged_file() {
+    let dir = crate::testing::TempDir::new("fingerprint", "entry");
+    let (this, version) = (
+        dir.path().join("fingerprint.rs"),
+        dir.path().join("version.rs"),
+    );
+    std::fs::write(&this, RECORD).unwrap();
+    std::fs::write(&version, version_file(2)).unwrap();
+    for switch in [None, Some("0"), Some("")] {
+        assert!(!record_if_asked(switch, dir.path(), 0x99));
+        assert_eq!(std::fs::read_to_string(&this).unwrap(), RECORD);
+        assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(2));
+    }
+    assert!(record_if_asked(Some("1"), dir.path(), 0x99));
+    assert_eq!(
+        recorded(&std::fs::read_to_string(&this).unwrap()).last(),
+        Some(&(3, 0x99))
+    );
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
+    let mut names: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["fingerprint.rs", "version.rs"]);
+    let real = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/worker/protocol");
+    assert!(real.join("fingerprint.rs").is_file() && real.join("version.rs").is_file());
+}
+
+/// An interruption between the two renames leaves `fingerprint.rs` new and
+/// `version.rs` old; the next run repairs `version.rs`.
+#[test]
+fn a_run_after_an_interruption_between_the_renames_repairs_version_rs() {
+    let dir = crate::testing::TempDir::new("fingerprint", "half");
+    let (this, version) = (
+        dir.path().join("fingerprint.rs"),
+        dir.path().join("version.rs"),
+    );
+    let (text, _) = regenerate(RECORD, 0x99);
+    std::fs::write(&this, &text).unwrap();
+    std::fs::write(&version, version_file(2)).unwrap();
+    write_record(dir.path(), 0x99);
+    assert_eq!(std::fs::read_to_string(&this).unwrap(), text);
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
 }
