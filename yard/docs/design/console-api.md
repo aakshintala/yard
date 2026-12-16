@@ -163,7 +163,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].ticket` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
 | `topics[].headline` | string | The newest post's headline: its first line; not built (t-695) | posts.body |
-| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed; not built (t-696) | subscriptions |
+| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -784,7 +784,7 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
 
 ### Who gets a post
 
@@ -827,7 +827,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 | Item | Rule |
 |---|---|
 | What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
-| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, members and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
+| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
 | A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
 | What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |

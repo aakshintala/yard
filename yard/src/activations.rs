@@ -1150,21 +1150,6 @@ mod tests {
             self.store.new_post(&new).unwrap().id
         }
 
-        fn quiet_reply(&self, sender: &str, reply_to: i64) {
-            let new = NewPost {
-                sender: sender.to_string(),
-                addressee: None,
-                kind: PostKind::Reply,
-                ticket: None,
-                reply_to: Some(reply_to),
-                body: "read".to_string(),
-            };
-            let quiet = true;
-            self.store
-                .write_post(&new, &[], &[], None, (None, None), None, quiet)
-                .unwrap();
-        }
-
         fn alerts(&self) -> Vec<String> {
             let filter = PostFilter {
                 addressee: "owner",
@@ -1430,7 +1415,7 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_to_the_owners_note_ends_waiting_though_the_owner_owes_nothing() {
+    fn a_reply_to_the_owners_note_ends_waiting_though_nothing_needs_the_owner() {
         let h = harness("");
         let root = h.post("owner", ROLE, PostKind::Note, None);
         h.jobs.hold(true);
@@ -1444,7 +1429,7 @@ mod tests {
         let [id] = h.tick().try_into().unwrap();
         assert_eq!(h.row(id).subject, format!("topic:{root}"));
         h.post(ROLE, "", PostKind::Reply, Some(root));
-        assert!(!h.store.topic(root).unwrap().owed_by("owner"));
+        assert!(h.store.topic(root).unwrap().needs("owner").is_none());
         h.jobs.hold(false);
         assert!(h.tick().is_empty());
         assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
@@ -1465,7 +1450,7 @@ mod tests {
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         assert_eq!(h.row(id).subject, format!("topic:{root}"));
-        // The role replies to the owner and copies a second role in.
+        // The role replies and tags a second role in.
         let reply = NewPost {
             sender: ROLE.to_string(),
             addressee: None,
@@ -1475,12 +1460,12 @@ mod tests {
             body: "hello".to_string(),
         };
         h.store
-            .new_post_tagged(&reply, &[], &["surveyor".to_string()])
+            .new_post_tagged(&reply, &["surveyor".to_string()])
             .unwrap();
         // The second role answers all before the first activation exits.
         h.post("surveyor", "", PostKind::Reply, Some(root));
         let topic = h.store.topic(root).unwrap();
-        assert_eq!(topic.owes, None);
+        assert!(topic.waiting_on(ROLE).is_none());
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
@@ -1907,7 +1892,6 @@ mod tests {
                 body: "over to you".to_string(),
             },
             &[ROLE.to_string()],
-            &[],
         );
         tagged.unwrap();
         assert!(h.rows().is_empty());
@@ -2604,15 +2588,9 @@ mod tests {
         };
         let ids: Vec<i64> = (0..9)
             .map(|n| {
-                let post = h.store.write_post(
-                    &big(n),
-                    &[],
-                    &[],
-                    Some("a long reply"),
-                    (None, None),
-                    None,
-                    false,
-                );
+                let post =
+                    h.store
+                        .new_post_with(&big(n), &[], Some("a long reply"), (None, None), None);
                 post.unwrap().id
             })
             .collect();
@@ -2765,14 +2743,7 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_reply_starts_no_one_and_a_role_with_no_budget_waits_for_the_owner() {
-        let h = harness("");
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
-        let [id] = h.tick().try_into().unwrap();
-        h.store.stop_activation(id).unwrap();
-        h.tick();
-        h.quiet_reply("surveyor", root);
-        assert_eq!(h.rows().len(), 1, "a quiet reply started {:?}", h.rows());
+    fn a_role_with_no_budget_waits_for_the_owner() {
         let h = build("");
         h.post("surveyor", ROLE, PostKind::Note, None);
         h.post("surveyor", ROLE, PostKind::Alert, None);
@@ -3080,7 +3051,7 @@ mod tests {
         };
         let note = h
             .store
-            .new_post_tagged(&new, &["switchyard".to_string()], &[])
+            .new_post_tagged(&new, &["switchyard".to_string()])
             .unwrap()
             .id;
         let rows: Vec<(String, String)> = h
@@ -3602,9 +3573,8 @@ mod tests {
             let alert = raise(&h, AlertKind::Host, "host box", None);
             assert_eq!(alert.addressee, ROLE);
             assert!(to(&h, "owner").is_empty());
-            let mut members = h.store.members(alert.id).unwrap();
-            members.sort();
-            assert_eq!(members, ["flywheel", "yardd"]);
+            // `yardd` reads nothing, so is never subscribed.
+            assert_eq!(h.store.subscribers(alert.id).unwrap(), ["flywheel"]);
             let [row] = h.rows().try_into().unwrap();
             assert_eq!(row.subject, format!("post:{}", alert.id));
             // The role's reply is accepted, and to yardd.
@@ -3770,12 +3740,15 @@ mod tests {
             );
             assert!(
                 h.store
-                    .members(card.id)
+                    .subscribers(card.id)
                     .unwrap()
                     .contains(&ROLE.to_string())
             );
             let answer = reply(&h, "owner", card.id);
-            assert_eq!(answer.addressee, ROLE);
+            assert_eq!(
+                (answer.addressee.as_str(), &answer.tags[..]),
+                ("all", &[ROLE.to_string()][..])
+            );
             // The owner has it: a second hand-on is refused.
             let again = h
                 .store
@@ -3817,7 +3790,7 @@ mod tests {
                 !["switchyard", "surveyor"].contains(&taker.as_str()),
                 "{taker}"
             );
-            assert_eq!(reply(&h, "owner", card.id).addressee, taker);
+            assert_eq!(reply(&h, "owner", card.id).tags, [taker]);
         }
 
         #[test]
@@ -4021,7 +3994,7 @@ mod tests {
                 body: body.to_string(),
             };
             self.store
-                .new_post_headed(&new, &[], &[], Some("A ruling"))
+                .new_post_headed(&new, &[], Some("A ruling"))
                 .unwrap()
                 .id
         }
@@ -4161,7 +4134,7 @@ mod tests {
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(60));
-        let reply = |sender: &str, body: String, tags: &[String], cc: &[String]| {
+        let reply = |sender: &str, body: String, tags: &[String]| {
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: None,
@@ -4171,15 +4144,10 @@ mod tests {
                 body,
             };
             h.store
-                .write_post(&new, tags, cc, Some("talk"), (None, None), None, false)
+                .new_post_with(&new, tags, Some("talk"), (None, None), None)
                 .unwrap()
         };
-        reply(
-            "surveyor",
-            "copy".to_string(),
-            &[],
-            &["switchyard".to_string()],
-        );
+        reply("surveyor", "tag".to_string(), &["switchyard".to_string()]);
         let mut tagged = Vec::new();
         for n in 0..12 {
             for m in 0..4 {
@@ -4188,14 +4156,12 @@ mod tests {
                     sender,
                     format!("between us {n} {m} {}", "y".repeat(100)),
                     &[],
-                    &[],
                 );
             }
             tagged.push(reply(
                 "switchyard",
                 format!("flywheel: question {n} {}", "q".repeat(150)),
                 &[ROLE.to_string()],
-                &[],
             ));
         }
         h.jobs.hold(true);
@@ -4224,7 +4190,7 @@ mod tests {
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(60));
-        let reply = |sender: &str, body: String, tags: &[String], cc: &[String]| {
+        let reply = |sender: &str, body: String, tags: &[String]| {
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: None,
@@ -4234,21 +4200,19 @@ mod tests {
                 body,
             };
             h.store
-                .write_post(&new, tags, cc, Some("talk"), (None, None), None, false)
+                .new_post_with(&new, tags, Some("talk"), (None, None), None)
                 .unwrap()
         };
-        // Surveyor copies switchyard in: a topic of three, whose replies go
-        // to all.
+        // Surveyor tags the role and switchyard in: a topic of three.
         let joining = reply(
             "surveyor",
             "switchyard knows the lanes".to_string(),
-            &[],
-            &["switchyard".to_string()],
+            &[ROLE.to_string(), "switchyard".to_string()],
         );
         let replies: Vec<crate::store::Post> = (0..20)
             .map(|n| {
                 let sender = if n % 2 == 0 { "surveyor" } else { "switchyard" };
-                reply(sender, format!("between us, point {n}"), &[], &[])
+                reply(sender, format!("between us, point {n}"), &[])
             })
             .collect();
         assert!(replies.iter().all(|post| post.addressee == "all"));
@@ -4256,7 +4220,6 @@ mod tests {
             "switchyard",
             "flywheel: which lane takes this?".to_string(),
             &[ROLE.to_string()],
-            &[],
         );
         h.jobs.hold(true);
         h.tick();
@@ -4274,7 +4237,7 @@ mod tests {
             new.contains(&format!("### P-{} reply from switchyard", tagged.id)),
             "{new}"
         );
-        // Addressed to the role before switchyard joined: whole.
+        // Tagging the role: whole.
         assert!(
             new.contains(&format!("### P-{} reply from surveyor", joining.id)),
             "{new}"
@@ -4383,7 +4346,7 @@ mod tests {
         };
         let decision = h
             .store
-            .new_post_with(&new, &[], &[], Some("A rule"), (None, None), Some(&asked))
+            .new_post_with(&new, &[], Some("A rule"), (None, None), Some(&asked))
             .unwrap()
             .id;
         let prompt = h.resumed_park(t1);
@@ -4558,7 +4521,7 @@ mod tests {
         };
         let fix = h
             .store
-            .new_post_with(&new, &[], &[], Some("A fix"), (None, None), Some(&asked))
+            .new_post_with(&new, &[], Some("A fix"), (None, None), Some(&asked))
             .unwrap()
             .id;
         let item = format!("P-{fix}");
@@ -4616,7 +4579,7 @@ mod tests {
         };
         let fix = h
             .store
-            .new_post_with(&new, &[], &[], Some("A fix"), (None, None), Some(&asked))
+            .new_post_with(&new, &[], Some("A fix"), (None, None), Some(&asked))
             .unwrap()
             .id;
         let prompt = h.resumed_park(t1);
