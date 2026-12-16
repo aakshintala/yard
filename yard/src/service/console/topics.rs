@@ -580,9 +580,9 @@ impl Thread {
         let new_post = std::iter::once(&self.topic.root)
             .chain(&self.topic.replies)
             .any(|post| post.sender != OWNER && post.id > read && post.id > after);
-        let new_reaction = self.reacted.is_some_and(|at| {
-            looked.is_none_or(|looked| at > looked) && at > settled_at
-        });
+        let new_reaction = self
+            .reacted
+            .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at);
         self.subscribed(OWNER) && (new_post || new_reaction)
     }
 }
