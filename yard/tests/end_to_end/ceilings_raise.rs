@@ -294,3 +294,43 @@ fn a_raise_a_dead_pass_left_uncommitted_is_put_back_before_the_check_runs_again(
     let _ = conductor.run(ticket);
     assert_eq!(seen.take(), Some(Vec::<String>::new()));
 }
+
+/// t-723: a ticket parked `job_failed` at its check, placed at the repair
+/// and then unparked, runs the repair once, passes the check once and goes
+/// on to the push: the placement is not read again as a reason to run the
+/// check.
+#[test]
+fn a_ticket_placed_at_repair_and_unparked_runs_it_checks_once_and_pushes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, JobOutput::None);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+    let builds = jobs_of(&world, JobKind::Build).len();
+
+    world.append(
+        ticket,
+        &Event::TicketPlaced {
+            node: "repair".to_string(),
+            by: "flywheel".to_string(),
+            decision: "D-1-1".to_string(),
+        },
+    );
+    job_retries::unpark(&world, ticket);
+    // The rerun check fails on a test; the repair answers it; the check
+    // after the repair passes.
+    script_check(&world, &["widgets::a"]);
+    assert_eq!(world.run(ticket), done());
+
+    let record = world.record(ticket);
+    let count = |name: &str| record.iter().filter(|n| *n == name).count();
+    assert_eq!(count("check.repaired"), 1, "{record:?}");
+    assert_eq!(count("check.done"), 1, "{record:?}");
+    assert_eq!(count("push.done"), 1, "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Build).len(), builds + 1);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+}

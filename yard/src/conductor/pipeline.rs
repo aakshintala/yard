@@ -617,8 +617,18 @@ impl Pipeline {
                 Some(_) if runs("build") => State::Done("done"),
                 _ => State::Run(Step::Build),
             },
-            // Reached only on a check failed on the head: the check step
-            // runs the repair.
+            // A walk placed here starts here: once a repair has ended
+            // since the placement, its first visit is done and the walk
+            // goes on to the check's own result.
+            NodeType::Job(Brief::Repair)
+                if visit == 1
+                    && facts.placed_repaired
+                    && facts.placed.as_deref() == Some(node.name.as_str()) =>
+            {
+                State::Done("done")
+            }
+            // Otherwise reached only on a check failed on the head: the
+            // check step runs the repair.
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
             // A fix answers open findings or a failing check (D-803-1): with

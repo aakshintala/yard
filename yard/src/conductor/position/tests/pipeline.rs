@@ -888,3 +888,27 @@ fn a_job_node_renamed_with_its_brief_kept_is_gone() {
     };
     assert_eq!(stored.to_record().unwrap().1["node"], "build");
 }
+
+/// A ticket placed at the repair, whose repair job ended done and whose
+/// check then passed, goes on to publish: the placement is not read again
+/// as a reason to run the check.
+#[test]
+fn a_ticket_placed_at_repair_moves_on_to_publish_once_its_check_passes() {
+    let mut events = built_to("c1");
+    events.push(Event::TicketPlaced {
+        node: "repair".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    events.push(Event::CheckRepaired {
+        job: JobId(3),
+        commit: sha("c2"),
+        node: None,
+    });
+    events.push(Event::Checked {
+        job: JobId(4),
+        commit: sha("c2"),
+        receipt: None,
+    });
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Push);
+}
