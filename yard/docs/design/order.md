@@ -70,6 +70,17 @@ What the order does not touch:
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
 
+### Open pull requests limit new starts
+
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count.
+
+A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does.
+
+- Started tickets are not held: they already have their pull request, and finishing them is what lowers the count.
+- While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held.
+- A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
+- `yard status` shows `open PRs: <n> of <limit>` for each repo.
+
 ## 4. The ticket that fixes a red main
 
 `yard ticket new --fixes-main` and `yard ticket fixes-main <ticket> [--clear] --by <role>` mark a ticket as the fix for its repo's red main. Any role or the owner may set it, with `--why` required; a lane may not.
@@ -295,4 +306,5 @@ Two larger designs were weighed and left until the data asks for them:
 | Amendment 2026-12-12 (main's known failing tests, inline in section 4) | Section 4, Main's known failing tests |
 | Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round | Section 4, The fix of a red main goes first for a build slot |
 | Amendment 2026-12-12: whether a red main holds merges is the repo's | Section 4, Whether a red main holds merges |
+| Amendment 2026-12-16: open pull requests limit new starts | Section 3, Open pull requests limit new starts |
 | Amendment 2026-12-12 (2): upkeep has its own milestone | Section 7 |
