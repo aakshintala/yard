@@ -224,6 +224,9 @@ pub struct Worker {
     /// How long after a rotate that ended in `registered` the worker
     /// rotates no more; a day but in tests.
     pub rotate_rest: Duration,
+    /// The first pause after a rotate that failed, doubled after each that
+    /// fails again up to [`BACKOFF_MAX`]; [`BACKOFF_MIN`] but in tests.
+    pub rotate_pause: Duration,
     /// Tests: what asks yardd for the new token, and the steps made to fail.
     #[cfg(test)]
     pub(crate) rotate_with: Mutex<Option<RotateWith>>,
@@ -326,7 +329,7 @@ struct Rotation {
     /// When a register with a rotated token was last answered `registered`.
     succeeded: Option<Instant>,
     /// When the last rotate that did not get that far failed, and the pause
-    /// before the next: [`backoff`]'s.
+    /// before the next, from [`Worker::rotate_pause`].
     failed: Option<(Instant, Duration)>,
     busy: bool,
     /// A rotate got its new token and is writing `.next` or has hung up, and
