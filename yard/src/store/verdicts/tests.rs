@@ -128,12 +128,24 @@ fn the_measures_count_heads_runs_forgiven_and_masked_in_the_window() {
             "runs": [[4, 1]], "failures": failures(json!([{}]), json!([]))
         }),
     );
+    // A build failure while main is red on a build job only: no failing test
+    // on main, yet main is red.
+    posted(
+        &store,
+        two,
+        json!({
+            "head": "h6", "state": "failure", "main_commit": "m", "main_failing": [],
+            "main_red": true, "runs": [[7, 1]],
+            "failures": failures(json!([]), json!(["yard/clippy ended failure"]))
+        }),
+    );
     // A build failure on a green main, and one that never read main.
     posted(
         &store,
         two,
         json!({
             "head": "h4", "state": "failure", "main_commit": "m", "main_failing": [],
+            "main_red": false,
             "runs": [[5, 1]], "failures": failures(json!([]), json!(["yard/build ended failure"]))
         }),
     );
@@ -155,9 +167,9 @@ fn the_measures_count_heads_runs_forgiven_and_masked_in_the_window() {
     assert_eq!(
         measures,
         VerdictMeasures {
-            failed_while_red: 2,
+            failed_while_red: 3,
             forgiven_only: 1,
-            other_job: 1,
+            other_job: 2,
             failed_while_green: 2,
             other_job_green: 1,
             merged: 1,

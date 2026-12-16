@@ -14,7 +14,7 @@ use crate::ports::github::{CommitRun, ForTicket, RunAttempt};
 use crate::store::VERDICT_POSTED;
 
 /// main's decided head, its runs and the tests failing there.
-type MainList = (String, Vec<(i64, u32)>, BTreeSet<TestId>);
+type MainList = (String, Vec<(i64, u32)>, bool, BTreeSet<TestId>);
 
 /// How far back main's commits are read for its newest decided head.
 const MAIN_DEPTH: usize = 30;
@@ -41,6 +41,10 @@ pub(super) struct Posted {
     /// The runs on main's `main_commit`, each `[run, attempt]`: a rerun of
     /// one makes the list read again.
     pub main_runs: Vec<(i64, u32)>,
+    /// Whether main's decided head had a run that did not succeed, whatever
+    /// failed in it: red or green for measure 1, which `main_failing`
+    /// (tests only) cannot say. `None`: main was not read.
+    pub main_red: Option<bool>,
     /// What each run on the head cost the runners, `[run, attempt,
     /// seconds]`: the sum of its jobs' durations (section 7, measure 2).
     pub runner_seconds: Vec<(i64, u32, u64)>,
@@ -249,7 +253,8 @@ impl Conductor<'_> {
         // (section 7, measure 1).
         if (tests_failed || !failures.other.is_empty()) && gate.mode == CiVerdict::KnownFailing {
             match self.main_list(ticket, gate, last) {
-                Ok((commit, runs, list)) => {
+                Ok((commit, runs, red, list)) => {
+                    posted.main_red = Some(red);
                     posted.main_commit = Some(commit);
                     posted.main_runs = runs;
                     main = list;
@@ -323,6 +328,9 @@ impl Conductor<'_> {
                 .map(|run| (run.run.run, run.run.attempt))
                 .collect();
             keys.sort();
+            let red = runs
+                .iter()
+                .any(|run| !matches!(run.conclusion.as_deref(), Some("success" | "skipped")));
             // The list stands while the same runs decided main's head: a
             // rerun on the same commit is a new attempt and reads again.
             if let Some(last) = last
@@ -332,6 +340,7 @@ impl Conductor<'_> {
                 return Ok((
                     commit.0.clone(),
                     keys,
+                    red,
                     last.main_failing.iter().cloned().collect(),
                 ));
             }
@@ -340,7 +349,7 @@ impl Conductor<'_> {
             if let Err(error) = self.note_masked(&ticket.repo, &commits[index..], &failing) {
                 eprintln!("yardd: checking {}'s masked failures: {error}", ticket.repo);
             }
-            return Ok((commit.0.clone(), keys, failing));
+            return Ok((commit.0.clone(), keys, red, failing));
         }
         Err(format!(
             "no decided head among main's newest {MAIN_DEPTH} commits"
@@ -419,7 +428,7 @@ fn read_runs(
                 continue;
             }
             let files = github
-                .run_artifact(repo, run.run.run, &test_job.artifact)
+                .run_artifact(repo, run.run, &test_job.artifact)
                 .map_err(|error| {
                     format!(
                         "{} run {}'s {}: {error}",

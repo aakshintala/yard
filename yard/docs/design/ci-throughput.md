@@ -258,12 +258,12 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ## 7. Measures
 
-From the store, weekly, against the four weeks before:
+From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields (`Store::verdict_measures` gives the same figures in the service):
 
 1. Of PR runs that failed while main was red, how many failed only on tests main failed (forgiven by the verdict) and how many on a build, clippy, fmt or other job (not forgiven).
-2. CI runs per merged ticket, and runner-hours per merged ticket.
+2. CI runs per merged ticket, and runner-hours per merged ticket. `eval/verdict_measures.py` (below) reports it.
 3. Ticket-hours parked `ci_failed`, and `fix_ci` rounds per merged ticket.
-4. Forgiven failures, and masked ones: a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
+4. Forgiven failures, and masked ones (`eval/verdict_measures.py` reports the count): a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
 5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head. `eval/check_measures.py` reads the heads from `cache.suspect`, and whether a test was chosen from the passing check's log.
 6. The whole local check's time, per host, and its parts. `eval/check_measures.py` reads the check jobs' wall time and the `local-check:` lines of their logs.
 7. Wait for a build slot and for a test slot, per host; peak memory and disk of a test slot.
@@ -290,10 +290,10 @@ For section 1:
 - identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
 - contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
 - A repo that sets `ci_verdict` must also set `ci_test_jobs` and a `second_review` section: the load fails otherwise, so the verdict cannot be green with no report read and the files that choose which tests run are always held.
-- The artifact read for a run is the newest of its name (a rerun of failed jobs uploads it again); the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
+- The artifact read for a run attempt is the earliest of its name made since that attempt started (GitHub keeps every attempt's upload and gives an artifact no attempt number, only its creation time and the attempt's `run_started_at`); an attempt that uploaded none reads as none, so the verdict fails closed rather than judging it by an earlier attempt's report; the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
 - main's failing list is kept on `verdict.posted` with the commit and the (run, attempt) pairs it was read from; it is reused only while both are the same, so a rerun of main's run on the same commit is read again.
 - A test that passed on nextest's retry records `flake.seen` (source `ci`) once per head. Tests the verdict forgave are written to the PR body under "Known failing on main" (descriptions.md, `{forgiven}`).
-- `verdict.posted` also carries `main_failing` (main's red or green state when it was read, for any failure on the head), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs.
+- `verdict.posted` also carries `main_failing` (main's failing tests), `main_red` (whether main's decided head had any run that did not succeed, on any job, which `main_failing` cannot say; measure 1 reads red or green from it and, in an older record without it, from `main_failing`), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs.
 - The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
 
 ## Open

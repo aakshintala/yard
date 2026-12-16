@@ -49,7 +49,6 @@ fn put_run_at(
     failed: &[&str],
     flaky: &[&str],
 ) {
-    let run = at.run;
     let conclusion = if failed.is_empty() {
         "success"
     } else {
@@ -86,7 +85,7 @@ fn put_run_at(
         r#"{{"rust-build-meta": {{}}, "rust-binaries": {{"{BINARY}": {{"binary-id": "{BINARY}", "binary-name": "end_to_end", "kind": "test", "build-platform": "target"}}}}}}"#
     );
     github.put_artifact(
-        run,
+        at,
         ARTIFACT,
         &[
             ("junit.xml", junit.as_str()),
@@ -320,4 +319,69 @@ fn a_build_only_failure_records_what_main_was_and_the_runner_seconds() {
     assert_eq!(posted.payload["main_commit"], "m-red");
     assert_eq!(posted.payload["main_failing"].as_array().unwrap().len(), 1);
     assert_eq!(posted.payload["runner_seconds"][0][2], 1200);
+}
+
+#[test]
+fn a_main_red_only_on_a_build_job_is_recorded_red_with_no_failing_tests() {
+    let world = World::new();
+    // main's decided head: every test passed, its build job failed.
+    main_at(&world, "m-red", 9, &[]);
+    world.github.put_commit_run(
+        "m-red",
+        CommitRun {
+            workflow: "yard".to_string(),
+            run: RunAttempt { run: 9, attempt: 1 },
+            event: "push".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some("failure".to_string()),
+        },
+    );
+    world.github.set_run_jobs(
+        RunAttempt { run: 9, attempt: 1 },
+        &[(JOB, "success"), ("build", "failure")],
+    );
+    let ticket = pr_failing(&world, &[]);
+    world.github.set_run_jobs(
+        RunAttempt { run: 1, attempt: 1 },
+        &[(JOB, "success"), ("clippy", "failure")],
+    );
+    verdict_conductor(&world).run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let posted = events
+        .iter()
+        .find(|e| e.name == "verdict.posted")
+        .expect("a verdict was posted");
+    assert_eq!(posted.payload["state"], "failure");
+    assert_eq!(posted.payload["main_commit"], "m-red");
+    assert_eq!(posted.payload["main_failing"].as_array().unwrap().len(), 0);
+    assert_eq!(posted.payload["main_red"], true);
+}
+
+#[test]
+fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    // Attempt 1 failed only what main fails and uploaded its report; the
+    // rerun, attempt 2, failed its test job and uploaded none.
+    let ticket = pr_failing(&world, &["widget::flaky_clock"]);
+    let second = RunAttempt { run: 1, attempt: 2 };
+    world.github.put_commit_run(
+        "c1",
+        CommitRun {
+            workflow: "yard".to_string(),
+            run: second,
+            event: "pull_request".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some("failure".to_string()),
+        },
+    );
+    world.github.set_run_jobs(second, &[(JOB, "failure")]);
+    verdict_conductor(&world).run(ticket).unwrap();
+    let events = world.store.events(ticket).unwrap();
+    let posted = events
+        .iter()
+        .find(|e| e.name == "verdict.posted")
+        .expect("a verdict was posted");
+    assert_eq!(posted.payload["state"], "failure");
+    assert!(posted.payload["forgiven"].as_array().unwrap().is_empty());
 }

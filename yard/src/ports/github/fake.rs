@@ -115,7 +115,7 @@ pub struct FakeGitHub {
     /// The runs [`GitHub::commit_runs`] lists, by commit.
     commit_runs: RefCell<Vec<(String, CommitRun)>>,
     /// The artifacts [`GitHub::run_artifact`] answers, by run and name.
-    artifacts: RefCell<Vec<(i64, String, ArtifactFiles)>>,
+    artifacts: RefCell<Vec<(RunAttempt, String, ArtifactFiles)>>,
     /// How many artifacts were downloaded.
     artifact_reads: Cell<u32>,
     /// Each `yard/ci` status posted: commit, state, description.
@@ -218,8 +218,8 @@ impl FakeGitHub {
         runs.push((commit.to_string(), run));
     }
 
-    /// The artifact `name` of run `run`: its files, by name.
-    pub fn put_artifact(&self, run: i64, name: &str, files: &[(&str, &str)]) {
+    /// The artifact `name` that attempt `run` uploaded: its files, by name.
+    pub fn put_artifact(&self, run: RunAttempt, name: &str, files: &[(&str, &str)]) {
         let files = files
             .iter()
             .map(|(file, text)| (file.to_string(), text.to_string()))
@@ -1253,7 +1253,7 @@ impl GitHub for FakeGitHub {
     fn run_artifact(
         &self,
         _repo: &str,
-        run: i64,
+        run: RunAttempt,
         name: &str,
     ) -> Result<Option<ArtifactFiles>, PortError> {
         if self.fail_workflow_reads.get() {

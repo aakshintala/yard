@@ -216,7 +216,12 @@ impl Store {
             if !failed || payload["main_commit"].is_null() {
                 continue;
             }
-            if nonempty(&payload["main_failing"]) {
+            // `main_red` is main's decided head, whatever failed on it; an
+            // older record without it falls back to main's failed tests.
+            let red = payload["main_red"]
+                .as_bool()
+                .unwrap_or_else(|| nonempty(&payload["main_failing"]));
+            if red {
                 measures.failed_while_red += 1;
                 if other {
                     measures.other_job += 1;

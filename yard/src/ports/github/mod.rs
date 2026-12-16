@@ -884,13 +884,14 @@ pub trait GitHub {
         })
     }
 
-    /// The artifact named `name` that run `run` uploaded, its `junit.xml`
-    /// and `binaries.json` read; `None` when the run uploaded none of that
-    /// name. A download or unpack that fails is an error.
+    /// The artifact named `name` that attempt `run` of a run uploaded, its
+    /// `junit.xml` and `binaries.json` read; `None` when that attempt
+    /// uploaded none of that name (an earlier attempt's upload is not it).
+    /// A download or unpack that fails is an error.
     fn run_artifact(
         &self,
         _repo: &str,
-        _run: i64,
+        _run: crate::ports::github::RunAttempt,
         _name: &str,
     ) -> Result<Option<ArtifactFiles>, PortError> {
         Err(PortError::NotImplemented {
@@ -1186,7 +1187,7 @@ impl GitHub for ForTicket<'_> {
     fn run_artifact(
         &self,
         repo: &str,
-        run: i64,
+        run: crate::ports::github::RunAttempt,
         name: &str,
     ) -> Result<Option<ArtifactFiles>, PortError> {
         self.scoped(|github| github.run_artifact(repo, run, name))

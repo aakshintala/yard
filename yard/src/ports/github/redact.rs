@@ -678,7 +678,7 @@ impl GitHub for Redacting<'_> {
     fn run_artifact(
         &self,
         repo: &str,
-        run: i64,
+        run: crate::ports::github::RunAttempt,
         name: &str,
     ) -> Result<Option<crate::ports::github::ArtifactFiles>, PortError> {
         self.github.run_artifact(repo, run, name)

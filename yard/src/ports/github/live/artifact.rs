@@ -68,9 +68,31 @@ impl LiveGitHub {
     pub(super) fn read_artifact(
         &self,
         repo: &str,
-        run: i64,
+        at: RunAttempt,
         name: &str,
     ) -> Result<Option<ArtifactFiles>, PortError> {
+        let run = at.run;
+        // An artifact carries no attempt, only when it was made: it is the
+        // attempt's if made after the attempt started.
+        #[derive(Deserialize)]
+        struct Attempt {
+            run_started_at: Option<String>,
+        }
+        let what = format!("read run {run} attempt {}", at.attempt);
+        let started: Attempt = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}",
+                &format!("/repos/{repo}/actions/runs/{run}/attempts/{}", at.attempt),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        let Some(started) = started.run_started_at else {
+            return Err(failed(format!("{what}: GitHub gave no start time")));
+        };
         #[derive(Deserialize)]
         struct Artifacts {
             artifacts: Vec<ListedArtifact>,
@@ -90,7 +112,7 @@ impl LiveGitHub {
             )?
             .expect_ok(&what)?
             .json(&what)?;
-        let Some(artifact) = newest_named(listed.artifacts, name) else {
+        let Some(artifact) = this_attempts(listed.artifacts, name, &started) else {
             return Ok(None);
         };
         if artifact.expired {
@@ -293,23 +315,34 @@ mod tests {
     }
 
     #[test]
-    fn the_latest_attempts_artifact_is_the_one_read() {
-        let listed = |id, name: &str| ListedArtifact {
+    fn only_an_upload_made_since_the_attempt_started_is_its_artifact() {
+        let listed = |id, name: &str, made: &str| ListedArtifact {
             id,
             name: name.to_string(),
             expired: false,
+            created_at: Some(made.to_string()),
         };
-        let picked = newest_named(
-            vec![
-                listed(30, "yard-junit-linux"),
-                listed(50, "other"),
-                listed(41, "yard-junit-linux"),
-                listed(12, "yard-junit-linux"),
-            ],
-            "yard-junit-linux",
-        );
-        assert_eq!(picked.map(|a| a.id), Some(41));
-        assert!(newest_named(vec![listed(1, "x")], "y").is_none());
+        let all = vec![
+            listed(12, "yard-junit-linux", "2026-01-01T10:05:00Z"),
+            listed(50, "other", "2026-01-01T12:05:00Z"),
+            listed(41, "yard-junit-linux", "2026-01-01T12:10:00Z"),
+            listed(60, "yard-junit-linux", "2026-01-01T14:10:00Z"),
+        ];
+        let pick = |all: Vec<ListedArtifact>, started: &str| {
+            this_attempts(all, "yard-junit-linux", started).map(|a| a.id)
+        };
+        // Attempt 2 started at 12:00: its upload, not attempt 1's, and not a
+        // later attempt's.
+        assert_eq!(pick(all, "2026-01-01T12:00:00Z"), Some(41));
+        // Attempt 2 uploaded nothing: attempt 1's upload is not accepted.
+        let first_only = vec![listed(12, "yard-junit-linux", "2026-01-01T10:05:00Z")];
+        assert_eq!(pick(first_only, "2026-01-01T12:00:00Z"), None);
+        // An upload with no creation time cannot be tied to an attempt.
+        let undated = ListedArtifact {
+            created_at: None,
+            ..listed(7, "yard-junit-linux", "")
+        };
+        assert_eq!(pick(vec![undated], "2026-01-01T12:00:00Z"), None);
     }
 }
 
@@ -319,13 +352,18 @@ struct ListedArtifact {
     name: String,
     #[serde(default)]
     expired: bool,
+    #[serde(default)]
+    created_at: Option<String>,
 }
 
-/// A rerun of failed jobs uploads the name again: the newest artifact of
-/// that name is the latest attempt's.
-fn newest_named(listed: Vec<ListedArtifact>, name: &str) -> Option<ListedArtifact> {
+/// A rerun uploads the name again and GitHub keeps both. The attempt's own
+/// is the earliest made since it started (`started` and `created_at` are
+/// both UTC `Z` timestamps, which order as text); with none, the attempt
+/// uploaded none, and an earlier attempt's is not taken for it.
+fn this_attempts(listed: Vec<ListedArtifact>, name: &str, started: &str) -> Option<ListedArtifact> {
     listed
         .into_iter()
         .filter(|a| a.name == name)
-        .max_by_key(|a| a.id)
+        .filter(|a| a.created_at.as_deref().is_some_and(|made| made >= started))
+        .min_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)))
 }

@@ -1058,7 +1058,7 @@ impl GitHub for LiveGitHub {
     fn run_artifact(
         &self,
         repo: &str,
-        run: i64,
+        run: crate::ports::github::RunAttempt,
         name: &str,
     ) -> Result<Option<super::super::ArtifactFiles>, PortError> {
         self.read_artifact(repo, run, name)
