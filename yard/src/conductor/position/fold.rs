@@ -141,8 +141,9 @@ impl Facts {
         let mut last_park = None;
         // The step of that park.
         let mut park_step = None;
-        // A park that came after a close request (the close could not save
-        // the work): its unpark ends the request.
+        // The close's own park after a close request (its save failed, at
+        // `after_merge`) or the owner's Stop: its unpark ends the request.
+        // Any other park leaves the request standing (t-895).
         let mut close_parked = false;
         for event in events {
             // The look at the worktree after an unpark is owed until a pass
@@ -949,7 +950,9 @@ impl Facts {
                     }
                     facts.settle_owed();
                     facts.close_save_released = false;
-                    close_parked = facts.close_reason.is_some();
+                    close_parked = facts.close_reason.is_some()
+                        && (report.step == Step::AfterMerge
+                            || report.reason == ParkReason::Stopped);
                     // So is one a blocked job ended: the repair's worktree
                     // is put back, and the unpark starts it anew.
                     let ends_repair = [
