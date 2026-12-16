@@ -5,13 +5,16 @@
 //! new notes; a pass with none posts nothing, and a note already on the PR in
 //! an earlier pass's comment (the same text, which names the file and line)
 //! is not posted again. What is on the PR is read from the PR, so a note
-//! whose post failed, or that ran before the PR existed, is posted by the
-//! next pass that repeats it. The post comes before the review is recorded,
-//! so a stop after the record never loses it.
+//! whose post failed is posted by the next pass that repeats it. The post
+//! comes before the review is recorded, so a stop after the record never
+//! loses it. A review that ran before the PR existed (the default pipeline
+//! reviews before its first push) posts its notes when `publish` opens the
+//! PR, under its own job's marker, so a retry edits the comment.
 
 use super::{Conductor, ConductorError};
+use crate::conductor::event::Event;
 use crate::ports::github::GitHub;
-use crate::store::{Cause, Ticket};
+use crate::store::{Cause, FindingState, Ticket};
 use crate::types::{IssueNumber, JobId, PrNumber};
 
 /// What every notes comment's marker starts with.
@@ -77,6 +80,35 @@ impl Conductor<'_> {
             github.upsert_comment(&ticket.repo, issue, &notes_marker(job), &notes_body(&new))
         {
             eprintln!("{}: review notes not posted: {error}", ticket.id);
+        }
+        Ok(())
+    }
+
+    /// Post on `ticket`'s new PR `pr` the notes of every review recorded
+    /// before it, one comment per review job: those reviews had no PR to
+    /// post on. A note already on the PR is not posted again.
+    pub(super) fn post_earlier_notes(
+        &self,
+        ticket: &Ticket,
+        pr: PrNumber,
+    ) -> Result<(), ConductorError> {
+        let findings = self.store.findings(ticket.id)?;
+        let mut jobs: Vec<(JobId, Vec<(String, Cause)>)> = Vec::new();
+        for row in self.store.events(ticket.id)? {
+            let Ok(Event::Reviewed { job, review, .. }) = Event::from_row(&row) else {
+                continue;
+            };
+            let notes: Vec<(String, Cause)> = findings
+                .iter()
+                .filter(|finding| finding.review == review && finding.state == FindingState::Noted)
+                .map(|finding| (finding.body.clone(), finding.cause))
+                .collect();
+            if !notes.is_empty() {
+                jobs.push((job, notes));
+            }
+        }
+        for (job, notes) in jobs {
+            self.post_notes(ticket, Some(pr), job, &notes)?;
         }
         Ok(())
     }

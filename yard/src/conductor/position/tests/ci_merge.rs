@@ -34,7 +34,10 @@ fn ci_waits_on_an_untrusted_read_or_a_pending_check() {
     ];
     for (pr, on) in cases {
         let step = Step::WaitCi;
-        assert_eq!(at(&events, pr.as_ref()), Position::Wait { step, on });
+        assert_eq!(
+            at_published(&events, pr.as_ref()),
+            Position::Wait { step, on }
+        );
     }
 }
 
@@ -47,11 +50,14 @@ fn a_head_with_one_passed_check_and_a_required_one_missing_waits() {
         unreachable!()
     };
     let ready = PrRead::Ready(snapshot.clone());
-    assert_eq!(at(&events, Some(&ready)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&ready)),
+        Position::Run(Step::WaitCi)
+    );
     snapshot.expect(&["check-0".to_string(), "late".to_string()]);
     let pr = PrRead::Ready(snapshot);
     assert_eq!(
-        at(&events, Some(&pr)),
+        at_published(&events, Some(&pr)),
         Position::Wait {
             step: Step::WaitCi,
             on: Wait::ChecksPending
@@ -64,15 +70,24 @@ fn a_failed_check_is_rerun_once_then_parks_and_names_the_check() {
     let mut events = waiting_for_ci();
     let checks = [CheckState::Passed, CheckState::Failed, CheckState::Pending];
     let pr = pr_read("c1", PrState::Open, &checks);
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
 
     // A rerun on an earlier commit does not count for this one.
     events.insert(1, rerun("c0", 1));
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
     events.push(rerun("c1", 1));
     let pr = pr_read_at("c1", PrState::Open, &checks, 2);
     // The rerun step merges main first, and parks on this when main is in.
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
     assert_eq!(
         seen_by_rerun_step(&events, &pr),
         Some("failed checks after a rerun: check-1".to_string())
@@ -92,7 +107,10 @@ fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_park
     let mut events = waiting_for_ci();
     let checks = [CheckState::Passed, CheckState::Failed];
     let original = pr_read("c1", PrState::Open, &checks);
-    assert_eq!(at(&events, Some(&original)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&original)),
+        Position::Run(Step::RerunCi)
+    );
     events.push(rerun("c1", 1));
 
     // GitHub goes on showing the first attempt's failure: every pass waits.
@@ -101,12 +119,12 @@ fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_park
         on: Wait::Rerun,
     };
     for _ in 0..3 {
-        assert_eq!(at(&events, Some(&original)), waits);
+        assert_eq!(at_published(&events, Some(&original)), waits);
     }
 
     let failed_again = pr_read_at("c1", PrState::Open, &checks, 2);
     assert_eq!(
-        at(&events, Some(&failed_again)),
+        at_published(&events, Some(&failed_again)),
         Position::Run(Step::RerunCi)
     );
     assert_eq!(
@@ -115,7 +133,10 @@ fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_park
     );
 
     let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed; 2], 2);
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::WaitCi)
+    );
 }
 
 #[test]
@@ -126,7 +147,10 @@ fn a_failed_check_that_is_not_an_actions_job_goes_to_the_rerun_step_to_park() {
     };
     snapshot.checks[0].run = None;
     let pr = PrRead::Ready(snapshot);
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
     assert_eq!(
         seen_by_rerun_step(&events, &pr),
         Some(
@@ -278,7 +302,7 @@ fn conflicting() -> PrRead {
 fn a_conflict_at_the_ci_wait_merges_main_every_time() {
     let mut events = waiting_for_ci();
     assert_eq!(
-        at(&events, Some(&conflicting())),
+        at_published(&events, Some(&conflicting())),
         Position::Run(Step::MergeMain)
     );
     // Clean merges and repairs alike: no count parks the next conflict.
@@ -291,10 +315,10 @@ fn a_conflict_at_the_ci_wait_merges_main_every_time() {
         }
         // The merge is a new head: it is checked and pushed before CI
         // again.
-        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        assert_eq!(at_published(&events, None), Position::Run(Step::Check));
         events.extend(shipped(commit).into_iter().take(2));
         assert_eq!(
-            at(&events, Some(&conflicting())),
+            at_published(&events, Some(&conflicting())),
             Position::Run(Step::MergeMain)
         );
     }
@@ -465,7 +489,7 @@ fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
         recheck: false,
     });
     assert_eq!(
-        at(&events, Some(&conflicting())),
+        at_published(&events, Some(&conflicting())),
         Position::Run(Step::MergeMain)
     );
 }

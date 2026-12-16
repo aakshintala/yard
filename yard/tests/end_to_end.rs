@@ -3,6 +3,8 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/review_first.rs"]
+mod review_first;
 #[path = "end_to_end/review_notes.rs"]
 mod review_notes;
 
@@ -80,7 +82,76 @@ struct World {
     github: FakeGitHub,
     jobs: FakeJobRunner,
     git: FakeGit,
+    /// The repo's pipelines: the built-in default unless a test pins one.
+    pipelines: yard::conductor::pipeline_load::RepoPipelines,
 }
+
+/// The order before review moved ahead of the first push: check, publish,
+/// CI, then the reviews and the merge. Tests whose subject is another
+/// mechanism (merge repairs, adoptions, receipts) were written against it.
+const PUBLISH_FIRST: &str = r#"
+[pipeline.publish_first]
+rounds_node = "fix"
+
+[pipeline.publish_first.questions]
+type = "job"
+brief = "questions"
+session = "fresh"
+done = "diagnose"
+
+[pipeline.publish_first.diagnose]
+type = "job"
+brief = "diagnose"
+when = "diagnose_first"
+done = "build"
+
+[pipeline.publish_first.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.publish_first.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.publish_first.repair]
+type = "job"
+brief = "repair"
+session = "continue"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.publish_first.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.publish_first.wait_ci]
+type = "wait_ci"
+pass = "code_review"
+
+[pipeline.publish_first.code_review]
+type = "review"
+kind = "code"
+approved = "behaviour_review"
+findings = "behaviour_review"
+
+[pipeline.publish_first.behaviour_review]
+type = "review"
+kind = "behaviour"
+approved = "merge"
+findings = "fix"
+
+[pipeline.publish_first.fix]
+type = "job"
+brief = "fix"
+session = "continue"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.publish_first.merge]
+type = "merge"
+"#;
 
 impl World {
     fn new() -> World {
@@ -99,7 +170,24 @@ impl World {
             github: FakeGitHub::new(),
             jobs: FakeJobRunner::new(),
             git: FakeGit::new(),
+            pipelines: Default::default(),
         }
+    }
+
+    /// A world whose repo runs the publish-first order (`PUBLISH_FIRST`).
+    fn publish_first() -> World {
+        World::new().publishing_first()
+    }
+
+    /// This world, its repo running the publish-first order.
+    fn publishing_first(mut self) -> World {
+        self.pipelines = yard::conductor::pipeline_load::RepoPipelines {
+            loaded: yard::conductor::pipeline_load::load(PUBLISH_FIRST).unwrap(),
+            setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+                "publish_first".into(),
+            )),
+        };
+        self
     }
 
     fn conductor(&self, holder: &str) -> Conductor<'_> {
@@ -138,7 +226,7 @@ impl World {
                 rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
-                pipelines: Default::default(),
+                pipelines: self.pipelines.clone(),
                 pr_template: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
@@ -269,6 +357,7 @@ fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        pipelines: Default::default(),
     };
     (world, hook)
 }
@@ -422,7 +511,7 @@ mod workflow_edit {
     #[test]
     fn a_workflow_edit_parks_before_the_push_and_its_unpark_goes_on_at_the_pr() {
         let remote = Arc::new(Mutex::new(None));
-        let world = world(remote.clone());
+        let world = world(remote.clone()).publishing_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let edited = CI.replace("cargo test", "cargo test --all");
         world.git.set_workflow_files(&[file(&edited, None)]);

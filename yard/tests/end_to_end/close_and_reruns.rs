@@ -1313,6 +1313,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        pipelines: Default::default(),
     };
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
@@ -1436,7 +1437,7 @@ pub(super) fn from_ci_merge(record: &[String], count: usize) -> Vec<String> {
 
 #[test]
 fn a_ci_failure_after_main_moved_merges_main_and_a_failing_merged_tree_goes_to_the_build() {
-    let world = World::new();
+    let world = World::publish_first();
     // The build's check passes; the merged tree's fails on a test the base
     // passes, as a new enum variant meeting a new exhaustive match would.
     world

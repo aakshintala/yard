@@ -125,7 +125,7 @@ pub(super) fn from_failure(record: &[String], count: usize) -> Vec<String> {
 fn a_check_failed_on_the_branch_alone_or_by_a_compile_error_sends_the_build_back_once() {
     // A test the base passes, and a compile error that names no test.
     for failed in [&["widgets::holds_three"][..], &[][..]] {
-        let world = World::new();
+        let world = World::publish_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let output = local_failure(failed, &[]);
         world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -164,7 +164,7 @@ pub(super) fn main_moves_after_the_claim(world: &World, merge: MergeMain) {
 /// (D-241-1).
 #[test]
 fn repro_stale_branch_check_failure_merges_main_first() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
     let output = local_failure(&["widgets::holds_three"], &[]);
@@ -226,7 +226,7 @@ fn a_stale_branch_whose_merge_of_main_conflicts_is_repaired_and_checked_again() 
 /// a second time.
 #[test]
 fn a_check_that_fails_after_main_is_merged_in_goes_to_the_check_repair() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
     for _ in 0..2 {
@@ -356,7 +356,7 @@ fn a_check_that_fails_on_main_too_on_a_branch_holding_main_is_a_base_failure() {
 
 #[test]
 fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
@@ -500,7 +500,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
 /// park.
 #[test]
 fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let output = local_failure(&["widgets::holds_three"], &[]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -612,7 +612,7 @@ fn unpark_recheck(world: &World, ticket: TicketId, ruling: Option<&str>) {
 /// build job.
 #[test]
 fn a_recheck_whose_check_passes_goes_on_to_push_with_no_build_job() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_after_a_repair_that_changed_nothing(&world);
     let builds = jobs_of(&world, JobKind::Build).len();
     unpark_recheck(&world, ticket, None);
@@ -668,7 +668,7 @@ fn a_recheck_whose_check_fails_sends_the_build_back_to_repair() {
 fn a_recheck_with_a_ruling_gives_the_ruling_to_the_repair_only_when_the_check_fails() {
     let ruling = "the host's cache server is restarted";
 
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_after_a_repair_that_changed_nothing(&world);
     unpark_recheck(&world, ticket, Some(ruling));
     world.run(ticket);
@@ -682,7 +682,7 @@ fn a_recheck_with_a_ruling_gives_the_ruling_to_the_repair_only_when_the_check_fa
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     assert_eq!(world.store.decisions(ticket).unwrap().len(), 1, "recorded");
 
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_after_a_repair_that_changed_nothing(&world);
     let output = local_failure(&["widgets::holds_three"], &[]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -887,7 +887,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
 /// check runs again before any park, passes, and the ticket goes on to push.
 #[test]
 fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     for _ in 0..2 {
         let output = local_failure(&["widgets::holds_three"], &[]);

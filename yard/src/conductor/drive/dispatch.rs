@@ -271,6 +271,8 @@ impl Conductor<'_> {
                     let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
                 }
+                // Reviews before the first push had no PR for their notes.
+                self.post_earlier_notes(ticket, pr)?;
                 Event::PrOpened { pr }
             }
             // The position is "run wait-CI" only once the PR read shows every

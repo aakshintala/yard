@@ -81,7 +81,11 @@ fn a_record_written_before_node_events_folds_to_the_same_position() {
         })
         .collect();
     let events = read(&old);
-    let derived = position(TicketKind::Task.into(), &events, None);
+    let derived = position(
+        Shape::from(TicketKind::Task).on(publish_first()),
+        &events,
+        None,
+    );
     assert_eq!(derived.position, Position::Run(Step::Verify));
     assert_eq!(derived.rounds, Rounds::during(1));
     // Written now, with `node` and `outcome`, the record folds the same.
@@ -92,7 +96,12 @@ fn a_record_written_before_node_events_folds_to_the_same_position() {
     assert_eq!(read(&marked), events);
     // Each prefix of the old record is where today's order puts it.
     let steps: Vec<Step> = (1..=old.len())
-        .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+        .map(|n| {
+            next_step(
+                Shape::from(TicketKind::Task).on(publish_first()),
+                &Facts::fold(&read(&old[..n])),
+            )
+        })
         .collect();
     assert_eq!(
         steps,

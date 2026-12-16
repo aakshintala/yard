@@ -34,7 +34,7 @@ fn a_repair_that_commits_no_merge_parks_with_the_worktree_as_it_was() {
 /// is accepted, and the main it merged is the one recorded (D-399-1).
 #[test]
 fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
     world.git.set_repair(FakeRepair::NewerMain);
@@ -654,7 +654,7 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
 
 #[test]
 fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_second() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
     let started = |kind| match kind {
@@ -864,7 +864,7 @@ fn a_merge_of_main_that_conflicts_three_times_gets_three_repairs_and_no_park() {
 
 #[test]
 fn a_conflict_after_two_clean_merges_of_main_is_still_repaired() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     for (merge, head) in [("m1", "m1"), ("m2", "m2")] {
         world.git.set_merge_main(MergeMain::Merged(sha(merge)));
@@ -963,7 +963,7 @@ pub(super) fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId
 
 #[test]
 fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new_review() {
-    let world = World::new();
+    let world = World::publish_first();
     let (ticket, report) = conflicting_at_merge(&world, MergeMain::Merged(sha("m1")));
 
     // GitHub still shows c2 after the push of the merge: a wait.
@@ -1014,7 +1014,7 @@ fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new
 
 #[test]
 fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution() {
-    let world = World::new();
+    let world = World::publish_first();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
@@ -1068,7 +1068,7 @@ fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution(
 #[test]
 fn a_repair_at_the_merge_step_that_leaves_markers_parks_and_a_resolution_in_the_worktree_is_adopted()
  {
-    let world = World::new();
+    let world = World::publish_first();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],

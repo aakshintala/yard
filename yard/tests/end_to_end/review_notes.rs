@@ -1,7 +1,8 @@
 //! review-rounds.md, section 1j (t-554): a finding the reviewer gives the
 //! severity `note` is posted on the PR, one summary comment per review pass,
 //! and never goes to a fix round nor holds the merge; only blocking findings
-//! do.
+//! do. The default pipeline reviews before its first push, so its reviews'
+//! notes wait for `publish` to open the PR (ci-throughput.md, section 2).
 
 use super::*;
 use yard::store::FindingState;
@@ -35,10 +36,7 @@ fn only_the_blocking_finding_goes_to_the_fix_and_the_note_is_posted_on_the_pr() 
     let succeeded = JobState::Succeeded;
     world.jobs.script(JobKind::Review, succeeded, output);
 
-    // The fix is a new commit; GitHub catches up with it on the next pass.
-    world.run(ticket);
-    let caught_up = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    // The reviews, the fix and its verify run before the first push.
     assert_eq!(world.run(ticket), done());
 
     // The fix and the verify were sent the blocking finding alone.
@@ -150,4 +148,41 @@ fn a_note_whose_first_post_failed_is_posted_when_a_later_pass_repeats_it() {
     let comments = note_comments(&world);
     assert_eq!(comments.len(), 1, "{comments:?}");
     assert!(comments[0].1.contains(note), "{comments:?}");
+}
+
+#[test]
+fn notes_made_before_the_pr_opens_are_posted_on_it_once_at_publish() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let first = "src/widget.rs:57: `n` would read better as `count`.";
+    let second = "src/widget.rs:80: this loop could be an iterator.";
+    let succeeded = JobState::Succeeded;
+    world
+        .jobs
+        .script(JobKind::Review, succeeded, review(&[], &[first]));
+    world
+        .jobs
+        .script(JobKind::Behaviour, succeeded, review(&[], &[first, second]));
+    // CI has not finished when the PR opens: the first pass ends waiting on
+    // it, after both reviews and the publish.
+    world.github.open_with(CheckState::Pending);
+
+    let report = world.run(ticket);
+    assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+    let record = world.record(ticket);
+    let at = |name: &str| record.iter().position(|step| step == name).unwrap();
+    assert!(at("review.done") < at("push.done"), "{record:?}");
+    // Both reviews ran with no PR; their notes went on it when it opened.
+    let comments = note_comments(&world);
+    assert_eq!(comments.len(), 2, "{comments:?}");
+    assert!(comments.iter().all(|(issue, _)| *issue == IssueNumber(1)));
+    assert!(comments[0].1.contains(first), "{comments:?}");
+    assert!(comments[1].1.contains(second), "{comments:?}");
+    assert!(!comments[1].1.contains(first), "{comments:?}");
+
+    // CI goes green; the pass that merges posts nothing more.
+    let green = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    world.github.set_pr(PrNumber(1), green).unwrap();
+    assert_eq!(world.run(ticket), done());
+    assert_eq!(note_comments(&world), comments);
 }

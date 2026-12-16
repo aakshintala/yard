@@ -1286,3 +1286,5 @@
 2899 yard/tests/job_end.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
+# t-859: a World literal names the new pipelines field
+1510 yard/tests/end_to_end/close_and_reruns.rs

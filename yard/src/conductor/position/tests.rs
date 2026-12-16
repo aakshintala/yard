@@ -329,3 +329,27 @@ fn other(name: &str) -> Event {
         payload: serde_json::json!({"tier": "deep", "by": "surveyor"}),
     }
 }
+
+/// The pipeline before review moved ahead of the first push: check →
+/// publish → wait_ci → the reviews → merge. A test whose record is
+/// written in that order, pushed before any review, places it here.
+fn publish_first() -> &'static Pipeline {
+    let mut pipeline = Pipeline::default_pipeline().clone();
+    for (from, outcome, to) in [
+        ("check", "pass", "publish"),
+        ("wait_ci", "pass", "code_review"),
+        ("second_review", "approved", "merge"),
+    ] {
+        let node = pipeline.nodes.iter_mut().find(|n| n.name == from).unwrap();
+        node.edges.retain(|(o, _)| o != outcome);
+        node.edges.push((outcome.to_string(), to.to_string()));
+    }
+    pipeline.name = "publish_first".to_string();
+    Pipeline::keep(pipeline)
+}
+
+/// [`at`] on [`publish_first`].
+fn at_published(events: &[Event], pr: Option<&PrRead>) -> Position {
+    let shape = Shape::from(TicketKind::Task).on(publish_first());
+    position(shape, events, pr).position
+}

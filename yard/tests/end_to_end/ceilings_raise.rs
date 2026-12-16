@@ -74,7 +74,7 @@ fn model_jobs(world: &World) -> usize {
 fn a_check_failed_only_on_file_size_is_raised_committed_and_pushed_with_no_model_job() {
     // A file grown 1,600 -> 1,700 past its ceiling: the check's only failed
     // test is the ratchet's.
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     script_check(&world, &["this_tree_passes"]);
     let builds_before = model_jobs(&world);
@@ -130,7 +130,7 @@ fn a_check_failed_only_on_file_size_is_raised_committed_and_pushed_with_no_model
 fn a_raise_the_script_refuses_goes_to_the_repair() {
     // A file grown 2,900 -> 3,100: the script refuses (over 3,000 lines),
     // exits 1 and changes nothing; the failure goes to the build's repair.
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     script_check(&world, &["this_tree_passes"]);
     world
@@ -185,7 +185,7 @@ fn a_raise_that_changes_another_file_is_put_back_and_goes_to_the_repair() {
 
 #[test]
 fn a_test_failure_beside_the_file_size_failure_goes_to_the_repair_with_both() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let failed = ["widgets::holds_three", "this_tree_passes"];
     world.jobs.script(
