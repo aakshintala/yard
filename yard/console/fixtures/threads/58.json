@@ -15,10 +15,9 @@
   "last": "Fixed by pinning the time zone. Watching for a week.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "flaky-tests",
   "headline": "Fixed by pinning the time zone. Watching for a week.",
-  "members": [
+  "subscribers": [
     "coordinator"
   ],
   "root_tags": [],
@@ -41,7 +40,6 @@
       "card_answer": null,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,

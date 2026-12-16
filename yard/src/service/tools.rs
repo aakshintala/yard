@@ -558,7 +558,6 @@ fn record_move(
                     body: format!("{by} moved job {} from tools {from} to {to}: {why}", job.0),
                 },
                 &[],
-                &[],
                 Some(&headline),
             )?;
         }

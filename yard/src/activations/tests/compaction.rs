@@ -356,7 +356,7 @@ fn restore_keeps_a_post_whole_or_leaves_it_out_with_the_lookup() {
     };
     let root = h
         .store
-        .new_post_headed(&new, &[], &[], Some("A big note"))
+        .new_post_headed(&new, &[], Some("A big note"))
         .unwrap()
         .id;
     h.jobs.hold(true);
@@ -372,7 +372,7 @@ fn restore_keeps_a_post_whole_or_leaves_it_out_with_the_lookup() {
     };
     let newest = h
         .store
-        .new_post_headed(&reply, &[], &[], Some("A big reply"))
+        .new_post_headed(&reply, &[], Some("A big reply"))
         .unwrap()
         .id;
     let (text, ..) = restore(&h.store, &h.config, id).unwrap();
@@ -407,13 +407,12 @@ fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
         .new_post_headed(
             &reply("a short older reply".to_string()),
             &[],
-            &[],
             Some("Short"),
         )
         .unwrap();
     let newest = h
         .store
-        .new_post_headed(&reply("y".repeat(2000)), &[], &[], Some("Big"))
+        .new_post_headed(&reply("y".repeat(2000)), &[], Some("Big"))
         .unwrap()
         .id;
     let (text, ..) = restore(&h.store, &h.config, id).unwrap();
@@ -445,7 +444,7 @@ fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() 
     };
     let newest = h
         .store
-        .new_post_headed(&reply, &[], &[], Some("A fitting reply"))
+        .new_post_headed(&reply, &[], Some("A fitting reply"))
         .unwrap()
         .id;
     let (text, ..) = restore(&h.store, &h.config, id).unwrap();

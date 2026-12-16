@@ -22,9 +22,6 @@ pub const PAGE: usize = 20;
 /// How far back `needs-you` reads alert posts.
 const ALERT_WINDOW_MS: i64 = 24 * 60 * 60 * 1000;
 
-/// How long a role may owe a reply to a note before needs-you raises it.
-const NOTE_WAIT_MS: i64 = 60 * 60 * 1000;
-
 /// A question's body, or, for one written before bodies were checked, its
 /// first line as the title and nothing else.
 fn question(topic: &Topic) -> Option<QuestionBody> {
@@ -110,7 +107,7 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
         "keep_list": question.as_ref().is_some_and(|question| question.keep_list),
         "title": title,
         "state": if topic.open { "open" } else { "closed" },
-        "owes": topic.owes,
+        "owes": topic.needs(OWNER).map(|_| OWNER),
         "replies": topic.replies.len(),
         "last": last,
         "closed_at": closing.map(|post| post.at.0),
@@ -119,12 +116,11 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     }))
 }
 
-/// Where `name` stands among the names `post` addresses, tags and copies,
-/// in that order; after all of them when it names none.
+/// Where `name` stands among the names `post` addresses and tags, in that
+/// order; after all of them when it names none.
 fn named_at(post: &Post, name: &str) -> usize {
     std::iter::once(&post.addressee)
         .chain(&post.tags)
-        .chain(&post.cc)
         .position(|named| named == name)
         .unwrap_or(usize::MAX)
 }
@@ -254,22 +250,20 @@ fn activity(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
 /// `GET /api/needs-you`.
 pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
     let all = store.open_topics(OWNER)?;
-    // The sender of the oldest post the owner still owes for: the one that
-    // has waited longest; `yardd` for its own alert. Read before the events
-    // are left out, as the last reopen is an event and settles what it
-    // follows.
+    // The sender of the oldest post that waits on the owner: the one that
+    // has waited longest; `yardd` for its own alert.
     let asked_by: BTreeMap<i64, Option<String>> = all
         .iter()
-        .filter(|topic| topic.owed_by(OWNER))
-        .map(|topic| {
-            (
-                topic.root.id,
-                topic.owed_since(OWNER).map(|post| post.sender.clone()),
-            )
+        .filter_map(|topic| {
+            let post = topic.needs(OWNER)?;
+            Some((topic.root.id, Some(post.sender.clone())))
         })
         .collect();
     let open = shown(all);
-    let mut owed: Vec<&Topic> = open.iter().filter(|topic| topic.owed_by(OWNER)).collect();
+    let mut owed: Vec<&Topic> = open
+        .iter()
+        .filter(|topic| topic.needs(OWNER).is_some())
+        .collect();
     owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
     let topics = owed
         .into_iter()
@@ -285,7 +279,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
     let mut expired = Vec::new();
     for thread in threads(store)?
         .iter()
-        .filter(|thread| thread.expired_unseen && thread.member(OWNER))
+        .filter(|thread| thread.expired_unseen && thread.subscribed(OWNER))
     {
         let mut value = summary(store, &thread.topic)?;
         value["owes"] = json!(OWNER);
@@ -298,7 +292,6 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
     topics.extend(expired.into_iter().map(|(_, _, value)| value));
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
-    alerts.extend(note_alerts(store, &open)?);
     alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
     Ok(json!({ "topics": topics, "alerts": alerts }))
 }
@@ -316,7 +309,7 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
     })?;
     let mut alerts = Vec::new();
     for post in posts.iter().filter(|post| post.at >= since) {
-        if !store.members(post.id)?.is_empty() {
+        if store.is_root(post)? {
             continue;
         }
         alerts.push(post);
@@ -384,40 +377,6 @@ fn round_alerts(store: &Store) -> Result<Vec<Value>, StoreError> {
     Ok(alerts)
 }
 
-/// Note topics in which a role has owed the owner a reply for over an hour,
-/// but those the owner muted: the owner owes in none of them.
-fn note_alerts(store: &Store, open: &[Topic]) -> Result<Vec<Value>, StoreError> {
-    let now = store.now();
-    let mut alerts = Vec::new();
-    for topic in open
-        .iter()
-        .filter(|topic| topic.root.kind == PostKind::Note)
-    {
-        let Some(owes) = topic.owes.as_deref() else {
-            continue;
-        };
-        let since = last_at(topic);
-        let waited = now.0 - since.0;
-        // A topic for `all` owes no one a reply.
-        if topic.owed_by(OWNER)
-            || owes == "all"
-            || waited <= NOTE_WAIT_MS
-            || store.muted(topic.root.id, OWNER)?
-        {
-            continue;
-        }
-        alerts.push(json!({
-            "at": since.0,
-            "kind": "note",
-            "state": "open",
-            "text": format!("{owes} has not replied to your note for {} min.", waited / 60_000),
-            "ticket": topic.root.ticket.map(|ticket| ticket.to_string()),
-            "topic": topic.root.id,
-        }));
-    }
-    Ok(alerts)
-}
-
 /// Threads to a page in started order: `order=started`, and Direct.
 pub const STARTED_PAGE: usize = 30;
 
@@ -446,14 +405,14 @@ pub struct Query {
     /// `None` when given and not a ticket id: the list is empty.
     pub ticket: Option<Option<TicketId>>,
     pub before: Option<i64>,
-    /// Every thread in that piece of work or stream, the owner a member or
-    /// not.
+    /// Every thread in that piece of work or stream, the owner subscribed
+    /// or not.
     pub work: Option<String>,
     /// Threads with no piece of work that are not Direct.
     pub general: bool,
-    /// Threads in which the owner owes.
+    /// Threads in Needs you.
     pub needs: bool,
-    /// Every topic, the owner a member or not.
+    /// Every topic, the owner subscribed or not.
     pub all: bool,
     /// `order=started`: by when each thread started, paged by the root's id.
     pub started: bool,
@@ -502,15 +461,14 @@ impl Query {
     }
 }
 
-/// A topic as the thread reads see it: where it is placed, its key in a
-/// stream, and whether the owner muted it. Its `topic` leaves out the
+/// A topic as the thread reads see it: where it is placed and its key in a
+/// stream. Its `topic` leaves out the
 /// `event` posts, so no summary counts one; `one` and `direct` read the
 /// whole topic for the posts they show.
 struct Thread {
     topic: Topic,
     work: Option<Work>,
     key: Option<String>,
-    muted: bool,
     /// The newest post the owner has seen in it and when the owner last
     /// looked, `None` when never.
     read: Option<(i64, i64)>,
@@ -540,7 +498,6 @@ impl Thread {
         Ok(Thread {
             work: store.work_of(root)?,
             key: store.key_of(root)?,
-            muted: store.muted(root, OWNER)?,
             expired_unseen: expired && read.map_or(0, |(post, _)| post) < last,
             read,
             reacted: store.reacted_to_owner_at(root)?,
@@ -562,19 +519,20 @@ impl Thread {
             return format!("#{}", work.slug);
         }
         self.topic
-            .members
+            .subscribers
             .iter()
             .find(|role| *role != OWNER && self.direct_with(role))
             .cloned()
             .unwrap_or_else(|| "General".to_string())
     }
 
-    fn member(&self, name: &str) -> bool {
-        self.topic.members.iter().any(|member| member == name)
+    fn subscribed(&self, name: &str) -> bool {
+        self.topic.is_subscribed(name)
     }
 
+    /// In Needs you (console-api.md, The board, Needs you).
     fn owed(&self) -> bool {
-        (self.topic.open && self.topic.owed_by(OWNER)) || self.expired_unseen
+        self.topic.needs(OWNER).is_some() || self.expired_unseen
     }
 
     fn in_stream(&self) -> bool {
@@ -583,22 +541,22 @@ impl Thread {
             .is_some_and(|work| work.kind == WorkKind::Stream)
     }
 
-    /// The owner's default lists: a topic the owner is a member of, and a
-    /// stream's thread only while the owner owes in it.
+    /// The owner's default lists: a topic the owner is subscribed to, and
+    /// a stream's thread only while it is in Needs you.
     fn mine(&self) -> bool {
-        self.member(OWNER) && (!self.in_stream() || self.owed())
+        self.subscribed(OWNER) && (!self.in_stream() || self.owed())
     }
 
-    /// Direct with `role`: no piece of work, and its members are the owner
-    /// and that role only. A General thread that tags the triage role, its
-    /// addressee, has the same two members, and the tag keeps it in General
+    /// Direct with `role`: no piece of work, and its subscribers are the
+    /// owner and that role only. A General thread that tags the triage role,
+    /// its addressee, has the same two subscribers, and the tag keeps it in General
     /// (D-408-1, t-439); a thread sent `to` a role is Direct whatever it
     /// tags, since only a triage note is General.
     fn direct_with(&self, role: &str) -> bool {
         self.work.is_none()
-            && self.topic.members.len() == 2
-            && self.member(OWNER)
-            && self.member(role)
+            && self.topic.subscribers.len() == 2
+            && self.subscribed(OWNER)
+            && self.subscribed(role)
             && !(self.triage_note && self.topic.root.tags.iter().any(|name| name != OWNER))
     }
 
@@ -607,16 +565,11 @@ impl Thread {
         roles.iter().any(|role| self.direct_with(role))
     }
 
-    /// Counts in `nav` leave out a muted thread unless the owner owes in it.
-    fn counted(&self) -> bool {
-        !self.muted || self.owed()
-    }
-
     fn last(&self) -> &Post {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// Unread: open, not muted, the owner a member, and a post newer than the
+    /// Unread: open, the owner subscribed, and a post newer than the
     /// owner's last look (none when there is no `reads` row) that the owner
     /// did not write. `event` posts are not in `topic.replies`. A new thread
     /// holding only the owner's own post is read (D-214-4). It is unread
@@ -630,7 +583,7 @@ impl Thread {
         let new_reaction = self
             .reacted
             .is_some_and(|at| looked.is_none_or(|looked| at > looked));
-        self.topic.open && !self.muted && self.member(OWNER) && (new_post || new_reaction)
+        self.topic.open && self.subscribed(OWNER) && (new_post || new_reaction)
     }
 }
 
@@ -746,12 +699,9 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
     let mut value = summary(store, topic)?;
     let last = thread.last();
     let closing = closing(topic);
-    let owes: Vec<&str> = match thread.expired_unseen {
+    let owes: Vec<&str> = match thread.owed() {
         true => vec![OWNER],
-        false => topic
-            .owes
-            .as_deref()
-            .map_or_else(Vec::new, |owes| owes.split(',').collect()),
+        false => Vec::new(),
     };
     let since = store.now().0 - SIGHTINGS_MS;
     // A sighting is the root or a reply from a configured role, in the last
@@ -780,10 +730,9 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last": first_line(&text_of(last)),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
-        "muted": thread.muted,
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
         "headline": last.headline,
-        "members": topic.members,
+        "subscribers": topic.subscribers,
         "root_tags": topic.root.tags,
         "triage_note": thread.triage_note,
         "sightings_7d": sightings,
@@ -811,7 +760,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         let listed = match &query.work {
             Some(slug) => thread.work.as_ref().is_some_and(|work| {
                 work.slug == *slug
-                    && (query.all || work.kind == WorkKind::Stream || thread.member(OWNER))
+                    && (query.all || work.kind == WorkKind::Stream || thread.subscribed(OWNER))
             }),
             None => query.all || thread.mine(),
         };
@@ -824,7 +773,10 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
             && state
             && (!query.general || (thread.work.is_none() && !thread.direct(roles)))
             && (!query.needs || thread.owed())
-            && query.role.as_ref().is_none_or(|role| thread.member(role))
+            && query
+                .role
+                .as_ref()
+                .is_none_or(|role| thread.subscribed(role))
             && query
                 .ticket
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
@@ -867,15 +819,14 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
 }
 
 /// On the owner's post, who picked it up and whether every role whose
-/// pick-up counts has: each role that owed the next post once it was written
-/// (`Topic::owing_at`), so a role still owing from an earlier post counts
-/// with the roles the post names. `[]` and `false` on every other post.
+/// pick-up counts has: each role subscribed when it was written
+/// (`Topic::subscribed_at_post`). `[]` and `false` on every other post.
 fn picked_up(post: &Post, topic: &Topic, pickups: &HashMap<i64, Vec<Pickup>>) -> (Value, bool) {
     if post.sender != OWNER {
         return (json!([]), false);
     }
     let picked = pickups.get(&post.id).map_or(&[][..], Vec::as_slice);
-    let counted = topic.owing_at(post.id);
+    let counted = topic.subscribed_at_post(post.id);
     let all = !counted.is_empty()
         && counted
             .iter()
@@ -940,7 +891,6 @@ fn post_json(
         "text": text_of(post),
         "headline": post.headline,
         "tags": post.tags,
-        "cc": post.cc,
         "reply_to": post.reply_to,
         "quote": quote_json(post, topic, quotes),
         "question": question.as_ref().map(question_json),
@@ -1142,7 +1092,7 @@ pub fn direct(
         return Ok(None);
     }
     // The standing topic stays in this stream even after the role is tagged
-    // into it and it has more than two members (roles.md section 10).
+    // into it and it has more than two subscribers (roles.md section 10).
     let standing = store.standing_topic(role)?;
     let listed: Vec<Thread> = threads(store)?
         .into_iter()
@@ -1211,15 +1161,15 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         .iter()
         .map(|work| {
             let held: Vec<&&Thread> = open.iter().filter(|thread| in_work(thread, work)).collect();
-            // Waiting: it holds open threads and each waits on the owner or
-            // on nobody.
+            // Waiting: it holds open threads and no role is sent a post in
+            // any of them that it has not written after.
             let waiting = !held.is_empty()
                 && held.iter().all(|thread| {
                     thread
                         .topic
-                        .owes
-                        .as_deref()
-                        .is_none_or(|owes| owes.split(',').all(|name| name == OWNER))
+                        .subscribers
+                        .iter()
+                        .all(|name| name == OWNER || thread.topic.waiting_on(name).is_none())
                 });
             let unread = held.iter().filter(|thread| thread.unread()).count();
             let last_at = all
@@ -1233,7 +1183,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
                 "kind": match work.kind { WorkKind::Work => "work", WorkKind::Stream => "stream" },
                 "scope": work.scope,
                 "keeper": work.keeper,
-                "open": held.iter().filter(|thread| thread.counted()).count(),
+                "open": held.len(),
                 "needs_you": held.iter().filter(|thread| thread.owed()).count(),
                 "waiting": waiting,
                 // A hidden channel's row is here, with no unread, for "Hidden channels", the box's
@@ -1321,7 +1271,7 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
         "merged_today": merged_today,
         "works": works,
         "general": {
-            "open": general.iter().filter(|thread| thread.counted()).count(),
+            "open": general.len(),
             "needs_you": general.iter().filter(|thread| thread.owed()).count(),
             "unread": general.iter().filter(|thread| thread.unread()).count(),
             "last_at": general_last,
@@ -1378,7 +1328,7 @@ mod tests {
             body: "Text.".to_string(),
         };
         let tags: Vec<String> = tags.iter().map(ToString::to_string).collect();
-        store.new_post_tagged(&new, &tags, &[]).unwrap()
+        store.new_post_tagged(&new, &tags).unwrap()
     }
 
     /// Run a job of `role` started by the post `subject`: the one queued
