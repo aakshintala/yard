@@ -1484,6 +1484,18 @@ impl Git for LiveGit {
             if tip == saved_commit {
                 return Ok(false);
             }
+            // A merge of the saved head that an earlier pass pushed (t-918)
+            // and whose record then failed: the branch holds it, with the
+            // saved head's tree. Nothing to push.
+            let parents = self.git(&clone, &["rev-list", "--parents", "-n1", &tip])?;
+            let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+            if parents.len() == 2
+                && parents[1] == saved_commit
+                && self.git(&clone, &["rev-parse", &format!("{tip}^{{tree}}")])?
+                    == self.git(&clone, &["rev-parse", &format!("{saved_commit}^{{tree}}")])?
+            {
+                return Ok(false);
+            }
             // A branch past the saved head is not one that holds it as its
             // head: say so, and write nothing.
             if self.contains(&clone, &saved.0, &tracking)? {
