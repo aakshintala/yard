@@ -293,7 +293,9 @@ pub(super) fn session_members(sid: i32) -> Result<Vec<i32>, PortError> {
 
 /// Send `signal` to every process in the session `sid` and wait up to `wait`
 /// for it to empty. With `repeat`, members that appear meanwhile are signalled
-/// too, so no process escapes by forking.
+/// too, so no process escapes by forking. The caller is never a member here:
+/// a supervisor leading `sid` neither signals nor waits on itself, so the wait
+/// ends once the session's other processes are gone.
 pub(super) fn end_session(
     sid: i32,
     signal: i32,
@@ -301,9 +303,11 @@ pub(super) fn end_session(
     wait: Duration,
 ) -> Result<bool, PortError> {
     let deadline = Instant::now() + wait;
+    let me = std::process::id() as i32;
     let mut sent = false;
     loop {
-        let members = session_members(sid)?;
+        let mut members = session_members(sid)?;
+        members.retain(|pid| *pid != me);
         if members.is_empty() {
             return Ok(true);
         }
@@ -311,10 +315,7 @@ pub(super) fn end_session(
             return Ok(false);
         }
         if repeat || !sent {
-            for pid in members
-                .into_iter()
-                .filter(|pid| *pid != std::process::id() as i32)
-            {
+            for pid in members {
                 // SAFETY: kill takes plain integers and touches no memory.
                 unsafe { kill(pid, signal) };
             }

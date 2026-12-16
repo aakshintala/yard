@@ -157,6 +157,7 @@ When the job's turn ends, the supervisor reads the result:
 | `yard job end` was recorded | The outcome it named |
 | It was not, and the harness reports no error | The supervisor gives the session one more turn: "End with `yard job end`: no result is recorded." If that turn also records none, the ticket parks `job_failed` with "no result recorded" |
 | The harness failed | As today: `job.retried` by its rule, or `job_failed` |
+| Its job dir or `exit` file is missing when `yardd` reads it, and no supervisor runs it | Lost (D-883-1): it counts toward no failure limit, the pass ends, and the node runs again with a new job (worker.md section 5) |
 
 The outcomes of an author-side job:
 
