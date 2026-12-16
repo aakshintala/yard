@@ -114,6 +114,8 @@ Only the merge hold is off. A ticket whose head is green merges while main is re
 
 It is a file key, so it changes with `yard config reload` and no release (settings.md). `yard status` shows a red main as `red, merges not held` when the key is `false`.
 
+yard's own repo sets `ci_verdict` and `red_main_holds_merges = false` (ci-throughput.md section 1): its PRs' CI is yardd's `yard/ci` verdict, which forgives a test only when main fails it now, so a red main holds no merge there, and the `main_red` wait does not apply to it. Main is still red by `main_checks`, with its alert and its fix first in the order.
+
 ### Work goes on while main is red
 
 A red main holds merges and nothing else. Tickets start, build, are reviewed and run their checks as on any day; a ticket that reaches its merge waits there, and merges when main is green again. With `red_main_holds_merges = false` it merges when its own head is green.

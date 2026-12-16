@@ -185,6 +185,10 @@ pub(super) struct Job {
     pub(super) name: String,
     pub(super) status: String,
     pub(super) conclusion: Option<String>,
+    #[serde(default)]
+    pub(super) started_at: Option<String>,
+    #[serde(default)]
+    pub(super) completed_at: Option<String>,
 }
 
 /// One Actions run on a commit, at its latest attempt.
