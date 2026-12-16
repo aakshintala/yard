@@ -1476,10 +1476,16 @@ mod tests {
         });
         let rt = opened(&fake, TALL, 30);
         assert!(has(&rt, "chip-34"), "the question is folded");
-        assert!(has(&rt, "tick-35"), "the folded row carries the answer's receipt tick");
+        assert!(
+            has(&rt, "tick-35"),
+            "the folded row carries the answer's receipt tick"
+        );
         let l = labels(&rt);
         assert!(l.contains(&"Sent".to_owned()), "{l:?}");
-        assert!(!l.contains(&"Answered".to_owned()), "the tick replaces the check: {l:?}");
+        assert!(
+            !l.contains(&"Answered".to_owned()),
+            "the tick replaces the check: {l:?}"
+        );
 
         // Picked up by every role: the tick says by whom and when.
         let fake = Arc::new(Fake::console());
@@ -1492,10 +1498,14 @@ mod tests {
         let rt = opened(&fake, TALL, 30);
         let l = labels(&rt);
         assert!(
-            l.iter().any(|x| x.starts_with("Picked up by ") && x.contains("Surveyor")),
+            l.iter()
+                .any(|x| x.starts_with("Picked up by ") && x.contains("Surveyor")),
             "{l:?}"
         );
-        assert!(!l.contains(&"Sent".to_owned()) && !l.contains(&"Answered".to_owned()), "{l:?}");
+        assert!(
+            !l.contains(&"Sent".to_owned()) && !l.contains(&"Answered".to_owned()),
+            "{l:?}"
+        );
     }
 
     #[test]
