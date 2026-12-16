@@ -137,7 +137,7 @@ mod tests {
     /// starts, as the kernel would, and what the kill does with its list.
     #[test]
     fn a_cgroup_lists_what_entered_it_and_its_kill_ends_it() {
-        let root = std::env::temp_dir().join(format!("yard-cg-{}", std::process::id()));
+        let root = crate::testing::temp_path("yard-cg");
         fs::create_dir_all(&root).unwrap();
         let cg = CheckCgroup::make_under(&root, OsStr::new("/jobs/a")).unwrap();
         assert_ne!(name(OsStr::new("/jobs/a")), name(OsStr::new("/jobs/b")));
