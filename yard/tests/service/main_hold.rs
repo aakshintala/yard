@@ -483,9 +483,13 @@ fn a_marked_ticket_starts_over_a_full_cap_under_the_hosts_capacity_and_merges_wh
 }
 
 /// Record that `ticket` parked `workflow_edit`, and that an unpark released
-/// it, with the role's push recorded between the two when `pushed`.
+/// it, with the role's push recorded between the two when `pushed`. A push
+/// follows the build, so the ticket is started (order.md section 3).
 fn release_workflow_edit(world: &World, ticket: TicketId, pushed: bool) {
     let store = &world.store;
+    store
+        .append_event(ticket, "build.done", &json!({}))
+        .unwrap();
     let held = json!({"branch": "b", "commit": "c1", "paths": [], "remote": null});
     store.append_event(ticket, "push.held", &held).unwrap();
     let reason = "workflow_edit";
