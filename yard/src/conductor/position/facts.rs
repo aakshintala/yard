@@ -89,6 +89,10 @@ pub struct Facts {
     pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
     pub rerun_runs: Vec<RunAttempt>,
+    /// The Actions runs cancelled for a red main's fix, each at the attempt
+    /// cancelled: a failure at that attempt or before is no verdict, and the
+    /// requeue makes the next (ci-throughput.md, section 6).
+    pub cancelled_runs: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     /// The kinds of review recorded: the first review is done once both the
@@ -313,6 +317,9 @@ pub struct Facts {
     /// A repair (or a repair that changed nothing) ended since the last
     /// placement: a walk placed at a repair node finds it done.
     pub placed_repaired: bool,
+    /// A fix ended since the last placement: a walk placed at a fix node
+    /// finds it done (t-898).
+    pub placed_fixed: bool,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:

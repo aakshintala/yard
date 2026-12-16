@@ -37,6 +37,11 @@ impl Conductor<'_> {
                 .condition_hold(&format!("main:{repo}"), ticket.id)?;
         }
         self.track_quota(ticket.id, outcome)?;
+        // A run cancelled for a red main's fix is asked for again once the
+        // fix's jobs have started (ci-throughput.md, section 6).
+        if let Err(error) = self.requeue_for_fix(ticket) {
+            eprintln!("yardd: requeuing the runs of {}: {error}", ticket.id);
+        }
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
@@ -194,6 +199,18 @@ impl Conductor<'_> {
             queued_now,
             matches!(outcome, Outcome::Wait { .. }),
         )?;
+        // A red main's fix that waits for runners may free them.
+        if let Some(since) = since {
+            let needed = pending
+                .iter()
+                .filter(|check| {
+                    check.queued && (required.is_empty() || required.contains(&check.name))
+                })
+                .count();
+            if let Err(error) = self.cancel_for_fix(ticket, since, needed) {
+                eprintln!("yardd: cancelling runs for {}: {error}", ticket.id);
+            }
+        }
         match since {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
                 self.store.condition_hold(&queued, ticket.id)?;

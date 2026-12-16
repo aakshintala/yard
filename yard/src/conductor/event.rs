@@ -1012,6 +1012,21 @@ impl Event {
     }
 }
 
+/// A ticket in `wait_ci` parked so a red main's fix takes its lane:
+/// `{by, for}` (ci-throughput.md, section 6).
+pub const TICKET_EVICTED: &str = "ticket.evicted";
+/// A run of this ticket's PR cancelled to free a runner for a red main's
+/// fix: `{run, attempt, for}`. The run gives no verdict until requeued.
+pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
+/// A run cancelled for a fix, started again: `{run, attempt, for}`.
+pub const CI_REQUEUED: &str = "ci.requeued";
+
+/// Whether `name` is one of yardd's notes on a red main's fix going first.
+/// They are yardd's, not the ticket's: they neither join nor break a run.
+pub fn is_fix_first_note(name: &str) -> bool {
+    [TICKET_EVICTED, CI_CANCELLED_FOR_FIX, CI_REQUEUED].contains(&name)
+}
+
 /// The host and source of a sighting CI made, and of one recorded before
 /// `flake.seen` named either.
 fn ci() -> String {
