@@ -1392,7 +1392,7 @@
 1523 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1678 -> 1696 lines: the fake refuses a merge as GitHub does a workflow-editing PR's
 1696 yard/src/ports/github/fake.rs
-# t-909: grew 1595 -> 1604 lines: the `workflow_refused` error kind crosses the worker protocol
-1604 yard/src/worker/protocol.rs
+# t-909: grew 1595 -> 1609 lines: the `workflow_refused` error kind crosses the worker protocol, on top of main's own growth
+1609 yard/src/worker/protocol.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
