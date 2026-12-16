@@ -336,6 +336,9 @@ pub struct Facts {
     /// The commit a `fix_ci` job's suspected flake had its failed jobs
     /// rerun on: a failure that stands there again is the rerun's.
     pub flake_rerun: Option<CommitSha>,
+    /// The commit a `fix_ci` job suspected a flake on whose rerun GitHub
+    /// has not yet taken: the next pass asks again, with no new fix job.
+    pub flake_owed: Option<CommitSha>,
 }
 
 /// A CI failure that stood on `commit` after wait_ci's own rerun.

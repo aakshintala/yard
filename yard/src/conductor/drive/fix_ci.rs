@@ -34,8 +34,13 @@ impl Conductor<'_> {
             ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
-        let round = facts.fix_ci_rounds + 1;
         let commit = failure.commit.clone();
+        // A suspected flake whose rerun GitHub did not take yet: ask again,
+        // with no new job (its round is counted).
+        if facts.flake_owed.as_ref() == Some(&commit) {
+            return self.request_rerun(ticket, &commit);
+        }
+        let round = facts.fix_ci_rounds + 1;
         let section = self.fix_ci_brief(ticket, failure, round)?;
         let brief = format!("{brief}\n\n{section}");
         let spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
@@ -44,17 +49,7 @@ impl Conductor<'_> {
             // A job that ended blocked parks for its taker; the round it
             // spent counts all the same, and the failure stands for the next.
             if let Err(Halt::Park(report)) = &ran {
-                let kind = match report.reason {
-                    ParkReason::Environment => Some("environment"),
-                    ParkReason::Denied => Some("denied"),
-                    _ => None,
-                };
-                if let Some(kind) = kind {
-                    let event = Event::FixCiBlocked {
-                        kind: kind.to_string(),
-                    };
-                    self.append_all(ticket.id, &[event])?;
-                }
+                self.record_blocked_round(ticket.id, report.reason)?;
             }
             let (job, state, result, retried) = ran?;
             if retried {
@@ -90,6 +85,34 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &event)?)
     }
 
+    /// A `fix_ci` job that ended `blocked` and parked (`environment`,
+    /// `denied`, or `main_red` and `other`, which park as a failed job)
+    /// is a round: `fix_ci.blocked` names the newest job and its kind. A
+    /// park of a job that recorded no `blocked` end records nothing.
+    fn record_blocked_round(&self, ticket: TicketId, reason: ParkReason) -> Result<(), Halt> {
+        if !matches!(
+            reason,
+            ParkReason::Environment | ParkReason::Denied | ParkReason::JobFailed
+        ) {
+            return Ok(());
+        }
+        let Some(job) = self.store.jobs(ticket)?.into_iter().last() else {
+            return Ok(());
+        };
+        let handoff = self.store.handoff(job.id)?;
+        let kind = match (&handoff, reason) {
+            (Some(handoff), _) if handoff.outcome == "blocked" => handoff.form["blocked"]["kind"]
+                .as_str()
+                .unwrap_or("other")
+                .to_string(),
+            (_, ParkReason::Environment) => "environment".to_string(),
+            (_, ParkReason::Denied) => "denied".to_string(),
+            _ => return Ok(()),
+        };
+        let event = Event::FixCiBlocked { job: job.id, kind };
+        self.append_all(ticket, &[event])
+    }
+
     /// `events` in one write, held by this conductor.
     fn append_all(&self, ticket: TicketId, events: &[Event]) -> Result<(), Halt> {
         let rows = events
@@ -105,9 +128,11 @@ impl Conductor<'_> {
     }
 
     /// A `fix_ci` job's suspected flake: CI's failed jobs run once more on
-    /// `commit`, outside `wait_ci`'s own rerun. The round counts. A
-    /// commit already rerun for a flake is not rerun again: its failure
-    /// stands and starts the next round, told the rerun failed.
+    /// `commit`, outside `wait_ci`'s own rerun. The round counts as soon as
+    /// the job ends, before GitHub is asked, so a refusal, a wait or a stop
+    /// leaves it counted and the rerun owed. A commit already rerun for a
+    /// flake is not rerun again: its failure stands and starts the next
+    /// round, told the rerun failed.
     fn flake_rerun(
         &self,
         ticket: &Ticket,
@@ -121,9 +146,6 @@ impl Conductor<'_> {
             commit: commit.clone(),
             what,
         };
-        // The round and the rerun it asks for land together: a stop between
-        // them would count the commit as rerun with no run to track.
-        let record = |events: &[Event]| self.append_all(ticket.id, events);
         if facts.flake_rerun.as_ref() == Some(commit) {
             let (checks, new) = facts
                 .ci_failure
@@ -136,8 +158,17 @@ impl Conductor<'_> {
                 rerun_failed: true,
                 new,
             };
-            return record(&[suspected, again]);
+            return self.append_all(ticket.id, &[suspected, again]);
         }
+        self.append_all(ticket.id, &[suspected])?;
+        self.request_rerun(ticket, commit)
+    }
+
+    /// Ask GitHub to rerun the failed jobs on `commit` for a suspected
+    /// flake whose round is recorded. Until GitHub takes the request the
+    /// rerun stays owed (`flake_owed`): the next pass asks again and starts
+    /// no fix job.
+    fn request_rerun(&self, ticket: &Ticket, commit: &CommitSha) -> Result<(), Halt> {
         let github = self.github.for_ticket(ticket.id);
         match github.rerun_failed(&ticket.repo, commit)? {
             Rerun::Requested { runs, tests } => {
@@ -146,7 +177,7 @@ impl Conductor<'_> {
                     tests,
                     runs,
                 };
-                record(&[suspected, event])?;
+                self.append_all(ticket.id, &[event])?;
                 Err(Halt::Wait(Step::WaitCi, Wait::Rerun))
             }
             Rerun::NotYet => Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone)),
@@ -263,7 +294,8 @@ impl Conductor<'_> {
     }
 
     /// The handoffs of this ticket's earlier `fix_ci` rounds, oldest first:
-    /// each `fix.done` its node names `fix_ci`, and each suspected flake.
+    /// each `fix.done` its node names `fix_ci`, each suspected flake and
+    /// each blocked job.
     fn fix_ci_handoffs(&self, ticket: TicketId) -> Result<Vec<crate::store::Handoff>, Halt> {
         let mut handoffs = Vec::new();
         for event in self.events(ticket)? {
@@ -273,7 +305,7 @@ impl Conductor<'_> {
                     node: Some(node),
                     ..
                 } if node == FIX_CI_NODE => job,
-                Event::FlakeSuspected { job, .. } => job,
+                Event::FlakeSuspected { job, .. } | Event::FixCiBlocked { job, .. } => job,
                 _ => continue,
             };
             if let Some(handoff) = self.store.handoff(job)? {

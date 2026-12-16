@@ -281,3 +281,179 @@ fn two_fix_ci_jobs_ended_blocked_with_an_unpark_between_count_two_rounds() {
         .collect();
     assert_eq!(yard::conductor::Facts::fold(&events).fix_ci_rounds, 2);
 }
+
+/// A fix_ci job that ends `blocked` with kind `other` parks as a failed
+/// job; the round counts, and the next round's brief carries its handoff.
+#[test]
+fn a_fix_ci_job_blocked_other_counts_its_round_and_its_handoff_reaches_round_two() {
+    let mut world = World::new();
+    let dir = hermetic::temp_path("fix-ci-blocked-other");
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("yard.db");
+    world.store = yard::store::Store::open(&path, world.clock.clone()).unwrap();
+    let ticket = failed_after_rerun(&world);
+    for note in ["tried clearing the cache", "tried pinning the toolchain"] {
+        world
+            .jobs
+            .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+        let (path, clock) = (path.clone(), world.clock.clone());
+        world.jobs.on_start(JobKind::Fix, move |key| {
+            let form = serde_json::json!({
+                "blocked": {"kind": "other", "details": "the build needs a tool nobody has"},
+                "summary": note,
+            });
+            yard::store::Store::open(&path, clock)
+                .unwrap()
+                .end_job_with_form(ticket, Some(key), key, "blocked", &form.to_string())
+                .unwrap();
+        });
+    }
+    for _ in 0..2 {
+        let Outcome::Park(park) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(park.reason, ParkReason::JobFailed);
+        world
+            .store
+            .append_event(ticket, "unparked", &serde_json::json!({"by": "switchyard"}))
+            .unwrap();
+    }
+    let blocked = payloads(&world, ticket, "fix_ci.blocked");
+    let kinds: Vec<_> = blocked
+        .iter()
+        .map(|p| p["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["other", "other"], "{blocked:?}");
+    let events = world.store.events(ticket).unwrap();
+    let events: Vec<_> = events
+        .iter()
+        .map(|row| yard::conductor::Event::from_row(row).unwrap())
+        .collect();
+    assert_eq!(yard::conductor::Facts::fold(&events).fix_ci_rounds, 2);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 2);
+    assert!(!fixes[0].brief.contains("tried clearing the cache"));
+    assert!(
+        fixes[1].brief.contains("tried clearing the cache"),
+        "{}",
+        fixes[1].brief
+    );
+}
+
+/// Round 2 carries the earlier fix_ci rounds' handoffs, whole, and no
+/// other job's.
+#[test]
+fn round_two_carries_the_earlier_fix_ci_handoffs_and_no_other_jobs() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    for _ in 0..2 {
+        world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    }
+    world.run(ticket);
+    let jobs = world.store.jobs(ticket).unwrap();
+    let first = jobs.iter().find(|job| job.kind == JobKind::Fix).unwrap();
+    let other = jobs.iter().find(|job| job.kind != JobKind::Fix).unwrap();
+    let handoff = |text: &str| {
+        serde_json::json!({
+            "changed": text,
+            "rejected": format!("{text}: rejected the retry loop"),
+            "traps": format!("{text}: the log hides the seed"),
+        })
+    };
+    world
+        .store
+        .insert_handoff(
+            first.id,
+            ticket,
+            "fix",
+            "blocked",
+            &handoff("fix_ci round one"),
+        )
+        .unwrap();
+    world
+        .store
+        .insert_handoff(
+            other.id,
+            ticket,
+            "build",
+            "done",
+            &handoff("the build's own"),
+        )
+        .unwrap();
+    world
+        .github
+        .set_pr(PrNumber(1), failing("c1", &["ci"], 3))
+        .unwrap();
+    world.run(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert!(fixes.len() >= 2, "{}", fixes.len());
+    assert!(!fixes[0].brief.contains("fix_ci round one"));
+    // The job's own section, up to the next heading: a new session's base
+    // brief carries the build's handoff for its own reasons.
+    let brief = &fixes[1].brief;
+    let from = brief
+        .find("earlier fix_ci rounds")
+        .expect("the fix_ci section");
+    let rest = &brief[from..];
+    let section = &rest[..rest[3..].find("\n## ").map_or(rest.len(), |at| at + 3)];
+    assert!(section.contains("earlier fix_ci rounds"), "{section}");
+    for part in [
+        "fix_ci round one",
+        "fix_ci round one: rejected the retry loop",
+        "fix_ci round one: the log hides the seed",
+    ] {
+        assert!(section.contains(part), "{part}: {section}");
+    }
+    assert!(!section.contains("the build's own"), "{section}");
+}
+
+/// A suspected flake whose rerun GitHub does not take yet still counts its
+/// round, and the next pass asks again with no new fix job.
+#[test]
+fn a_suspected_flake_whose_rerun_is_not_taken_yet_is_counted_and_asked_again() {
+    use yard::ports::github::Rerun;
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.answer_next_rerun(Rerun::NotYet);
+    let waiting = Outcome::Wait {
+        step: Step::Fix,
+        on: Wait::FailedRunNotDone,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+    assert_eq!(payloads(&world, ticket, "fix_ci.flake").len(), 1);
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(payloads(&world, ticket, "fix_ci.flake").len(), 1);
+    // wait_ci's own rerun, then the flake's.
+    assert_eq!(reruns(&world, ticket), ["c1", "c1"]);
+}
+
+/// A rerun GitHub refuses parks `ci_failed` with the round counted; after
+/// the unpark the rerun is asked for again, with no new fix job.
+#[test]
+fn a_refused_flake_rerun_parks_with_its_round_counted() {
+    use yard::ports::github::Rerun;
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world
+        .github
+        .answer_next_rerun(Rerun::Refused("the run is too old".to_string()));
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    assert_eq!(payloads(&world, ticket, "fix_ci.flake").len(), 1);
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "switchyard"}))
+        .unwrap();
+    world.run(ticket);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+    assert_eq!(reruns(&world, ticket), ["c1", "c1"]);
+}
