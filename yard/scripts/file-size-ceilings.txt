@@ -504,8 +504,8 @@
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
-2750 yard/src/store/tickets.rs
+# t-879: the open ticket PR count sits beside started(), the other per-ticket event read of the order
+2771 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
 # t-830: grew 1896 -> 1923 lines
 1923 yard/src/sync/tests.rs

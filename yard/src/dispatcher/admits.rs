@@ -173,6 +173,19 @@ pub fn admission(
                 most,
             }));
         }
+        // Open ticket PRs at the repo's lane count hold new work, so work in
+        // progress drains first (order.md section 3). A started ticket, and
+        // the fix for a red main, are not held.
+        if !closing && !store.started()?.contains(&id) && !fixes_red_main(shared, &ticket) {
+            let prs = open_prs(store, config, shared, &ticket.repo)?;
+            if prs.full() {
+                return Ok(Err(Refusal::OpenPrs {
+                    repo: ticket.repo,
+                    open: prs.open,
+                    limit: prs.limit,
+                }));
+            }
+        }
         if !closing && shared.slots(&host).unread() {
             return Ok(Err(Refusal::Unread(host)));
         }
@@ -231,15 +244,19 @@ pub(super) fn may_pass_cap(
     used: usize,
     lanes: u32,
 ) -> bool {
-    let fix = ticket.fixes_main
-        && {
-            let state = shared.lock();
-            state.red.contains(&ticket.repo) || state.release_red(&ticket.repo).is_some()
-        }
+    let fix = fixes_red_main(shared, ticket)
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
         });
     (fix || released) && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+}
+
+/// Whether `ticket` is marked `fixes_main` and its repo's main is red.
+fn fixes_red_main(shared: &Shared, ticket: &Ticket) -> bool {
+    ticket.fixes_main && {
+        let state = shared.lock();
+        state.red.contains(&ticket.repo) || state.release_red(&ticket.repo).is_some()
+    }
 }
 
 /// Whether the ticket's last stop is a `workflow_edit` park that an unpark

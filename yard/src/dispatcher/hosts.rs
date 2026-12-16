@@ -557,3 +557,39 @@ pub(super) fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str)
         .filter(|(on, other)| on == host && other.repo == repo)
         .count()
 }
+
+/// A repo's open ticket pull requests and its limit, the lane count: the
+/// sum of the lane caps of the connected hosts that serve it, read now, so
+/// a host gone lowers it at once (order.md section 3, Open pull requests
+/// limit new starts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPrs {
+    pub open: usize,
+    pub limit: u32,
+}
+
+impl OpenPrs {
+    /// Whether no unstarted ticket of the repo may start.
+    pub fn full(self) -> bool {
+        self.open >= self.limit as usize
+    }
+}
+
+/// [`OpenPrs`] of `repo` now.
+pub fn open_prs(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    repo: &str,
+) -> Result<OpenPrs, StoreError> {
+    let mut limit = 0;
+    for host in config.hosts.keys() {
+        if connected(config, shared, host) && serves(config, shared, host, repo) {
+            limit += caps(store, config, shared, host)?.lanes;
+        }
+    }
+    Ok(OpenPrs {
+        open: store.open_ticket_prs(repo)?,
+        limit,
+    })
+}
