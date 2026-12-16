@@ -516,6 +516,29 @@ fn parked_on_failed(name: &str, kind: JobKind) -> World {
     world
 }
 
+/// A ticket whose PR is open, parked on its failed fix: the review before
+/// the first push has passed, and red CI sent the fix.
+fn parked_after_the_pr_opens(name: &str) -> World {
+    use crate::ports::github::CheckState;
+
+    let world = World::new(name);
+    world.new_ticket("Work", &[]);
+    world.github.open_with(CheckState::Failed);
+    let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+    // GitHub refuses the rerun, and the fix for the red CI fails: the
+    // ticket parks.
+    world
+        .github
+        .answer_next_rerun(crate::ports::github::Rerun::Refused("no".to_string()));
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    let park = world.yard(&args).unwrap();
+    assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+    assert_eq!(park.value["report"]["reason"], "job_failed");
+    world
+}
+
 const NOTE: &str = "Keep that commit and go on.";
 
 /// `world` with a repo's own `pr.md` that puts back `{decisions}`: the
@@ -696,7 +719,8 @@ fn run_wires_the_live_adapters_from_the_config() {
             1,
         )
         .replacen("\"briefs\"", &format!("{:?}", briefs), 1)
-        .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1);
+        .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1)
+        + LIVE_PIPELINE;
     let path = dir.join("yard.toml");
     std::fs::write(&path, text).unwrap();
     let cli = |args: &[&str]| {
@@ -779,6 +803,47 @@ fn run_wires_the_live_adapters_from_the_config() {
 }
 
 use crate::testing::yard_binary;
+
+/// The live-adapters run reaches the PR without yardd's review job, which a
+/// direct run cannot read: the owner's `unreviewed` setting lets this
+/// pipeline publish and wait on CI with no review node.
+const LIVE_PIPELINE: &str = r#"
+[pipeline.default]
+unreviewed = true
+
+[pipeline.default.questions]
+type = "job"
+brief = "questions"
+session = "fresh"
+done = "build"
+
+[pipeline.default.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.default.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.default.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "merge"
+
+[pipeline.default.merge]
+type = "merge"
+"#;
 
 /// The inverse of [`escape`], for the test: what a reader of the line does.
 fn unescape(line: &str) -> String {
