@@ -1336,7 +1336,7 @@
 # t-848 (review fixes): the guard-file and deadline checks, worker expiry, and their tests
 1964 yard/src/service/slot.rs
 # t-848 (review fixes): the heartbeat's guard names carry when they were heard (Heard)
-3362 yard/src/service/workers.rs
+3353 yard/src/service/workers.rs
 # t-848 (review fixes): CacheCall::Expire and its round-trip test
 1573 yard/src/worker/protocol.rs
 # t-848 (review fixes): the runner answers CacheCall::Expire
@@ -1392,10 +1392,10 @@
 1817 yard/src/cli/slot_run.rs
 # t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard test and the worker-host tests stay beside the deadline code they cover
 2149 yard/src/service/slot.rs
-# t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its round-trip test follows
-1601 yard/src/worker/protocol.rs
-# t-848 (review fixes): the runner passes the hold's start to expiry
-1852 yard/src/worker/runner.rs
+# t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its round-trip test follows, on top of main's growth
+1625 yard/src/worker/protocol.rs
+# t-848 (review fixes): the runner passes the hold's start to expiry, on top of main's growth
+1864 yard/src/worker/runner.rs
 # t-747: the fake git keeps and restores a save, can fail the unused-save look and stop after a delete
 1730 yard/src/ports/git/fake.rs
 # t-747: the worker protocol carries the restore of a kept save and the unused-save look
