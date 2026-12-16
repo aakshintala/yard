@@ -498,11 +498,7 @@ fn only_a_request_in_the_owners_session_writes_a_post_sent_as_the_owner() {
         let (code, value) = post_json(world.addr, &phone, path, body);
         assert_eq!(code, "200", "{path}: {value}");
     }
-    assert_eq!(
-        sent_by(&world, "owner"),
-        before + 3,
-        "reply, answer, note"
-    );
+    assert_eq!(sent_by(&world, "owner"), before + 3, "reply, answer, note");
 }
 
 #[test]

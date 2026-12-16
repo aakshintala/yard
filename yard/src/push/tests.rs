@@ -373,13 +373,7 @@ fn the_not_sent_cases_send_nothing() {
         )
         .unwrap();
     assert!(bench.tick().is_empty(), "the owner's tagging reply");
-    bench.post(
-        "surveyor",
-        "flywheel",
-        PostKind::Post,
-        None,
-        "Merge it?",
-    );
+    bench.post("surveyor", "flywheel", PostKind::Post, None, "Merge it?");
     assert!(bench.tick().is_empty(), "a thread the owner is not in");
     let left = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
     bench.tick();

@@ -274,14 +274,7 @@ fn a_charter_edit_to_the_owner_is_posted_and_is_never_applied() {
         "--- a/charter.md\n+++ b/charter.md\n@@ -7,1 +7,2 @@\n - Its own lane.\n+- Every merge.\n";
     let text = format!("--text=Widen what flywheel decides\n{diff}");
     let post = world.value(&[
-        "post",
-        "--from",
-        "flywheel",
-        "--to",
-        "owner",
-        "--kind",
-        "decision",
-        &text,
+        "post", "--from", "flywheel", "--to", "owner", "--kind", "decision", &text,
     ]);
     assert_eq!(post["addressee"], "owner");
     let id = post["id"].as_i64().unwrap().to_string();

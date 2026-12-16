@@ -37,17 +37,7 @@ fn post_card(
         _ => format!("Schedule the window\n{CARD_QUESTION}"),
     };
     let args = vec![
-        "post",
-        "--from",
-        sender,
-        "--to",
-        to,
-        "--kind",
-        kind,
-        "--text",
-        &text,
-        "--card",
-        file,
+        "post", "--from", sender, "--to", to, "--kind", kind, "--text", &text, "--card", file,
     ];
     match caller {
         Some(caller) => world.yard_as(caller, &args),

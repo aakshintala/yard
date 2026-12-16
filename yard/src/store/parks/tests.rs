@@ -560,7 +560,10 @@ fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
         (replies[0].sender.as_str(), replies[0].detail.as_deref()),
         ("yardd", Some("seen: second"))
     );
-    assert_eq!(Some(replies[0].headline().as_str()), Some(PARK_SEEN_HEADLINE));
+    assert_eq!(
+        Some(replies[0].headline().as_str()),
+        Some(PARK_SEEN_HEADLINE)
+    );
     assert_eq!(
         Some(store.post(root.id).unwrap().headline().as_str()),
         Some("t-1 stopped in build: The build job failed")
@@ -647,7 +650,10 @@ fn only_yardd_resolves_a_park_topic() {
     for by in ["flywheel", "owner"] {
         let error = store.resolve_topic(root.id, by, None).unwrap_err();
         assert!(matches!(error, StoreError::Board(_)), "{error}");
-        assert!(error.to_string().contains("a thread never closes"), "{error}");
+        assert!(
+            error.to_string().contains("a thread never closes"),
+            "{error}"
+        );
     }
     assert!(store.open_park(id).unwrap().is_some());
     // The taker's reply subscribes the taker.
@@ -853,8 +859,13 @@ fn a_card_shows_resolved_when_its_cause_ends_and_still_takes_posts() {
         .unwrap()
         .expect("a new card");
     // The owner cannot resolve it: only its cause ending does.
-    let error = store.resolve_topic(post.id, OWNER, Some("done")).unwrap_err();
-    assert!(error.to_string().contains("a thread never closes"), "{error}");
+    let error = store
+        .resolve_topic(post.id, OWNER, Some("done"))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("a thread never closes"),
+        "{error}"
+    );
     assert_eq!(store.open_card(key).unwrap(), Some(post.id));
     let closed = store.close_card(key, None, "It is back").unwrap();
     assert!(closed.is_some());

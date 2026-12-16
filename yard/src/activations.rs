@@ -2588,9 +2588,7 @@ mod tests {
         };
         let ids: Vec<i64> = (0..9)
             .map(|n| {
-                let post =
-                    h.store
-                        .new_post_with(&big(n), &[], (None, None), None);
+                let post = h.store.new_post_with(&big(n), &[], (None, None), None);
                 post.unwrap().id
             })
             .collect();
@@ -3902,7 +3900,9 @@ mod tests {
             let h = harness("");
             h.store.waiter_opened("switchyard", None).unwrap();
             let failed = raise(&h, AlertKind::ActivationFailed, "failed", None);
-            h.store.resolve_topic(failed.id, "switchyard", None).unwrap();
+            h.store
+                .resolve_topic(failed.id, "switchyard", None)
+                .unwrap();
             let tools = h
                 .store
                 .new_post(&NewPost {

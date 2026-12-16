@@ -874,14 +874,8 @@ fn a_bad_seen_on_a_resolved_standup_is_a_usage_error_and_a_good_one_is_taken() {
             reply_to: Some(root.id),
             body: "late".to_string(),
         };
-        h.store.write_post_seen(
-            &new,
-            &[],
-            (None, None),
-            None,
-            Some(seen),
-            &[],
-        )
+        h.store
+            .write_post_seen(&new, &[], (None, None), None, Some(seen), &[])
     };
     assert!(matches!(send(999_999), Err(StoreError::BadSeen(_))));
     assert!(send(root.id).is_ok());

@@ -131,7 +131,7 @@ impl Store {
                     kind: PostKind::Event,
                     ticket: topic.root.ticket,
                     reply_to: Some(topic.root.id),
-                            body,
+                    body,
                     topic: Some(topic.root.id),
                     tags: Vec::new(),
                     decision: None,
@@ -512,7 +512,11 @@ impl Store {
 
     /// The `--seen` given for a post into the topic of root `root`, or why it
     /// is refused: it names no post, or a post of another topic.
-    pub(super) fn given_seen(&self, root: i64, seen: Option<i64>) -> Result<Option<i64>, StoreError> {
+    pub(super) fn given_seen(
+        &self,
+        root: i64,
+        seen: Option<i64>,
+    ) -> Result<Option<i64>, StoreError> {
         let Some(id) = seen else {
             return Ok(None);
         };

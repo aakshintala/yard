@@ -825,9 +825,7 @@ impl Store {
         let resolved = self.resolve_topic(
             root,
             yardd,
-            Some(&format!(
-                "{MAIN_GREEN_HEADLINE}; {held} merges were held"
-            )),
+            Some(&format!("{MAIN_GREEN_HEADLINE}; {held} merges were held")),
         )?;
         if let Some(tx) = tx {
             tx.commit()?;

@@ -59,7 +59,11 @@ fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes
         "{refused}"
     );
     for by in ["owner", ROLE] {
-        let refused = h.store.resolve_topic(root, by, None).unwrap_err().to_string();
+        let refused = h
+            .store
+            .resolve_topic(root, by, None)
+            .unwrap_err()
+            .to_string();
         assert!(refused.contains("a thread never closes"), "{by}: {refused}");
     }
     assert!(h.store.topic(root).unwrap().open);

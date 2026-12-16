@@ -1037,10 +1037,7 @@ fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>
         return Ok(Some(Notice::in_thread(Why::NeedsYou, role, &title, None)));
     };
     let topic = store.topic(thread)?;
-    let title = topic
-        .stored_title
-        .clone()
-        .unwrap_or_else(|| topic.title());
+    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
     Ok(Some(Notice::in_thread(
         Why::NeedsYou,
         role,

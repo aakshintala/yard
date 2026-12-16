@@ -740,9 +740,7 @@ mod tests {
             .posts_since(Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| {
-                post.kind == PostKind::Alert && post.headline() == headline
-            })
+            .filter(|post| post.kind == PostKind::Alert && post.headline() == headline)
             .map(|post| (post.addressee, post.body))
             .collect()
     }

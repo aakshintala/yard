@@ -366,23 +366,26 @@ impl Store {
             Some(_) => Self::insert_unrooted,
             None => Self::insert_post,
         };
-        let post = insert(self, Post {
-            id: 0,
-            at,
-            sender: new.sender.clone(),
-            addressee,
-            kind: new.kind,
-            ticket: new.ticket,
-            reply_to: new.reply_to,
-            body: new.body.clone(),
-            topic,
-            tags: tags.to_vec(),
-            decision: reach,
-            detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
-        })?;
+        let post = insert(
+            self,
+            Post {
+                id: 0,
+                at,
+                sender: new.sender.clone(),
+                addressee,
+                kind: new.kind,
+                ticket: new.ticket,
+                reply_to: new.reply_to,
+                body: new.body.clone(),
+                topic,
+                tags: tags.to_vec(),
+                decision: reach,
+                detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
+            },
+        )?;
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;

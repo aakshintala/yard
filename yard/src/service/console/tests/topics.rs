@@ -73,7 +73,11 @@ impl Board<'_> {
     /// and `by` no longer resolves one.
     fn close(&mut self, id: i64, _by: &str, topic: i64, text: &str) {
         self.fill_to(id);
-        let closed = self.world.store.resolve_topic(topic, "yardd", Some(text)).unwrap();
+        let closed = self
+            .world
+            .store
+            .resolve_topic(topic, "yardd", Some(text))
+            .unwrap();
         assert_eq!(closed.id, id);
         self.next += 1;
     }
@@ -574,7 +578,10 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
         .new_post(&post("surveyor", "flywheel", PostKind::Post, "Between us."))
         .unwrap()
         .id;
-    let report = store.action_post("owner", None, "Paused launching").unwrap().id;
+    let report = store
+        .action_post("owner", None, "Paused launching")
+        .unwrap()
+        .id;
     assert_eq!(
         status(&get(world.addr, &format!("/api/topics/{between}"))),
         "200"

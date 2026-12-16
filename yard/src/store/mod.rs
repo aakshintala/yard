@@ -374,9 +374,7 @@ pub enum StoreError {
     OpenNotQuestion,
     #[error("post {0} is in no topic: a topic starts at a root post")]
     NotInTopic(i64),
-    #[error(
-        "thread {0} is settled already: its question is answered or yardd resolved it"
-    )]
+    #[error("thread {0} is settled already: its question is answered or yardd resolved it")]
     Settled(i64),
     /// A post into a topic written against a stale read: `newer` are the
     /// topic's posts after `seen`, `newest` the topic's newest post.

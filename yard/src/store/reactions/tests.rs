@@ -26,9 +26,7 @@ fn reply(sender: &str, root: i64, body: &str) -> NewPost {
 /// A thread from surveyor to flywheel, and its root.
 fn thread(store: &Store) -> Post {
     let new = note("surveyor", "flywheel", "Merge is safe\nsecond line");
-    store
-        .new_post_headed(&new, &[], "Merge is safe")
-        .unwrap()
+    store.new_post_headed(&new, &[], "Merge is safe").unwrap()
 }
 
 fn chips(store: &Store, post: i64) -> Vec<(String, Vec<String>)> {
@@ -138,9 +136,7 @@ fn an_unconfigured_name_is_refused_and_a_reaction_subscribes_no_one() {
 fn a_closed_thread_takes_reactions_and_stays_closed() {
     let (store, _) = store();
     let root = thread(&store);
-    store
-        .resolve_topic(root.id, "yardd", Some("done"))
-        .unwrap();
+    store.resolve_topic(root.id, "yardd", Some("done")).unwrap();
     store.react(root.id, "flywheel", "+1").unwrap();
     assert!(!store.topic(root.id).unwrap().open);
     assert_eq!(chips(&store, root.id), vec![chip("+1", &["flywheel"])]);

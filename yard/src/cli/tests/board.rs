@@ -1253,13 +1253,7 @@ fn post_quote_stores_an_earlier_post_of_the_thread_and_refuses_one_elsewhere() {
     let world = World::new("quote");
     // `args` is split on spaces, after the sender, body and headline.
     let post = |args: &str| -> Result<i64, CliError> {
-        let base = [
-            "post",
-            "--from",
-            "surveyor",
-            "--text",
-            "x",
-        ];
+        let base = ["post", "--from", "surveyor", "--text", "x"];
         let args: Vec<&str> = base.into_iter().chain(args.split(' ')).collect();
         Ok(world.yard(&args)?.text.parse().unwrap())
     };

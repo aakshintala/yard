@@ -1030,10 +1030,7 @@ mod tests {
         assert_eq!(report.detail.as_deref(), Some(decision.name().as_str()));
         assert!(report.body.contains("\"Yes, install it.\""));
         assert_eq!(report.topic, None);
-        assert_eq!(
-            report.headline(),
-            "Surveyor recorded an answer as yours"
-        );
+        assert_eq!(report.headline(), "Surveyor recorded an answer as yours");
     }
 
     /// A question from surveyor to the owner, on `ticket`, and its id.

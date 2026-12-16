@@ -36,9 +36,9 @@ impl Store {
                 tags: Vec::new(),
                 decision: None,
                 detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
             },
             false,
         )?;
@@ -305,8 +305,8 @@ impl Store {
         // joining it.
         let thread = post.topic.or(root.then_some(id));
         if let Some(thread) = thread {
-            let writes = post.kind != PostKind::Event
-                && post.sender != super::super::commitments::YARDD;
+            let writes =
+                post.kind != PostKind::Event && post.sender != super::super::commitments::YARDD;
             if writes {
                 self.subscribe(thread, &post.sender)?;
             }

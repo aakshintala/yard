@@ -7,8 +7,8 @@
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
-    ActivationCommand, Command, ExportArgs, JournalCommand, LedgerCommand,
-    LessonCommand, PostArgs, ResolveArgs, TicketCommand,
+    ActivationCommand, Command, ExportArgs, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
+    ResolveArgs, TicketCommand,
 };
 use crate::store::{OWNER, PostKind, Store, standup_name};
 

@@ -228,7 +228,11 @@ fn the_install_documents_rehearsal_posts_pass_the_parser_and_open_a_topic() {
         }
     }
     assert!(lines[0].contains("--kind post --ticket"), "{}", lines[0]);
-    assert!(lines[1].contains("--kind post --reply-to 7"), "{}", lines[1]);
+    assert!(
+        lines[1].contains("--kind post --reply-to 7"),
+        "{}",
+        lines[1]
+    );
 }
 
 #[test]

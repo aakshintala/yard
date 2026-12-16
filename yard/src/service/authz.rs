@@ -660,9 +660,9 @@ pub fn authorize(
         Command::Post(_) | Command::Resolve(_) | Command::React(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
-            Lane(_) => {
-                refuse("post to the board or resolve a thread: a lane asks through its job's result")
-            }
+            Lane(_) => refuse(
+                "post to the board or resolve a thread: a lane asks through its job's result",
+            ),
             _ => refuse("use the board"),
         },
         // A role's commitments and lessons are its own memory (roles.md):

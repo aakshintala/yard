@@ -1105,9 +1105,7 @@ fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
             .posts_since(crate::types::Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| {
-                post.headline().starts_with("Outside text replaced on #1")
-            })
+            .filter(|post| post.headline().starts_with("Outside text replaced on #1"))
             .collect()
     };
     let posts = replaced(&store);
@@ -1871,9 +1869,7 @@ fn a_repo_without_import_triage_uses_the_console_triage_role() {
         .posts_since(crate::types::Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| {
-            post.headline().starts_with("Outside text replaced on #1")
-        })
+        .filter(|post| post.headline().starts_with("Outside text replaced on #1"))
         .collect();
     assert_eq!(replaced.len(), 1);
     assert_eq!(replaced[0].addressee, "switchyard");
@@ -1908,9 +1904,7 @@ fn a_publish_tells_the_console_triage_role_when_the_repo_sets_none() {
         .posts_since(crate::types::Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| {
-            post.headline().starts_with("Outside text replaced")
-        })
+        .filter(|post| post.headline().starts_with("Outside text replaced"))
         .collect();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].addressee, "switchyard");

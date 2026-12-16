@@ -354,11 +354,7 @@ fn restore_keeps_a_post_whole_or_leaves_it_out_with_the_lookup() {
         reply_to: None,
         body: big,
     };
-    let root = h
-        .store
-        .new_post_headed(&new, &[], "A big note")
-        .unwrap()
-        .id;
+    let root = h.store.new_post_headed(&new, &[], "A big note").unwrap().id;
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     // The root is the header; a large reply is the newest post.
@@ -404,11 +400,7 @@ fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
         body,
     };
     h.store
-        .new_post_headed(
-            &reply("a short older reply".to_string()),
-            &[],
-            "Short",
-        )
+        .new_post_headed(&reply("a short older reply".to_string()), &[], "Short")
         .unwrap();
     let newest = h
         .store

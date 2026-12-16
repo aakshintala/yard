@@ -180,10 +180,15 @@ mod tests {
         post("surveyor", PostKind::Alert);
         let alert = post("flywheel", PostKind::Alert);
         let ids = |kinds: &[PostKind]| -> Vec<i64> {
-            let read = store.posts_from("flywheel", Timestamp(2_000), kinds).unwrap();
+            let read = store
+                .posts_from("flywheel", Timestamp(2_000), kinds)
+                .unwrap();
             read.iter().map(|post| post.id).collect()
         };
-        assert_eq!(ids(&[PostKind::Post, PostKind::Alert]), [alert, later, report]);
+        assert_eq!(
+            ids(&[PostKind::Post, PostKind::Alert]),
+            [alert, later, report]
+        );
         assert_eq!(ids(&[PostKind::Alert]), [alert]);
     }
 }

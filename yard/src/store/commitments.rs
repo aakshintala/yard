@@ -1058,7 +1058,9 @@ mod tests {
 
     /// A due post's text under its headline line and the blank line.
     fn below(post: &Post) -> &str {
-        post.body.split_once("\n\n").map_or(&post.body[..], |(_, rest)| rest)
+        post.body
+            .split_once("\n\n")
+            .map_or(&post.body[..], |(_, rest)| rest)
     }
 
     fn count(store: &Store) -> i64 {
@@ -1171,7 +1173,7 @@ mod tests {
             assert_eq!(post.sender, "yardd");
             assert_eq!(post.ticket, Some(id));
             assert_eq!(
-                below(&post),
+                below(post),
                 format!(
                     "C-{}: look\ntrigger: ticket:{id}:{suffix}\nevent: {name}",
                     added.id
@@ -1261,9 +1263,7 @@ mod tests {
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 2);
         assert!(below(&posts[0]).starts_with(&parked_one.name()));
-        assert!(
-            below(&posts[0]).ends_with("ticket closed before ticket:t-1:parked")
-        );
+        assert!(below(&posts[0]).ends_with("ticket closed before ticket:t-1:parked"));
         assert!(below(&posts[1]).starts_with(&closed.name()));
         assert!(below(&posts[1]).ends_with("event: after_merge.done"));
 
@@ -1283,9 +1283,7 @@ mod tests {
             .unwrap();
         let posts = due(&store, "flywheel");
         assert_eq!(posts.len(), 1);
-        assert!(
-            below(&posts[0]).ends_with(&format!("ticket closed before ticket:{two}:closed"))
-        );
+        assert!(below(&posts[0]).ends_with(&format!("ticket closed before ticket:{two}:closed")));
     }
 
     #[test]
@@ -1531,9 +1529,7 @@ mod tests {
         store.close_ticket(id).unwrap();
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
-        assert!(
-            below(&posts[0]).ends_with(&format!("ticket closed before post:post:{id}"))
-        );
+        assert!(below(&posts[0]).ends_with(&format!("ticket closed before post:post:{id}")));
         assert!(matches!(
             store.add_commitment("surveyor", &format!("post:post:{id}"), "x", CAP),
             Err(StoreError::Closed(t)) if t == id
@@ -1563,7 +1559,9 @@ mod tests {
         store.resolve_topic(other.id, "yardd", None).unwrap();
         assert!(due(&store, "surveyor").is_empty());
 
-        let closed = store.resolve_topic(reply.id, "yardd", Some("done")).unwrap();
+        let closed = store
+            .resolve_topic(reply.id, "yardd", Some("done"))
+            .unwrap();
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
         assert_eq!(

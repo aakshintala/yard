@@ -2882,9 +2882,7 @@ mod tests {
             reply_to: Some(decision),
             body: format!("RATIFIED {decision}"),
         };
-        store
-            .new_post_with(&new, &[], (None, None), None)
-            .unwrap();
+        store.new_post_with(&new, &[], (None, None), None).unwrap();
     }
 
     fn repo_rule(repo: &str) -> NewReach {
@@ -2940,13 +2938,7 @@ mod tests {
     fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
         assert!(PREAMBLE.len() < PREAMBLE_MAX_BYTES, "{}", PREAMBLE.len());
         assert!(PREAMBLE.contains("You post no status"));
-        for kind in [
-            "`decision`",
-            "`alert`",
-            "`question`",
-            "`answer`",
-            "`post`",
-        ] {
+        for kind in ["`decision`", "`alert`", "`question`", "`answer`", "`post`"] {
             assert!(PREAMBLE.contains(&format!("| {kind} |")), "{kind}");
         }
     }

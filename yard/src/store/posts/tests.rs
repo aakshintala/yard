@@ -255,10 +255,7 @@ fn a_post_body_headline_and_title_are_redacted_on_write() {
             leak,
         )
         .unwrap();
-    assert_eq!(
-        store.post(headed.id).unwrap().headline(),
-        clean
-    );
+    assert_eq!(store.post(headed.id).unwrap().headline(), clean);
     let question = serde_json::json!({
         "topic": "yard", "keep_list": false, "title": leak, "context": [],
         "options": [], "recommendation": "r",
@@ -273,10 +270,7 @@ fn a_post_body_headline_and_title_are_redacted_on_write() {
         .unwrap();
     let stored = QuestionBody::parse(&store.post(asked.id).unwrap().body).unwrap();
     assert_eq!(stored.title, clean);
-    assert_eq!(
-        store.post(asked.id).unwrap().headline(),
-        clean
-    );
+    assert_eq!(store.post(asked.id).unwrap().headline(), clean);
 }
 
 #[test]
@@ -330,10 +324,7 @@ fn a_question_is_redacted_by_field_so_json_escapes_and_paths_cannot_slip_through
         QuestionBody::parse(&stored).unwrap().title,
         "[redacted] now"
     );
-    assert_eq!(
-        store.post(asked.id).unwrap().headline(),
-        "[redacted] now"
-    );
+    assert_eq!(store.post(asked.id).unwrap().headline(), "[redacted] now");
     // Escaped slashes in a home path.
     let home = question_json("Look in", "see HOME").replace("HOME", "\\/Users\\/someone\\/notes");
     assert!(home.contains("\\/Users"));
@@ -803,7 +794,12 @@ fn only_yardd_resolves_a_thread_and_a_role_its_own_alert() {
     // `yardd`'s alert to a role whose end `yardd` cannot see: the role
     // resolves it, and no other.
     let alert = store
-        .new_post(&post("yardd", "surveyor", PostKind::Alert, "The activation failed"))
+        .new_post(&post(
+            "yardd",
+            "surveyor",
+            PostKind::Alert,
+            "The activation failed",
+        ))
         .unwrap();
     assert!(store.resolve_topic(alert.id, "flywheel", None).is_err());
     let by_role = store
@@ -837,7 +833,10 @@ fn a_resolved_thread_still_takes_posts_and_stays_resolved() {
     let error = store
         .resolve_topic(note.id, crate::store::YARDD, None)
         .unwrap_err();
-    assert!(matches!(error, StoreError::Settled(id) if id == note.id), "{error}");
+    assert!(
+        matches!(error, StoreError::Settled(id) if id == note.id),
+        "{error}"
+    );
     // A post lands in either thread, which stays settled.
     for root in [question.id, note.id] {
         let made = store.new_post(&reply("owner", root, "one more")).unwrap();

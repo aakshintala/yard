@@ -29,10 +29,14 @@ fn a_posts_first_line_is_its_headline() {
     assert_eq!(made.body, LONG, "the body is kept whole");
     assert_eq!(store.post(made.id).unwrap().headline(), "First line.");
     // The owner's posts are held to the same rule.
-    let owner = store.new_post(&note("owner", "surveyor", "Merge it")).unwrap();
+    let owner = store
+        .new_post(&note("owner", "surveyor", "Merge it"))
+        .unwrap();
     assert_eq!(owner.headline(), "Merge it");
     let at_limit = "y".repeat(140);
-    let own = store.new_post(&note("surveyor", "owner", &at_limit)).unwrap();
+    let own = store
+        .new_post(&note("surveyor", "owner", &at_limit))
+        .unwrap();
     assert_eq!(own.headline(), at_limit);
 }
 
@@ -40,7 +44,11 @@ fn a_posts_first_line_is_its_headline() {
 fn a_first_line_over_140_bytes_or_blank_is_refused_and_nothing_is_written() {
     let (store, _clock) = store();
     for sender in ["surveyor", "owner", "lane-t-3"] {
-        let to = if sender == "owner" { "surveyor" } else { "owner" };
+        let to = if sender == "owner" {
+            "surveyor"
+        } else {
+            "owner"
+        };
         let long = format!("{}\nThe rest.", "x".repeat(141));
         refused(store.new_post(&note(sender, to, &long)), "140 bytes");
     }
@@ -128,7 +136,10 @@ fn a_resolution_is_an_event_whose_headline_is_its_text() {
         .unwrap()
         .id;
     assert_eq!(
-        store.resolve_topic(other, crate::store::YARDD, None).unwrap().headline(),
+        store
+            .resolve_topic(other, crate::store::YARDD, None)
+            .unwrap()
+            .headline(),
         "Resolved"
     );
 }

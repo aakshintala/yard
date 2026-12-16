@@ -856,9 +856,7 @@ mod tests {
         assert!(topic.waiting_on("owner").is_none());
         // A thread is never closed: a settled one is placed as well.
         store.resolve_topic(root.id, "yardd", None).unwrap();
-        store
-            .place_topic(root.id, Some("design"), "owner")
-            .unwrap();
+        store.place_topic(root.id, Some("design"), "owner").unwrap();
         assert_eq!(store.work_of(root.id).unwrap().unwrap().slug, "design");
     }
 
