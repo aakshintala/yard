@@ -430,7 +430,12 @@ pub(in crate::ports::job_runner) fn adopt_orphans() {
     unsafe {
         libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
     }
+    ADOPTING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
+
+/// Whether this process called [`adopt_orphans`]: only then are the ended
+/// children found in a group orphans it adopted, and not its own to wait for.
+static ADOPTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Reap the ended members of process group `pgid` that this process adopted
 /// (Linux, after [`adopt_orphans`]). A group counts as alive while a zombie
@@ -439,6 +444,10 @@ pub(in crate::ports::job_runner) fn adopt_orphans() {
 /// the group to empty for ever (t-755). Only members of the group are reaped,
 /// by pid, so no other child's status is taken.
 fn reap_adopted(pgid: i32) {
+    #[cfg(target_os = "linux")]
+    if !ADOPTING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
     #[cfg(target_os = "linux")]
     if let Ok(table) = process_table() {
         let me = std::process::id() as i32;
