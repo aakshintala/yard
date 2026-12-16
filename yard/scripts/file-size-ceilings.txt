@@ -22,7 +22,7 @@
 # t-736: the reply box's empty text is tested on the rendered field
 # t-810: grew 2944 -> 2959 lines: a thread opened at a post (goto, its mark) and the post's menu; the rest is in thread/post_link.rs
 # t-810: and 2959 -> 2966: the thread's ticket repo reaches a post's links
-2966 app/src/ui/thread.rs
+2941 app/src/ui/thread.rs
 # t-761: grew 2944 -> 2950 lines (a thread keeps its owner card's line and draws the card's controls under the post)
 2950 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
