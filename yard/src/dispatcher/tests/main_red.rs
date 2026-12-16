@@ -850,3 +850,96 @@ fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges(
         "Main is green again; 1 merges were held"
     );
 }
+
+/// Release runs that fail to read while `down` is set, and list none after.
+struct Releases {
+    down: Mutex<bool>,
+}
+
+impl Lanes for Releases {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn workflow_runs(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        match *self.down.lock().unwrap() {
+            true => Err(ConductorError::Port(crate::ports::PortError::Failed {
+                port: "github",
+                message: "no answer".to_string(),
+            })),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// t-904: one unanswered GitHub read opens `github` and `github:<repo>`; a
+/// later answered read, even after `yardd` restarted, closes them.
+#[test]
+fn a_github_condition_opened_by_one_unanswered_read_closes_when_a_read_answers() {
+    let (mut config, _dir) = config("github-closes");
+    let repo = config.repos.keys().next().unwrap().clone();
+    config.repos.get_mut(&repo).unwrap().release_hold = Some(crate::config::ReleaseHold {
+        workflow: "release.yml".to_string(),
+        events: vec!["schedule".to_string()],
+        jobs: Vec::new(),
+    });
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Releases {
+        down: Mutex::new(true),
+    });
+    let new = || {
+        Dispatcher::new(
+            config.clone(),
+            clock.clone(),
+            lanes.clone(),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap()
+    };
+    let mut dispatcher = new();
+    dispatcher.tick().unwrap();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let open = |store: &Store| -> Vec<String> {
+        let mut names: Vec<String> = store
+            .open_conditions()
+            .unwrap()
+            .into_iter()
+            .map(|open| open.name)
+            .filter(|name| name.starts_with("github"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(open(&store), ["github", format!("github:{repo}").as_str()]);
+    // GitHub answers again; yardd restarted in between.
+    drop(dispatcher);
+    *lanes.down.lock().unwrap() = false;
+    fake.advance(Duration::from_secs(6 * 60));
+    let mut dispatcher = new();
+    dispatcher.tick().unwrap();
+    assert_eq!(
+        open(&store),
+        Vec::<String>::new(),
+        "still open after an answered read"
+    );
+}
