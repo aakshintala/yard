@@ -43,6 +43,8 @@ pub struct FakeGitHub {
     await_loss: Cell<bool>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
+    /// Whether merges are refused as for a PR that changes a workflow file.
+    refuse_workflow: Cell<bool>,
     /// How the next merge call times out: the state it leaves the PR in,
     /// and how many PR reads after it fail.
     merge_times_out: Cell<Option<(PrState, u32)>>,
@@ -163,6 +165,7 @@ impl FakeGitHub {
             await_loss: Cell::new(false),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
+            refuse_workflow: Cell::new(false),
             merge_times_out: Cell::new(None),
             on_read: RefCell::new(None),
             read_failures: Cell::new(0),
@@ -582,6 +585,12 @@ impl FakeGitHub {
     /// GitHub merged and before it could record the merge.
     pub fn die_after_next_merge(&self) {
         self.die_after_merge.set(true);
+    }
+
+    /// Refuse every merge from now on, while `refuse` holds, as GitHub
+    /// refuses the App's merge of a PR that changes a workflow file (t-909).
+    pub fn refuse_workflow_merges(&self, refuse: bool) {
+        self.refuse_workflow.set(refuse);
     }
 
     /// Make the next `merge` time out with no answer, leaving the PR
@@ -1032,6 +1041,15 @@ impl GitHub for FakeGitHub {
                 message: format!(
                     "#{pr} at {head} needs to be open, with its required checks passing, an \
                      approved review status and no conflict with its base"
+                ),
+            });
+        }
+        if self.refuse_workflow.get() {
+            return Err(PortError::WorkflowRefused {
+                port: "github",
+                message: format!(
+                    "#{pr} at {head}: refusing to allow a GitHub App to create or update \
+                     workflow `.github/workflows/ci.yml` without `workflows` permission"
                 ),
             });
         }

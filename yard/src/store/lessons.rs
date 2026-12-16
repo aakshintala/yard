@@ -1327,7 +1327,8 @@ mod tests {
             | ParkReason::CauseNotFound
             | ParkReason::NoCiJob
             | ParkReason::Question
-            | ParkReason::PipelineChanged => ParkReason::ALL.contains(&reason),
+            | ParkReason::PipelineChanged
+            | ParkReason::MergeWorkflow => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();
