@@ -984,7 +984,8 @@
 # t-530: a job result's event literal gains its `node` field
 2315 yard/src/cli/tests/parks.rs
 # t-530: the --against-open test of a job node renamed with its brief kept
-2156 yard/src/cli/tests/tickets.rs
+# t-890: the close tests name the new --into field of ticket close
+2227 yard/src/cli/tests/tickets.rs
 # t-530: job result literals gain `node`, and the test of a renamed job node being gone
 5718 yard/src/conductor/position.rs
 # t-530: job result event literals gain their `node` field
@@ -1198,8 +1199,8 @@
 1809 app/src/ui_tests.rs
 # t-802: the worker protocol's FollowUp and UndoRenumber calls and the merge commit a renumber reads
 1513 yard/src/worker/protocol.rs
-# t-802: the runner dispatches the FollowUp and UndoRenumber calls
-1803 yard/src/worker/runner.rs
+# t-816: the runner passes the self-contained bundle flag on
+1804 yard/src/worker/runner.rs
 # t-802: the folded resolutions carry merge_commit and the follow-up commits
 1968 yard/tests/position_fold.rs
 # t-659: the unset park_clean clear skips a target holding tracked files, and its test (F-3512)
@@ -1228,6 +1229,10 @@
 1715 yard/src/store/mod.rs
 # t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
 1527 yard/src/worker/protocol.rs
+# t-816: the fake keeps a held push's head as yardd's parked ref, and can fail that save
+1599 yard/src/ports/git/fake.rs
+# t-816: a bundle call can ask for a self-contained bundle, for yardd's clone
+1538 yard/src/worker/protocol.rs
 # t-696: owes asserts became needs checks, and a titled record subscribes the owner
 1536 yard/src/store/owner_said.rs
 # t-696: subscribe and unsubscribe tests beside the other topic tests
@@ -1246,6 +1251,14 @@
 1533 yard/src/service/slot.rs
 # t-552: the store names the fix records of a red main
 1717 yard/src/store/mod.rs
+# t-552: the fake reads main's state at a commit and a red run's attempt
+1515 yard/src/ports/github/fake.rs
+# t-816: re-exports the parked_save.failed event name
+1727 yard/src/store/mod.rs
+# t-795: the drawing lists the thread rail's keys (its glyph, the ⋯, the sheet's first line, the panel and its body), and the merge of main with the Tickets list's keys left it at 1865 lines
+1865 app/src/ui_tests.rs
+# t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
+2948 app/src/ui/thread.rs
 # t-858: the fake holds runs, artifacts and posted yard/ci statuses for the CI verdict
 1646 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
@@ -1274,6 +1287,9 @@
 2896 yard/tests/job_end.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
+# t-830: declares the close_now module and re-exports CloseDone
+# t-816: grew 1730 -> 1731 lines
+1731 yard/src/store/mod.rs
 # t-858: declares the verdicts module and re-exports its records
 1732 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
@@ -1285,10 +1301,15 @@
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
 # t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
-1642 yard/src/ports/git/fake.rs
+# t-816: grew 1642 -> 1690 lines
+# t-816: grew 1690 -> 1708 lines
+1708 yard/src/ports/git/fake.rs
 # t-838: the TakeMain call
-1551 yard/src/worker/protocol.rs
+# t-816: grew 1551 -> 1556 lines
+1556 yard/src/worker/protocol.rs
 # t-838: the worker runs the TakeMain call
+# t-816: grew 1809 -> 1810 lines
+1810 yard/src/worker/runner.rs
 1809 yard/src/worker/runner.rs
 # t-858: its conductor Config literal names ci_verdict
 2900 yard/tests/job_end.rs
@@ -1318,15 +1339,22 @@
 1556 yard/src/worker/protocol.rs
 # t-861: the worker runs the MergeBase call
 1812 yard/src/worker/runner.rs
+# t-883: yardd makes a lost job's dir before writing the exit it was sent, lets a lost job with no files through, and reads its copy of `exit` for recorded_lost (D-883-1)
+1542 yard/src/ports/job_runner/remote.rs
 # t-880: the bundle_part call that reads a kept park bundle in parts
-1570 yard/src/worker/protocol.rs
+# t-816: grew 1570 -> 1575 lines
+1575 yard/src/worker/protocol.rs
 # t-880: the runner keeps a park bundle and answers bundle_part
-1829 yard/src/worker/runner.rs
+# t-816: grew 1829 -> 1830 lines
+1830 yard/src/worker/runner.rs
 # t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
-1734 yard/src/store/mod.rs
+# t-816: grew 1734 -> 1735 lines
+1733 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
 # t-835: the worker's capacity message gains its os, and the remote host's reading of it
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
+# t-816: grew 1576 -> 1581 lines (PROTOCOL 14 merge)
+1581 yard/src/worker/protocol.rs

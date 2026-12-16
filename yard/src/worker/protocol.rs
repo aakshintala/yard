@@ -401,6 +401,11 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Leave nothing out, not even what the base branch held: yardd
+        /// keeps a `workflow_edit` park's head in a clone that may lack it
+        /// (parks.md section 3b, D-816-1).
+        #[serde(default)]
+        entire: bool,
         /// Keep the bundle (always whole) in a file and answer its size in
         /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
         /// reply passes the cap on a worker's line.
