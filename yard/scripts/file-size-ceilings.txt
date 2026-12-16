@@ -1390,3 +1390,5 @@
 1523 yard/src/ports/git/live/plumbing.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-911: compare writes each screen as a PNG when SCREENSHOTS names a directory (D-911-1), one line
+1890 app/src/ui_tests.rs

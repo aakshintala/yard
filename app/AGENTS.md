@@ -43,6 +43,17 @@ UPDATE_SCREENS=1 cargo test
 git diff screens/
 ```
 
+### Screenshots
+
+App tickets ask for screenshots on the phone and the Mac. From a lane, "screenshots" means PNGs of the headless test runtime: `SCREENSHOTS=<dir>` writes `<dir>/<drawing name>.png` beside each drawing the tests compare, from the same render the drawing's colours are sampled from, at the drawing's size and mode (`src/shots.rs`). Keep the directory outside the worktree, which yard commits whole:
+
+```sh
+SCREENSHOTS="$TMPDIR/shots" cargo test
+git diff --name-only main -- screens/
+```
+
+The PNGs that count are those of the drawings the branch changed: one `screens/<name>.txt` changed is `<name>.png`. The pixels come from the Linux rasteriser on a lane, so glyph edges may differ slightly from the Mac. What needs the real device (gestures, system sheets, Rune's paste prompt) stays a check on the installed build after merge (D-782-8). How the PNGs reach the PR is `yard/docs/design/descriptions.md`, section 4b.
+
 To look at a screen as a picture, render it with no window (debug builds only). `RUNE_PREFS_DIR` keeps the run's settings apart from the app's own:
 
 ```sh
@@ -89,6 +100,7 @@ target/debug/yard-app --tree tree.json
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
+| `src/shots.rs` | Tests only: each compared screen written as a PNG when `SCREENSHOTS` names a directory |
 | `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
 | `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
 | `tests/flags.rs` | The binary run with a bad `--measure-state`, a flag with no value, or a flag followed by another flag (`--data-dir --measure-state scrolling`), or an empty `--data-dir`: it exits 2; a non-UTF-8 directory does not panic |

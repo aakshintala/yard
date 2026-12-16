@@ -126,6 +126,17 @@ Only the link line can close an issue, in the commit as in the body: closing key
 
 A repo whose `merge_method` is `merge` gets a merge commit with the same title and message as the table above. The branch's own commits reach main beside it, so their messages reach main's log too: a lane in such a repo keeps issue-closing keywords (`fixes`, `closes`, `resolves` before a `#N`) out of its commit messages (t-653, D-653-1), and the conductor's own commits (`<ticket id>: <ticket title>`, and its fix and repair commits) put a ticket title's closing references in a code span the same way as the PR title does.
 
+## 4b. Screenshots of the app
+
+An app ticket that changes how a screen looks shows the reviewer and the owner pictures of it, not only the text drawings in `app/screens/*.txt` (t-911, D-911-1). A lane has no display, so "screenshots" means the PNGs the headless test runtime writes: `SCREENSHOTS=<dir>` on the app's drawing tests (`app/AGENTS.md`, Screenshots).
+
+| Item | Rule |
+|---|---|
+| Which PNGs | Exactly the drawings whose `app/screens/*.txt` changed in the PR's diff against main. Each drawing is one screen at one size and one mode, so the set follows from the diff, with no pixel comparison. No new drawing and no change: no PNGs and no comment |
+| Where they go (ruled) | One commit of the PNGs alone on an orphan branch `yard/shots/<ticket>`: no parent, never merged, force-replaced with each new set, deleted when the ticket's own branch is. One PR comment shows them by raw URL on that branch. They show fixture data only, so a public repo is fine |
+| Where they go (now) | A lane's token reads and cannot push or comment (identities.md, section 5), so a lane cannot push that branch, and D-911-1 widens no permission. Until the conductor pushes it, the lane writes the PNGs under `$TMPDIR` and lists them in its handoff's `check`, one line naming the changed drawings and the directory, which reaches the PR's How to check |
+| What they cannot show | The pixels come from the Linux rasteriser, so glyph edges may differ slightly from the Mac. A check that needs the real device (gestures, system sheets, Rune's paste prompt) stays a check on the installed build after merge (D-782-8) |
+
 ## 5. The two templates
 
 A ticket's parts and a PR body's parts are config, so a repo that wants other parts, or other words, edits a file and changes no code.
