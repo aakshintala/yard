@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use serde::de::DeserializeOwned;
 
+use super::live::LiveGit;
+use super::live::bundle::{Bundled, Outgoing};
 use super::{
     ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
     Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
@@ -33,6 +35,9 @@ pub struct RemoteGit {
     pub main: String,
     /// The token each call carries, for the git command's `YARD_TOKEN`.
     pub lane_token: LaneToken,
+    /// yardd's own git, in this process: where a `workflow_edit` park's
+    /// head is kept (parks.md section 3b, D-816-1).
+    pub home: LiveGit,
 }
 
 /// The lock that serializes whole park-bundle transfers of one ticket on one host.
@@ -515,6 +520,7 @@ impl Git for RemoteGit {
             repo: repo.to_string(),
             outgoing,
             whole: true,
+            entire: false,
             kept: true,
         };
         let Some(mut bundled) = self.call::<Option<super::live::bundle::Bundled>>(ticket, call)?
@@ -550,5 +556,62 @@ impl Git for RemoteGit {
         }
         bundled.bundle = Some(STANDARD.encode(data));
         Ok(Some(bundled))
+    }
+
+    /// The worker's runner writes the head as a bundle, which yardd fetches
+    /// into its own clone; nothing is pushed. A bundle that leaves out the
+    /// base branch is tried first; when yardd's clone lacks what it leaves
+    /// out, the remote's heads are fetched into it and the same bundle is
+    /// tried again, and only then does the whole history come instead.
+    fn save_parked(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+        branch: &str,
+    ) -> Result<std::path::PathBuf, PortError> {
+        let bundle = |entire: bool| -> Result<Bundled, PortError> {
+            let call = GitCall::Bundle {
+                repo: repo.to_string(),
+                outgoing: Outgoing::Commit(commit.clone()),
+                whole: true,
+                entire,
+                kept: false,
+            };
+            let bundled: Option<Bundled> = self.call(ticket, call)?;
+            let bundled = bundled.ok_or_else(|| {
+                failed(format!("{ticket} has no worktree on {} to send", self.host))
+            })?;
+            match bundled.commit == *commit {
+                true => Ok(bundled),
+                false => Err(failed(format!(
+                    "{} sent {}, not {}",
+                    self.host, bundled.commit.0, commit.0
+                ))),
+            }
+        };
+        let first = bundle(false)?;
+        if let Ok(clone) = self.home.receive_parked(repo, ticket, branch, &first) {
+            return Ok(clone);
+        }
+        // yardd's clone may be behind the base branch the bundle leaves out:
+        // fetch it and try the same bundle again, so the whole history, which
+        // a worker message may be too large to carry, comes last.
+        if self.home.refresh_base(repo).is_ok()
+            && let Ok(clone) = self.home.receive_parked(repo, ticket, branch, &first)
+        {
+            return Ok(clone);
+        }
+        self.home
+            .receive_parked(repo, ticket, branch, &bundle(true)?)
+    }
+
+    fn delete_parked(
+        &self,
+        repo: &str,
+        branch: &str,
+        commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        self.home.delete_parked(repo, branch, commit)
     }
 }

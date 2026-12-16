@@ -689,7 +689,7 @@ fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
     let number = store.ticket(id).unwrap().github_issue.unwrap();
     let payload = serde_json::json!({"reason": "dup", "by": "surveyor"});
     let done = store
-        .close_or_request(id, "close.requested", &payload, || Ok(()))
+        .close_or_request(id, None, "close.requested", &payload, || Ok(()))
         .unwrap();
     assert!(matches!(done, crate::store::CloseDone::Closed { .. }));
     assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
