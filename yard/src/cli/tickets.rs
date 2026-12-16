@@ -572,6 +572,12 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .and_then(|repo| repo.migrations.clone()),
+            generated: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.generated.clone())
+                .unwrap_or_default(),
             merge_lock_lease: env.config.merge_lock_lease(),
             rerun_failed_checks: env
                 .config
@@ -626,6 +632,11 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .is_none_or(|repo| repo.file_flake_tickets),
+            ci_verdict: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.ci_verdict_gate()),
         },
     };
     outcome(&conductor.run(ticket)?)

@@ -346,6 +346,22 @@ impl fmt::Debug for LaneToken {
 pub struct MergeConflict {
     pub main: crate::types::CommitSha,
     pub files: Vec<String>,
+    /// The conflicted files the repo's `generated` matches, taken from
+    /// main's copy and not in `files`: the job regenerates them once the
+    /// rest is resolved (repos.md section 2). Empty for most merges.
+    pub generated: Vec<Regenerate>,
+}
+
+/// Generated files a merge of main took from main's copy, and the command
+/// that writes them again from the merged code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Regenerate {
+    /// The `generated` entry's glob, as written in the repo's settings.
+    pub glob: String,
+    /// The conflicted files it matched.
+    pub paths: Vec<String>,
+    /// The entry's `regenerate`, a shell command run in the worktree.
+    pub command: String,
 }
 
 /// A failed local check, as a repair job is told of it.

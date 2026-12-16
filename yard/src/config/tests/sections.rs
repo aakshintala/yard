@@ -399,39 +399,15 @@ fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
     assert!(error.contains("workflow_diff_max_lines"), "{error}");
 }
 
+/// `quota_warn_pct` is gone (console-api.md, System, "Fuel"): System says
+/// which subscription runs out before its reset instead, so a config that
+/// sets it is refused as an unknown key.
 #[test]
-fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+fn quota_warn_pct_is_no_longer_a_console_key() {
     let text = testing::text("yard.db");
-    assert_eq!(
-        Config::parse(&text, Path::new(""))
-            .unwrap()
-            .quota_warn_pct(),
-        20
-    );
-    let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
-    assert_eq!(
-        Config::parse(&console(""), Path::new(""))
-            .unwrap()
-            .quota_warn_pct(),
-        20
-    );
-    for pct in [1, 35, 100] {
-        let set = console(&format!("quota_warn_pct = {pct}\n"));
-        assert_eq!(
-            Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
-            pct
-        );
-    }
-    for pct in [0, 101] {
-        let error = Config::parse(
-            &console(&format!("quota_warn_pct = {pct}\n")),
-            Path::new(""),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("[console] quota_warn_pct is"), "{error}");
-        assert!(error.contains("1 to 100"), "{error}");
-    }
+    let set = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\nquota_warn_pct = 20\n");
+    let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("quota_warn_pct"), "{error}");
 }
 
 #[test]

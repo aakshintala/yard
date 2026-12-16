@@ -30,6 +30,7 @@ pub struct FakeGit {
     /// of answering from the fake.
     real: RefCell<Option<(super::live::LiveGit, Worktree)>>,
     fail_commit: Cell<bool>,
+    fail_take_main: Cell<bool>,
     /// The next `push` fails as GitHub refuses a workflow push.
     refuse_workflow_push: Cell<bool>,
     /// The next `push` fails as a network error would, pushing nothing.
@@ -98,6 +99,8 @@ pub struct FakeGit {
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
     merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
+    /// The paths `take_main` resolved to main's copy, in order.
+    taken: RefCell<Vec<String>>,
     /// What a job leaves in a worktree with a merge in progress.
     repair: Cell<FakeRepair>,
     /// The parents of each merge commit, first parent first.
@@ -155,6 +158,9 @@ pub struct FakeGit {
     /// The tree of each commit given one; any other commit's is
     /// `tree-<sha>`, its own.
     trees: RefCell<HashMap<CommitSha, String>>,
+    /// Where every commit left main: `c0`, the fake's base, until
+    /// [`FakeGit::set_merge_base`] says otherwise.
+    merge_base: RefCell<Option<CommitSha>>,
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
@@ -212,6 +218,7 @@ impl FakeGit {
             refuse_workflow_push: Cell::new(false),
             fail_push: Cell::new(false),
             fail_commit: Cell::new(false),
+            fail_take_main: Cell::new(false),
             merge_main: RefCell::new(MergeMain::UpToDate),
             merge_main_after: Cell::new(0),
             main_merges: RefCell::new(HashMap::new()),
@@ -245,6 +252,7 @@ impl FakeGit {
             absent_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
+            taken: RefCell::new(Vec::new()),
             repair: Cell::new(FakeRepair::Merged),
             merges: RefCell::new(HashMap::new()),
             markers: RefCell::new(Vec::new()),
@@ -271,6 +279,7 @@ impl FakeGit {
             #[cfg(test)]
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
+            merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
             dirty: Cell::new(None),
             strays: RefCell::new(Vec::new()),
             discards: RefCell::new(Vec::new()),
@@ -350,6 +359,11 @@ impl FakeGit {
         self.fail_commit.set(true);
     }
 
+    /// Make the next `take_main` fail, as a pass that stops there.
+    pub fn fail_next_take_main(&self) {
+        self.fail_take_main.set(true);
+    }
+
     /// What `state` names as uncommitted from now on.
     pub fn set_uncommitted(&self, paths: &[&str]) {
         *self.uncommitted.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
@@ -417,6 +431,12 @@ impl FakeGit {
         self.trees
             .borrow_mut()
             .insert(CommitSha(commit.to_string()), tree.to_string());
+    }
+
+    /// Make `base` where every commit left main, as when main moved and was
+    /// merged in; `None` as when they share no commit.
+    pub fn set_merge_base(&self, base: Option<&str>) {
+        *self.merge_base.borrow_mut() = base.map(|base| CommitSha(base.to_string()));
     }
 
     /// Give the merge commit `commit` the parents `parents`, head first.
@@ -595,6 +615,11 @@ impl FakeGit {
     /// Whether a conflicted merge is in progress in the worktree.
     pub fn merging(&self) -> bool {
         self.merging.borrow().is_some()
+    }
+
+    /// The paths `take_main` resolved to main's copy, in order.
+    pub fn taken(&self) -> Vec<String> {
+        self.taken.borrow().clone()
     }
 
     /// Move the branch head with no record of it, as a pass that died after
@@ -1100,7 +1125,22 @@ impl Git for FakeGit {
         self.commit_messages.borrow_mut().push(message.to_string());
         let head = self.new_commit();
         let parent = self.branch_head();
-        self.parents.borrow_mut().insert(head.clone(), parent);
+        self.parents
+            .borrow_mut()
+            .insert(head.clone(), parent.clone());
+        // A merge whose every conflict `take_main` resolved commits as the
+        // merge of main, as git does with MERGE_HEAD set.
+        let merging = self.merging.borrow().clone();
+        if let Some((_, main, paths)) = merging {
+            let taken = self.taken.borrow();
+            if paths.iter().all(|path| taken.contains(path)) {
+                self.merges
+                    .borrow_mut()
+                    .insert(head.clone(), vec![parent, main]);
+                self.conflicted.borrow_mut().insert(head.clone(), paths);
+                *self.merging.borrow_mut() = None;
+            }
+        }
         *self.head.borrow_mut() = Some(head.clone());
         Ok(head)
     }
@@ -1278,6 +1318,22 @@ impl Git for FakeGit {
         Ok(())
     }
 
+    fn take_main(&self, _worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        if self.fail_take_main.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "stopped taking main's copy".to_string(),
+            });
+        }
+        let mut taken = self.taken.borrow_mut();
+        for path in paths {
+            if !taken.contains(path) {
+                taken.push(path.clone());
+            }
+        }
+        Ok(())
+    }
+
     fn reset(&self, _worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
         *self.merging.borrow_mut() = None;
         self.markers.borrow_mut().clear();
@@ -1322,6 +1378,14 @@ impl Git for FakeGit {
             .get(commit)
             .cloned()
             .unwrap_or_else(|| format!("tree-{}", commit.0)))
+    }
+
+    fn merge_base(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        Ok(self.merge_base.borrow().clone())
     }
 
     fn parents(

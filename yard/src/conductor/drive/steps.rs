@@ -326,7 +326,10 @@ impl Conductor<'_> {
         // waits for main, with no rerun, fix or park: once main is
         // green the merge below takes its fix in and CI runs again.
         // The ticket marked to fix main is not held by its own red.
+        // A repo with `ci_verdict` has no such wait: its verdict already
+        // forgave what fails on main, test by test.
         if !ticket.fixes_main
+            && self.config().ci_verdict.is_none()
             && let Some(PrRead::Ready(snapshot)) = pr
         {
             let failed: Vec<&str> = snapshot
@@ -485,7 +488,7 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, main, paths)?;
+                self.start_merge_repair(ticket.id, worktree, main, paths)?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the

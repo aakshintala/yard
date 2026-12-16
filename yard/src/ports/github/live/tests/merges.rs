@@ -72,6 +72,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             merge_check: None,
             merge_method: Default::default(),
             migrations: None,
+            generated: Vec::new(),
             quota: Default::default(),
             models: Default::default(),
             holder: "lane-a".to_string(),
@@ -105,6 +106,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             host_marks: Default::default(),
             flake: Default::default(),
             file_flake_tickets: true,
+            ci_verdict: None,
         },
     };
 
