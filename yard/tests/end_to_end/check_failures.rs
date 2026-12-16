@@ -1214,7 +1214,7 @@ fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
     assert!(conductor.run(ticket).is_err());
 
     assert!(sightings(&world, ticket).is_empty());
-    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let command = check_key_command();
     let key = ReceiptKey {
         repo: REPO.to_string(),
         tree: "tree-c1".to_string(),

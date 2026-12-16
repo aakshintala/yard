@@ -222,7 +222,9 @@ impl Conductor<'_> {
 
     /// What a receipt for the check of `commit` on this host is keyed by:
     /// `None` when receipts are off for the repo or the runner cannot say
-    /// what its check runs. With `merge_check`, the receipt of the repo's
+    /// what its check runs. The check's key holds where `commit` left main
+    /// (its merge base), which its tests are chosen against. With
+    /// `merge_check`, the receipt of the repo's
     /// merge check in place of its check: that command under the same
     /// `check_env`, marked so it never answers the check itself, and the
     /// commits the merge was made of (`merged_of`), which its result depends
@@ -262,6 +264,17 @@ impl Conductor<'_> {
         // receipts apart.
         if self.config().flake == FlakePolicy::Fail {
             command.push("flake=fail".to_string());
+        }
+        // The check's tests are chosen from its diff against the base
+        // (`docs/design/ci-throughput.md`, section 4), so a pass answers only
+        // the same head on the same base. A `command` node's run and the
+        // merge check choose nothing from a diff.
+        if run.is_none() && merge_check.is_none() {
+            let base = self.git.merge_base(worktree, commit)?;
+            command.push(format!(
+                "base={}",
+                base.map(|base| base.0).unwrap_or_default()
+            ));
         }
         if let Some((merge_check, merged_of)) = merge_check
             && let Some(first) = command.first_mut()
