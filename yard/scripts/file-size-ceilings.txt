@@ -1330,3 +1330,7 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
+# t-862: the check order's test literal names the new split field
+1577 yard/src/worker/protocol.rs
+# t-862: its repo config literal names check_split
+2902 yard/tests/job_end.rs
