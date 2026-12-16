@@ -979,7 +979,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
             ..Default::default()
         },
     );
-    workers.note_threads("mac", Some(3));
+    workers.note_capacity("mac", Some(3), true);
     let sent = json!({
         "version": crate::worker::protocol::VERSION,
         "build": "170a8577",

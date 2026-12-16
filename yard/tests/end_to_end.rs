@@ -412,9 +412,9 @@ use check_failures::{
 #[path = "end_to_end/receipts.rs"]
 mod receipts;
 use receipts::{
-    append, drive, drive_with, earlier_receipt, empty_report, failed_check_awaiting_repair,
-    from_failure, jobs_of, last_park_seq, main_moves_after_the_claim, unpark_ruling,
-    unparked_after_a_repair_that_changed_nothing,
+    append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
+    failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
+    unpark_ruling, unparked_after_a_repair_that_changed_nothing,
 };
 
 #[path = "end_to_end/models_and_titles.rs"]
