@@ -141,8 +141,9 @@ impl Facts {
         let mut last_park = None;
         // The step of that park.
         let mut park_step = None;
-        // A park that came after a close request (the close could not save
-        // the work): its unpark ends the request.
+        // The close's own park after a close request (its save failed, at
+        // `after_merge`) or the owner's Stop: its unpark ends the request.
+        // Any other park leaves the request standing (t-895).
         let mut close_parked = false;
         for event in events {
             // The look at the worktree after an unpark is owed until a pass
@@ -452,6 +453,7 @@ impl Facts {
                 }
                 Event::TicketPlaced { node, .. } => {
                     facts.placed = Some(node.clone());
+                    facts.placed_repaired = false;
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
@@ -483,6 +485,7 @@ impl Facts {
                     facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
+                    facts.placed_repaired = true;
                 }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
@@ -493,6 +496,7 @@ impl Facts {
                     facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
+                    facts.placed_repaired = true;
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
@@ -917,6 +921,7 @@ impl Facts {
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::PrClosed { .. } => facts.pr_closed = true,
+                Event::SaveUnused { .. } => facts.save_unused = true,
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
@@ -953,7 +958,9 @@ impl Facts {
                     }
                     facts.settle_owed();
                     facts.close_save_released = false;
-                    close_parked = facts.close_reason.is_some();
+                    close_parked = facts.close_reason.is_some()
+                        && (report.step == Step::AfterMerge
+                            || report.reason == ParkReason::Stopped);
                     // So is one a blocked job ended: the repair's worktree
                     // is put back, and the unpark starts it anew.
                     let ends_repair = [

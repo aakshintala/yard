@@ -106,8 +106,9 @@ pub fn admission(
     if let Some(refused) = refused(&shared.lock(), config, shared, judged, id) {
         return Ok(Err(refused));
     }
-    // The close in force: a request no park has followed. A close that
-    // parked and was unparked is over, so the ticket is ordinary work again.
+    // The close in force: a request neither the close's own park nor the
+    // owner's Stop has followed. A close that parked and was unparked is
+    // over, so the ticket is ordinary work again.
     let closing = store.close_requested()?.contains(&id);
     // The host marks bind every pass that does the ticket's work, the
     // dispatcher's, an explicit `yard run` and an asked host's alike
@@ -120,7 +121,10 @@ pub fn admission(
     if !closing && let Some(bar) = mark_bars(config, shared, &ticket, &host, draining) {
         return Ok(Err(Refusal::Marked { host, bar }));
     }
-    if let Some(stop) = stopped(&events) {
+    // A pending close wins over a park: the pass runs the close and starts
+    // no job (parks.md, t-895). The close's own park, or the owner's Stop,
+    // ends the request, so the ticket is not `closing` then.
+    if !closing && let Some(stop) = stopped(&events) {
         return Ok(Err(Refusal::Stopped {
             id,
             by: stop.to_string(),

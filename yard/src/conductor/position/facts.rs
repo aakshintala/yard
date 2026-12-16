@@ -215,6 +215,9 @@ pub struct Facts {
     pub worktree_removed: bool,
     pub pr_closed: bool,
     pub branch_deleted: bool,
+    /// The unused save the close found and noted, before its delete of the
+    /// wip ref (`after_merge.save_unused`).
+    pub save_unused: bool,
     pub finished: bool,
     /// The tier the conductor raised the ticket to, when the diff first
     /// touched a deep path. See [`Facts::tier`].
@@ -305,6 +308,9 @@ pub struct Facts {
     /// The node a role last put the ticket at (`yard ticket place`): the
     /// walk starts there.
     pub placed: Option<String>,
+    /// A repair (or a repair that changed nothing) ended since the last
+    /// placement: a walk placed at a repair node finds it done.
+    pub placed_repaired: bool,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:

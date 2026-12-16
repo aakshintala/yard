@@ -751,6 +751,8 @@ fn a_conflicting_pr_with_no_checks_merges_main_and_is_not_ci_missing() {
             .iter()
             .any(|name| name == "wait_ci.merged_main")
     );
+    // The window ran out an hour ago, yet nothing was parked.
+    assert!(!world.record(ticket).iter().any(|name| name == "parked"));
 }
 
 #[test]

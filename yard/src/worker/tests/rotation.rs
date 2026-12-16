@@ -66,7 +66,19 @@ fn rotate_in_store(config: &Config, old: &str, new: &str, days: i64) -> Result<(
 }
 
 impl Rig {
+    /// A rig whose failed rotates are tried again after 10 ms, doubling
+    /// to 200.
     fn new(name: &str, days: i64) -> Rig {
+        Rig::with_backoff(
+            name,
+            days,
+            Duration::from_millis(10),
+            Duration::from_millis(200),
+        )
+    }
+
+    /// A rig whose failed rotates pause `min`, doubling to `max`.
+    fn with_backoff(name: &str, days: i64, min: Duration, max: Duration) -> Rig {
         let dir = temp_dir(name);
         let shared = Arc::new(Shared::new(1));
         let (config, addr) = listen(&dir, shared.clone());
@@ -76,6 +88,9 @@ impl Rig {
             .unwrap();
         let mut worker = Worker::new(worker_config(&dir, &addr, OLD)).unwrap();
         worker.heartbeat = Duration::from_millis(50);
+        worker.backoff_min = min;
+        worker.rotate_pause = min;
+        worker.backoff_max = max;
         let calls = Arc::new(AtomicUsize::new(0));
         let (counted, yard) = (calls.clone(), config.clone());
         // Each rotate's token has 30 days: it is not rotated again.
@@ -721,4 +736,24 @@ fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
             .get("lane-host")
             .is_some_and(|connection| connection.has_finished(key))
     });
+}
+
+/// Failed rotates pause `rotate_pause`, doubling, and never past the
+/// worker's own `backoff_max`, not the production 30 s.
+#[test]
+fn failed_rotates_double_their_pause_up_to_the_workers_backoff_max() {
+    let rig = Rig::with_backoff(
+        "rotate-cap",
+        30,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    );
+    let mut failed = None;
+    let mut pauses = Vec::new();
+    for _ in 0..5 {
+        let pause = rig.worker.rotate_pause(failed);
+        pauses.push(pause.as_millis());
+        failed = Some((Instant::now(), pause));
+    }
+    assert_eq!(pauses, [10, 20, 40, 50, 50]);
 }

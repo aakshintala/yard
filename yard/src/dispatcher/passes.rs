@@ -241,10 +241,12 @@ impl Dispatcher {
 
 /// Whether `id` is parked, held, or blocked by an open ticket: it waits on
 /// no limit, and has no row of `ticket_waits` (worker.md section 6b). A
-/// close runs past a hold and its blockers, as admission lets it.
+/// close runs past a park, a hold and its blockers, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
-    Ok(stopped(&store.events(id)?).is_some()
-        || (!closing && (store.is_held(id)? || !store.open_blockers(id)?.is_empty())))
+    Ok(!closing
+        && (stopped(&store.events(id)?).is_some()
+            || store.is_held(id)?
+            || !store.open_blockers(id)?.is_empty()))
 }
 
 /// The row of a ticket `admit` let in to run on `on`, with nothing holding
