@@ -58,34 +58,32 @@ dismiss-215 "" 672 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
-back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#fiber-cutover" 894 42 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
+back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#fiber-cutover" 884 42 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
 thread-rail "" 1131 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 2 waiting on you"
 - "2" 1177 46 7 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
-thread-top "" 776 -312 408 44 empty
-thread-continues "Continues The box's first week." 776 -300 408 12 empty
-thread-continued-in "Continued in The third worker." 776 -284 408 12 empty
-- "Wed 2 Dec 2026" 936 -256 88 12 empty
-mark-owner "" 776 -228 28 28 empty
-- "Y" 786 -220 8 12 empty
-- "You" 814 -228 24 20 empty
-- "10:00" 844 -224 28 12 empty
-- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 814 -206 370 45 empty
-- "Surveyor put this in Fiber cutover and added flywheel." 776 -156 408 12 empty
-- "Flywheel" 814 -128 56 20 empty
-- "10:09" 876 -124 28 12 empty
-- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 814 -106 370 45 empty
-- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 776 -55 408 36 empty
-- "Flywheel" 814 -3 56 20 cut by the top
-- "10:15" 876 1 26 12 bg=#e0e0e0 ink=#e0e0e0
-question-34 "" 814 19 370 157 bg=#e0e0e0 ink=#202020
-- "✓" 826 61 11 20 bg=#e0e0e0 ink=#808080 label="Answered"
-- "Move the queue now, or after the third box worker?" 845 31 89 80 bg=#e0e0e0 ink=#202020
-- "A. Move now with 2 workers" 950 65 147 12 bg=#e0e0e0 ink=#e0e0e0
-- "Show" 1125 61 35 20 bg=#e0e0e0 ink=#808080
+thread-top "" 776 -332 408 44 empty
+thread-continues "Continues The box's first week." 776 -320 408 12 empty
+thread-continued-in "Continued in The third worker." 776 -304 408 12 empty
+- "Wed 2 Dec 2026" 936 -276 88 12 empty
+mark-owner "" 776 -248 28 28 empty
+- "Y" 786 -240 8 12 empty
+- "You" 814 -248 24 20 empty
+- "10:00" 844 -244 28 12 empty
+- "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 814 -226 370 45 empty
+- "Surveyor put this in Fiber cutover and added flywheel." 776 -176 408 12 empty
+- "Flywheel" 814 -148 56 20 empty
+- "10:09" 876 -144 28 12 empty
+- "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 814 -126 370 45 empty
+- "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 776 -75 408 36 empty
+- "Flywheel" 814 -23 56 20 empty
+- "10:15" 876 -19 26 12 empty
+question-34 "" 814 -1 370 177 bg=#e0e0e0 ink=#202020
+- "Move the queue now, or after the third box worker?" 854 11 80 100 bg=#e0e0e0 ink=#202020
+- "A. Move now with 2 workers" 950 55 147 12 bg=#e0e0e0 ink=#606060
+- "Show" 1125 51 35 20 bg=#e0e0e0 ink=#202020
 - "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 826 119 346 45 bg=#e0e0e0 ink=#202020
 - "Switchyard copied in design." 776 182 408 12 bg=#e0e0e0 ink=#606060
 - "Coordinator" 814 210 74 20 bg=#e0e0e0 ink=#202020
@@ -112,10 +110,8 @@ mark-owner "" 776 289 28 28 bg=#e0e0e0 ink=#202020
 - "B: no slowdown, and a week is short." 854 629 318 22 bg=#e0e0e0 ink=#202020
 - "No slowdown." 854 655 318 22 bg=#e0e0e0 ink=#202020
 - "The Mac stays busy with merges another week." 854 682 318 22 bg=#e0e0e0 ink=#202020
-- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
-reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
-send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080
+reply "" 828 741 304 51 bg=#e0e0e0 ink=#808080
+send "" 1140 741 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail-panel "" 844 90 336 426 bg=#e0e0e0 ink=#202020
 rail-body "" 844 90 336 426 bg=#e0e0e0 ink=#202020
 - "Waiting on you" 844 90 336 14 bg=#e0e0e0 ink=#606060

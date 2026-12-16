@@ -463,7 +463,8 @@ fn judge_checks(step: Step, facts: &Facts, snapshot: &PrSnapshot) -> Position {
 /// The failed checks on the pushed head, sorted by what a rerun can do: the
 /// `seen` of a `ci_failed` park when some cannot be rerun (not an Actions job,
 /// or failed again on the attempt a rerun asked for), whether any has not
-/// been rerun, and whether any is a rerun's old attempt still showing. The
+/// been rerun, and whether any is a rerun's old attempt still showing or a
+/// run cancelled for a red main's fix. The
 /// rerun step merges main before it parks or reruns on this.
 pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
     let rerun: &[RunAttempt] = match &facts.rerun {
@@ -483,6 +484,16 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
             cannot.push(name.as_str());
             continue;
         };
+        // A run cancelled for a red main's fix is no failure: it waits for
+        // its requeue, as a rerun's old attempt does.
+        if facts
+            .cancelled_runs
+            .iter()
+            .any(|cancelled| cancelled.run == run.run && run.attempt <= cancelled.attempt)
+        {
+            stale = true;
+            continue;
+        }
         match rerun.iter().find(|asked| asked.run == run.run) {
             Some(asked) if run.attempt >= asked.attempt => again.push(name.as_str()),
             Some(_) => stale = true,

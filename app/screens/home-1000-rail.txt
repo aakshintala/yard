@@ -45,10 +45,9 @@ dismiss-215 "" 912 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
-back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 379 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#eval" 434 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 368 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#eval" 424 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
 thread-rail "" 933 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
 - "1" 979 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
@@ -60,7 +59,7 @@ thread-top "" 316 -144 668 16 empty
 - "Create the 22 eval repos now?" 366 -34 606 20 empty
 - "•" 366 -6 10 22 cut by the top
 - "The eval needs one private repo per task, 22 in all." 382 -6 590 22 cut by the top
-- "•" 366 25 10 22 bg=#e0e0e0 ink=#e0e0e0
+- "•" 366 25 10 22 bg=#e0e0e0 ink=#202020
 - "Each repo is empty until a run writes to it." 382 25 590 22 bg=#e0e0e0 ink=#202020
 - "A" 372 59 8 12 bg=#e0e0e0 ink=#e0e0e0
 - "Create them now" 394 55 578 20 bg=#e0e0e0 ink=#202020
@@ -82,7 +81,5 @@ thread-top "" 316 -144 668 16 empty
 - "A, Create them now" 378 592 582 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 378 634 582 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 378 676 582 20 bg=#e0e0e0 ink=#202020
-- "Attach" 328 757 41 20 bg=#e0e0e0 ink=#202020
-reply "" 389 741 532 51 bg=#e0e0e0 ink=#808080
-send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 940 743 32 20 bg=#e0e0e0 ink=#808080
+reply "" 368 741 564 51 bg=#e0e0e0 ink=#808080
+send "" 940 741 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

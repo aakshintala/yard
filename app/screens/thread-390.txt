@@ -1,9 +1,8 @@
 thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 0 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 79 14 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 134 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-actions "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -1803 358 16 empty

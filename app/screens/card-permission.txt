@@ -1,38 +1,37 @@
 thread "" 0 28 390 2306 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 134 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
 thread-actions "" 330 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 -553 358 16 empty
-- "Wed 2 Dec 2026" 151 -525 88 12 empty
-mark-owner "" 16 -497 28 28 empty
-- "Y" 26 -489 8 12 empty
-- "You" 54 -497 24 20 empty
-- "11:10" 84 -493 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 54 -475 320 45 empty
-tick-10 "" 296 -444 8 8 empty label="Picked up by Surveyor, 11:10"
-- "Surveyor put this in Identities and added design." 16 -424 358 12 empty
-- "Design" 54 -396 43 20 empty
-- "11:14" 103 -392 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -374 320 112 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -250 320 90 empty
-- "a diagram" 54 -137 66 22 empty
-- ", run it or open it." 54 -90 320 22 empty
-- "PDF" 64 487 35 22 bg=#e0e0e0 ink=#606060
-- "rollout-plan.pdf" 109 488 95 20 bg=#e0e0e0 ink=#202020
-- "182.0 KB" 214 492 46 12 bg=#e0e0e0 ink=#606060
-mark-owner "" 16 529 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 26 537 8 12 bg=#e0e0e0 ink=#202020
-- "You" 54 529 24 20 bg=#e0e0e0 ink=#202020
-- "11:21" 84 533 23 12 bg=#e0e0e0 ink=#808080
-- "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 551 320 22 bg=#e0e0e0 ink=#202020
-- "HTML" 64 585 46 22 bg=#e0e0e0 ink=#606060
-- "timeline.html" 120 586 78 20 bg=#e0e0e0 ink=#202020
-- "6.1 KB" 208 590 31 12 bg=#e0e0e0 ink=#606060
-tick-13 "" 54 619 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+thread-top "" 16 -541 358 16 empty
+- "Wed 2 Dec 2026" 151 -513 88 12 empty
+mark-owner "" 16 -485 28 28 empty
+- "Y" 26 -477 8 12 empty
+- "You" 54 -485 24 20 empty
+- "11:10" 84 -481 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 54 -463 320 45 empty
+tick-10 "" 296 -433 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 16 -413 358 12 empty
+- "Design" 54 -385 43 20 empty
+- "11:14" 103 -381 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -363 320 112 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -239 320 90 empty
+- "a diagram" 54 -125 66 22 empty
+- ", run it or open it." 54 -79 320 22 empty
+- "PDF" 64 499 35 22 bg=#e0e0e0 ink=#606060
+- "rollout-plan.pdf" 109 500 95 20 bg=#e0e0e0 ink=#202020
+- "182.0 KB" 214 504 46 12 bg=#e0e0e0 ink=#606060
+mark-owner "" 16 541 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 549 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 541 24 20 bg=#e0e0e0 ink=#202020
+- "11:21" 84 545 23 12 bg=#e0e0e0 ink=#808080
+- "Yes, drop the \u{2066}per-answer\u{2069} touch.\u{a0}\u{e000}" 54 563 320 22 bg=#e0e0e0 ink=#202020
+tick-13 "" 271 571 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 64 597 46 22 bg=#e0e0e0 ink=#606060
+- "timeline.html" 120 598 78 20 bg=#e0e0e0 ink=#202020
+- "6.1 KB" 208 602 31 12 bg=#e0e0e0 ink=#606060
 - "Design" 54 639 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 643 26 12 bg=#e0e0e0 ink=#808080
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 54 661 320 67 bg=#e0e0e0 ink=#202020
@@ -97,10 +96,8 @@ permission-19 "" 54 1990 320 260 bg=#e0e0e0 ink=#202020
 - "Asked 2 Dec 12:06" 66 2194 296 12 bg=#e0e0e0 ink=#606060
 - "Allow once" 78 2216 68 20 bg=#e0e0e0 ink=#202020
 - "Deny" 178 2216 32 20 bg=#e0e0e0 ink=#202020
-- "Attach" 28 2291 41 20 bg=#e0e0e0 ink=#202020
-reply "" 89 2275 222 51 bg=#e0e0e0 ink=#808080
-send "" 318 2275 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 2277 32 20 bg=#e0e0e0 ink=#808080
+reply "" 68 2275 254 51 bg=#e0e0e0 ink=#808080
+send "" 330 2275 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 2334 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 2342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 2369 31 12 bg=#e0e0e0 ink=#2080e0
@@ -110,9 +107,9 @@ bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
 bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
-- "https://example.invalid/x.png" 90 -228 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 -90 34 23 empty label="run it"
-- "open it" 117 -90 45 23 empty label="open it"
+- "https://example.invalid/x.png" 90 -216 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -79 34 23 empty label="run it"
+- "open it" 117 -79 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 1079 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 54 1281 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
 - "#12" 264 1281 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

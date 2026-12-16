@@ -1,9 +1,8 @@
 thread "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 0 390 48 bg=#c0c0c0 ink=#202020
-back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
-thread-heading "Thread" 79 14 48 21 bg=#c0c0c0 ink=#202020
-thread-place "#fiber-cutover" 134 14 88 20 bg=#c0c0c0 ink=#404040 label="#fiber-cutover"
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
+thread-place "#fiber-cutover" 124 14 88 20 bg=#c0c0c0 ink=#404040 label="#fiber-cutover"
 thread-actions "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -489 358 44 empty
@@ -23,8 +22,7 @@ mark-owner "" 16 -405 28 28 empty
 - "Flywheel" 54 -167 56 20 empty
 - "10:15" 116 -163 26 12 empty
 question-34 "" 54 -145 320 277 bg=#e0e0e0 ink=#202020
-- "✓" 66 -43 11 20 empty label="Answered"
-- "Move the queue now, or after the third box worker?" 85 -133 39 200 cut by the top
+- "Move the queue now, or after the third box worker?" 94 -133 30 200 cut by the top
 - "A. Move now with 2 workers" 140 -39 147 12 empty
 - "Show" 315 -43 35 20 empty
 - "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 66 75 296 45 bg=#e0e0e0 ink=#202020
