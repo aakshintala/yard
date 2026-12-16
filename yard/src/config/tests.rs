@@ -2,6 +2,7 @@
 
 use super::*;
 
+mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod sections;
@@ -1180,6 +1181,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        ci_verdict: None,
+        ci_test_jobs: Vec::new(),
         close_issue: Default::default(),
         rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
