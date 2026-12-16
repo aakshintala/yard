@@ -179,3 +179,50 @@ fn a_failed_wait_on_a_job_the_runner_still_finds_counts_as_an_error() {
     assert!(parked(&world, a), "the error did not count");
     assert!(lost(&world, a).is_empty());
 }
+
+/// A check whose supervisor died with no `exit` is lost as a model job is: no
+/// failed check, no repair, and the check runs again.
+#[test]
+fn a_check_the_runner_recorded_lost_counts_no_failure_and_runs_again() {
+    let mut world = World::new("lost-check");
+    let a = world.ticket("a", TicketKind::Task);
+    world.lanes.jobs.lock().unwrap().script_lost(JobKind::Check);
+    world.tick();
+    let gone = lost(&world, a);
+    assert_eq!(
+        gone.iter().map(|job| job.kind).collect::<Vec<_>>(),
+        [JobKind::Check],
+        "{gone:?}"
+    );
+    let events = world.store.events(a).unwrap();
+    let names: Vec<_> = events.iter().map(|event| event.name.as_str()).collect();
+    assert!(!names.contains(&"parked"), "{names:?}");
+    assert!(
+        !names.iter().any(|name| name.starts_with("check.failed")),
+        "{names:?}"
+    );
+    world.clock.advance(WAIT);
+    world.tick();
+    let checks = world.store.jobs(a).unwrap();
+    let checks = checks.iter().filter(|job| job.kind == JobKind::Check);
+    assert!(checks.count() > 1, "the check did not run again");
+}
+
+/// What a build left in its lane when its supervisor died is saved as work in
+/// progress before the step runs again, as for any build that did not
+/// succeed.
+#[test]
+fn a_build_the_runner_recorded_lost_has_its_work_saved() {
+    let mut world = World::new("lost-wip");
+    let a = world.ticket("a", TicketKind::Task);
+    world.lanes.jobs.lock().unwrap().script_lost(JobKind::Build);
+    world.tick();
+    let gone = lost(&world, a);
+    assert_eq!(gone.len(), 1, "{gone:?}");
+    let events = world.store.events(a).unwrap();
+    let after = |event: &&_| {
+        let event: &yard::store::EventRow = event;
+        event.name.starts_with("wip.") && event.payload["after_job"] == gone[0].id.0
+    };
+    assert_eq!(events.iter().filter(after).count(), 1, "{events:?}");
+}

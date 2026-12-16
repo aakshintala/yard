@@ -453,12 +453,6 @@ pub struct JobResult {
     /// worker). A timeout, a stop or a harness that failed is not a cut.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cut: bool,
-    /// The runner recorded the job `lost`: no `exit` was written and no
-    /// supervisor ran it. It counts toward no failure limit (D-883-1).
-    /// Not sent on the wire: a remote runner's result sets it from the exit
-    /// it read, so worker messages stay as they were.
-    #[serde(skip)]
-    pub lost: bool,
 }
 
 /// What a question pass's `DESCRIPTION:` line says of a ticket's two
@@ -974,6 +968,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held.recorded_lost(job)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.held.same_harness(job, model)
     }
@@ -1102,6 +1100,15 @@ pub trait JobRunner {
     /// Whether the ended job `job` can be resumed: its session kept, so a
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Whether the job ended `lost`: its supervisor died with no `exit`
+    /// written, so no failure counts for it and its step runs again
+    /// (D-883-1). Read from the job's own `exit`, so it is no part of a
+    /// result, and worker messages stay as they were. Default: no.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
     }

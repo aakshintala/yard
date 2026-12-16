@@ -41,6 +41,13 @@ impl JobRunner for LiveJobRunner {
         self.resumable_id(&job.0).is_ok()
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        read(&self.dir(&job.0).join("exit"))
+            .ok()
+            .flatten()
+            .is_some_and(|exit| exit.trim() == supervise::LOST)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         let Some(was) = ordered_harness(&self.dir(&job.0)) else {
             return true;
@@ -206,7 +213,6 @@ impl JobRunner for LiveJobRunner {
             output: JobOutput::None,
             errors: None,
             cut: false,
-            lost: false,
         };
         if kind == JobKind::Check {
             let (failed, flaky) = self.after_rerun(key)?;
@@ -243,7 +249,6 @@ impl JobRunner for LiveJobRunner {
                 },
                 errors: None,
                 cut: false,
-                lost: false,
                 output: JobOutput::Check {
                     failed,
                     failed_on_base,
@@ -277,9 +282,8 @@ impl JobRunner for LiveJobRunner {
             None => return Err(failed(format!("job {key} has not ended"))),
             Some(Err(_)) => {
                 let mut result = failed_launch("stderr");
-                result.lost =
+                result.cut =
                     read(&dir.join("exit"))?.is_some_and(|exit| exit.trim() == supervise::LOST);
-                result.cut = result.lost;
                 // A stopped, timed out or lease-lost job still has the turns
                 // it ran: its supervisor kept them in the record. One whose
                 // supervisor died before writing the record has them in its
@@ -339,7 +343,6 @@ impl JobRunner for LiveJobRunner {
                 .is_file()
                 .then(|| dir.join("stderr").display().to_string()),
             cut: record.is_some_and(builtin::cut_in),
-            lost: false,
         })
     }
 }

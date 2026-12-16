@@ -758,6 +758,9 @@ impl JobRunner for FreshJobs<'_> {
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.held().can_resume(job)
     }
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held().recorded_lost(job)
+    }
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held().recorded_by(kind)
     }

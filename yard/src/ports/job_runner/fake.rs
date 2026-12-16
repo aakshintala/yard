@@ -660,6 +660,10 @@ impl JobRunner for FakeJobRunner {
         self.resumable.get() && self.job(job).is_ok()
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.lost_cuts.borrow().contains(&job.0)
+    }
+
     fn same_harness(&self, _job: &JobHandle, _model: &str) -> bool {
         !self.harness_changed.get()
     }
@@ -788,7 +792,6 @@ impl JobRunner for FakeJobRunner {
             output,
             errors: self.error_files.borrow().get(&job.0).cloned(),
             cut: self.cut.borrow().contains(&job.0),
-            lost: self.lost_cuts.borrow().contains(&job.0),
         })
     }
 }
