@@ -4,9 +4,11 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 134 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+- "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -283 358 16 empty
 - "Wed 2 Dec 2026" 151 -255 88 12 empty
+- "Reply" 39 -204 29 12 empty
 mark-owner "" 16 -227 28 28 empty
 - "Y" 26 -219 8 12 empty
 - "You" 54 -227 24 20 empty
@@ -14,6 +16,7 @@ mark-owner "" 16 -227 28 28 empty
 - "✓" 115 -226 11 18 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -205 320 45 empty
 - "Surveyor put this in Identities and added design." 16 -154 358 12 empty
+- "Reply" 39 320 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 54 -126 43 20 empty
 - "11:14" 103 -122 24 12 empty
 - "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -104 320 112 cut by the top
@@ -23,6 +26,7 @@ mark-owner "" 16 -227 28 28 empty
 - "PDF" 64 757 35 22 bg=#e0e0e0 ink=#606060
 - "rollout-plan.pdf" 109 758 95 20 bg=#e0e0e0 ink=#202020
 - "182.0 KB" 214 762 46 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 832 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 799 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 807 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 799 24 20 bg=#e0e0e0 ink=#202020
@@ -32,6 +36,7 @@ mark-owner "" 16 799 28 28 bg=#e0e0e0 ink=#202020
 - "HTML" 64 856 46 22 bg=#e0e0e0 ink=#606060
 - "timeline.html" 120 857 78 20 bg=#e0e0e0 ink=#202020
 - "6.1 KB" 208 861 31 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 1118 29 12 bg=#e0e0e0 ink=#202020
 - "Design" 54 898 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 902 26 12 bg=#e0e0e0 ink=#808080
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 54 920 320 67 bg=#e0e0e0 ink=#202020
@@ -57,13 +62,16 @@ mark-owner "" 16 799 28 28 bg=#e0e0e0 ink=#202020
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 86 1234 288 22 bg=#e0e0e0 ink=#202020
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 67 1281 1037 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 54 1338 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1394 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 1372 56 20 bg=#e0e0e0 ink=#202020
 - "11:52" 116 1376 25 12 bg=#e0e0e0 ink=#808080
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 1394 320 45 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1496 29 12 bg=#e0e0e0 ink=#202020
 - "Switchyard" 54 1451 69 20 bg=#e0e0e0 ink=#202020
 - "11:58" 129 1455 25 12 bg=#e0e0e0 ink=#808080
 - "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 54 1473 320 90 bg=#e0e0e0 ink=#202020
 - "Coordinator reviewed the change and is holding the merge for your answer." 16 1568 358 24 bg=#e0e0e0 ink=#808080
+- "Reply" 39 1918 29 12 bg=#e0e0e0 ink=#806000
 - "Design" 54 1608 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 103 1612 28 12 bg=#e0e0e0 ink=#808080
 question-18 "" 54 1630 320 620 bg=#e0e0e0 ink=#202020

@@ -4,9 +4,11 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 134 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
+- "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 1186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 959 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 151 987 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 1082 29 12 bg=#e0e0e0 ink=#202020
 - "Y" 26 1023 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 1015 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 1019 28 12 bg=#e0e0e0 ink=#808080
@@ -17,6 +19,7 @@ dismiss-60 "" 54 1118 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
 - "Dismiss" 66 1120 48 20 bg=#e0e0e0 ink=#202020
 - "Takes it out of Needs you. Yard still resolves it when its cause ends." 54 1148 320 24 bg=#e0e0e0 ink=#606060
 - "Surveyor added flywheel." 16 1178 358 12 bg=#e0e0e0 ink=#808080
+- "Reply" 39 1217 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 1206 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 116 1210 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 54 1228 320 22 bg=#e0e0e0 ink=#202020
