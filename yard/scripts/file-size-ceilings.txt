@@ -1414,3 +1414,7 @@
 1523 yard/src/ports/git/live/plumbing.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-862: the split field of the order, one line in the message and one in the test config
+1601 yard/src/worker/protocol.rs
+# t-862: the split field of the order in a test config
+2903 yard/tests/job_end.rs
