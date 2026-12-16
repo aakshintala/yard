@@ -1482,7 +1482,7 @@ mod tests {
                 ..NewReach::default()
             };
             store
-                .new_post_with(&new, &[], &[], Some("Rule"), (None, None), Some(&reach))
+                .new_post_with(&new, &[], Some("Rule"), (None, None), Some(&reach))
                 .unwrap()
                 .id
         };
@@ -1495,10 +1495,7 @@ mod tests {
                 reply_to: Some(decision),
                 body,
             };
-            store
-                .new_post_headed(&new, &[], &[], Some("Rule"))
-                .unwrap()
-                .id
+            store.new_post_headed(&new, &[], Some("Rule")).unwrap().id
         };
         let bare = decide(true, None);
         reply("flywheel", bare, format!("RATIFIED {bare}"));

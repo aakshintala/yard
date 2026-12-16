@@ -15,10 +15,9 @@
   "last": "Main was red on a flaky test. It's green again and four are merging.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": null,
   "headline": "Main was red on a flaky test. It's green again and four are merging.",
-  "members": [
+  "subscribers": [
     "owner",
     "flywheel",
     "surveyor"
@@ -47,7 +46,6 @@
       "tags": [
         "flywheel"
       ],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -76,7 +74,6 @@
       "card_answer": null,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,

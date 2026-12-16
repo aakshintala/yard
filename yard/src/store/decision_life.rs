@@ -625,7 +625,6 @@ impl Store {
                     ),
                 },
                 &[],
-                &[],
                 Some(FOR_HEADLINE),
             )?;
         }
@@ -682,7 +681,6 @@ impl Store {
                         lines.join("\n")
                     ),
                 },
-                &[],
                 &[],
                 Some(OLD_RECORDS_HEADLINE),
             )?;
