@@ -105,6 +105,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             limits: Default::default(),
             flake: Default::default(),
             file_flake_tickets: true,
+            ci_verdict: None,
         },
     };
 
