@@ -298,12 +298,12 @@ impl Store {
 
     /// Record who `post` is for (t-891): in a thread, the thread's
     /// subscribers now and the names it tags; in no thread, if it is to
-    /// `all`, the configured roles and the owner. Run again once a write's
+    /// `all` (a root too), the configured roles and the owner. Run again once a write's
     /// own subscriptions are made, so a post that brings a name in is for it;
     /// a name that subscribes or unsubscribes later changes nothing. A
-    /// thread's root records nothing, and goes to whoever is subscribed, or
-    /// to everyone when it is to `all` (a name that subscribes to a thread
-    /// gets the post it started); nor does a post in no thread to a name.
+    /// thread's root to a name records nothing, and goes to whoever is
+    /// subscribed (a name that subscribes to a thread gets the post it
+    /// started); nor does a post in no thread to a name.
     pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
         let mut insert = self
             .conn
@@ -319,7 +319,7 @@ impl Store {
                     insert.execute(params![post.id, name])?;
                 }
             }
-            None if post.addressee == "all" && !self.is_root(post)? => {
+            None if post.addressee == "all" => {
                 for name in
                     std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
                 {

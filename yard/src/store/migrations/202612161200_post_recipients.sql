@@ -20,3 +20,7 @@ WHERE p.topic IS NOT NULL;
 INSERT OR IGNORE INTO post_recipients (post, name)
 SELECT p.id, t.value FROM posts p, json_each(p.tags) t
 WHERE p.topic IS NOT NULL;
+
+INSERT OR IGNORE INTO post_recipients (post, name)
+SELECT p.id, c.value FROM posts p, json_each(p.cc) c
+WHERE p.topic IS NOT NULL;
