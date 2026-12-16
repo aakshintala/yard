@@ -60,6 +60,8 @@ fn a_path_it_cannot_map_selects_every_test() {
         "yard/Cargo.toml",
         "yard/src/lib.rs",
         "yard/src/testing/hermetic.rs",
+        "yard/src/no_such_module.rs",
+        "yard/src/no_such_module/mod.rs",
         "yard/briefs/build.md",
         "yard/scripts/no-such-script.sh",
         "Makefile",
@@ -92,6 +94,10 @@ fn docs_and_lists_choose_nothing() {
 #[test]
 fn gated_parts_follow_their_paths() {
     assert_eq!(chosen(&["yard/build.rs"]), ["build-script"]);
+    assert_eq!(
+        chosen(&["yard/tests/build_version.rs"]),
+        ["build-script", "test build_version"]
+    );
     assert_eq!(
         chosen(&["yard/src/service/routes.rs"]),
         [

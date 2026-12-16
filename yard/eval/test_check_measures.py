@@ -105,6 +105,27 @@ class MissRate(unittest.TestCase):
         self.assertFalse(cm.chosen(SCOPED_LOG, "conductor::drive::tests::a_check"))
         self.assertTrue(cm.chosen(ALL_LOG, "anything"))
 
+    def test_one_commit_checked_on_two_tickets_is_one_head(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            s = Store(tmp)
+            s.job(1, "box", SCOPED_LOG, 214)
+            s.job(2, "box", SCOPED_LOG, 214)
+            s.event("check.done", {"job": 1, "commit": "abc"})
+            s.event("check.done", {"job": 2, "commit": "abc"})
+            for job in (1, 2):
+                s.event("cache.suspect", {"commit": "abc", "job": job, "tests": ["store::tests::other"]})
+            m5 = s.run()["scoped_miss_rate"]
+        self.assertEqual(m5["heads_passed"], 1)
+        self.assertEqual(m5["heads_failed_ci"], 1)
+        self.assertEqual(m5["heads_missed"], 1)
+        self.assertEqual(m5["miss_rate"], 1.0)
+
+    def test_chose_all_does_not_cover_the_apps_live_tests(self):
+        self.assertTrue(cm.chosen(ALL_LOG, "store::tests::other"))
+        self.assertFalse(cm.chosen(ALL_LOG, "live_tests::a_board_loads"))
+        ran = ALL_LOG + "test live_tests::a_board_loads ... ok\n"
+        self.assertTrue(cm.chosen(ran, "live_tests::a_board_loads"))
+
     def test_events_before_the_window_are_left_out(self):
         with tempfile.TemporaryDirectory() as tmp:
             s = Store(tmp)

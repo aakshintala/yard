@@ -29,6 +29,7 @@ import time
 
 PART = re.compile(r"^local-check: (\S+) (ok|failed) (\d+)s")
 CHOSE_ALL = "local-check: chose all"
+APP_TESTS = ("live_tests::",)
 
 
 def _read_log(path, log_root):
@@ -62,9 +63,11 @@ def _events(db, name, since_ms):
 
 def chosen(log, test):
     """Whether the check whose log is `log` chose `test`."""
-    if CHOSE_ALL in log.splitlines():
+    if re.search(r"^test %s \.\.\. " % re.escape(test), log, re.M):
         return True
-    return re.search(r"^test %s \.\.\. " % re.escape(test), log, re.M) is not None
+    # `all` is every test of yard's crates; the app is its own workspace,
+    # run only by its own parts, so `all` says nothing of its live tests.
+    return CHOSE_ALL in log.splitlines() and not test.startswith(APP_TESTS)
 
 
 def miss_rate(db, since_ms, log_root=None):
@@ -73,18 +76,26 @@ def miss_rate(db, since_ms, log_root=None):
     for _, payload in _events(db, "check.done", since_ms):
         if payload.get("commit"):
             passed.add(payload["commit"])
-    heads = []
+    # One head is one commit: tickets that check the same commit are one.
+    heads = {}
     for ticket, payload in _events(db, "cache.suspect", since_ms):
         commit, job, tests = payload.get("commit"), payload.get("job"), payload.get("tests") or []
+        head = heads.get(commit)
+        if head is None:
+            head = heads[commit] = {"ticket": ticket, "commit": commit, "job": job, "tests": [], "logs": []}
+        head["tests"] += [t for t in tests if t not in head["tests"]]
         row = db.execute("SELECT log FROM jobs WHERE id = ?", [job]).fetchone()
         log = _read_log(row[0] if row else None, log_root)
-        head = {"ticket": ticket, "commit": commit, "job": job, "tests": tests}
-        if log is None:
+        if log is not None:
+            head["logs"].append(log)
+    for head in heads.values():
+        logs = head.pop("logs")
+        if not logs:
             head["unknown"] = True
         else:
-            head["chosen"] = [t for t in tests if chosen(log, t)]
-            head["missed"] = [t for t in tests if not chosen(log, t)]
-        heads.append(head)
+            head["chosen"] = [t for t in head["tests"] if any(chosen(log, t) for log in logs)]
+            head["missed"] = [t for t in head["tests"] if t not in head["chosen"]]
+    heads = list(heads.values())
     known = [h for h in heads if "unknown" not in h]
     missed = [h for h in known if h["missed"]]
     return {

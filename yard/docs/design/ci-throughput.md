@@ -175,7 +175,9 @@ Decisions made while building:
 - A change with no changed path selects no tests, only the fixed parts. A base run on main would otherwise run the whole suite.
 - The choice is per top-level module of `src/`, the unit the 26-PR count above used.
 - The check runs `cargo test`, not nextest, so `check_tests` and the libtest `failed_test_pattern` read it as before. Section 5's split moves it to nextest.
-- Moving the source-scan tests into scripts is left to its own ticket. They still run in the build's test targets when chosen, and always in CI.
+- Moving the source-scan test bodies into scripts is left to its own ticket. The scans the scripts already hold (`repo-checks.sh`: migration clashes, hermetic lint; `file-size.sh`) run in every local check, before the build; the test bodies still run when their binary is chosen, and always in CI.
+- A `src/<module>` that does not exist, or has no `cfg(test)` and no `tests/<module>.rs`, selects every test, since a filter on it could run none.
+- The receipt keys on the head's tree and the base, not its commit: pipeline.md section 5 lets a fix that changes no file, or a merge with the same tree, reuse a pass.
 - The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it. It joins the receipt's command hash as `base=<sha>` for the `check` node only. A `command` node and `merge_check` diff nothing, so their keys are unchanged.
 
 `yard/eval/check_measures.py` gives measures 5 and 6 of section 7 from a copy of the store.

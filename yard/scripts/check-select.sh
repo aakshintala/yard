@@ -48,7 +48,7 @@ map() {
 map_yard() {
   local path="$1" rest mod name
   case "$path" in
-    yard/build.rs | yard/src/testing/build_env_allow.rs)
+    yard/build.rs | yard/src/testing/build_env_allow.rs | yard/tests/build_script.rs | yard/tests/build_version.rs)
       choose build-script ;;
   esac
   case "$path" in
@@ -64,6 +64,16 @@ map_yard() {
       rest="${path#yard/src/}"
       mod="${rest%%/*}"
       mod="${mod%.rs}"
+      # A top-level module that is not there, or has no tests of its own,
+      # may be tested from elsewhere: the filter would run none of them.
+      if [ ! -e "yard/src/$mod.rs" ] && [ ! -d "yard/src/$mod" ]; then
+        choose all
+        return
+      fi
+      if ! grep -rqs 'cfg(test)' "yard/src/$mod.rs" "yard/src/$mod" && [ ! -f "yard/tests/$mod.rs" ]; then
+        choose all
+        return
+      fi
       choose "lib ${mod}::"
       [ -f "yard/tests/$mod.rs" ] && choose "test $mod"
       case "$path" in
