@@ -44,7 +44,7 @@ impl SlotPaths {
         SlotPaths {
             slot,
             checkout: worktrees.join(".slots").join(repo).join(slot.to_string()),
-            slot_dir: cache.join(format!("slot-{slot}")),
+            slot_dir: current_dir(&cache, slot),
             cache,
         }
     }
@@ -53,9 +53,22 @@ impl SlotPaths {
     /// size is over `cap_gb`, so the build that follows starts cold in an
     /// empty one. Returns whether it was removed.
     /// A command the slot's last holder left running, past its deadline, has
-    /// its directory set aside first (D-848-1).
-    pub fn make(&self, cap_gb: Option<u64>) -> io::Result<bool> {
-        expire_slot(&self.slot_dir, None, false)?;
+    /// its directory set aside first, and `slot_dir` then names a new path
+    /// (D-848-1). Waits for a guard that is copying its build back.
+    pub fn make(&mut self, cap_gb: Option<u64>) -> io::Result<bool> {
+        self.make_waiting(cap_gb, MAKE_LOCK_WAIT)
+    }
+
+    /// [`SlotPaths::make`], waiting at most `wait` for the slot's lock.
+    fn make_waiting(&mut self, cap_gb: Option<u64>, wait: std::time::Duration) -> io::Result<bool> {
+        let Some(_lock) = lock_slot(&self.cache, self.slot, wait)? else {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "the slot's previous guard is still copying its build back",
+            ));
+        };
+        expire_locked(&self.cache, self.slot, None, false)?;
+        self.slot_dir = current_dir(&self.cache, self.slot);
         let over = match cap_gb {
             Some(cap) if self.slot_dir.exists() => dir_size(&self.slot_dir) > cap * GB,
             _ => false,
@@ -64,8 +77,84 @@ impl SlotPaths {
             fs::remove_dir_all(&self.slot_dir)?;
         }
         fs::create_dir_all(&self.slot_dir)?;
+        // Until the build's guard names its group, the directory is this
+        // build's: an expiry of an earlier holder that arrives late finds
+        // a marker that is not its own and leaves the directory alone.
+        fs::write(group_file(&self.slot_dir), format!("0 - {}", now_ms()))?;
         Ok(over)
     }
+}
+
+/// How long a build waits for the slot's previous guard to finish copying
+/// back before it fails.
+const MAKE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long yardd waits for a guard that is copying back, when it expires
+/// the guard's hold: past that the hold is kept until the next tick.
+pub const EXPIRE_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// `{cache}/slot-<n>.gen`: how many times slot `slot`'s directory has been
+/// set aside, so the build after a set-aside runs at a new path.
+fn generation_file(cache: &Path, slot: u32) -> PathBuf {
+    cache.join(format!("slot-{slot}.gen"))
+}
+
+/// The directory slot `slot` builds in now: `slot-<n>`, then `slot-<n>.g<k>`
+/// after its `k`th set-aside, so a survivor of an earlier build, which
+/// still holds that build's pathnames, never meets the next build's files.
+fn current_dir(cache: &Path, slot: u32) -> PathBuf {
+    match generation(cache, slot) {
+        0 => cache.join(format!("slot-{slot}")),
+        k => cache.join(format!("slot-{slot}.g{k}")),
+    }
+}
+
+fn generation(cache: &Path, slot: u32) -> u32 {
+    fs::read_to_string(generation_file(cache, slot))
+        .ok()
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// The slot's lock: held by a guard while it copies its build back, and by
+/// whoever expires or remakes the slot, so the two never overlap.
+pub struct SlotLock(#[allow(dead_code)] fs::File);
+
+/// Take slot `slot`'s lock, waiting up to `wait`; `None` when another holds it
+/// that long.
+pub fn lock_slot(
+    cache: &Path,
+    slot: u32,
+    wait: std::time::Duration,
+) -> io::Result<Option<SlotLock>> {
+    use std::os::fd::AsRawFd;
+    fs::create_dir_all(cache)?;
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(cache.join(format!("slot-{slot}.lock")))?;
+    let until = std::time::Instant::now() + wait;
+    loop {
+        // SAFETY: flock on a descriptor this function owns.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(Some(SlotLock(file)));
+        }
+        let error = io::Error::last_os_error();
+        if error.kind() != io::ErrorKind::WouldBlock {
+            return Err(error);
+        }
+        if std::time::Instant::now() >= until {
+            return Ok(None);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| since.as_millis() as i64)
 }
 
 const GB: u64 = 1 << 30;
@@ -92,19 +181,34 @@ fn alive(pid: libc::pid_t) -> bool {
 }
 
 /// Record that `group`, the process group of `job`'s command, builds in
-/// `slot_dir`.
+/// `slot_dir`, and when the command started: a group id read back later
+/// names this command only while its leader is no younger than that.
 pub fn mark_group(slot_dir: &Path, group: u32, job: &str) -> io::Result<()> {
-    fs::write(group_file(slot_dir), format!("{group} {job}"))
+    fs::write(group_file(slot_dir), format!("{group} {job} {}", now_ms()))
+}
+
+/// What a group file says: the group, its job, and when the command started.
+/// A group of 0 names no command: the slot was made, nothing runs in it yet.
+fn read_marker(slot_dir: &Path) -> Option<(u32, String, Option<i64>)> {
+    let text = fs::read_to_string(group_file(slot_dir)).ok()?;
+    let mut words = text.split_whitespace();
+    let group = words.next()?.parse().ok()?;
+    let job = words.next().unwrap_or("-").to_string();
+    Some((group, job, words.next().and_then(|ms| ms.parse().ok())))
+}
+
+/// Whether `slot_dir`'s group file names `group` as the group of `job`'s
+/// command.
+pub fn marked_by(slot_dir: &Path, group: u32, job: &str) -> bool {
+    read_marker(slot_dir)
+        .is_some_and(|(marked, marked_job, _)| marked == group && marked_job == job)
 }
 
 /// Remove `slot_dir`'s group file, when it still names `group`: a later
 /// build's is left alone.
 pub fn unmark_group(slot_dir: &Path, group: u32) {
-    let file = group_file(slot_dir);
-    let mine = fs::read_to_string(&file)
-        .is_ok_and(|text| text.split_whitespace().next() == Some(&group.to_string()));
-    if mine {
-        let _ = fs::remove_file(file);
+    if read_marker(slot_dir).is_some_and(|(marked, ..)| marked == group) {
+        let _ = fs::remove_file(group_file(slot_dir));
     }
 }
 
@@ -116,67 +220,212 @@ pub struct Expired {
     /// Where its build directory was set aside, when a survivor may still
     /// write to it.
     pub set_aside: Option<PathBuf>,
+    /// The slot's guard was copying its build back and kept the slot's
+    /// lock: nothing was touched, and the hold is expired at a later tick.
+    #[serde(default)]
+    pub busy: bool,
 }
 
-/// Expire the command that last built in `slot_dir`: the group its group
-/// file names, else `held`, the group and job the persisted hold names. With
-/// `kill`, the group is sent SIGKILL first (a slot's next build does not
-/// kill: a group id read from a stale file may since name another group).
+/// The command a persisted hold names: its process group, its job, and when
+/// it started.
+#[derive(Debug, Clone, Copy)]
+pub struct Held<'a> {
+    pub group: u32,
+    pub job: &'a str,
+    pub started_ms: Option<i64>,
+}
+
+/// How much younger than the recorded start a group's leader may be and
+/// still be the command: process start times are read to the second.
+const START_SLACK_MS: i64 = 5_000;
+
+/// When process `pid` started, in unix ms, to the second; `None` when there
+/// is no such process or `ps` cannot say.
+fn process_start_ms(pid: libc::pid_t) -> Option<i64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .env("LC_ALL", "C")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (days, clock) = match text.trim().split_once('-') {
+        Some((days, clock)) => (days.parse::<i64>().ok()?, clock),
+        None => (0, text.trim()),
+    };
+    let mut seconds = 0;
+    for part in clock.split(':') {
+        seconds = seconds * 60 + part.parse::<i64>().ok()?;
+    }
+    Some(now_ms() - (days * 86_400 + seconds) * 1_000)
+}
+
+/// Whether process group `group` is the command that started at `started_ms`
+/// and still runs: the group exists, and its leader (the command itself),
+/// when it is still a process, started no later than the command did. A
+/// leader that started after the command is another command that was given
+/// the id once the original group was gone. A group whose leader has gone is
+/// taken for the original: the id of a group with members is not reused.
+fn is_the_command(group: libc::pid_t, started_ms: Option<i64>) -> bool {
+    if group <= 1 || !alive(-group) {
+        return false;
+    }
+    match (started_ms, process_start_ms(group)) {
+        (Some(started), Some(leader)) => leader <= started + START_SLACK_MS,
+        _ => true,
+    }
+}
+
+/// Expire the command that last built in slot `slot` of the cache `cache`: the
+/// group `held`, the one the persisted hold names, else the group its group
+/// file names (a slot's next build passes no `held`, and does not kill: a group
+/// id read from a stale file may since name another group). With `kill`, the
+/// group is sent SIGKILL first, once its leader's start time says it is still
+/// the command that started. A holder whose slot a later build has taken
+/// (its group file names another command) is killed but its directory, which
+/// belongs to the later build, is left alone.
+///
 /// When a process of the group is left, the directory is renamed beside
-/// itself as `slot-<n>.expired-<job>-<group>`, so the slot's next build
-/// starts in a fresh one; [`sweep_set_aside`] removes it once the group is
-/// gone (D-848-1).
+/// itself as `slot-<n>.expired-<job>-<group>`, and the slot's next build
+/// runs at a new path (`slot-<n>.g<k>`), so a survivor that opens the old
+/// pathname again never meets it; [`sweep_set_aside`] removes the set-aside
+/// directory once the group is gone (D-848-1).
 ///
 /// The group file stays until the group is gone or the directory is set
 /// aside; when the rename fails with a survivor alive it is written if it was
 /// not there, and the error returned, so the slot's next build, which
 /// retries the rename, never starts in a directory a survivor writes to.
-pub fn expire_slot(slot_dir: &Path, held: Option<(u32, &str)>, kill: bool) -> io::Result<Expired> {
-    let file = group_file(slot_dir);
-    let text = fs::read_to_string(&file).unwrap_or_default();
-    let mut words = text.split_whitespace();
-    let named = words.next().and_then(|word| word.parse::<u32>().ok());
-    let marked_job = words.next();
-    let job = marked_job.or(held.map(|(_, job)| job)).unwrap_or("unknown");
+///
+/// Waits up to `wait` for a guard that is copying back; when it does not
+/// finish, `busy` is set and nothing is touched.
+pub fn expire_slot(
+    cache: &Path,
+    slot: u32,
+    held: Option<Held<'_>>,
+    kill: bool,
+    wait: std::time::Duration,
+) -> io::Result<Expired> {
+    let Some(_lock) = lock_slot(cache, slot, wait)? else {
+        return Ok(Expired {
+            survivors: Vec::new(),
+            set_aside: None,
+            busy: true,
+        });
+    };
+    expire_locked(cache, slot, held, kill)
+}
+
+fn expire_locked(
+    cache: &Path,
+    slot: u32,
+    held: Option<Held<'_>>,
+    kill: bool,
+) -> io::Result<Expired> {
+    let slot_dir = current_dir(cache, slot);
+    let file = group_file(&slot_dir);
+    let marker = read_marker(&slot_dir);
     let mut left = Expired {
         survivors: Vec::new(),
         set_aside: None,
+        busy: false,
     };
-    let Some(group) = named
-        .or(held.map(|(group, _)| group))
-        .and_then(|group| libc::pid_t::try_from(group).ok())
-    else {
-        let _ = fs::remove_file(&file);
+    // Whose command, and whether the directory is that command's.
+    let (group, job, started_ms, own_dir) = match (held, &marker) {
+        (Some(held), Some((marked, marked_job, _)))
+            if *marked != held.group || marked_job != held.job =>
+        {
+            (held.group, held.job.to_string(), held.started_ms, false)
+        }
+        (Some(held), marker) => {
+            let started = marker
+                .as_ref()
+                .and_then(|(_, _, started)| *started)
+                .or(held.started_ms);
+            (held.group, held.job.to_string(), started, true)
+        }
+        (None, Some((marked, marked_job, started))) if *marked > 1 => {
+            (*marked, marked_job.clone(), *started, true)
+        }
+        (None, _) => {
+            let _ = fs::remove_file(&file);
+            return Ok(left);
+        }
+    };
+    let forget = || {
+        if own_dir {
+            let _ = fs::remove_file(&file);
+        }
+    };
+    let Ok(group) = libc::pid_t::try_from(group) else {
+        forget();
         return Ok(left);
     };
-    let aside = beside(slot_dir, &format!(".expired-{job}-{group}"));
-    if group <= 1 || !alive(-group) {
-        let _ = fs::remove_file(&file);
+    if !is_the_command(group, started_ms) {
+        forget();
         return Ok(left);
     }
     if kill {
-        // SAFETY: SIGKILL to the process group yard started for the command.
+        // SAFETY: SIGKILL to the process group yard started for the command,
+        // its leader's start time checked above.
         unsafe { libc::kill(-group, libc::SIGKILL) };
         for _ in 0..20 {
             if !alive(-group) {
-                let _ = fs::remove_file(&file);
+                forget();
                 return Ok(left);
             }
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
     }
     left.survivors = group_pids(group);
-    if slot_dir.is_dir()
-        && let Err(error) = fs::rename(slot_dir, &aside)
-    {
-        if marked_job.is_none() {
-            let _ = fs::write(&file, format!("{group} {job}"));
+    if !own_dir {
+        // A later build's directory: the holder's own was set aside when
+        // that build was made.
+        left.set_aside = set_aside_of(cache, &job, group);
+        return Ok(left);
+    }
+    let aside = beside(&slot_dir, &format!(".expired-{job}-{group}"));
+    let moved = slot_dir.is_dir();
+    if moved && let Err(error) = fs::rename(&slot_dir, &aside) {
+        if marker.is_none() {
+            let started = started_ms.map_or(String::new(), |ms| format!(" {ms}"));
+            let _ = fs::write(&file, format!("{group} {job}{started}"));
+        }
+        return Err(error);
+    }
+    if let Err(error) = bump_generation(cache, slot) {
+        if moved {
+            let _ = fs::rename(&aside, &slot_dir);
         }
         return Err(error);
     }
     let _ = fs::remove_file(&file);
-    left.set_aside = aside.is_dir().then_some(aside);
+    left.set_aside = (moved && aside.is_dir()).then_some(aside);
     Ok(left)
+}
+
+/// Move slot `slot` on to its next directory.
+fn bump_generation(cache: &Path, slot: u32) -> io::Result<()> {
+    let next = generation(cache, slot) + 1;
+    let file = generation_file(cache, slot);
+    let temp = beside(&file, ".new");
+    fs::write(&temp, next.to_string())?;
+    fs::rename(temp, file)
+}
+
+/// The set-aside directory of `job`'s command `group` under `cache`.
+fn set_aside_of(cache: &Path, job: &str, group: libc::pid_t) -> Option<PathBuf> {
+    let tail = format!(".expired-{job}-{group}");
+    fs::read_dir(cache)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.is_dir()
+                && path
+                    .file_name()
+                    .is_some_and(|name| name.to_string_lossy().ends_with(&tail))
+        })
 }
 
 /// The pids in process group `group`; the group's own id when they cannot
@@ -314,23 +563,15 @@ pub fn unmark_guard(worktrees: &Path, key: &str) {
 
 /// The keys of the guards on this host still running: those of the guard
 /// files under `worktrees` with one pid alive as a process or a process
-/// group, and those of `yard slot-guard` processes found in the host's process
-/// list (a guard the executable before the guard files started has no file).
+/// group. A guard removes its file once it has copied its build back, so a
+/// guard hung after that (freeing the slot) is not named: its command and its
+/// cleanup are over, and the hold is not kept for it.
 /// A file whose pids are all gone is left by a guard that was killed; it is
 /// removed. A file that cannot be read is kept and its guard counted as
 /// running: nothing says its pids are gone. An error is a guard directory
-/// that cannot be listed, or a process list that cannot be read (no `/proc`,
-/// as on a Mac, and no `ps`): neither is the same as holding no guard, and
-/// the caller reports the guards as unknown.
+/// that cannot be listed: not the same as holding no guard, and the caller
+/// reports the guards as unknown.
 pub fn running_guards(worktrees: &Path) -> io::Result<Vec<String>> {
-    let mut keys = guard_files_running(worktrees)?;
-    keys.extend(guards_by_command_line()?);
-    keys.sort();
-    keys.dedup();
-    Ok(keys)
-}
-
-pub fn guard_files_running(worktrees: &Path) -> io::Result<Vec<String>> {
     let entries = match fs::read_dir(guards_dir(worktrees)) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -365,57 +606,6 @@ pub fn guard_files_running(worktrees: &Path) -> io::Result<Vec<String>> {
     // read_dir has no order; the tests and logs want one.
     keys.sort();
     Ok(keys)
-}
-
-/// The slot keys of the `yard slot-guard <key> ...` processes on this host:
-/// from `/proc` where there is one, else from `ps`. Each is a guard, whatever
-/// executable started it.
-fn guards_by_command_line() -> io::Result<Vec<String>> {
-    if let Some(keys) = guards_in_proc(Path::new("/proc")) {
-        return Ok(keys);
-    }
-    let listed = std::process::Command::new("ps")
-        .args(["-Ao", "args="])
-        .env("LC_ALL", "C")
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()?;
-    if !listed.status.success() {
-        return Err(io::Error::other("ps could not list the processes"));
-    }
-    Ok(guards_in_ps(&String::from_utf8_lossy(&listed.stdout)))
-}
-
-/// The guard keys in `ps -o args=` output: a line whose second word is
-/// `slot-guard` and whose third is a key.
-fn guards_in_ps(listed: &str) -> Vec<String> {
-    listed
-        .lines()
-        .filter_map(|line| {
-            let mut words = line.split_whitespace().skip(1);
-            let (verb, key) = (words.next()?, words.next()?);
-            (verb == "slot-guard" && !key.starts_with('-')).then(|| key.to_string())
-        })
-        .collect()
-}
-
-/// The slot keys of the `yard slot-guard <key> ...` processes under `proc`,
-/// a `/proc`; `None` when it cannot be listed.
-fn guards_in_proc(proc: &Path) -> Option<Vec<String>> {
-    let entries = fs::read_dir(proc).ok()?;
-    let keys = entries
-        .flatten()
-        .filter(|entry| entry.file_name().to_string_lossy().parse::<u32>().is_ok())
-        .filter_map(|entry| {
-            let line = fs::read(entry.path().join("cmdline")).ok()?;
-            let mut args = line.split(|byte| *byte == 0);
-            let (_exe, verb, key) = (args.next()?, args.next()?, args.next()?);
-            let key = std::str::from_utf8(key).ok()?;
-            (verb == b"slot-guard" && !key.starts_with('-') && !key.is_empty())
-                .then(|| key.to_string())
-        })
-        .collect();
-    Some(keys)
 }
 
 /// The bytes of the files under `path`, symlinks not followed; 0 when it
@@ -491,13 +681,13 @@ mod tests {
         mark_guard(&root, "job.slot.1-2", &[999_999_999]).unwrap();
         mark_guard(&root, "job.slot.1-3", &[999_999_999, std::process::id()]).unwrap();
         assert_eq!(
-            guard_files_running(&root).unwrap(),
+            running_guards(&root).unwrap(),
             ["job.slot.1-1", "job.slot.1-3"]
         );
         // The dead one's file is gone; a freed guard's file is removed.
         assert!(!root.join(".guards/job.slot.1-2").exists());
         unmark_guard(&root, "job.slot.1-1");
-        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-3"]);
+        assert_eq!(running_guards(&root).unwrap(), ["job.slot.1-3"]);
     }
 
     #[test]
@@ -507,57 +697,24 @@ mod tests {
         // A directory in a file's place: reading it fails, as a transient
         // read error does.
         fs::create_dir_all(root.join(".guards/job.slot.1-4")).unwrap();
-        assert_eq!(guard_files_running(&root).unwrap(), ["job.slot.1-4"]);
+        assert_eq!(running_guards(&root).unwrap(), ["job.slot.1-4"]);
         assert!(root.join(".guards/job.slot.1-4").exists());
     }
 
     #[test]
     fn a_guard_directory_that_cannot_be_listed_is_an_error_and_no_directory_is_none() {
         let root = crate::testing::TempDir::new("slots", "unlisted");
-        assert_eq!(guard_files_running(&root).unwrap(), Vec::<String>::new());
+        assert_eq!(running_guards(&root).unwrap(), Vec::<String>::new());
         // `.guards` is a file: listing it fails for a reason other than
         // there being no guards.
         fs::write(root.join(".guards"), "").unwrap();
-        assert!(guard_files_running(&root).is_err());
-    }
-
-    #[test]
-    fn a_guard_the_old_executable_started_is_found_by_its_command_line() {
-        let proc = crate::testing::TempDir::new("slots", "proc");
-        let process = |pid: &str, args: &[&str]| {
-            fs::create_dir_all(proc.join(pid)).unwrap();
-            fs::write(proc.join(pid).join("cmdline"), args.join("\0")).unwrap();
-        };
-        process(
-            "11",
-            &["/usr/bin/yard", "slot-guard", "job.slot.1-1", "60", "x"],
-        );
-        // The freer is not a guard; nor is anything else.
-        process(
-            "12",
-            &["/usr/bin/yard", "slot-guard", "--free", "job.slot.1-2"],
-        );
-        process("13", &["/usr/bin/yard", "status"]);
-        fs::create_dir_all(proc.join("self")).unwrap();
-        assert_eq!(guards_in_proc(&proc).unwrap(), ["job.slot.1-1"]);
-        // No `/proc` (a Mac): the scan says it could not look.
-        assert_eq!(guards_in_proc(&proc.join("none")), None);
-    }
-
-    #[test]
-    fn a_guard_the_old_executable_started_is_found_in_the_ps_listing() {
-        let listed = "/sbin/launchd\n\
-            /usr/bin/yard slot-guard job.slot.1-1 60 x\n\
-              /usr/bin/yard slot-guard --free job.slot.1-2\n\
-            /usr/bin/yard status\n\
-            vim slot-guard\n";
-        assert_eq!(guards_in_ps(listed), ["job.slot.1-1"]);
+        assert!(running_guards(&root).is_err());
     }
 
     #[test]
     fn a_slot_directory_over_the_cap_is_removed_and_the_cache_kept() {
         let root = crate::testing::TempDir::new("slots", "cap");
-        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         fs::create_dir_all(paths.slot_dir.join("target")).unwrap();
         fs::write(paths.slot_dir.join("target/big"), vec![0u8; 2048]).unwrap();
         fs::write(paths.cache.join("shared"), "kept").unwrap();
@@ -605,43 +762,78 @@ mod tests {
         assert_eq!(repo_of(w, Path::new("/elsewhere/o/r/t-1")), None);
     }
 
+    /// A command in its own process group, running `script`.
+    fn spawn_group(script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        crate::testing::command("sh")
+            .arg("-c")
+            .arg(script)
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
+    /// Wait for `child` as its guard would, so a killed command leaves no
+    /// zombie to count as a survivor.
+    fn reaper(mut child: std::process::Child) -> std::thread::JoinHandle<std::process::ExitStatus> {
+        std::thread::spawn(move || child.wait().unwrap())
+    }
+
+    fn stop(mut child: std::process::Child) {
+        child.kill().unwrap();
+        child.wait().unwrap();
+    }
+
+    /// Wait until `done` holds; fails after a generous bound.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let limit = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !done() {
+            assert!(std::time::Instant::now() < limit, "timed out: {what}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    const SHORT: std::time::Duration = std::time::Duration::from_millis(100);
+
+    fn aside_of(paths: &SlotPaths, dir: &str, group: u32) -> PathBuf {
+        paths
+            .cache
+            .join(format!("{dir}.expired-t-1-build-1-{group}"))
+    }
+
     /// A command left running in a slot past its hold's deadline (D-848-1):
     /// the slot's next build sets its directory aside and starts in a fresh
     /// one, and the set-aside directory goes once its group has exited.
     #[test]
     fn a_survivor_s_directory_is_set_aside_and_removed_once_it_exits() {
-        use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slots", "set-aside");
-        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
-        fs::write(paths.slot_dir.join("old"), "built").unwrap();
-        let mut survivor = crate::testing::command("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let first = paths.slot_dir.clone();
+        fs::write(first.join("old"), "built").unwrap();
+        let survivor = spawn_group("sleep 30");
         let group = survivor.id();
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
 
         paths.make(None).unwrap();
-        assert!(
-            !paths.slot_dir.join("old").exists(),
-            "the next build reused it"
-        );
-        let aside = paths
-            .cache
-            .join(format!("slot-1.expired-t-1-build-1-{group}"));
+        assert_ne!(paths.slot_dir, first, "the next build reused the path");
+        assert!(!paths.slot_dir.join("old").exists());
+        let aside = aside_of(&paths, "slot-1", group);
         assert!(aside.join("old").exists());
         assert!(
             sweep_set_aside(&root).is_empty(),
             "removed while its group ran"
         );
 
-        survivor.kill().unwrap();
-        survivor.wait().unwrap();
+        stop(survivor);
         assert_eq!(sweep_set_aside(&root), vec![aside.clone()]);
         assert!(!aside.exists());
         assert!(paths.slot_dir.is_dir());
+        // The build after keeps the new path: it is warm, not set aside.
+        let second = paths.slot_dir.clone();
+        paths.make(None).unwrap();
+        assert_eq!(paths.slot_dir, second);
+        assert_eq!(SlotPaths::new(&root, Path::new("o/r"), 1).slot_dir, second);
     }
 
     /// A slot whose last command's group is gone keeps its directory: the
@@ -649,113 +841,272 @@ mod tests {
     #[test]
     fn a_slot_whose_group_is_gone_keeps_its_directory() {
         let root = crate::testing::TempDir::new("slots", "group-gone");
-        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
         fs::write(paths.slot_dir.join("old"), "built").unwrap();
         mark_group(&paths.slot_dir, i32::MAX as u32, "t-1-build-1").unwrap();
+        let before = paths.slot_dir.clone();
         paths.make(None).unwrap();
+        assert_eq!(paths.slot_dir, before);
         assert!(paths.slot_dir.join("old").exists());
-        assert!(!group_file(&paths.slot_dir).exists());
+        // The new build's directory is marked as made, naming no command.
+        assert_eq!(read_marker(&paths.slot_dir).unwrap().0, 0);
     }
 
     /// A hold carried from before the group file existed names its group and
     /// job only in the store: the survivor's directory is still set aside.
     #[test]
     fn a_survivor_named_only_by_the_hold_is_set_aside() {
-        use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slots", "hold-only");
-        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
+        fs::remove_file(group_file(&paths.slot_dir)).unwrap();
         fs::write(paths.slot_dir.join("old"), "built").unwrap();
-        let mut survivor = crate::testing::command("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let survivor = spawn_group("sleep 30");
         let group = survivor.id();
-        assert!(!group_file(&paths.slot_dir).exists());
 
-        let left = expire_slot(&paths.slot_dir, Some((group, "t-1-build-1")), false).unwrap();
-        let aside = paths
-            .cache
-            .join(format!("slot-1.expired-t-1-build-1-{group}"));
+        let held = Held {
+            group,
+            job: "t-1-build-1",
+            started_ms: Some(now_ms()),
+        };
+        let left = expire_slot(&paths.cache, 1, Some(held), false, SHORT).unwrap();
+        let aside = aside_of(&paths, "slot-1", group);
         assert_eq!(left.set_aside, Some(aside.clone()));
         assert!(left.survivors.contains(&i64::from(group)));
         assert!(aside.join("old").exists());
         assert!(!paths.slot_dir.exists());
-        survivor.kill().unwrap();
-        survivor.wait().unwrap();
+        assert_ne!(
+            SlotPaths::new(&root, Path::new("o/r"), 1).slot_dir,
+            paths.slot_dir
+        );
+        stop(survivor);
     }
 
     /// A rename that fails leaves the group file, and the slot's next build
     /// fails too, rather than start in a directory a survivor writes to.
     #[test]
     fn a_failed_set_aside_keeps_the_marker_and_the_next_build_fails() {
-        use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slots", "rename-fails");
-        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
-        let mut survivor = crate::testing::command("sleep")
-            .arg("30")
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let first = paths.slot_dir.clone();
+        let survivor = spawn_group("sleep 30");
         let group = survivor.id();
+        mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
         // A non-empty directory in the way makes the rename fail.
-        let aside = paths
-            .cache
-            .join(format!("slot-1.expired-t-1-build-1-{group}"));
+        let aside = aside_of(&paths, "slot-1", group);
         fs::create_dir_all(&aside).unwrap();
         fs::write(aside.join("blocker"), "x").unwrap();
 
-        assert!(expire_slot(&paths.slot_dir, Some((group, "t-1-build-1")), false).is_err());
-        assert_eq!(
-            fs::read_to_string(group_file(&paths.slot_dir)).unwrap(),
-            format!("{group} t-1-build-1")
-        );
+        let held = Held {
+            group,
+            job: "t-1-build-1",
+            started_ms: None,
+        };
+        assert!(expire_slot(&paths.cache, 1, Some(held), false, SHORT).is_err());
+        assert!(marked_by(&first, group, "t-1-build-1"));
         assert!(paths.make(None).is_err());
+        assert_eq!(SlotPaths::new(&root, Path::new("o/r"), 1).slot_dir, first);
 
         fs::remove_dir_all(&aside).unwrap();
         paths.make(None).unwrap();
         assert!(aside.is_dir());
-        survivor.kill().unwrap();
-        survivor.wait().unwrap();
+        stop(survivor);
     }
 
     /// A survivor's open files follow the renamed directory: what it writes
     /// through them lands in the set-aside directory, not the fresh one.
     #[test]
     fn a_survivor_s_open_file_is_written_in_the_set_aside_directory() {
-        use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slots", "open-file");
-        let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
         let log = paths.slot_dir.join("log");
-        let mut survivor = crate::testing::command("sh")
-            .arg("-c")
-            .arg(format!(
-                "exec 3>{}; while :; do echo x >&3; sleep 0.05; done",
-                log.display()
-            ))
-            .process_group(0)
-            .spawn()
-            .unwrap();
+        let survivor = spawn_group(&format!(
+            "exec 3>{}; while :; do echo x >&3; sleep 0.05; done",
+            log.display()
+        ));
         let group = survivor.id();
-        while fs::metadata(&log).is_err() {
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        until("the survivor opens its log", || fs::metadata(&log).is_ok());
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
         paths.make(None).unwrap();
 
-        let aside_log = paths
-            .cache
-            .join(format!("slot-1.expired-t-1-build-1-{group}"))
-            .join("log");
+        let aside_log = aside_of(&paths, "slot-1", group).join("log");
         let before = fs::metadata(&aside_log).unwrap().len();
-        std::thread::sleep(std::time::Duration::from_millis(400));
-        assert!(fs::metadata(&aside_log).unwrap().len() > before);
+        until("the survivor writes again", || {
+            fs::metadata(&aside_log).is_ok_and(|meta| meta.len() > before)
+        });
         assert!(!log.exists(), "the survivor wrote into the fresh directory");
-        survivor.kill().unwrap();
-        survivor.wait().unwrap();
+        stop(survivor);
+    }
+
+    /// A survivor that opens a file by the pathname it was given (a
+    /// `CARGO_TARGET_DIR`) after the next build started meets no file of
+    /// that build: the build runs at another path (D-848-1).
+    #[test]
+    fn a_survivor_opening_the_old_pathname_never_writes_into_the_next_build() {
+        let root = crate::testing::TempDir::new("slots", "reopen");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let old = paths.slot_dir.clone();
+        let flag = root.join("go");
+        let survivor = spawn_group(&format!(
+            "while [ ! -e {flag} ]; do sleep 0.02; done; \
+             while :; do mkdir -p {old}; echo x >> {old}/new; sleep 0.02; done",
+            flag = flag.display(),
+            old = old.display()
+        ));
+        let group = survivor.id();
+        mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
+
+        paths.make(None).unwrap();
+        fs::write(paths.slot_dir.join("mine"), "next build").unwrap();
+        fs::write(&flag, "").unwrap();
+        until("the survivor writes by the old pathname", || {
+            old.join("new").exists()
+        });
+        assert_ne!(paths.slot_dir, old);
+        assert!(!paths.slot_dir.join("new").exists());
+        assert!(paths.slot_dir.join("mine").exists());
+        stop(survivor);
+    }
+
+    /// An expiry that arrives after the holder freed its slot and a later
+    /// build took it kills the holder's group only: the later build and its
+    /// directory are left alone (the marker names another command).
+    #[test]
+    fn a_late_expiry_of_an_earlier_holder_leaves_the_next_build_alone() {
+        let root = crate::testing::TempDir::new("slots", "late-expiry");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let a = spawn_group("sleep 30");
+        let a_group = a.id();
+        let a_done = reaper(a);
+        let started = Some(now_ms());
+        mark_group(&paths.slot_dir, a_group, "t-1-build-1").unwrap();
+        // A frees its slot; B makes it and starts its command.
+        unmark_group(&paths.slot_dir, a_group);
+        paths.make(None).unwrap();
+        let mut b = spawn_group("sleep 30");
+        let b_group = b.id();
+        let held = Held {
+            group: a_group,
+            job: "t-1-build-1",
+            started_ms: started,
+        };
+
+        // Before B names its group, the directory is B's already.
+        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(left.survivors.is_empty() && left.set_aside.is_none());
+        assert!(paths.slot_dir.is_dir(), "B's fresh directory was set aside");
+        assert!(
+            !a_done.join().unwrap().success(),
+            "A's group was not killed"
+        );
+
+        // After, B's marker is not A's either.
+        mark_group(&paths.slot_dir, b_group, "t-2-build-1").unwrap();
+        let again = spawn_group("sleep 30");
+        let again_group = again.id();
+        let again_done = reaper(again);
+        let held = Held {
+            group: again_group,
+            job: "t-1-build-1",
+            ..held
+        };
+        expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(!again_done.join().unwrap().success());
+        assert!(b.try_wait().unwrap().is_none(), "B's group was killed");
+        assert!(marked_by(&paths.slot_dir, b_group, "t-2-build-1"));
+        assert!(paths.slot_dir.is_dir());
+        stop(b);
+    }
+
+    /// A group id read from a stale marker or hold, once another command
+    /// has it, is the original command gone: the other is not signalled and
+    /// its directory is not set aside.
+    #[test]
+    fn a_group_id_another_command_now_holds_is_not_killed() {
+        let root = crate::testing::TempDir::new("slots", "recycled");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        fs::write(paths.slot_dir.join("old"), "built").unwrap();
+        let mut other = spawn_group("sleep 30");
+        let group = other.id();
+        let an_hour_ago = now_ms() - 3_600_000;
+
+        // The marker says the command started an hour before this group's
+        // leader did.
+        fs::write(
+            group_file(&paths.slot_dir),
+            format!("{group} t-1-build-1 {an_hour_ago}"),
+        )
+        .unwrap();
+        let left = expire_slot(&paths.cache, 1, None, true, SHORT).unwrap();
+        assert!(left.survivors.is_empty() && left.set_aside.is_none());
+        assert!(other.try_wait().unwrap().is_none(), "the other was killed");
+        assert!(paths.slot_dir.join("old").exists());
+        assert!(!group_file(&paths.slot_dir).exists());
+
+        // The same for a hold with no marker.
+        let held = Held {
+            group,
+            job: "t-1-build-1",
+            started_ms: Some(an_hour_ago),
+        };
+        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(left.survivors.is_empty() && left.set_aside.is_none());
+        assert!(other.try_wait().unwrap().is_none(), "the other was killed");
+        assert!(paths.slot_dir.join("old").exists());
+        stop(other);
+    }
+
+    /// A guard that holds the slot's lock, copying its build back, keeps its
+    /// slot: an expiry finds it busy and touches nothing, and the next build
+    /// waits for it.
+    #[test]
+    fn a_guard_copying_back_keeps_the_slot_from_expiry_and_the_next_build() {
+        let root = crate::testing::TempDir::new("slots", "locked");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        fs::write(paths.slot_dir.join("old"), "built").unwrap();
+        let survivor = spawn_group("sleep 30");
+        let group = survivor.id();
+        let done = reaper(survivor);
+        mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
+        let held = Held {
+            group,
+            job: "t-1-build-1",
+            started_ms: Some(now_ms()),
+        };
+
+        let lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
+        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(left.busy && left.survivors.is_empty() && left.set_aside.is_none());
+        assert!(alive(-(group as libc::pid_t)), "killed while copying back");
+        assert!(paths.slot_dir.join("old").exists());
+        assert_eq!(
+            paths.make_waiting(None, SHORT).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+        drop(lock);
+
+        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(!left.busy && left.survivors.is_empty());
+        let status = done.join().unwrap();
+        assert!(!status.success(), "{status:?} {left:?}");
+    }
+
+    /// A guard whose file is gone has finished its copy back: a guard hung
+    /// afterwards, freeing the slot, is not named, and its hold is not kept.
+    #[test]
+    fn a_guard_hung_after_its_copy_back_is_not_named_as_running() {
+        let root = crate::testing::TempDir::new("slots", "hung");
+        mark_guard(&root, "job.slot.1-1", &[std::process::id()]).unwrap();
+        assert_eq!(running_guards(&root).unwrap(), ["job.slot.1-1"]);
+        // This test's process is the hung guard: alive, with no file.
+        unmark_guard(&root, "job.slot.1-1");
+        assert!(running_guards(&root).unwrap().is_empty());
     }
 }

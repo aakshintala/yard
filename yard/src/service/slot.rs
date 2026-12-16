@@ -346,8 +346,7 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
 /// guard file says whether the guard still runs.
 pub fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
     guard_alive(hold)
-        || slots::guard_files_running(&config.worktrees)
-            .is_ok_and(|running| running.contains(&hold.key))
+        || slots::running_guards(&config.worktrees).is_ok_and(|running| running.contains(&hold.key))
 }
 
 /// Whether `hold`, a run's, is past its deadline: its `until_ms`, or the
@@ -379,22 +378,25 @@ pub fn deadline_passed(
 pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> slots::Expired {
     let paths = slots::SlotPaths::new(&config.worktrees, Path::new(&hold.repo), hold.slot);
     let group = hold.guard_pid.and_then(|pid| u32::try_from(pid).ok());
-    slots::expire_slot(
-        &paths.slot_dir,
-        group.map(|group| (group, hold.job())),
-        true,
+    let held = group.map(|group| slots::Held {
+        group,
+        job: hold.job(),
+        started_ms: hold.started_ms,
+    });
+    slots::expire_slot(&paths.cache, hold.slot, held, true, slots::EXPIRE_LOCK_WAIT).unwrap_or_else(
+        |error| {
+            eprintln!(
+                "yardd: setting aside {} of the expired hold {}: {error}",
+                paths.slot_dir.display(),
+                hold.key
+            );
+            slots::Expired {
+                survivors: group.map(i64::from).into_iter().collect(),
+                set_aside: None,
+                busy: false,
+            }
+        },
     )
-    .unwrap_or_else(|error| {
-        eprintln!(
-            "yardd: setting aside {} of the expired hold {}: {error}",
-            paths.slot_dir.display(),
-            hold.key
-        );
-        slots::Expired {
-            survivors: group.map(i64::from).into_iter().collect(),
-            set_aside: None,
-        }
-    })
 }
 
 /// Expire `hold` on `host`'s worker, as [`expire_here`] does: what it left,
@@ -410,11 +412,21 @@ pub fn expire_on_worker(
         slot: hold.slot,
         group: hold.guard_pid.and_then(|pid| u32::try_from(pid).ok()),
         job: hold.job().to_string(),
+        started_ms: hold.started_ms,
     };
     on_worker(shared, host, call)
         .and_then(|ok| serde_json::from_value(ok).map_err(|error| error.to_string()))
         .inspect_err(|error| eprintln!("yardd: expiring {} on {host}: {error}", hold.key))
         .ok()
+}
+
+/// The keys of the guards `host`'s worker finds running now; an error when it
+/// is not connected or cannot say.
+pub fn guards_on_worker(shared: &Shared, host: &str) -> Result<Vec<String>, String> {
+    let listed = on_worker(shared, host, CacheCall::Guards)?;
+    serde_json::from_value::<Option<Vec<String>>>(listed)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{host}'s worker cannot list its guards"))
 }
 
 /// Whether `hold`'s recorded guard pid runs here, as a process or a group.
@@ -572,6 +584,8 @@ mod tests {
         // files back) is still running though its command is gone.
         std::sync::atomic::AtomicBool,
         std::sync::atomic::AtomicBool,
+        // The holds a sweep asked their worker about.
+        Mutex<Vec<String>>,
     );
 
     impl Kept {
@@ -646,6 +660,9 @@ mod tests {
         }
         fn runs_here(&self, _host: &str) -> bool {
             !self.2.load(std::sync::atomic::Ordering::SeqCst)
+        }
+        fn check_on_worker(&self, hold: &SlotHold) {
+            self.6.lock().unwrap().push(hold.key.clone());
         }
     }
 
@@ -1136,6 +1153,28 @@ mod tests {
         assert!(ledger.0.lock().unwrap().is_empty());
     }
 
+    /// A claimed hold on a worker host, within its deadline, is put to its
+    /// worker at each sweep, which names the guards running now; one on a host
+    /// yardd runs is judged here, and the worker is not asked (t-848).
+    #[test]
+    fn a_claimed_hold_on_a_worker_host_is_checked_with_its_worker_at_each_sweep() {
+        let (ledger, shared, config, _store, _id, _job, key) =
+            expired_claim(i64::from(i32::MAX), true);
+        ledger.0.lock().unwrap()[0].until_ms = Some(i64::MAX);
+        let host = config.service.host.clone();
+        shared.slots(&host).sweep_holds_now();
+        shared.slots(&host).sweep_holds_now();
+        assert_eq!(*ledger.6.lock().unwrap(), vec![key.clone(), key.clone()]);
+        // Not freed here: the worker's answer frees it.
+        assert_eq!(shared.slots(&host).number(&key), Some(1));
+
+        let (here, shared, config, _store, _id, _job, _key) =
+            expired_claim(i64::from(std::process::id()), false);
+        here.0.lock().unwrap()[0].until_ms = Some(i64::MAX);
+        shared.slots(&config.service.host).sweep_holds_now();
+        assert!(here.6.lock().unwrap().is_empty());
+    }
+
     /// A hold whose command is gone while its guard copies files back is kept:
     /// freeing it would let the next build prepare the directory the guard
     /// reads (t-848).
@@ -1230,6 +1269,25 @@ mod tests {
         assert!(!build_runs(&config, &hold));
     }
 
+    /// A guard hung after its command and copy-back are over (its guard file
+    /// is removed), even one whose command line names the hold, is not
+    /// evidence the build runs: the hold is released at the next tick rather
+    /// than at its deadline (t-848).
+    #[test]
+    fn a_hung_guard_whose_command_and_copy_back_are_over_does_not_keep_the_hold() {
+        let root = crate::testing::TempDir::new("slot", "hung-guard");
+        let config = config(&root);
+        let hold = hold_of(&config, "x", Some(i64::from(i32::MAX)));
+        let mut hung = crate::testing::command("sh")
+            .args(["-c", "sleep 30", "yard", "slot-guard", &hold.key])
+            .spawn()
+            .unwrap();
+        assert!(!build_runs(&config, &hold));
+        assert!(!guard_runs(&config, &hold.host, &hold));
+        let _ = hung.kill();
+        let _ = hung.wait();
+    }
+
     /// At its deadline a survivor that cannot be killed (here a zombie, whose
     /// parent has not waited for it) leaves the slot's directory set aside
     /// with its pid named, the next build gets a fresh one, and the old one
@@ -1239,7 +1297,7 @@ mod tests {
         use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slot", "expire-survivor");
         let config = config(&root);
-        let paths = slots::SlotPaths::new(&root, Path::new("example/widgets"), 1);
+        let mut paths = slots::SlotPaths::new(&root, Path::new("example/widgets"), 1);
         paths.make(None).unwrap();
         std::fs::write(paths.slot_dir.join("old"), "built").unwrap();
         let mut leader = crate::testing::command("true")
@@ -1247,8 +1305,23 @@ mod tests {
             .spawn()
             .unwrap();
         let group = leader.id();
+        slots::mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
         // Exited, not yet waited for: still in its group, and SIGKILL-proof.
-        std::thread::sleep(Duration::from_millis(300));
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = crate::testing::command("ps")
+                .args(["-o", "stat=", "-p", &group.to_string()])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&state.stdout)
+                .trim()
+                .starts_with('Z')
+            {
+                break;
+            }
+            assert!(std::time::Instant::now() < limit, "the leader never exited");
+            std::thread::sleep(Duration::from_millis(10));
+        }
         let hold = hold_of(&config, "x", Some(i64::from(group)));
 
         let left = expire_here(&config, &hold);
@@ -1269,6 +1342,117 @@ mod tests {
         assert!(paths.slot_dir.is_dir());
     }
 
+    /// Wait until the process `pid` has exited and is not yet waited for.
+    fn wait_for_zombie(pid: u32) {
+        let limit = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            let state = crate::testing::command("ps")
+                .args(["-o", "stat=", "-p", &pid.to_string()])
+                .output()
+                .unwrap();
+            if String::from_utf8_lossy(&state.stdout)
+                .trim()
+                .starts_with('Z')
+            {
+                return;
+            }
+            assert!(std::time::Instant::now() < limit, "{pid} never exited");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The whole path, through the gate's sweep and the ledger yardd runs
+    /// on: a held slot past its deadline with a surviving process is freed,
+    /// `slot.expired` names the host, slot, job, survivors and set-aside
+    /// path, the coordinator gets an alert, the next build starts in a fresh
+    /// directory, and the old one goes when the survivor exits (D-848-1).
+    #[test]
+    fn a_held_slot_past_its_deadline_with_a_survivor_is_expired_end_to_end() {
+        use std::os::unix::process::CommandExt;
+        let root = crate::testing::TempDir::new("slot", "expire-e2e");
+        let mut config = Config::parse(&crate::config::testing::text("yard.db"), &root).unwrap();
+        config.worktrees = root.join("worktrees");
+        let store =
+            Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+        let shared = crate::service::started(&config, &store, Vec::new()).unwrap();
+        let host = config.service.host.clone();
+        shared.slots(&host).set_cap(1);
+        let (id, job) = lane(&store, &host);
+        let zero = Duration::ZERO;
+        let first = take(&config, &store, &shared, id, &job, zero, &mut never()).unwrap();
+        let key = first.value["key"].as_str().unwrap().to_string();
+        let (repo, slot) = (
+            first.value["repo"].as_str().unwrap().to_string(),
+            first.value["slot"].as_u64().unwrap() as u32,
+        );
+        // The command: its group's leader has exited but is not waited for,
+        // so it stays a survivor SIGKILL cannot remove.
+        let mut leader = crate::testing::command("true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = leader.id();
+        claim(&config, &store, &shared, id, &key, Some(group)).unwrap();
+        let mut paths = slots::SlotPaths::new(&config.worktrees, Path::new(&repo), slot);
+        paths.make(None).unwrap();
+        std::fs::write(paths.slot_dir.join("old"), "built").unwrap();
+        slots::mark_group(&paths.slot_dir, group, &job).unwrap();
+        wait_for_zombie(group);
+        store.extend_slot_hold(&key, 1).unwrap();
+
+        shared.slots(&host).sweep_holds_now();
+
+        assert_eq!(shared.slots(&host).number(&key), None);
+        assert!(store.slot_holds(&host).unwrap().is_empty());
+        let aside = paths
+            .cache
+            .join(format!("slot-{slot}.expired-{job}-{group}"));
+        let events: Vec<_> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "slot.expired")
+            .collect();
+        assert_eq!(events.len(), 1, "{events:?}");
+        let payload = &events[0].payload;
+        assert_eq!(payload["host"], host.as_str());
+        assert_eq!(payload["slot"], slot);
+        assert_eq!(payload["job"], job.as_str());
+        assert_eq!(payload["survivors"], json!([group]));
+        assert_eq!(payload["set_aside"], aside.display().to_string());
+        let alert = store
+            .posts_since(crate::types::Timestamp(0))
+            .unwrap()
+            .into_iter()
+            .rfind(|post| post.kind == crate::store::PostKind::Alert)
+            .expect("an alert to the coordinator");
+        assert!(alert.body.contains(&host), "{}", alert.body);
+        assert!(alert.body.contains(&group.to_string()), "{}", alert.body);
+        // The next build gets the slot, in a fresh directory.
+        let (next_id, next_job) = lane(&store, &host);
+        let next = take(
+            &config,
+            &store,
+            &shared,
+            next_id,
+            &next_job,
+            zero,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(next.value["slot"], slot);
+        paths.make(None).unwrap();
+        assert!(!paths.slot_dir.join("old").exists());
+        assert!(aside.join("old").exists());
+        // The survivor exits: the set-aside directory goes.
+        leader.wait().unwrap();
+        assert_eq!(
+            slots::sweep_set_aside(&config.worktrees),
+            vec![aside.clone()]
+        );
+        assert!(!aside.exists());
+    }
+
     /// At its deadline a hold on a host yardd runs has its command's
     /// process group killed; with none left, no directory is set aside
     /// (t-848).
@@ -1283,6 +1467,7 @@ mod tests {
             .spawn()
             .unwrap();
         let group = i64::from(child.id());
+        let started = crate::ports::job_runner::remote::now_ms();
         // Reap it as its guard would, so the killed sleeper leaves no zombie.
         let reaped = std::thread::spawn(move || {
             let mut child = child;
@@ -1300,7 +1485,7 @@ mod tests {
             until_ms: Some(1),
             claim_by_ms: None,
             guard_pid: Some(group),
-            started_ms: Some(1),
+            started_ms: Some(started),
         };
         let expired = expire_here(&config, &hold);
         let status = reaped.join().unwrap().unwrap();

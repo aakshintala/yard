@@ -364,7 +364,8 @@ impl BuildSlots {
     /// runs, every one whose guard and command's group are gone, as yardd's
     /// start does ([`super::reserve_unfinished`]): a guard killed outright
     /// never frees its slot. A worker host's live holds are judged by its
-    /// guard listings ([`crate::service::dead_holds`]). Reads the kept holds
+    /// guard listings ([`crate::service::dead_holds`]) and, each sweep, by the
+    /// guards it names now ([`HoldLedger::check_on_worker`]). Reads the kept holds
     /// at most every [`ENDS_EVERY`]; whether a slot was given back.
     fn reap_ended(&self, taken: &mut Taken) -> bool {
         let Some((host, ledger)) = self.ledger.get() else {
@@ -391,6 +392,9 @@ impl BuildSlots {
             } else if here && hold.guard_pid.is_some() && !ledger.runs(&hold) {
                 ledger.dropped(&hold.key);
             } else {
+                if !here && hold.guard_pid.is_some() {
+                    ledger.check_on_worker(&hold);
+                }
                 continue;
             }
             taken.give_back(&hold.key);

@@ -725,3 +725,60 @@ fn status_lists_a_held_slot_with_its_ticket_job_and_age() {
     assert_eq!(held_of(&value)[0]["age_secs"], 120);
     assert!(text.contains("age 120s"), "{text}");
 }
+
+/// A held slot on the review worker shows in `yard status` with its holder,
+/// whether or not that worker is connected (t-848).
+#[test]
+fn status_lists_a_held_slot_on_the_review_worker_even_when_it_is_disconnected() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+    let dir = crate::testing::temp_path("status-held-review");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let fake = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let review = crate::store::REVIEW_WORKER;
+    let key = format!("t-7-review-1{}def", crate::service::slot::MARK);
+    store
+        .keep_slot_hold(&crate::store::SlotHold {
+            key: key.clone(),
+            host: review.to_string(),
+            ticket: Some(7),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    store.claim_slot_hold(&key, Some(1)).unwrap();
+    let started = store.slot_holds(review).unwrap()[0].started_ms.unwrap();
+    fake.advance(Duration::from_secs(42));
+    // No review worker is connected: the row still lists the hold.
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    let row = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == review)
+        .unwrap_or_else(|| panic!("no review-worker row: {value}"));
+    let held = &row["held"];
+    assert_eq!(held[0]["ticket"], 7, "{held}");
+    assert_eq!(held[0]["job"], "t-7-review-1", "{held}");
+    assert_eq!(held[0]["started_ms"], started, "{held}");
+    assert_eq!(held[0]["age_secs"], 42, "{held}");
+    assert!(
+        text.contains(&format!(
+            "held: slot 1 of example/widgets by t-7 job t-7-review-1, started {started} (ms since the epoch), age 42s"
+        )),
+        "{text}"
+    );
+}

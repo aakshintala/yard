@@ -90,11 +90,11 @@ fn a_heartbeat_names_no_guards_when_the_runner_cannot_say() {
 /// is expired by this call, not by dropping the row.
 #[test]
 fn an_expire_call_sets_aside_a_survivors_directory_on_the_runner() {
-    use crate::ports::job_runner::slots::{Expired, SlotPaths};
+    use crate::ports::job_runner::slots::{self as slots, Expired, SlotPaths};
     use std::os::unix::process::CommandExt;
     let dir = temp_dir("expire-call");
     let (_worker, theirs, mut yardd) = beating(&dir, |_| {});
-    let paths = SlotPaths::new(&theirs, Path::new("example/widgets"), 1);
+    let mut paths = SlotPaths::new(&theirs, Path::new("example/widgets"), 1);
     paths.make(None).unwrap();
     fs::write(paths.slot_dir.join("old"), "built").unwrap();
     // A zombie in its own group: it stays in the group, and no signal
@@ -104,6 +104,7 @@ fn an_expire_call_sets_aside_a_survivors_directory_on_the_runner() {
         .spawn()
         .unwrap();
     let group = survivor.id();
+    slots::mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
     let reply = yardd.call(
         Message::Cache {
             id: 1,
@@ -112,6 +113,7 @@ fn an_expire_call_sets_aside_a_survivors_directory_on_the_runner() {
                 slot: 1,
                 group: Some(group),
                 job: "t-1-build-1".to_string(),
+                started_ms: None,
             },
         },
         1,

@@ -279,6 +279,13 @@ pub trait HoldLedger: Send + Sync {
     fn runs_here(&self, _host: &str) -> bool {
         false
     }
+    /// A claimed hold on a worker host that has not ended: ask the worker,
+    /// from another thread, which guards run now, and free `hold` if its guard
+    /// is not among them (t-848). The question is sent after the claim, so a
+    /// live guard is in the answer: no listing read before the claim can
+    /// free it. Nothing happens when the worker is not connected; the next
+    /// sweep asks again.
+    fn check_on_worker(&self, _hold: &crate::store::SlotHold) {}
 }
 
 /// How often the kept holds are read for one past its deadline or whose

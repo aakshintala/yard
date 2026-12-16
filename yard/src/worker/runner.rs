@@ -401,11 +401,19 @@ impl Runner {
                 slot,
                 group,
                 job,
+                started_ms,
             } => {
                 let paths = slots::SlotPaths::new(&self.config.worktrees, Path::new(&repo), slot);
-                let held = group.map(|group| (group, job.as_str()));
-                let left = slots::expire_slot(&paths.slot_dir, held, true)
-                    .map_err(|error| failed(format!("expiring {repo}'s slot {slot}: {error}")))?;
+                let held = group.map(|group| slots::Held {
+                    group,
+                    job: job.as_str(),
+                    started_ms,
+                });
+                let left =
+                    slots::expire_slot(&paths.cache, slot, held, true, slots::EXPIRE_LOCK_WAIT)
+                        .map_err(|error| {
+                            failed(format!("expiring {repo}'s slot {slot}: {error}"))
+                        })?;
                 serde_json::to_value(left)
             }
         };

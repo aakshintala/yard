@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 14;
+pub const PROTOCOL: u32 = 15;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -181,12 +181,14 @@ pub enum CacheCall {
     /// Expire the build of `job` that held slot `slot` of `repo` past its
     /// deadline (D-848-1): kill its command's group, `group` when the slot
     /// holds no group file, and set its directory aside when a process is
-    /// left. The reply is an `Expired`.
+    /// left. `started_ms` is when the command started: a group whose leader
+    /// started later is another command. The reply is an `Expired`.
     Expire {
         repo: String,
         slot: u32,
         group: Option<u32>,
         job: String,
+        started_ms: Option<i64>,
     },
 }
 
@@ -1402,6 +1404,7 @@ mod tests {
                     slot: 2,
                     group: Some(4242),
                     job: "t-1-build-1".to_string(),
+                    started_ms: Some(1_000),
                 },
             },
             "cache",

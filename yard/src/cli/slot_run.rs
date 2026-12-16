@@ -32,7 +32,7 @@ use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
 use crate::ports::job_runner::slots::{
-    SlotPaths, fill_check_env, mark_group, mark_guard, unmark_group, unmark_guard,
+    self, SlotPaths, fill_check_env, mark_group, mark_guard, unmark_group, unmark_guard,
 };
 use crate::service::gate::CPU_HELD;
 
@@ -250,12 +250,17 @@ fn run_with(
     })
 }
 
+/// What [`slot_env`] made: the command's environment, its copy of the
+/// worktree under `slot_copy`, and the slot's paths, whose directory is the
+/// one the build runs in (a set-aside gave it a new name).
+type SlotEnv = (Vec<String>, Option<SlotCopy>, Option<SlotPaths>);
+
 /// The `check_env` entries for the slot yardd answered with: filled for
 /// it under `job_build_dir = "slot"`, after making `{cache}` and
 /// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
 /// placeholder; under `slot_copy`, filled, with the slot's copy made ready.
 /// Run by the guard once it holds the slot.
-fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>), CliError> {
+fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
     let entries: Vec<String> = taken["check_env"]
         .as_array()
         .into_iter()
@@ -263,7 +268,7 @@ fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>)
         .filter_map(|entry| entry.as_str().map(str::to_string))
         .collect();
     if taken["job_build_dir"].as_str() == Some("worktree") {
-        return Ok((fill_check_env(&entries, None), None));
+        return Ok((fill_check_env(&entries, None), None, None));
     }
     let repo = taken["repo"].as_str().unwrap_or_default();
     let slot = taken["slot"]
@@ -271,30 +276,46 @@ fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>)
         .and_then(|slot| u32::try_from(slot).ok())
         .ok_or_else(|| CliError::Service("yardd's slot answer holds no slot".to_string()))?;
     let worktrees = worktrees_root_of(top, repo)?;
-    let paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
+    let mut paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
     paths
         .make(taken["cache_max_gb"].as_u64())
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
     let mut env = fill_check_env(&entries, Some(&paths));
     if taken["job_build_dir"].as_str() != Some("slot_copy") {
-        return Ok((env, None));
+        return Ok((env, None, Some(paths)));
     }
     let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
     let copy = SlotCopy::prepare(top, &paths.slot_dir, copy_back)
         .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
     env.push(copy::NO_GIT_LOCKS.to_string());
-    Ok((env, Some(copy)))
+    Ok((env, Some(copy), Some(paths)))
 }
 
-/// The slot directory of the slot yardd answered with, under `worktrees`;
-/// `None` under `job_build_dir = "worktree"`.
-fn slot_dir_of(taken: &Value, worktrees: &Path) -> Option<PathBuf> {
-    if taken["job_build_dir"].as_str() == Some("worktree") {
-        return None;
+/// How long the guard waits for the slot's lock to copy back: the slot's
+/// next build holds it only while it makes the directory.
+const COPY_LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// Enter the guard's copy back: take the slot's lock, which keeps its expiry
+/// and its next build out until the copy is done, and check the slot's group
+/// file still names this command. It does not when yardd expired the hold and
+/// set the directory aside or a later build took the slot: the guard's copy
+/// then points at a directory that is not its build's (repos.md section 3).
+fn enter_copy_back(
+    paths: &SlotPaths,
+    group: Option<u32>,
+    job: &str,
+) -> Result<slots::SlotLock, String> {
+    let group = group.ok_or("the command never started")?;
+    let lock = slots::lock_slot(&paths.cache, paths.slot, COPY_LOCK_WAIT)
+        .map_err(|error| format!("locking the slot: {error}"))?
+        .ok_or("the slot stayed locked")?;
+    if !slots::marked_by(&paths.slot_dir, group, job) {
+        return Err(format!(
+            "the slot's hold was expired and {} is not this build's",
+            paths.slot_dir.display()
+        ));
     }
-    let slot = u32::try_from(taken["slot"].as_u64()?).ok()?;
-    let repo = taken["repo"].as_str()?;
-    Some(SlotPaths::new(worktrees, Path::new(repo), slot).slot_dir)
+    Ok(lock)
 }
 
 /// The top of the git worktree the caller runs in.
@@ -684,13 +705,11 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             worktrees_root(&repo).map_err(|error| error.to_string())
         });
     let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
-    // The slot's own directory, under `job_build_dir` "slot" or "slot_copy":
-    // its group file names the command's group, so a build after one left
-    // running past its deadline sets the directory aside (D-848-1).
-    let slot_dir = serde_json::from_str::<Value>(&taken.to_string_lossy())
-        .ok()
-        .zip(worktrees.as_ref().ok())
-        .and_then(|(taken, root)| slot_dir_of(&taken, root));
+    // The slot's paths, under `job_build_dir` "slot" or "slot_copy", once the
+    // environment step has made them: its group file names the command's
+    // group, so a build after one left running past its deadline sets the
+    // directory aside (D-848-1).
+    let slot_paths = std::cell::RefCell::new(None::<SlotPaths>);
     let job = key
         .split_once(crate::service::slot::MARK)
         .map_or(key.as_str(), |(job, _)| job)
@@ -746,10 +765,11 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
             env: &|| {
-                let (env, made) = serde_json::from_str::<Value>(&taken.to_string_lossy())
+                let (env, made, paths) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
                 slot_copy.set(made);
+                slot_paths.replace(paths);
                 Ok(env)
             },
             dir: &|| {
@@ -769,8 +789,8 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     return false;
                 }
                 group_of.set(Some(group));
-                if let Some(dir) = &slot_dir
-                    && let Err(error) = mark_group(dir, group, &job)
+                if let Some(paths) = slot_paths.borrow().as_ref()
+                    && let Err(error) = mark_group(&paths.slot_dir, group, &job)
                 {
                     // Without the marker a survivor of this group could not be
                     // told from a slot a later build may enter: stop the command.
@@ -788,10 +808,14 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             free: &|| {
                 // Before the slot is freed: another build may take its copy.
-                slot_copy.copy_back();
+                // The slot's lock is held for it: the slot's expiry waits.
+                slot_copy.copy_back(|| match slot_paths.borrow().as_ref() {
+                    Some(paths) => enter_copy_back(paths, group_of.get(), &job),
+                    None => Err("the slot's directory was never made".to_string()),
+                });
                 unmark();
-                if let (Some(dir), Some(group)) = (&slot_dir, group_of.get()) {
-                    unmark_group(dir, group);
+                if let (Some(paths), Some(group)) = (slot_paths.borrow().as_ref(), group_of.get()) {
+                    unmark_group(&paths.slot_dir, group);
                 }
                 let peak = sampler.take().and_then(Sampler::stop);
                 free_slot(&key, config, peak);
@@ -1595,14 +1619,14 @@ mod tests {
                 record: &|| true,
                 claim: &|| Claimed::Taken,
                 env: &|| {
-                    let (env, made) = slot_env(&taken, lane)?;
+                    let (env, made, _) = slot_env(&taken, lane)?;
                     hold.set(made);
                     Ok(env)
                 },
                 dir: &|| hold.dir(&lane.join("sub")),
                 started: &|_| true,
                 free: &|| {
-                    hold.copy_back();
+                    hold.copy_back(|| Ok::<_, String>(()));
                     let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
                     events.borrow_mut().push(format!("free {}", seen.trim()));
                 },

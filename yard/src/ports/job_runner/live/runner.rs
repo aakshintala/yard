@@ -1040,7 +1040,7 @@ impl LiveJobRunner {
                 worktrees.display()
             ))
         })?;
-        let paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        let mut paths = slots::SlotPaths::new(worktrees, &repo, slot);
         self.git_for(key)
             .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
         paths

@@ -253,12 +253,16 @@ pub(super) struct StoreHolds {
 
 /// Record `hold` as expired, with what expiring it `left` (`None` when its
 /// host could not be asked), and drop it; whether that was kept. A hold not
-/// recorded stays kept, so the next sweep tries again.
+/// recorded stays kept, so the next sweep tries again; so does one whose
+/// guard was copying back (`busy`): the copy ends or the next tick expires it.
 fn record_expired(
     config: &Config,
     hold: &crate::store::SlotHold,
     left: Option<&crate::ports::job_runner::slots::Expired>,
 ) -> bool {
+    if left.is_some_and(|left| left.busy) {
+        return false;
+    }
     let aside = left
         .and_then(|left| left.set_aside.as_ref())
         .map(|path| path.display().to_string());
@@ -359,11 +363,56 @@ impl gate::HoldLedger for StoreHolds {
         false
     }
 
+    fn check_on_worker(&self, hold: &crate::store::SlotHold) {
+        let key = format!("check {}", hold.key);
+        if !self
+            .expiring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone())
+        {
+            return;
+        }
+        let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
+        let expiring = self.expiring.clone();
+        std::thread::spawn(move || {
+            if let Some(shared) = shared.upgrade() {
+                drop_if_unlisted(&config, &shared, &hold);
+            }
+            expiring
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&key);
+        });
+    }
+
     /// A configured host with no worker: yardd's own processes. The review
     /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {
         let known = host == self.config.service.host || self.config.hosts.contains_key(host);
         known && !self.config.remote(host)
+    }
+}
+
+/// Ask `hold`'s worker which guards run, and drop the hold when its guard is
+/// not named: the question goes out after the claim, so a running guard is in
+/// the answer. A worker that cannot say (not connected, an error, no
+/// listing) leaves the hold for the next sweep.
+pub(crate) fn drop_if_unlisted(config: &Config, shared: &Shared, hold: &crate::store::SlotHold) {
+    if shared.lock().awaiting.contains(&hold.host) {
+        return;
+    }
+    let Ok(listed) = super::slot::guards_on_worker(shared, &hold.host) else {
+        return;
+    };
+    if listed.contains(&hold.key) {
+        return;
+    }
+    let dropped = Store::open_configured(config, Arc::new(SystemClock))
+        .and_then(|store| store.drop_slot_hold(&hold.key));
+    match dropped {
+        Ok(()) => shared.slots(&hold.host).free_key(&hold.key),
+        Err(error) => eprintln!("yardd: dropping the slot hold {}: {error}", hold.key),
     }
 }
 

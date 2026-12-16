@@ -447,7 +447,9 @@ pub fn status(
     let review_connected = shared.workers.get(review).is_some();
     let review_refused =
         worker_of(shared, review, false).is_some_and(|sent| sent.refused.is_some());
-    if review_connected || review_refused {
+    let (review_held, review_held_line) = held_slots(&store, review, store.now().0)?;
+    // Holds a restart kept show with their host even when it is not connected.
+    if review_connected || review_refused || !review_held.is_empty() {
         let review_slots = shared.slots(review);
         let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
         let worker = worker_of(shared, review, false);
@@ -457,6 +459,7 @@ pub fn status(
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
+            "held": review_held,
             "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
@@ -471,6 +474,7 @@ pub fn status(
                 .map_or("unknown".to_string(), |n| n.to_string()),
             worker_line(&worker)
         ));
+        host_lines.extend(review_held_line);
     }
     let unplaced: Vec<_> = state
         .unplaced
