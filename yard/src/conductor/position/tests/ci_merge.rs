@@ -828,3 +828,38 @@ fn no_checks_and_conflicting_at_merge_merges_main() {
         }
     );
 }
+
+/// The read as the GitHub port makes it: a conflicting PR at the pushed head
+/// with no checks is `Ready` (judge), and both the CI wait and the merge step
+/// go to the merge of main on the first pass. It is no wait, so the
+/// `ci_missing` park (reached only from a `NoChecks` wait) cannot be written.
+#[test]
+fn a_judged_conflicting_pr_with_no_checks_merges_main_not_a_wait() {
+    let snapshot = PrSnapshot {
+        head: sha("c1"),
+        state: PrState::Open,
+        checks: Vec::new(),
+        mergeable: Mergeable::Conflicting,
+        merge_commit: None,
+        behind: false,
+        draft: false,
+    };
+    let read = PrRead::judge(snapshot.clone(), &sha("c1"));
+    assert!(matches!(read, PrRead::Ready(_)), "{read:?}");
+    for events in [waiting_for_ci(), up_to_review(&[])] {
+        assert_eq!(at(&events, Some(&read)), Position::Run(Step::MergeMain));
+    }
+    let unknown = PrSnapshot {
+        mergeable: Mergeable::Unknown,
+        ..snapshot
+    };
+    let read = PrRead::judge(unknown, &sha("c1"));
+    assert!(
+        matches!(read, PrRead::Wait(PrWait::NoChecks { .. })),
+        "{read:?}"
+    );
+    assert!(matches!(
+        at(&waiting_for_ci(), Some(&read)),
+        Position::Wait { .. }
+    ));
+}
