@@ -11,7 +11,7 @@ fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_confi
     assert_eq!(world.run(ticket), done());
     let checked = checks_done(&world, ticket);
     assert_eq!(checked[0]["job"], left.id.0);
-    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let command = check_key_command();
     let key = ReceiptKey {
         repo: REPO.to_string(),
         tree: "tree-c1".to_string(),
@@ -22,13 +22,22 @@ fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_confi
     assert_eq!(world.store.receipt(&key, RECEIPT_DAYS).unwrap(), None);
 }
 
+/// What the check's receipt key hashes: its command line and environment,
+/// then where the head left main, the fake's base `c0`, and the head `c1`.
+pub(super) fn check_key_command() -> Vec<String> {
+    let mut command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    command.push("base=c0".to_string());
+    command.push("head=c1".to_string());
+    command
+}
+
 /// A receipt for the tree the build makes, as a check of `other`, another
 /// ticket, on `host` left it, and its key.
 pub(super) fn earlier_receipt(world: &World, host: &str) -> (JobId, impl Fn(&str) -> ReceiptKey) {
     let other = world.ticket(TicketKind::Task, &[]);
     let run = world.store.start_run(other, host).unwrap();
     let job = world.store.new_job(run, other, JobKind::Check).unwrap().id;
-    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let command = check_key_command();
     let key = move |host: &str| ReceiptKey {
         repo: REPO.to_string(),
         tree: "tree-c1".to_string(),
@@ -48,6 +57,20 @@ fn a_receipt_on_this_host_answers_another_ticket_s_check_of_the_same_tree() {
     assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 0);
     assert_eq!(checks_done(&world, ticket)[0]["receipt"], job.0);
+}
+
+/// The check's tests are chosen from its diff against the base
+/// (ci-throughput.md section 4), so the same tree checked against another
+/// base is checked again.
+#[test]
+fn a_receipt_of_the_same_tree_on_another_base_is_not_used() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let _ = earlier_receipt(&world, "test-host");
+    world.git.set_merge_base(Some("c9"));
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(checks_done(&world, ticket)[0].get("receipt").is_none());
 }
 
 #[test]
@@ -1293,6 +1316,7 @@ fn a_behaviour_finding_blocks_and_the_scoped_verify_may_add_one_from_the_fix_dif
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1344,6 +1368,7 @@ fn an_undecided_user_visible_finding_holds_the_merge_until_surveyor_settles_it()
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -1408,6 +1433,7 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs

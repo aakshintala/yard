@@ -6,7 +6,7 @@ use rusqlite::Connection;
 use super::*;
 use crate::ports::clock::SystemClock;
 use crate::store::testing::{dump, dump_conn, store};
-use crate::store::tests::{backups, known, names, recorded, store_from_before};
+use crate::store::tests::{backups, known, names, recorded, store_from_before, unzipped};
 use crate::store::{MIGRATIONS, Store};
 use crate::types::Timestamp;
 
@@ -272,7 +272,7 @@ fn a_store_at_the_last_replaced_migration_folds_to_the_baseline_and_keeps_every_
         found[0].starts_with(&format!("yard-before-{LAST}-")),
         "{found:?}"
     );
-    let copy = Connection::open(backup_dir.join(&found[0])).unwrap();
+    let copy = Connection::open(unzipped(&backup_dir.join(&found[0]))).unwrap();
     assert_eq!(recorded(&copy).len(), 119);
     drop((store, copy));
     // Folded once: the next open changes nothing and copies nothing.

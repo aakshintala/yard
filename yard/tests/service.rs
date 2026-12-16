@@ -36,7 +36,7 @@ use yard::ports::github::{BaseCi, CheckState};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobModel, JobOutput, JobRunner, JobSpec, JobState, Usage};
 use yard::service::server::{Request, Response, Server};
-use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass};
+use yard::service::{Lanes, Ports, ServiceError, Shared, run_pass, run_pass_on};
 use yard::store::{Caps, Cause, NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
 
@@ -45,6 +45,8 @@ struct FakeLanes {
     /// The order a tick's passes run in, as `World::tick` launched them.
     turns: Turns,
     config: Config,
+    /// The config in force, which a reload replaces: each pass reads it.
+    live: yard::config::Live,
     clock: Arc<FakeClock>,
     github: Mutex<FakeGitHub>,
     jobs: Mutex<FakeJobRunner>,
@@ -54,6 +56,9 @@ struct FakeLanes {
     errors: AtomicU32,
     /// How many stops of a ticket's jobs from now fail before listing them.
     stop_errors: AtomicU32,
+    /// A host whose worker is gone: reading its worktree or stopping a job
+    /// there says `HostDown`.
+    host_down: Mutex<Option<String>>,
 }
 
 impl Lanes for FakeLanes {
@@ -77,7 +82,14 @@ impl Lanes for FakeLanes {
             git: &*git,
         };
         let host = shared.host_of(ticket, &self.config);
-        run_pass(ports, &self.config, shared, &host, ticket)
+        run_pass_on(
+            ports,
+            &self.live.get(),
+            Some(&self.live),
+            shared,
+            &host,
+            ticket,
+        )
     }
 
     fn main_ci(&self, _repo: &str) -> Result<BaseCi, ConductorError> {
@@ -129,8 +141,10 @@ impl Lanes for FakeLanes {
         yard::service::stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
-    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
-        Ok(self.jobs.lock().unwrap().stop(key)?)
+    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<yard::cli::JobStop, ConductorError> {
+        self.down()?;
+        self.jobs.lock().unwrap().stop(key)?;
+        Ok(yard::cli::JobStop::Stopped)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
@@ -147,6 +161,7 @@ impl Lanes for FakeLanes {
         ticket: TicketId,
     ) -> Result<Option<yard::ports::git::WorktreeState>, ConductorError> {
         use yard::ports::git::Git;
+        self.down()?;
         Ok(self.git.lock().unwrap().state("example/widgets", ticket)?)
     }
 
@@ -161,6 +176,17 @@ impl Lanes for FakeLanes {
         let github = self.github.lock().unwrap();
         let git = self.git.lock().unwrap();
         yard::conductor::adopt(&store, &*git, &*github, ticket, by, note, rewritten)
+    }
+}
+
+impl FakeLanes {
+    fn down(&self) -> Result<(), ConductorError> {
+        match self.host_down.lock().unwrap().clone() {
+            Some(host) => Err(ConductorError::Port(yard::ports::PortError::HostDown {
+                host,
+            })),
+            None => Ok(()),
+        }
     }
 }
 
@@ -276,6 +302,7 @@ impl World {
         let store = Store::open(&config.database, clock.clone()).unwrap();
         let lanes = Arc::new(FakeLanes {
             turns: Turns::default(),
+            live: config.clone().into(),
             config: config.clone(),
             clock: clock.clone(),
             github: Mutex::new(FakeGitHub::new()),
@@ -284,6 +311,7 @@ impl World {
             green: AtomicBool::new(true),
             errors: AtomicU32::new(0),
             stop_errors: AtomicU32::new(0),
+            host_down: Mutex::new(None),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
@@ -389,6 +417,9 @@ const WAIT: Duration = Duration::from_secs(61);
 #[path = "service/lanes.rs"]
 mod lanes;
 
+#[path = "service/merge_method.rs"]
+mod merge_method;
+
 #[path = "service/main_hold.rs"]
 mod main_hold;
 use main_hold::{hold_passed, main_holders, mark_fixes_main, pr_green, reports};
@@ -464,3 +495,6 @@ mod prompt;
 
 #[path = "service/run_mark.rs"]
 mod run_mark;
+
+#[path = "service/close_now.rs"]
+mod close_now;

@@ -68,65 +68,13 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796202300000,
-      "text": "Claimed on the box",
-      "state": "done"
-    },
-    {
-      "at": 1796202420000,
-      "text": "Questions: none",
-      "state": "done"
-    },
-    {
-      "at": 1796205060000,
-      "text": "Built",
-      "state": "done"
-    },
-    {
-      "at": 1796205480000,
-      "text": "Checked locally",
-      "state": "done"
-    },
-    {
-      "at": 1796205600000,
-      "text": "PR #45 opened",
-      "state": "done"
-    },
-    {
-      "at": 1796208360000,
-      "text": "CI green",
-      "state": "done"
-    },
-    {
-      "at": 1796210400000,
-      "text": "Code review: 0 findings",
-      "state": "done"
-    },
-    {
-      "at": 1796211060000,
-      "text": "Merge blocked: conflict after t-39 merged",
-      "state": "bad"
-    },
-    {
-      "at": 1796211240000,
-      "text": "Updated from main, rebuilt, rechecked",
-      "state": "done"
-    },
-    {
-      "at": 1796219700000,
-      "text": "Parked again: conflict in 2 files after t-42 merged",
-      "state": "bad"
-    }
-  ],
   "title": "Ready list skips tickets whose claim lease expired",
   "tone": "bad",
   "rounds": 0,
   "findings": [],
   "round_causes": [],
   "labels": [],
-  "milestone": null,
+  "milestone": "Lanes",
   "priority": "normal",
   "priority_effective": "normal",
   "priority_by": null,
@@ -135,5 +83,156 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "done",
+      "from": 1796190000000,
+      "to": 1796202300000,
+      "outcome": "Filed",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Build",
+      "state": "done",
+      "from": 1796202300000,
+      "to": 1796210400000,
+      "outcome": "CI green",
+      "steps": [
+        {
+          "at": 1796202300000,
+          "source": "yardd",
+          "kind": "claim.done",
+          "text": "Claimed on the box",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796202420000,
+          "source": "yardd",
+          "kind": "questions.done",
+          "text": "Questions: none",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796205060000,
+          "source": "yardd",
+          "kind": "build.done",
+          "text": "Built",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796205480000,
+          "source": "yardd",
+          "kind": "check.done",
+          "text": "Checked locally",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796205600000,
+          "source": "yardd",
+          "kind": "pr.opened",
+          "text": "PR #45 opened",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796208360000,
+          "source": "yardd",
+          "kind": "ci.passed",
+          "text": "CI green",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Review round 1",
+      "state": "parked",
+      "from": 1796210400000,
+      "to": null,
+      "outcome": "Parked: merge conflict in 2 files",
+      "steps": [
+        {
+          "at": 1796210400000,
+          "source": "yardd",
+          "kind": "review.done",
+          "text": "Code review: 0 findings",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796211060000,
+          "source": "yardd",
+          "kind": "merge.refused",
+          "text": "Merge blocked: conflict after t-39 merged",
+          "post": null,
+          "stands_out": "failure",
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796211240000,
+          "source": "yardd",
+          "kind": "merge_main.done",
+          "text": "Updated from main, rebuilt, rechecked",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        },
+        {
+          "at": 1796219700000,
+          "source": "yardd",
+          "kind": "parked",
+          "text": "Parked again: conflict in 2 files after t-42 merged",
+          "post": null,
+          "stands_out": "park",
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": null
 }

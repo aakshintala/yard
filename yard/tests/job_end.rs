@@ -133,7 +133,9 @@ impl World {
             git: &self.git,
             config: Config {
                 merge_check: None,
+                merge_method: Default::default(),
                 migrations: None,
+                generated: Vec::new(),
                 quota: Default::default(),
                 models: Default::default(),
                 holder: "lane-a".to_string(),
@@ -162,6 +164,9 @@ impl World {
                 dispatch_stop_after: 5,
                 failed_test_pattern: None,
                 second_review: None,
+                flake: Default::default(),
+                file_flake_tickets: true,
+                close_issue: Default::default(),
                 limits: Default::default(),
             },
         };
@@ -2184,6 +2189,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,
+        measure_build: false,
         job_timeout: Some(Duration::from_secs(600)),
         session_keep_days: 60,
         harness,

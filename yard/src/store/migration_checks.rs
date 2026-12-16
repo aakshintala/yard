@@ -60,11 +60,9 @@ const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
     // Empty since the squash into `0000_baseline` (t-603).
 ];
 
-#[test]
-fn no_two_migrations_share_a_version_but_the_listed_ones() {
-    let shared = shared_versions(MIGRATIONS);
-    assert!(shared.is_empty(), "{}", shared.join("\n"));
-}
+// That no two migrations share a version but the listed ones is checked by
+// `migration_clashes` in scripts/repo-checks.sh (ci-throughput.md section 4),
+// before the build, locally and in CI; `shared_versions` is tested below.
 
 #[test]
 fn a_new_shared_version_fails() {

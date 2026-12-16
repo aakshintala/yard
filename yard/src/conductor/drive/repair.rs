@@ -196,6 +196,19 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let head = need(&facts.head, "a commit")?;
         let main = &pending.main;
+        // The conflicted files a `generated` glob matches were taken from
+        // main's copy when the merge started: they are regenerated, not
+        // merged, so a merge with no other conflict needs no fix job.
+        let regenerates = self.regenerates(&pending.files);
+        let generated: Vec<&String> = regenerates.iter().flat_map(|entry| &entry.paths).collect();
+        let generated_paths: Vec<String> = generated.iter().map(|path| (*path).clone()).collect();
+        let text: Vec<String> = pending
+            .files
+            .iter()
+            .filter(|file| !generated.contains(file))
+            .cloned()
+            .collect();
+        let mut why_failed = None;
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
@@ -208,7 +221,9 @@ impl Conductor<'_> {
             .rev()
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+        let has_job = newest.is_some();
         let finished = match newest {
+            _ if text.is_empty() && !regenerates.is_empty() => None,
             Some(job)
                 if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
             {
@@ -222,7 +237,19 @@ impl Conductor<'_> {
         };
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+            None if text.is_empty() && !regenerates.is_empty() => {
+                let (job, state, log, why) =
+                    self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
+                why_failed = why;
+                (job, Some(state), log)
+            }
             None => {
+                // No job has started on this merge: a pass that stopped
+                // before taking main's copy of the generated files left them
+                // as conflicts, so take them again (idempotent).
+                if !regenerates.is_empty() && !has_job {
+                    self.git.take_main(worktree, &generated_paths)?;
+                }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     models: None,
@@ -245,7 +272,8 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: Some(MergeConflict {
                         main: main.clone(),
-                        files: pending.files.clone(),
+                        files: text.clone(),
+                        generated: regenerates.clone(),
                     }),
                     merge_review: None,
                     activation: None,
@@ -280,7 +308,9 @@ impl Conductor<'_> {
                 (job, Some(state), result.log)
             }
         };
-        let failed = if state != Some(JobState::Succeeded) {
+        let failed = if let Some(why) = why_failed {
+            Some(why)
+        } else if state != Some(JobState::Succeeded) {
             Some("the repair job failed".to_string())
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
@@ -295,7 +325,9 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            let markers = self.git.conflict_markers(worktree, &pending.files)?;
+            // Generated files are main's copy or written again: a drawing's
+            // own lines are not read as markers.
+            let markers = self.git.conflict_markers(worktree, &text)?;
             // The job may merge a newer main than the one asked for: a second
             // parent whose history holds `main` is accepted, whether or not
             // it is still in main's history (main may have been force-pushed
@@ -538,6 +570,43 @@ impl Conductor<'_> {
         }
         let commit = github.base_head(&ticket.repo)?;
         Ok((Some(RedMain { commit, failed }), false))
+    }
+
+    /// Main's newest red commit behind a head that is still running its push
+    /// run, with the counted checks that failed on it: the commits are read
+    /// newest first, a commit still running is passed over, and the first one
+    /// that has finished decides, so a green one means main is not red.
+    /// `None` when none is red within [`crate::dispatcher::GREEN_LOOKBACK`] commits or the
+    /// adapter cannot list them (order.md section 4).
+    pub(super) fn newest_red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
+        let github = self.github.for_ticket(ticket.id);
+        let config = self.config();
+        let named =
+            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
+        let commits = match github.base_commits(&ticket.repo, crate::dispatcher::GREEN_LOOKBACK) {
+            Ok(commits) => commits,
+            Err(PortError::NotImplemented { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        for commit in commits {
+            match github.commit_main_state(&ticket.repo, &commit.0, named)? {
+                BaseCi::Pending => continue,
+                BaseCi::Green => return Ok(None),
+                BaseCi::Red => {}
+            }
+            let mut failed: Vec<String> = Vec::new();
+            for check in github.commit_failed(&ticket.repo, &commit.0)? {
+                let counted = named.is_empty() || named.contains(&check.name);
+                if counted && !failed.contains(&check.name) {
+                    failed.push(check.name);
+                }
+            }
+            return Ok((!failed.is_empty()).then_some(RedMain {
+                commit: Some(commit),
+                failed,
+            }));
+        }
+        Ok(None)
     }
 
     /// The `seen` of a park on a failed check. A check killed at its

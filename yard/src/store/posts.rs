@@ -364,6 +364,14 @@ impl Topic {
     /// (console-api.md, System, "A silent role"). `None` when there is none,
     /// and on a closed thread.
     pub fn waiting_on(&self, name: &str) -> Option<&Post> {
+        self.waiting_after(name, |_| false)
+    }
+
+    /// [`Topic::waiting_on`], leaving out each post `cleared` accepts: the
+    /// oldest post sent to `name` that is not cleared. A silent role's
+    /// check clears every post older than the role's last act anywhere
+    /// (t-832).
+    pub fn waiting_after(&self, name: &str, cleared: impl Fn(&Post) -> bool) -> Option<&Post> {
         if !self.open {
             return None;
         }
@@ -373,6 +381,7 @@ impl Topic {
         posts[after..].iter().copied().find(|post| {
             post.sender != name
                 && (post.addressee == name || post.tags.iter().any(|tag| tag == name))
+                && !cleared(post)
         })
     }
 

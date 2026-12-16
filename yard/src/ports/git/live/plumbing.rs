@@ -162,24 +162,76 @@ impl LiveGit {
         self.set_worktree_credentials(path)
     }
 
+    /// Write the worktree's helper settings in one step: a lane job's git
+    /// may read the file at any moment, and between the separate writes a
+    /// helper-less state shows, or the empty reset with no helper after it.
+    /// The edits are made to a copy under git's own lock name and moved over
+    /// the file, so a reader sees the old settings or the new, and a git
+    /// that writes the file meanwhile is waited for.
     pub(super) fn set_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
         let helper = self.credential_helper();
+        let args = [
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config.worktree",
+        ];
+        let file = PathBuf::from(self.git(path, &args)?);
+        let lock = file.with_file_name("config.worktree.lock");
+        let mut tries = 0;
+        loop {
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&lock)
+            {
+                Ok(_) => break,
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && tries < 100 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(error) => return Err(failed(format!("{}: {error}", lock.display()))),
+            }
+        }
+        let written = self.edit_credentials(path, &file, &lock, &helper);
+        if written.is_err() {
+            let _ = fs::remove_file(&lock);
+        }
+        written
+    }
+
+    /// Copy `file` to `lock`, set the helper settings in the copy and move
+    /// it over `file`.
+    fn edit_credentials(
+        &self,
+        path: &Path,
+        file: &Path,
+        lock: &Path,
+        helper: &str,
+    ) -> Result<(), PortError> {
+        if file.exists() {
+            fs::copy(file, lock).map_err(|error| failed(format!("{}: {error}", lock.display())))?;
+        }
         // The empty value drops any helper set before this one.
         for (key, values) in [
-            (CREDENTIAL_HELPER, vec!["", helper.as_str()]),
+            (CREDENTIAL_HELPER, vec!["", helper]),
             (USE_HTTP_PATH, vec!["true"]),
         ] {
+            let lock = lock.to_string_lossy();
             // Exit 5: nothing to unset.
-            let unset = ["config", "--worktree", "--unset-all", key];
+            let unset = ["config", "--file", lock.as_ref(), "--unset-all", key];
             let unset = self.run(path, &unset)?;
             if !unset.success && unset.code != Some(5) {
                 return Err(unset.failure(&["config", "--unset-all", key]));
             }
             for value in values {
-                self.git(path, &["config", "--worktree", "--add", key, value])?;
+                self.git(
+                    path,
+                    &["config", "--file", lock.as_ref(), "--add", key, value],
+                )?;
             }
         }
-        Ok(())
+        fs::rename(lock, file).map_err(|error| failed(format!("{}: {error}", file.display())))
     }
 
     /// Where the ticket's worktree is and the branch it is on: a function of
@@ -359,9 +411,25 @@ impl LiveGit {
     }
 
     /// The lock of the clone `worktree` belongs to: its repo is the
-    /// worktree's path below the root, less the ticket.
+    /// worktree's path below the root, less the ticket. Every caller fetches
+    /// or pushes, so the worktree's credential helper is set again to this
+    /// yard's when it names another: a worktree made before a deploy would
+    /// otherwise run the old binary, which may not read the new config.
     pub(super) fn lock_clone_of(&self, worktree: &Worktree) -> Result<CloneLock, PortError> {
-        self.lock_clone_at(&worktree.path)
+        let lock = self.lock_clone_at(&worktree.path)?;
+        self.refresh_worktree_credentials(&worktree.path)?;
+        Ok(lock)
+    }
+
+    /// Set the worktree's helper again unless it is already this yard's.
+    fn refresh_worktree_credentials(&self, path: &Path) -> Result<(), PortError> {
+        let args = ["config", "--worktree", "--get-all", CREDENTIAL_HELPER];
+        let current = self.run(path, &args)?;
+        let expected = format!("\n{}\n", self.credential_helper());
+        if current.success && current.stdout == expected {
+            return Ok(());
+        }
+        self.set_worktree_credentials(path)
     }
 
     /// The lock of the clone the lane worktree at `path` belongs to.
@@ -475,24 +543,57 @@ impl LiveGit {
         Ok(())
     }
 
-    /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change what is sent.
+    /// Push exactly `commit` to the branch, so a moving `HEAD` cannot change
+    /// what is sent, and return the commit pushed.
     ///
     /// A branch that tracks a remote one (see [`Git::worktree_on`]) is pushed
     /// only over the commit the clone last saw there, `origin/<branch>`, and
     /// only as a fast-forward of it. Git checks that lease on the remote as
     /// it updates the ref, so a branch deleted there since is never made
     /// again: the push fails with [`PortError::BranchMissing`].
+    ///
+    /// A head that rewrote the remote head (a job amended or rebased a
+    /// pushed commit) is rebuilt on it only when the remote head is
+    /// `own_last_push`, the commit the conductor knows this ticket pushed
+    /// last ([`LiveGit::rebuild_on`]): the commit pushed is then not `commit`
+    /// but one with its tree on top of that commit (parks.md, "A rewritten
+    /// pushed head"). Any other remote head, however this clone came to see
+    /// it, is never built on: that push is rejected. The worktree's branch
+    /// is not moved here: the conductor records the rebuild, then calls
+    /// [`Git::move_branch`].
     pub(super) fn push_commit(
         &self,
         worktree: &Worktree,
         commit: &CommitSha,
-    ) -> Result<(), PortError> {
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
         let _clone = self.lock_clone_of(worktree)?;
         let path = &worktree.path;
         let Some(target) = self.tracked(path, &worktree.branch)? else {
-            let refspec = format!("{}:refs/heads/{}", commit.0, worktree.branch);
-            self.git(path, &["push", "--quiet", REMOTE, &refspec])?;
-            return Ok(());
+            let heads = format!("refs/heads/{}", worktree.branch);
+            let refspec = format!("{}:{heads}", commit.0);
+            let args = ["push", "--quiet", REMOTE, &refspec];
+            let push = self.run(path, &args)?;
+            if push.success {
+                return Ok(commit.clone());
+            }
+            // Rebuilt only over the remote head the ticket itself pushed last.
+            let remote = self.git(path, &["ls-remote", "--heads", REMOTE, &heads])?;
+            let seen = format!("refs/remotes/{REMOTE}/{}", worktree.branch);
+            let remote = remote.split_whitespace().next().unwrap_or_default();
+            if remote.is_empty()
+                || !self.exists(path, &seen)?
+                || self.git(path, &["rev-parse", &seen])? != remote
+                || own_last_push.map(|own| own.0.as_str()) != Some(remote)
+                || self.contains(path, remote, &commit.0)?
+            {
+                return Err(push.failure(&args));
+            }
+            let rebuilt = self.rebuild_on(worktree, commit, remote)?;
+            let lease = format!("--force-with-lease={heads}:{remote}");
+            let refspec = format!("{}:{heads}", rebuilt.0);
+            self.git(path, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+            return Ok(rebuilt);
         };
         let gone = || PortError::BranchMissing {
             port: "git",
@@ -503,20 +604,28 @@ impl LiveGit {
             return Err(gone());
         }
         let seen = self.git(path, &["rev-parse", &seen])?;
-        // The lease would let a push that is not a fast-forward through.
-        if !self.contains(path, &seen, &commit.0)? {
-            return Err(failed(format!(
-                "pushing {} to {target} is not a fast-forward of {seen}",
-                commit.0
-            )));
-        }
+        // The lease would let a push that is not a fast-forward through: a
+        // head that is not one is rebuilt on what the lease holds.
+        let pushed = match self.contains(path, &seen, &commit.0)? {
+            true => commit.clone(),
+            false if own_last_push.map(|own| own.0.as_str()) == Some(seen.as_str()) => {
+                self.rebuild_on(worktree, commit, &seen)?
+            }
+            false => {
+                return Err(failed(format!(
+                    "the remote branch is at {seen}, which this ticket did not push last \
+                     and the head {} does not hold",
+                    commit.0
+                )));
+            }
+        };
         let heads = format!("refs/heads/{target}");
         let lease = format!("--force-with-lease={heads}:{seen}");
-        let refspec = format!("{}:{heads}", commit.0);
+        let refspec = format!("{}:{heads}", pushed.0);
         let args = ["push", "--quiet", &lease, REMOTE, &refspec];
         let push = self.run(path, &args)?;
         if push.success {
-            return Ok(());
+            return Ok(pushed);
         }
         // The lease failed or the push did: say which, for a branch gone
         // from the remote parks the ticket.
@@ -527,6 +636,47 @@ impl LiveGit {
             return Err(gone());
         }
         Err(push.failure(&args))
+    }
+
+    /// One commit with the tree, message and author of `commit` and `remote`
+    /// as its only parent, written with `git commit-tree`, which runs no
+    /// hook. The branch is not moved here: [`Git::move_branch`] does that
+    /// once the push has succeeded and the conductor has recorded it, so a
+    /// push that fails leaves the worktree as the job left it (parks.md, "A rewritten pushed head").
+    fn rebuild_on(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        remote: &str,
+    ) -> Result<CommitSha, PortError> {
+        let path = &worktree.path;
+        let show = |format: &str| self.git(path, &["show", "-s", "--date=raw", format, &commit.0]);
+        let (name, email) = (show("--format=%an")?, show("--format=%ae")?);
+        let date = show("--format=%ad")?;
+        let message = show("--format=%B")?;
+        let env = [
+            ("GIT_AUTHOR_NAME", OsStr::new(&name)),
+            ("GIT_AUTHOR_EMAIL", OsStr::new(&email)),
+            ("GIT_AUTHOR_DATE", OsStr::new(&date)),
+        ];
+        let tree = format!("{}^{{tree}}", commit.0);
+        let args = ["commit-tree", &tree, "-p", remote, "-m", &message];
+        let rebuilt = self.git_env(path, &args, &env)?;
+        Ok(CommitSha(rebuilt))
+    }
+
+    /// Move the worktree's branch from `from` to `to`, a rebuilt commit with
+    /// the same tree, with `git update-ref`: the files and index do not
+    /// change.
+    pub(super) fn update_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let branch = format!("refs/heads/{}", worktree.branch);
+        self.git(&worktree.path, &["update-ref", &branch, &to.0, &from.0])?;
+        Ok(())
     }
 
     /// The commit [`Git::save_wip`] saves: the head when the worktree holds

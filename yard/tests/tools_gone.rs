@@ -91,7 +91,9 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
         git: &git,
         config: Config {
             merge_check: None,
+            merge_method: Default::default(),
             migrations: None,
+            generated: Vec::new(),
             quota: Default::default(),
             models: Default::default(),
             holder: "lane-a".to_string(),
@@ -120,6 +122,9 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             dispatch_stop_after: 5,
             failed_test_pattern: None,
             second_review: None,
+            flake: Default::default(),
+            file_flake_tickets: true,
+            close_issue: Default::default(),
             limits: Default::default(),
         },
     };

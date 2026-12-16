@@ -42,8 +42,18 @@ pub use status::{gh_token, settings, status};
 
 use checks::{
     adds_for_a_role, claimed_name, command_word, command_words, names_a_path, refuse_reserved,
+    uploads_a_file,
 };
 use status::record_gh_token;
+
+/// How a Unix-socket peer is named in the drop log before its token is read
+/// (`docs/contracts.md`, "Dropped connections").
+pub const UNIX: &str = "unix";
+
+/// The address part of a network peer's `ip:port`.
+pub(super) fn from_ip(from: &str) -> &str {
+    from.rsplit_once(':').map_or(from, |(ip, _)| ip)
+}
 
 /// The longest request line, newline included. A ticket body is the largest
 /// part of any request.
@@ -114,7 +124,8 @@ impl Server {
             };
             if open.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
                 open.fetch_sub(1, Ordering::SeqCst);
-                eprintln!("yardd: refused a connection: {MAX_CONNECTIONS} are open");
+                let reason = format!("{MAX_CONNECTIONS} connections are open; answered busy");
+                server.shared.drops.note(UNIX, &reason);
                 // A short line into a fresh socket's buffer does not block.
                 let busy = Response::Error(format!(
                     "yardd has {MAX_CONNECTIONS} connections open; try again"
@@ -137,22 +148,43 @@ impl Server {
             until: Some(Instant::now() + self.request_timeout),
         };
         let read = read_line_max(&mut BufReader::new(deadline), MAX_REQUEST);
+        // The peer is named by its role once its token has been read.
+        let mut peer = UNIX.to_string();
+        let unread = |reason: String| {
+            self.shared.drops.note(UNIX, &reason);
+            Response::Error(reason)
+        };
         let response = match read {
             Ok(line) => match (
                 serde_json::from_str::<Request>(&line),
                 actor::peer_uid(&stream),
             ) {
-                (Ok(request), Ok(peer)) => {
-                    self.respond(&request, peer, &mut || peer_closed(&stream))
+                (Ok(request), Ok(uid)) => {
+                    let gone = &mut || peer_closed(&stream);
+                    let (response, name) = self.respond_named(&request, uid, gone);
+                    if let Some(name) = name {
+                        peer = format!("{UNIX} ({name})");
+                    }
+                    response
                 }
-                (Err(error), _) => Response::Error(format!("bad request: {error}")),
-                (_, Err(error)) => Response::Error(format!("the peer's uid: {error}")),
+                (Err(error), _) => unread(format!("bad request: {error}")),
+                (_, Err(error)) => unread(format!("the peer's uid: {error}")),
             },
-            Err(error) => Response::Error(format!("reading the request: {error}")),
+            Err(error) if matches!(error.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                unread(format!(
+                    "reading the request: no whole request within {} s",
+                    self.request_timeout.as_secs()
+                ))
+            }
+            Err(error) => unread(format!("reading the request: {error}")),
         };
         let mut answer = serde_json::to_vec(&response).unwrap_or_default();
         answer.push(b'\n');
-        let _ = write_by(&stream, &answer, Instant::now() + self.response_timeout);
+        if let Err(error) = write_by(&stream, &answer, Instant::now() + self.response_timeout) {
+            // An OS failure cannot be made on demand: it logs through the limiter `drops::tests` tests.
+            let reason = format!("its answer could not be written: {error}");
+            self.shared.drops.note(&peer, &reason);
+        }
     }
 
     /// Run one command, as a peer on yardd's own uid, and say how it went.
@@ -168,11 +200,22 @@ impl Server {
     /// [`Server::answer_from`], for a waiter whose client may leave: `gone`
     /// tells the command to stop once nothing reads its answer.
     fn respond(&self, request: &Request, peer: u32, gone: &mut dyn FnMut() -> bool) -> Response {
+        self.respond_named(request, peer, gone).0
+    }
+
+    /// [`Server::respond`], and the caller's name once its token is read.
+    fn respond_named(
+        &self,
+        request: &Request,
+        peer: u32,
+        gone: &mut dyn FnMut() -> bool,
+    ) -> (Response, Option<String>) {
         if let Some(released) = self.release(request, request.token.as_deref()) {
-            return released;
+            return (released, None);
         }
         let caller = self.caller(request, peer);
-        self.respond_as(request, caller, None, gone)
+        let name = caller.as_ref().ok().map(|caller| caller.actor.name());
+        (self.respond_as(request, caller, None, gone), name)
     }
 
     /// Answer `POST /v1/command`: `request` carries no token, `bearer` is
@@ -198,7 +241,11 @@ impl Server {
         });
         let caller = match caller {
             Ok(Some(caller)) => caller,
-            Ok(None) => return (false, Response::Error("unauthorized".to_string())),
+            Ok(None) => {
+                let reason = "refused: its bearer token is not a live lane or worker token";
+                self.shared.drops.note(from_ip(from), reason);
+                return (false, Response::Error("unauthorized".to_string()));
+            }
             Err(error) => return (true, Response::Error(error.to_string())),
         };
         let word = command_word(&request.command);
@@ -217,6 +264,13 @@ impl Server {
         from: Option<&str>,
         gone: &mut dyn FnMut() -> bool,
     ) -> Response {
+        if let Err(error) = &caller {
+            let peer = from.map_or(UNIX, from_ip);
+            let word = command_word(&request.command);
+            self.shared
+                .drops
+                .note(peer, &format!("refused {word}: {error}"));
+        }
         // The activation whose token sent the command: a refusal is
         // recorded against it (roles.md section 4).
         let activation = match &caller {
@@ -227,8 +281,21 @@ impl Server {
             _ => None,
         };
         let result = caller.and_then(|caller| {
-            refuse_reserved(&request.command)?;
+            // A refusal is logged with the caller's name, and where from.
+            let refused = |refusal: &CliError| {
+                let name = caller.actor.name();
+                let peer = match from {
+                    Some(from) => format!("{} ({name})", from_ip(from)),
+                    None => format!("{UNIX} ({name})"),
+                };
+                let word = command_word(&request.command);
+                self.shared
+                    .drops
+                    .note(&peer, &format!("refused {word}: {refusal}"));
+            };
+            refuse_reserved(&request.command).inspect_err(&refused)?;
             if let Err(refusal) = self.admit(&request.command, &request.stdin, &caller) {
+                refused(&refusal);
                 // `gh-token` writes a row for every request, admission's
                 // refusals included.
                 if let Command::GhToken(GhTokenArgs { repo, .. }) = &request.command {
@@ -473,6 +540,23 @@ impl Server {
                 // Admin adds a commitment or lesson for any role: the
                 // `--role` names the owner of the row, not the caller.
                 .filter(|_| !(name == "admin" && adds_for_a_role(command)))
+                // Admin uploads a post's file as the role it posts `--from`.
+                .filter(|_| !(name == "admin" && uploads_a_file(command)))
+                // Admin writes a post as a role (not the owner), the sender
+                // its `--file` uploads are made as (t-837, D-837-1).
+                .filter(|claimed| {
+                    !(name == "admin"
+                        && matches!(command, Command::Post(_))
+                        && *claimed != crate::store::OWNER)
+                })
+                // A role whose session shares yardd's uid reaches the socket
+                // as admin (identities.md): its note to the lane names the
+                // role it is, as the post to the owner it may send does.
+                .filter(|claimed| {
+                    !(name == "admin"
+                        && authz::notes_the_lane(command)
+                        && self.config.get().grants(claimed).is_some())
+                })
                 .map(|claimed| {
                     authz::Refusal(format!(
                         "{word} names {claimed} but the caller is {name}: leave the name out"
@@ -614,13 +698,27 @@ impl Server {
                 // ticket with no worktree has nothing to read; one whose
                 // worktree cannot be read is not stopped, since the stop
                 // would be recorded without what it must record.
-                let state = self.lanes.worktree_state(*ticket).map_err(|error| {
-                    CliError::Service(format!(
-                        "{ticket}'s worktree could not be read, so no job was stopped: {error}"
-                    ))
-                })?;
+                // A host with no connection cannot be read: its stop is judged
+                // by the lease, and records no worktree (D-857-1).
+                let state = match self.lanes.worktree_state(*ticket) {
+                    Ok(state) => state,
+                    Err(crate::conductor::ConductorError::Port(
+                        crate::ports::PortError::HostDown { .. },
+                    )) => None,
+                    Err(error) => {
+                        return Err(CliError::Service(format!(
+                            "{ticket}'s worktree could not be read, so no job was stopped: {error}"
+                        )));
+                    }
+                };
+                let now = self.clock.now().0;
                 stop_jobs(&store, *ticket, by, why, state, &|key| {
-                    self.lanes.stop_job(*ticket, key)
+                    super::hosts::stop_or_lease(
+                        self.lanes.stop_job(*ticket, key),
+                        &self.config.get(),
+                        &self.shared,
+                        now,
+                    )
                 })
             }
             Command::Job {

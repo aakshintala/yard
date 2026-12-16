@@ -246,10 +246,23 @@ impl Git for LiveGit {
         Ok(commit)
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
         let head = self.head(&worktree.path)?;
-        self.push_commit(worktree, &head)?;
-        Ok(head)
+        self.push_commit(worktree, &head, own_last_push)
+    }
+
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let _clone = self.lock_clone_of(worktree)?;
+        self.update_branch(worktree, from, to)
     }
 
     fn merge_main(&self, worktree: &Worktree) -> Result<MergeMain, PortError> {
@@ -302,6 +315,40 @@ impl Git for LiveGit {
         } else {
             MergeMain::Merged(after)
         })
+    }
+
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let path = &worktree.path;
+        // Pathspecs as written: a generated file named `[a].txt` is that
+        // file, not a class.
+        let with = |args: &[&str], paths: &[&String]| -> Vec<String> {
+            let mut all = vec!["--literal-pathspecs".to_string()];
+            all.extend(args.iter().map(|arg| arg.to_string()));
+            all.extend(paths.iter().map(|path| path.to_string()));
+            all
+        };
+        let every: Vec<&String> = paths.iter().collect();
+        let listed = self.git(
+            path,
+            &with(
+                &["ls-tree", "-r", "-z", "--name-only", "MERGE_HEAD", "--"],
+                &every,
+            ),
+        )?;
+        let on_main: Vec<&str> = listed.split('\0').filter(|path| !path.is_empty()).collect();
+        let (present, gone): (Vec<&String>, Vec<&String>) = paths
+            .iter()
+            .partition(|path| on_main.contains(&path.as_str()));
+        if !present.is_empty() {
+            self.git(path, &with(&["checkout", "MERGE_HEAD", "--"], &present))?;
+        }
+        if !gone.is_empty() {
+            self.git(path, &with(&["rm", "--quiet", "--force", "--"], &gone))?;
+        }
+        Ok(())
     }
 
     fn renumber_migrations(
@@ -500,6 +547,20 @@ impl Git for LiveGit {
         let tree = format!("{}^{{tree}}", commit.0);
         let line = self.git(&worktree.path, &["rev-parse", "--verify", &tree])?;
         Ok(line.trim().to_string())
+    }
+
+    fn merge_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        let args = ["merge-base", commit.0.as_str(), main.as_str()];
+        let output = self.run(&worktree.path, &args)?;
+        // Exit 1 with nothing printed: no common commit. Main not fetched
+        // fails too; either way the check had no base to diff against.
+        let base = output.stdout.trim();
+        Ok((output.success && !base.is_empty()).then(|| CommitSha(base.to_string())))
     }
 
     fn parents(
@@ -838,6 +899,14 @@ impl Git for LiveGit {
         let copy = PathBuf::from(copy);
         // No index yet: git starts the copy empty.
         let _ = fs::copy(&index, &copy);
+        // The copy is dated far in the past, so git takes every entry as
+        // racy and compares the file's content, not only its stat data: a
+        // rewrite of the same size in the same timestamp tick as the
+        // entry's add would otherwise look clean (t-841).
+        if let Ok(file) = fs::File::options().write(true).open(&copy) {
+            let past = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1);
+            let _ = file.set_modified(past);
+        }
         let env = [("GIT_INDEX_FILE", copy.as_os_str())];
         let result = (|| {
             self.git_env(&worktree.path, &["add", "--intent-to-add", "--", "."], &env)?;

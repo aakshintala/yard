@@ -949,6 +949,31 @@ fn rotate_is_for_whoever_carries_a_token_but_not_for_no_one() {
     assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
 }
 
+/// t-837: a role, the owner and admin upload a post's file; a lane is
+/// still refused, whatever name its upload claims.
+#[test]
+fn a_lane_is_refused_an_upload() {
+    row(
+        &["file", "begin", "--name", "a.png", "--size", "3"],
+        &holding(),
+        "yyyyy----",
+    );
+    row(
+        &[
+            "file",
+            "begin",
+            "--name",
+            "a.png",
+            "--size",
+            "3",
+            "--by",
+            "coordinator",
+        ],
+        &holding(),
+        "yyyyy----",
+    );
+}
+
 /// Descriptions D3, D-88-1: every role and admin edits any open ticket,
 /// whoever filed it; a lane, a worker and the console owner do not.
 #[test]

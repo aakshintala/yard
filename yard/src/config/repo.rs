@@ -2,6 +2,23 @@
 
 use super::*;
 
+/// One `[repos.<name>] generated` entry: the files `paths` matches are
+/// written by `regenerate`, a shell command run in the worktree, and never
+/// merged as text.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Generated {
+    pub paths: Glob,
+    pub regenerate: String,
+}
+
+impl Generated {
+    /// The first entry of `generated` whose glob matches `path`.
+    pub fn matching<'a>(generated: &'a [Generated], path: &str) -> Option<&'a Generated> {
+        generated.iter().find(|entry| entry.paths.matches(path))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Repo {
@@ -46,6 +63,10 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
+    /// (repos.md section 2). `rebase` and `queue` fail config load.
+    #[serde(default)]
+    pub merge_method: crate::ports::github::MergeMethod,
     /// Optional: the repo's migrations, `{ dir = "<path>", version =
     /// "YYYYMMDDHHMM" | "YYYYMMDDHHMMSS" | "number" }`. Set, a merge of main
     /// renumbers a migration the branch adds that takes a version main's
@@ -53,6 +74,14 @@ pub struct Repo {
     /// is renumbered.
     #[serde(default)]
     pub migrations: Option<crate::ports::git::Migrations>,
+    /// Optional: files a command writes, `[{ paths = "<glob>", regenerate =
+    /// "<command>" }]` (repos.md section 2). A merge of main that conflicts
+    /// in a file one glob matches takes main's copy of it, and the
+    /// entry's command, run in the worktree once the rest is resolved,
+    /// writes it again from the merged code (contracts.md, the merge step).
+    /// Unset: generated files are merged as text, as any other.
+    #[serde(default)]
+    pub generated: Vec<Generated>,
     /// A regex with one group, the test's name, matched against each line
     /// of a check's log once it is killed at its timeout: the tests still
     /// running then. Unset: libtest's
@@ -165,6 +194,16 @@ pub struct Repo {
     /// `main_red`. Default `true`.
     #[serde(default = "default_red_main_holds_merges")]
     pub red_main_holds_merges: bool,
+    /// What a check that failed and passed its rerun counts as (repos.md
+    /// section 2): `pass_on_rerun`, a pass, or `fail`, a failure as a real
+    /// one is. Either way its flaky tests are recorded as sightings.
+    #[serde(default)]
+    pub flake: FlakePolicy,
+    /// Whether a test's second sighting files a "Flaky test: X" ticket (or
+    /// opens one closed quiet). `false` still records every sighting.
+    /// Default `true`.
+    #[serde(default = "default_file_flake_tickets")]
+    pub file_flake_tickets: bool,
     /// Whether a failed Actions check is rerun once, after main is merged
     /// in, before its ticket parks `ci_failed` (repos.md section 2).
     /// `false`: the failed check parks with no rerun. Default `true`.
@@ -175,6 +214,12 @@ pub struct Repo {
     /// the checks a draft's head is judged against. Absent: PRs open ready.
     #[serde(default)]
     pub pull_requests: PullRequests,
+    /// Whether yard closes a ticket's issue when the ticket closes
+    /// (repos.md section 2): `always`, `merged` (only on a merge) or
+    /// `never`. The resolution note is posted whichever it is. Default
+    /// `always`.
+    #[serde(default)]
+    pub close_issue: CloseIssue,
     /// `[repos.<repo>.second_review]` (move.md, "A second review for named
     /// paths"): the path prefixes whose change waits at merge for a review
     /// from a third model family or the approval of `role`. Absent: no head
@@ -248,8 +293,47 @@ pub enum JobBuildDir {
     SlotCopy,
 }
 
+/// `[repos.<name>] close_issue`: which closes of a ticket close its issue.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CloseIssue {
+    /// Every close: `completed` on a merge, `not_planned` without one.
+    #[default]
+    Always,
+    /// A merge closes it `completed`; a close without a merge leaves it open.
+    Merged,
+    /// No close does: the issue is left open for the repo's people.
+    Never,
+}
+
+impl CloseIssue {
+    /// Whether a ticket closing, `merged` or not, closes its issue.
+    pub fn closes(self, merged: bool) -> bool {
+        match self {
+            CloseIssue::Always => true,
+            CloseIssue::Merged => merged,
+            CloseIssue::Never => false,
+        }
+    }
+}
+
 fn default_red_main_holds_merges() -> bool {
     true
+}
+
+fn default_file_flake_tickets() -> bool {
+    true
+}
+
+/// `[repos.<name>] flake`: what a pass on rerun counts as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlakePolicy {
+    /// A check or CI that failed and passed its rerun passes.
+    #[default]
+    PassOnRerun,
+    /// It fails, as a check whose rerun failed too would.
+    Fail,
 }
 
 fn default_rerun_failed_checks() -> bool {

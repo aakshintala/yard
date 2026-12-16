@@ -517,7 +517,7 @@ fn a_command_that_rewrites_an_already_dirty_binary_file_names_it() {
 
 /// A `command` node without `receipt = true` runs again on a tree it has
 /// passed: a fix whose commit holds the build's files runs the formatter
-/// again, while the check takes its receipt. With `receipt = true` the
+/// again, and so does the check, keyed on the head commit. With `receipt = true` the
 /// formatter takes its receipt too.
 #[test]
 fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
@@ -547,11 +547,8 @@ fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
         assert_eq!(done.len(), 2, "receipt = {receipt}");
         assert_eq!(done[1]["commit"], "c2");
         assert_eq!(done[1].get("receipt").is_some(), receipt, "{}", done[1]);
-        // The check took its receipt either way.
-        assert_eq!(
-            checks_done(&world, ticket)[1]["receipt"],
-            checks_done(&world, ticket)[0]["job"]
-        );
+        // The check keys on the head's commit: it ran again either way.
+        assert!(checks_done(&world, ticket)[1].get("receipt").is_none());
     }
 }
 
@@ -586,6 +583,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        failed: Vec::new(),
     };
     world
         .jobs

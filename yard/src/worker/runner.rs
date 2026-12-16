@@ -1356,6 +1356,9 @@ impl Runner {
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
+                GitCall::TakeMain { worktree, paths } => {
+                    json(serde_json::to_value(git.take_main(&worktree, &paths)?))
+                }
                 GitCall::RenumberMigrations {
                     worktree,
                     migrations,
@@ -1377,8 +1380,14 @@ impl Runner {
                 GitCall::DiscardStrays { worktree, to } => {
                     json(serde_json::to_value(git.discard_strays(&worktree, &to)?))
                 }
+                GitCall::MoveBranch { worktree, from, to } => json(serde_json::to_value(
+                    git.move_branch(&worktree, &from, &to)?,
+                )),
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
+                }
+                GitCall::MergeBase { worktree, commit } => {
+                    json(serde_json::to_value(git.merge_base(&worktree, &commit)?))
                 }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))

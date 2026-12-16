@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 11;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -226,6 +226,10 @@ pub enum GitCall {
     },
     Push {
         worktree: Worktree,
+        /// The commit this ticket last pushed, the only remote head a head
+        /// that rewrote it may be rebuilt on.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own_last_push: Option<CommitSha>,
     },
     SaveWip {
         worktree: Worktree,
@@ -235,6 +239,10 @@ pub enum GitCall {
     },
     AbortMerge {
         worktree: Worktree,
+    },
+    TakeMain {
+        worktree: Worktree,
+        paths: Vec<String>,
     },
     RenumberMigrations {
         worktree: Worktree,
@@ -262,11 +270,22 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::move_branch`]: the branch moved to a
+    /// rebuilt commit once its push is recorded.
+    MoveBranch {
+        worktree: Worktree,
+        from: CommitSha,
+        to: CommitSha,
+    },
     Parents {
         worktree: Worktree,
         commit: CommitSha,
     },
     Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    MergeBase {
         worktree: Worktree,
         commit: CommitSha,
     },
@@ -392,17 +411,20 @@ impl GitCall {
             GitCall::Changed { worktree }
             | GitCall::Commit { worktree, .. }
             | GitCall::CurrentHead { worktree }
-            | GitCall::Push { worktree }
+            | GitCall::Push { worktree, .. }
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::TakeMain { worktree, .. }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
+            | GitCall::MoveBranch { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
+            | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -1159,6 +1181,7 @@ mod tests {
             ending: None,
             every_job: None,
             token_limit: None,
+            measure_build: false,
         };
         let key = "t-1-check-1-1".to_string();
         let token = Some("yard_lane_x".to_string());
