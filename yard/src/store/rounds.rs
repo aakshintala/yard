@@ -272,7 +272,7 @@ impl Store {
             .conn
             .prepare("SELECT payload FROM events WHERE ticket_id = ?1 AND name = 'fix.done'")?;
         let mut fix_ci = self.conn.prepare(
-            "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND (name = 'fix_ci.flake' \
+            "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND (name IN ('fix_ci.flake', 'fix_ci.blocked') \
              OR (name = 'fix.done' AND json_extract(payload, '$.node') = 'fix_ci'))",
         )?;
         let mut cause = self

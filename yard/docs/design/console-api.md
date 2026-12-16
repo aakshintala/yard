@@ -590,7 +590,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `tickets` | integer | Tickets counted | `merge.done` in the window |
 | `per_ticket[].rounds` | `0`, `1`, `2`, `3`, `4+` | Fix-round bucket, as a string | |
 | `per_ticket[].tickets` | integer | Tickets with that many fix rounds | `fix.done` per ticket |
-| `fix_ci_rounds` | integer | Rounds at the `fix_ci` node of the tickets counted: each `fix.done` of node `fix_ci` and each `fix_ci.flake` is one (ci-throughput.md, section 7, measure 3). Over `tickets` it is the rounds per merged ticket | `fix.done`.node, `fix_ci.flake` |
+| `fix_ci_rounds` | integer | Rounds at the `fix_ci` node of the tickets counted: each `fix.done` of node `fix_ci`, each `fix_ci.flake` and each `fix_ci.blocked` is one (ci-throughput.md, section 7, measure 3). Over `tickets` it is the rounds per merged ticket | `fix.done`.node, `fix_ci.flake`, `fix_ci.blocked` |
 | `by_cause[].cause` | string | A finding cause | findings.cause, NULL read as `implementation` |
 | `by_cause[].rounds` | number | Fix rounds given to the cause, one decimal place: a round sent `n` findings gives 1/`n` to each one's cause. Most rounds first | `fix.done`.findings |
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |

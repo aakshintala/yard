@@ -241,3 +241,43 @@ fn the_fix_ci_limit_alerts_at_round_3_and_parks_ci_failed_at_round_5() {
     );
     assert_eq!(reruns(&world, ticket), ["c1", "c1"]);
 }
+
+#[test]
+fn two_fix_ci_jobs_ended_blocked_with_an_unpark_between_count_two_rounds() {
+    use yard::ports::job_runner::{Blocked, BlockedKind};
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    for _ in 0..2 {
+        world.jobs.script(
+            JobKind::Fix,
+            JobState::Failed,
+            JobOutput::Blocked(Blocked {
+                kind: BlockedKind::Environment,
+                text: "the host killed the build".to_string(),
+                command: None,
+                cwd: None,
+                refused: None,
+                reading: None,
+            }),
+        );
+    }
+    for _ in 0..2 {
+        let Outcome::Park(park) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(park.reason, ParkReason::Environment);
+        world
+            .store
+            .append_event(ticket, "unparked", &serde_json::json!({"by": "switchyard"}))
+            .unwrap();
+    }
+    let record = world.record(ticket);
+    assert_eq!(named_times(&record, "fix_ci.blocked"), 2, "{record:?}");
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 2);
+    let events = world.store.events(ticket).unwrap();
+    let events: Vec<_> = events
+        .iter()
+        .map(|row| yard::conductor::Event::from_row(row).unwrap())
+        .collect();
+    assert_eq!(yard::conductor::Facts::fold(&events).fix_ci_rounds, 2);
+}

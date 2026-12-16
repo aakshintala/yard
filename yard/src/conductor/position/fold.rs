@@ -765,6 +765,11 @@ impl Facts {
                     facts.flake_rerun = Some(commit.clone());
                     facts.ci_failure = None;
                 }
+                // A fix_ci job that ended blocked is a round too; the failure
+                // stands, so the next pass after the park starts the next.
+                Event::FixCiBlocked { .. } => {
+                    facts.fix_ci_rounds += 1;
+                }
                 // A CI fix is no review round and sends no findings: the
                 // fix a review is waiting to verify stays as it was.
                 Event::Fixed {

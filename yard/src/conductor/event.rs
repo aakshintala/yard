@@ -325,6 +325,10 @@ pub enum Event {
         commit: CommitSha,
         what: String,
     },
+    /// The `fix_ci` job ended `blocked` with `kind` (`environment` or
+    /// `denied`): the ticket parks for its taker, and the round counts.
+    #[serde(rename = "fix_ci.blocked")]
+    FixCiBlocked { kind: String },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]

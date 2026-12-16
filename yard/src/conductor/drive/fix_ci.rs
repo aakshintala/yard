@@ -40,7 +40,23 @@ impl Conductor<'_> {
         let brief = format!("{brief}\n\n{section}");
         let spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
         let (job, result) = loop {
-            let (job, state, result, retried) = self.run_job(step, run, &spec, None, true)?;
+            let ran = self.run_job(step, run, &spec, None, true);
+            // A job that ended blocked parks for its taker; the round it
+            // spent counts all the same, and the failure stands for the next.
+            if let Err(Halt::Park(report)) = &ran {
+                let kind = match report.reason {
+                    ParkReason::Environment => Some("environment"),
+                    ParkReason::Denied => Some("denied"),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    let event = Event::FixCiBlocked {
+                        kind: kind.to_string(),
+                    };
+                    self.append_all(ticket.id, &[event])?;
+                }
+            }
+            let (job, state, result, retried) = ran?;
             if retried {
                 continue;
             }
@@ -74,6 +90,20 @@ impl Conductor<'_> {
         Ok(self.append(ticket.id, &event)?)
     }
 
+    /// `events` in one write, held by this conductor.
+    fn append_all(&self, ticket: TicketId, events: &[Event]) -> Result<(), Halt> {
+        let rows = events
+            .iter()
+            .map(|event| event.to_record())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::Json)
+            .map_err(ConductorError::from)?;
+        self.store
+            .append_held_all(self.held(ticket), &rows)
+            .map_err(ConductorError::from)?;
+        Ok(())
+    }
+
     /// A `fix_ci` job's suspected flake: CI's failed jobs run once more on
     /// `commit`, outside `wait_ci`'s own rerun. The round counts. A
     /// commit already rerun for a flake is not rerun again: its failure
@@ -93,18 +123,7 @@ impl Conductor<'_> {
         };
         // The round and the rerun it asks for land together: a stop between
         // them would count the commit as rerun with no run to track.
-        let record = |events: &[Event]| -> Result<(), Halt> {
-            let rows = events
-                .iter()
-                .map(|event| event.to_record())
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(StoreError::Json)
-                .map_err(ConductorError::from)?;
-            self.store
-                .append_held_all(self.held(ticket.id), &rows)
-                .map_err(ConductorError::from)?;
-            Ok(())
-        };
+        let record = |events: &[Event]| self.append_all(ticket.id, events);
         if facts.flake_rerun.as_ref() == Some(commit) {
             let (checks, new) = facts
                 .ci_failure
