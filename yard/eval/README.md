@@ -99,3 +99,7 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 | Command | Does |
 |---|---|
 | `python3 -I eval/bench_report.py bench/<suite>/results/<run>` | Writes `bench/<suite>/results/<run>.md`: the measures per ticket or diff and configuration, the figures each result used with the pairs or diffs named, every stop and its reason, a review suite's Unknown count, and the small-difference line. Exit 1, writing nothing, when a merged ticket has no judges file, an item split by 2 has no ruling, or a review measure is not scored; 2 for bad input; 4 when the text fails `bench_scan.py` |
+
+## CI verdict measures
+
+`python3 -I eval/verdict_measures.py --db <copy of yard.db> [--repo NAME] [--days 7] [--before-weeks 4]` prints measures 1, 2 and 4 of `docs/design/ci-throughput.md` section 7 for the last week and for the four weeks before it: failed heads while main was red or green, runner-hours and runs per merged ticket, forgiven and masked failures. `eval/test_verdict_measures.py` tests it.

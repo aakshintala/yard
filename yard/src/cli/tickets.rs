@@ -627,6 +627,11 @@ pub(super) fn run_pass(
                 .repos
                 .get(&repo)
                 .is_none_or(|repo| repo.file_flake_tickets),
+            ci_verdict: env
+                .config
+                .repos
+                .get(&repo)
+                .and_then(|repo| repo.ci_verdict_gate()),
         },
     };
     outcome(&conductor.run(ticket)?)
