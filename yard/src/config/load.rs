@@ -134,7 +134,11 @@ fn put(table: &mut toml::Table, path: &[String], value: toml::Value) -> Result<(
             _ => return Err(format!("{} is not a table", path[..=n].join("."))),
         };
     }
-    at.insert(last.clone(), value);
+    // An empty list is a set role model of none (settings.md): the key goes.
+    match value.as_array().is_some_and(Vec::is_empty) {
+        true => at.remove(last),
+        false => at.insert(last.clone(), value),
+    };
     Ok(())
 }
 
@@ -501,13 +505,6 @@ impl Config {
         }
     }
 
-    /// `[console] quota_warn_pct`, or its default with no console.
-    pub fn quota_warn_pct(&self) -> u32 {
-        self.console
-            .as_ref()
-            .map_or(DEFAULT_QUOTA_WARN_PCT, |console| console.quota_warn_pct)
-    }
-
     /// `[console] silent_minutes`, or its default with no console.
     pub fn silent_minutes(&self) -> u32 {
         self.console
@@ -691,6 +688,11 @@ impl Config {
             repo.pull_requests.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
             })?;
+            if repo.ci_verdict.is_some() {
+                repo.check_ci_verdict().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
             if let Some(second) = &repo.second_review {
                 second.check().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
@@ -901,6 +903,15 @@ impl Config {
                 config.merge_lock_lease_secs
             )));
         }
+        let move_secs = config.service.lane_wait_move_secs;
+        if move_secs != 0 && !LANE_WAIT_MOVE_SECS.contains(&move_secs) {
+            return Err(serde::de::Error::custom(format!(
+                "[service] lane_wait_move_secs is {move_secs}: it is 0, which turns the move off, \
+                 or {} to {}",
+                LANE_WAIT_MOVE_SECS.start(),
+                LANE_WAIT_MOVE_SECS.end()
+            )));
+        }
         if !(2..=50).contains(&config.dispatch_stop_after) {
             return Err(serde::de::Error::custom(format!(
                 "dispatch_stop_after is {}: it is from 2 to 50",
@@ -1057,12 +1068,6 @@ impl Config {
                 return Err(serde::de::Error::custom(format!(
                     "[console] workflow_diff_max_lines is {}: it is at least 20",
                     console.workflow_diff_max_lines
-                )));
-            }
-            if !(1..=100).contains(&console.quota_warn_pct) {
-                return Err(serde::de::Error::custom(format!(
-                    "[console] quota_warn_pct is {}: it is 1 to 100",
-                    console.quota_warn_pct
                 )));
             }
             if !SILENT_MINUTES.contains(&console.silent_minutes) {

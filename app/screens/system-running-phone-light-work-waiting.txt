@@ -5,130 +5,93 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 137 14 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 6 things to watch." 38 -346 336 21 empty
-- "✓" 18 -308 10 12 empty
-- "yardd up 6 h 20 min" 35 -308 104 12 empty
-- "✓" 153 -308 10 12 empty
-- "main green" 170 -308 58 12 empty
-- "✓" 242 -308 10 12 empty
-- "backup 0 min ago" 259 -308 93 12 empty
-- "✓" 18 -282 10 12 empty
-- "2 machines connected" 35 -282 118 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -253 358 12 empty
-- "!" 33 -216 3 12 empty
-- "mac is past its disk guard" 52 -217 310 20 empty
-- "No new lane starts there until it is back under." 52 -195 310 12 empty
-- "t-49 is running longer than it should" 52 -167 310 20 empty
-- "It holds its lane until it ends." 52 -145 310 12 empty
-- "github" 52 -117 310 20 empty
-- "Switchyard has it; t-41, t-49 wait on it." 52 -95 310 12 empty
-- "Failed: test (run 7 on ubuntu-latest)." 52 -67 310 20 empty
-- "Flywheel has it; t-39 wait on it." 52 -45 310 12 empty
-- "Design has no daily budget" 52 -17 310 20 cut by the top
-- "3 posts to it since 2 Dec 09:50 started nothing." 52 5 310 12 cut by the top
-- "A topic waits for Surveyor to triage it" 52 33 310 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 52 55 310 12 bg=#e0e0e0 ink=#606060
-- "Machines" 16 91 65 21 bg=#e0e0e0 ink=#202020
-- "2 connected" 89 96 285 12 bg=#e0e0e0 ink=#606060
-- "box" 16 120 358 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 16 144 64 12 bg=#e0e0e0 ink=#808080
-- "+2 waiting" 302 144 54 12 bg=#e0e0e0 ink=#806000
-- "Builds" 16 160 64 12 bg=#e0e0e0 ink=#808080
-- "\u{a0}" 302 160 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "Jobs" 16 176 64 12 bg=#e0e0e0 ink=#808080
-- "\u{a0}" 302 176 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "Disk" 16 192 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 88 192 54 12 bg=#e0e0e0 ink=#808080
-- "Memory" 16 208 64 12 bg=#e0e0e0 ink=#808080
-- "not known" 88 208 54 12 bg=#e0e0e0 ink=#808080
-- "Worker" 16 224 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 88 224 79 12 bg=#e0e0e0 ink=#606060
-- "mac" 16 242 358 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 16 266 64 12 bg=#e0e0e0 ink=#808080
-- "\u{a0}" 302 266 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "Builds" 16 282 64 12 bg=#e0e0e0 ink=#808080
-- "\u{a0}" 302 282 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "Jobs" 16 298 64 12 bg=#e0e0e0 ink=#808080
-- "\u{a0}" 302 298 3 12 bg=#e0e0e0 ink=#e0e0e0
-- "Disk" 16 315 64 12 bg=#e0e0e0 ink=#808080
-- "!" 93 315 3 12 bg=#a04040 ink=#e0e0e0
-- "12 GB free" 107 315 54 12 bg=#e0e0e0 ink=#202020
-- "Memory" 16 333 64 12 bg=#e0e0e0 ink=#808080
-- "✓" 90 333 10 12 bg=#008020 ink=#e0e0e0
-- "6 GB free" 107 333 49 12 bg=#e0e0e0 ink=#202020
-- "Worker" 16 358 64 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 88 350 139 12 bg=#e0e0e0 ink=#606060
-- "token expires in 3 days" 107 365 120 12 bg=#e0e0e0 ink=#202020
-- "Work" 16 394 35 21 bg=#e0e0e0 ink=#202020
-- "4 running, 2 parked, 3 waiting" 59 399 315 12 bg=#e0e0e0 ink=#606060
-- "Running 4" 28 425 63 20 bg=#e0e0e0 ink=#202020
-- "Parked 2" 117 425 55 20 bg=#e0e0e0 ink=#202020
-- "Waiting 3" 198 425 58 20 bg=#e0e0e0 ink=#202020
-- "t-57" 16 463 44 12 bg=#e0e0e0 ink=#606060
-- "Retry budget per repo" 70 459 304 20 bg=#e0e0e0 ink=#202020
-- "box has 4 of 4 lanes in use" 70 481 140 12 bg=#e0e0e0 ink=#606060
-- "t-58" 16 507 44 12 bg=#e0e0e0 ink=#606060
-- "Shorter review prompts" 70 503 304 20 bg=#e0e0e0 ink=#202020
-- "box has 4 of 4 lanes in use" 70 525 140 12 bg=#e0e0e0 ink=#606060
-- "t-59" 16 551 44 12 bg=#e0e0e0 ink=#606060
-- "Name the backup host" 70 547 304 20 bg=#e0e0e0 ink=#202020
-- "Not looked at yet" 70 569 88 12 bg=#e0e0e0 ink=#606060
-- "Fuel" 16 601 28 21 bg=#e0e0e0 ink=#202020
-- "0 of 4 run out before their reset" 52 606 322 12 bg=#e0e0e0 ink=#606060
-- "Codex" 16 630 90 20 bg=#e0e0e0 ink=#202020
-- "31% left" 116 634 64 12 bg=#e0e0e0 ink=#202020
-- "resets Fri 00:00" 190 634 82 12 bg=#e0e0e0 ink=#606060
-- "Claude" 16 658 90 20 bg=#e0e0e0 ink=#202020
-- "58% left" 116 662 64 12 bg=#e0e0e0 ink=#202020
-- "resets Mon 09:00" 190 662 92 12 bg=#e0e0e0 ink=#606060
-- "OpenCode" 16 686 90 20 bg=#e0e0e0 ink=#202020
-- "74% left" 116 690 64 12 bg=#e0e0e0 ink=#202020
-- "resets in 3 h" 190 690 64 12 bg=#e0e0e0 ink=#606060
-- "Muse" 16 714 90 20 bg=#e0e0e0 ink=#202020
-- "88% left" 116 718 64 12 bg=#e0e0e0 ink=#202020
-- "resets Dec 14" 190 718 70 12 bg=#e0e0e0 ink=#606060
-- "Answers recorded for you" 16 750 358 21 bg=#e0e0e0 ink=#202020
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 787 358 48 under the bar
-confirm-D-131-1 "" 16 851 358 210 empty
-- "May I rotate the deploy key for the docs repo?" 28 863 334 20 empty
-- "Yes, rotate the deploy key." 28 891 334 22 empty
-- "Covers" 28 921 96 40 empty
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 921 226 40 empty
-- "Lasts" 28 969 96 20 empty
-- "Once" 136 969 226 20 empty
-- "Recorded by" 28 997 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 136 997 226 20 empty
-confirm-D-131-1-yes "" 28 1025 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 1027 50 20 empty
-confirm-D-131-1-no "" 110 1025 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 1027 92 20 empty
-- "Ship t-118 with the flag, or without it?" 28 1089 334 20 empty
-- "Yes, ship it without the flag." 28 1117 334 22 empty
-- "Covers" 28 1148 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1148 226 40 empty
-- "Lasts" 28 1196 96 20 empty
-- "Once" 136 1196 226 20 empty
-- "Recorded by" 28 1224 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1224 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1252 334 20 empty
-- "Which disk should nightly backups go to?" 28 1312 334 20 empty
-- "Use the second disk for backups." 28 1340 334 22 empty
-- "Covers" 28 1370 96 40 empty
-- "pointing nightly backups at the second disk." 136 1370 226 40 empty
-- "Lasts" 28 1418 96 20 empty
-- "Once" 136 1418 226 20 empty
-- "Recorded by" 28 1446 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1446 226 20 empty
-- "Not what I said" 28 1474 334 20 empty
-- "Do docs-only tickets need your look before merging?" 28 1534 334 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 1562 334 45 empty
-- "Covers" 28 1615 96 40 empty
-- "merging docs-only tickets once their checks are green." 136 1615 226 40 empty
-- "Lasts" 28 1663 96 40 empty
-- "Standing, until the docs move to their own repo" 136 1663 226 40 empty
-- "Recorded by" 28 1711 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 136 1711 226 20 empty
-- "Holds" 28 1739 334 20 empty
+- "Yard is running, with 6 things to watch." 38 -364 336 21 empty
+- "✓" 18 -326 10 12 empty
+- "yardd up 6 h 20 min" 35 -326 104 12 empty
+- "✓" 153 -326 10 12 empty
+- "main green" 170 -326 58 12 empty
+- "✓" 242 -326 10 12 empty
+- "backup 0 min ago" 259 -326 93 12 empty
+- "✓" 18 -300 10 12 empty
+- "2 machines connected" 35 -300 118 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -271 358 12 empty
+- "!" 33 -234 3 12 empty
+- "mac is past its disk guard" 52 -235 310 20 empty
+- "No new lane starts there until it is back under." 52 -213 310 12 empty
+- "t-49 is running longer than it should" 52 -185 310 20 empty
+- "It holds its lane until it ends." 52 -163 310 12 empty
+- "github" 52 -135 310 20 empty
+- "Switchyard has it; t-41, t-49 wait on it." 52 -113 310 12 empty
+- "Failed: test (run 7 on ubuntu-latest)." 52 -85 310 20 empty
+- "Flywheel has it; t-39 wait on it." 52 -63 310 12 empty
+- "Design has no daily budget" 52 -35 310 20 empty
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 -13 310 12 empty
+- "A topic waits for Surveyor to triage it" 52 15 310 20 cut by the top
+- "Since 2 Dec 10:06." 52 37 310 12 bg=#e0e0e0 ink=#e0e0e0
+- "Machines" 16 73 65 21 bg=#e0e0e0 ink=#202020
+- "2 connected" 89 78 285 12 bg=#e0e0e0 ink=#606060
+- "box" 16 102 358 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 16 126 64 12 bg=#e0e0e0 ink=#808080
+- "+2 waiting" 302 126 54 12 bg=#e0e0e0 ink=#806000
+- "Builds" 16 142 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 142 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Jobs" 16 158 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 158 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Disk" 16 174 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 88 174 54 12 bg=#e0e0e0 ink=#808080
+- "Memory" 16 190 64 12 bg=#e0e0e0 ink=#808080
+- "not known" 88 190 54 12 bg=#e0e0e0 ink=#808080
+- "Worker" 16 206 64 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 4 threads" 88 206 79 12 bg=#e0e0e0 ink=#606060
+- "mac" 16 224 358 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 16 248 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 248 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Builds" 16 264 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 264 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Jobs" 16 280 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 280 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Disk" 16 297 64 12 bg=#e0e0e0 ink=#808080
+- "!" 93 297 3 12 bg=#a04040 ink=#e0e0e0
+- "12 GB free" 107 297 54 12 bg=#e0e0e0 ink=#202020
+- "Memory" 16 315 64 12 bg=#e0e0e0 ink=#808080
+- "✓" 90 315 10 12 bg=#008020 ink=#e0e0e0
+- "6 GB free" 107 315 49 12 bg=#e0e0e0 ink=#202020
+- "Worker" 16 340 64 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 88 332 139 12 bg=#e0e0e0 ink=#606060
+- "token expires in 3 days" 107 347 120 12 bg=#e0e0e0 ink=#202020
+- "Work" 16 376 35 21 bg=#e0e0e0 ink=#202020
+- "4 running, 2 parked, 3 waiting" 59 381 315 12 bg=#e0e0e0 ink=#606060
+- "Running 4" 28 407 63 20 bg=#e0e0e0 ink=#202020
+- "Parked 2" 117 407 55 20 bg=#e0e0e0 ink=#202020
+- "Waiting 3" 198 407 58 20 bg=#e0e0e0 ink=#202020
+- "t-57" 16 445 44 12 bg=#e0e0e0 ink=#606060
+- "Retry budget per repo" 70 441 304 20 bg=#e0e0e0 ink=#202020
+- "box has 4 of 4 lanes in use" 70 463 140 12 bg=#e0e0e0 ink=#606060
+- "t-58" 16 489 44 12 bg=#e0e0e0 ink=#606060
+- "Shorter review prompts" 70 485 304 20 bg=#e0e0e0 ink=#202020
+- "box has 4 of 4 lanes in use" 70 507 140 12 bg=#e0e0e0 ink=#606060
+- "t-59" 16 533 44 12 bg=#e0e0e0 ink=#606060
+- "Name the backup host" 70 529 304 20 bg=#e0e0e0 ink=#202020
+- "Not looked at yet" 70 551 88 12 bg=#e0e0e0 ink=#606060
+- "Fuel" 16 583 28 21 bg=#e0e0e0 ink=#202020
+- "0 of 4 run out before their reset" 52 588 322 12 bg=#e0e0e0 ink=#606060
+- "Claude" 16 613 90 20 bg=#e0e0e0 ink=#202020
+- "58% left" 116 617 64 12 bg=#e0e0e0 ink=#202020
+- "now" 190 622 134 12 bg=#e0e0e0 ink=#808080
+- "reset" 324 622 26 12 bg=#e0e0e0 ink=#808080
+- "lasts, 17% to spare" 16 644 97 12 bg=#e0e0e0 ink=#606060
+- "resets Mon 09:00" 123 644 92 12 bg=#e0e0e0 ink=#606060
+- "Codex" 16 664 90 20 bg=#e0e0e0 ink=#202020
+- "31% left" 116 668 64 12 bg=#e0e0e0 ink=#202020
+- "lasts, 19% to spare" 16 694 98 12 bg=#e0e0e0 ink=#606060
+- "resets Fri 00:00" 124 694 82 12 bg=#e0e0e0 ink=#606060
+- "OpenCode" 16 714 90 20 bg=#e0e0e0 ink=#202020
+- "74% left" 116 718 64 12 bg=#e0e0e0 ink=#202020
+- "lasts, 70% to spare" 16 744 99 12 bg=#e0e0e0 ink=#606060
+- "resets in 3 h" 125 744 64 12 bg=#e0e0e0 ink=#606060
+- "Muse" 16 764 90 20 under the bar
+- "88% left" 116 768 64 12 under the bar
+- "resets Dec 14" 190 768 70 12 under the bar
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

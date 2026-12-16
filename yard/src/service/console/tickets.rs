@@ -8,13 +8,14 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 
+use super::phases::{Tail, phases};
 use crate::conductor::{Event, Facts, ParkReason, ParkReport, Position, Shape, Step, place};
 use crate::config::Models;
 use crate::dispatcher::{SPEND_STOPPED, STOPS};
 use crate::ports::job_runner::JobKind;
 use crate::store::{
     Cause, DecisionKind, Effective, EventRow, FindingState, Hold, OWNER, PostFilter, PostKind,
-    Spent, Store, StoreError, Ticket, TicketKind, TicketState,
+    Spent, Store, StoreError, Ticket, TicketKind, TicketState, format_at,
 };
 use crate::types::{FindingId, TicketId, Timestamp};
 
@@ -86,11 +87,13 @@ fn read(store: &Store, ticket: Ticket, ready: &[TicketId]) -> Result<Read, Store
         })
         .collect();
     let facts = Facts::fold(&events);
+    // The history keeps a close a reopen undid: only a closed ticket has one.
     let closed_at = rows
         .iter()
         .rev()
         .find(|row| CLOSES.contains(&row.name.as_str()))
-        .map(|row| row.at);
+        .map(|row| row.at)
+        .filter(|_| ticket.state == TicketState::Closed);
     let blockers = if ticket.state == TicketState::Closed {
         Vec::new()
     } else {
@@ -535,7 +538,9 @@ fn detail(
         "round_causes": round_causes,
         "note": null,
         "done_when": done_when(&ticket.body),
-        "steps": steps(read),
+        "phases": phases(store, ticket.id, ticket.created_at, &read.rows, &read.events, tail(store, read)?)?,
+        // When it closed: its last `after_merge.done` or `close.requested`.
+        "closed_at": read.closed_at.map(|at| at.0),
         "park": park(store, read)?,
         "blocked_by": edges(store, &store.blocked_by(ticket.id)?, ready)?,
         "blocks": edges(store, &store.blocks(ticket.id)?, ready)?,
@@ -949,41 +954,13 @@ fn capitalised(text: &str) -> String {
     })
 }
 
-/// The common path's milestones, as the steps list shows the ones to come.
-const MILESTONES: [(Step, &str); 8] = [
-    (Step::Claim, "Claim"),
-    (Step::Questions, "Question pass"),
-    (Step::Build, "Build"),
-    (Step::Check, "Local check"),
-    (Step::OpenPr, "Open the PR"),
-    (Step::WaitCi, "CI"),
-    (Step::Review, "Code review"),
-    (Step::Merge, "Merge"),
-];
-
-/// The milestone a step belongs to.
-fn milestone(step: Step) -> usize {
-    let as_step = match step {
-        Step::Diagnose => Step::Build,
-        Step::Push => Step::OpenPr,
-        Step::RerunCi | Step::MergeMain => Step::WaitCi,
-        Step::Fix | Step::Verify => Step::Review,
-        Step::AfterMerge => Step::Merge,
-        step => step,
-    };
-    MILESTONES
-        .iter()
-        .position(|(milestone, _)| *milestone == as_step)
-        .unwrap_or(MILESTONES.len())
-}
-
 /// A commit as a reader sees it: its first seven characters.
 fn short(commit: &crate::types::CommitSha) -> &str {
     commit.0.get(..7).unwrap_or(&commit.0)
 }
 
-/// One line for an event, or `None` for one the steps leave out.
-fn step_text(event: &Event) -> Option<String> {
+/// One line for an event, or `None` for one the phases leave out.
+pub(super) fn step_text(event: &Event) -> Option<String> {
     Some(match event {
         Event::Claimed { holder, .. } => {
             let host = holder.strip_prefix("run@").unwrap_or(holder);
@@ -1170,28 +1147,41 @@ fn step_text(event: &Event) -> Option<String> {
     })
 }
 
-fn steps(read: &Read) -> Vec<Value> {
-    let mut steps: Vec<Value> = read
-        .events
-        .iter()
-        .zip(&read.rows)
-        .filter_map(|(event, row)| {
-            let text = step_text(event)?;
-            let stopped = matches!(event, Event::Parked(_))
-                || matches!(event, Event::Other { name, .. } if name == SPEND_STOPPED);
-            let state = if stopped { "bad" } else { "done" };
-            Some(json!({ "at": row.at.0, "text": text, "state": state }))
-        })
-        .collect();
-    if read.group == Some(Group::Flight) {
-        let at = read.rows.last().map(|row| row.at.0);
-        steps.push(json!({ "at": at, "text": capitalised(&doing(read)), "state": "now" }));
-        let now = milestone(current(read));
-        for (_, text) in MILESTONES.iter().skip(now + 1) {
-            steps.push(json!({ "at": null, "text": text, "state": "todo" }));
+/// Where the ticket is now, for its last phase: what it is doing in
+/// flight, why it parked, or what an open ticket that is not claimed waits
+/// on.
+fn tail(store: &Store, read: &Read) -> Result<Tail, StoreError> {
+    let (position, _) = position(read);
+    let (state, outcome) = match read.group {
+        Some(Group::Done) => ("done", None),
+        Some(Group::Parked) => ("parked", Some(capitalised(&position))),
+        // Not ready and blocked by no open ticket: held (order.md).
+        None if read.blockers.is_empty() => {
+            let holds: Vec<String> = store.holds(read.ticket.id)?.iter().map(held).collect();
+            let waits = match holds.is_empty() {
+                true => capitalised(&position),
+                false => format!("Held {}", holds.join(" and ")),
+            };
+            ("now", Some(waits))
         }
+        _ => ("now", Some(capitalised(&position))),
+    };
+    let running =
+        (read.group == Some(Group::Flight)).then(|| (current(read), capitalised(&doing(read))));
+    Ok(Tail {
+        state,
+        outcome,
+        running,
+    })
+}
+
+/// A hold in a few words, after "Held".
+fn held(hold: &Hold) -> String {
+    match hold {
+        Hold::Date { until } => format!("until {} UTC", &format_at(*until)[..10]),
+        Hold::Sighting => "until the next sighting on its issue".to_string(),
+        Hold::Issue { issue } => format!("until issue #{issue} closes"),
     }
-    steps
 }
 
 /// What a `spend.stopped` payload says, by the measure the brake used. A stop
