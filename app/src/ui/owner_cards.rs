@@ -330,7 +330,8 @@ fn dismissing_at(st: &mut State, id: u64) -> Option<&mut Dismissing> {
 }
 
 /// Dismisses `topics` from Needs you, then reads Home (and so Needs you) again. The answer lands
-/// on the screen that sent it, whichever is open by then.
+/// on the screen that sent it and on any Needs you opened since, or on the next one opened when
+/// none is open by then.
 fn dismiss_needs(st: &mut State, topics: Vec<u64>) {
     let Some(screen) = dismissing_id(st) else {
         return;
@@ -341,10 +342,25 @@ fn dismiss_needs(st: &mut State, topics: Vec<u64>) {
     d.asking = None;
     d.sending = true;
     d.line = Some("Sending".into());
+    st.needs_out = true;
     let land: Land = Arc::new(move |st, answer| {
-        if let Some(d) = dismissing_at(st, screen) {
-            d.sending = false;
-            d.line = Some(settings::said(answer, "Dismissed"));
+        let said = settings::said(answer, "Dismissed");
+        st.needs_out = false;
+        let open = st.nav.entries().to_vec();
+        let needs = st.screens.iter().find_map(|(i, s)| match s {
+            Screen::Needs(_) if open.contains(i) => Some(*i),
+            _ => None,
+        });
+        // The owner left Needs you and none is open: the next one opened shows the answer.
+        if needs.is_none() && !open.contains(&screen) {
+            st.needs_said = Some(said.clone());
+        }
+        // The screen that sent it, and a Needs you opened since, which began as sending.
+        for id in std::iter::once(screen).chain(needs.filter(|n| *n != screen)) {
+            if let Some(d) = dismissing_at(st, id) {
+                d.sending = false;
+                d.line = Some(said.clone());
+            }
         }
         home::refresh(st);
     });

@@ -50,7 +50,8 @@
       }
     ]
   },
-  "steps": [],
+  "phases": [],
+  "closed_at": null,
   "title": "Tab titles follow the shell's working directory",
   "tone": "normal",
   "rounds": 0,

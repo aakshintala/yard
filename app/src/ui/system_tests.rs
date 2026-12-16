@@ -410,7 +410,10 @@ fn reopened(rt: &mut Runtime<State>) {
 fn release_and_wait(rt: &mut Runtime<State>, fake: &Fake) {
     let seen = crate::ui::posted::count();
     fake.release_writes();
-    crate::ui::posted::wait_past(seen);
+    assert!(
+        crate::ui::posted::wait_past(seen, std::time::Duration::from_secs(10)),
+        "no answer was posted after the writes were released"
+    );
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }

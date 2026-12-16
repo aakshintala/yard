@@ -735,10 +735,11 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
 }
 
 /// Who claimed a merged ticket and which review confirmed it, from what the read holds: the
-/// claim step's source (else the host), the review's reviewers and round.
+/// claim step's source (else the host, as when yardd made the claim), the review's reviewers
+/// and round.
 fn confirmation(d: &Detail) -> String {
     let claim = d.phases.iter().flat_map(|p| &p.steps).find(|e| e.line().starts_with("Claimed"));
-    let claimed = match (claim.filter(|e| !e.source.is_empty()), &d.host) {
+    let claimed = match (claim.filter(|e| !e.source.is_empty() && e.source != "yardd"), &d.host) {
         (Some(e), _) => Some(home::name(&e.source)),
         (None, Some(h)) => Some(h.clone()),
         (None, None) => None,

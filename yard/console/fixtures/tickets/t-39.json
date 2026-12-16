@@ -3,17 +3,21 @@
   "blocked_by": [],
   "blocks": [
     {
+      "state": null,
       "ticket": "t-51",
-      "title": "Blocked",
-      "state": null
+      "title": "Blocked"
     }
   ],
+  "closed_at": 1796205300000,
   "decisions": [],
   "done_when": [
     "The notice fades after 10 s",
     "docs/tui.md states it"
   ],
   "findings": [],
+  "fixes_main": false,
+  "fixes_main_by": null,
+  "fixes_main_why": null,
   "group": "done",
   "host": "box",
   "id": "t-39",
@@ -23,19 +27,175 @@
   "labels": [],
   "merge_hold": null,
   "milestone": null,
-  "priority": "normal",
-  "priority_effective": "normal",
-  "priority_by": null,
-  "priority_why": null,
-  "priority_from": null,
-  "fixes_main": false,
-  "fixes_main_by": null,
-  "fixes_main_why": null,
   "note": null,
   "park": null,
+  "phases": [
+    {
+      "from": 1796190000000,
+      "name": "Filed",
+      "outcome": "Filed",
+      "state": "done",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "finding": null,
+          "kind": "filed",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Filed"
+        }
+      ],
+      "to": 1796200200000
+    },
+    {
+      "from": 1796200200000,
+      "name": "Build",
+      "outcome": "CI green",
+      "state": "done",
+      "steps": [
+        {
+          "at": 1796200200000,
+          "finding": null,
+          "kind": "claim.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Claimed on box"
+        },
+        {
+          "at": 1796200200000,
+          "finding": null,
+          "kind": "questions.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Questions: none"
+        },
+        {
+          "at": 1796200200000,
+          "finding": null,
+          "kind": "build.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Built"
+        },
+        {
+          "at": 1796200200000,
+          "finding": null,
+          "kind": "check.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Checked locally"
+        },
+        {
+          "at": 1796200200000,
+          "finding": null,
+          "kind": "push.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Pushed"
+        },
+        {
+          "at": 1796200200000,
+          "finding": null,
+          "kind": "open_pr.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "PR #48 opened"
+        },
+        {
+          "at": 1796205300000,
+          "finding": null,
+          "kind": "wait_ci.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "CI green"
+        }
+      ],
+      "to": 1796205300000
+    },
+    {
+      "from": 1796205300000,
+      "name": "Review round 1",
+      "outcome": "Code review: approved",
+      "state": "done",
+      "steps": [
+        {
+          "at": 1796205300000,
+          "finding": null,
+          "kind": "review.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Code review: approved"
+        }
+      ],
+      "to": 1796205300000
+    },
+    {
+      "from": 1796205300000,
+      "name": "Merged",
+      "outcome": "PR #48",
+      "state": "merged",
+      "steps": [
+        {
+          "at": 1796205300000,
+          "finding": null,
+          "kind": "merge.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Merged"
+        },
+        {
+          "at": 1796205300000,
+          "finding": null,
+          "kind": "after_merge.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Closed"
+        }
+      ],
+      "to": 1796205300000
+    }
+  ],
   "position": "merged, PR #48",
   "pr": 48,
   "pr_url": "https://github.com/example/yard/pull/48",
+  "priority": "normal",
+  "priority_by": null,
+  "priority_effective": "normal",
+  "priority_from": null,
+  "priority_why": null,
   "problem": null,
   "question": null,
   "repo": "yard",
@@ -80,58 +240,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796200200000,
-      "state": "done",
-      "text": "Claimed on box"
-    },
-    {
-      "at": 1796200200000,
-      "state": "done",
-      "text": "Questions: none"
-    },
-    {
-      "at": 1796200200000,
-      "state": "done",
-      "text": "Built"
-    },
-    {
-      "at": 1796200200000,
-      "state": "done",
-      "text": "Checked locally"
-    },
-    {
-      "at": 1796200200000,
-      "state": "done",
-      "text": "Pushed"
-    },
-    {
-      "at": 1796200200000,
-      "state": "done",
-      "text": "PR #48 opened"
-    },
-    {
-      "at": 1796205300000,
-      "state": "done",
-      "text": "CI green"
-    },
-    {
-      "at": 1796205300000,
-      "state": "done",
-      "text": "Code review: approved"
-    },
-    {
-      "at": 1796205300000,
-      "state": "done",
-      "text": "Merged"
-    },
-    {
-      "at": 1796205300000,
-      "state": "done",
-      "text": "Closed"
-    }
-  ],
   "threads": [],
   "title": "Base-commit check",
   "tone": "good",
