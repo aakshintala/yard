@@ -17,9 +17,10 @@ const MARK: char = '\u{E000}';
 /// The tick's height against the text's size: Inter's x-height.
 const X_HEIGHT: f32 = 0.55;
 
-/// What the tick says: "Sent", or who picked the post up and when, one line per role.
+/// What the tick says: "Sent" while it is grey, and once every role has it (blue), who picked
+/// the post up and when, one line per role: the state that chooses the colour chooses the words.
 pub fn label(p: &Post) -> String {
-    if p.picked_up.is_empty() {
+    if !p.picked_up_by_all || p.picked_up.is_empty() {
         return "Sent".to_owned();
     }
     p.picked_up
@@ -101,7 +102,7 @@ pub fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
 /// Whether a key is a tick the drawings keep: the posts the thread-tick screens and tests draw.
 #[cfg(test)]
 pub(crate) fn is_tick(key: &str) -> bool {
-    ["tick-10", "tick-13", "tick-801", "tick-802", "tick-803", "tick-804", "tick-805"].contains(&key)
+    ["tick-10", "tick-13", "tick-801", "tick-802", "tick-803", "tick-804", "tick-805", "tick-810"].contains(&key)
 }
 
 /// Grey while stored, blue once picked up by all: the same mark, so nothing moves.
@@ -249,6 +250,46 @@ mod tests {
         let after = drawn(&mut rt, "tick-801");
         assert_ne!(ink_of(&before), ink_of(&after), "{before} / {after}");
         assert_eq!(ink_of(&after), ink_of(&drawn(&mut rt, "tick-802")), "the blue of the others");
+    }
+
+    /// A thread with two roles whose one post (810) one of them has picked up, and the other too
+    /// when `both`: the tick stays grey until the last one has it.
+    fn two_roles(both: bool) -> String {
+        let at = AT + 20_000;
+        let mut picked_up = vec![serde_json::json!({"role": "design", "at": at})];
+        if both {
+            picked_up.push(serde_json::json!({"role": "flywheel", "at": at + 60_000}));
+        }
+        let post = serde_json::json!({"id": 810, "at": AT, "sender": "owner", "kind": "reply",
+            "text": "Is it ready?", "picked_up": picked_up, "picked_up_by_all": both, "files": []});
+        serde_json::json!({"id": 800, "title": "The rollout", "state": "open", "kind": "note",
+            "to": "design", "members": ["owner", "design", "flywheel"], "posts": [post]})
+        .to_string()
+    }
+
+    #[test]
+    fn a_post_one_of_two_roles_has_picked_up_says_sent_until_the_last_one_has_it() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/800", two_roles(false));
+        let mut rt = opened(&fake, PHONE, 800);
+        let (tick, post) = (rect(&rt, "tick-810"), rect(&rt, "post-810"));
+        let grey = drawn(&mut rt, "tick-810");
+        assert_eq!(label_of(&rt, "tick-810").as_deref(), Some("Sent"), "one of two is still sent");
+
+        fake.serve("/api/topics/800", two_roles(true));
+        rt.update(|st, _| refresh(st, 800));
+        for _ in 0..120 {
+            if label_of(&rt, "tick-810").as_deref() != Some("Sent") {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+        }
+        let label = label_of(&rt, "tick-810").unwrap_or_default();
+        let lines: Vec<_> = label.lines().collect();
+        assert_eq!(lines.len(), 2, "{label}");
+        assert!(lines[0].starts_with("Picked up by Design, ") && lines[1].starts_with("Picked up by Flywheel, "));
+        assert_ne!(ink_of(&grey), ink_of(&drawn(&mut rt, "tick-810")), "grey, then blue");
+        assert_eq!((rect(&rt, "tick-810"), rect(&rt, "post-810")), (tick, post), "nothing moves");
     }
 
     #[test]
