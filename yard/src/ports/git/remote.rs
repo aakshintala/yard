@@ -137,8 +137,30 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::CurrentHead { worktree })
     }
 
-    fn push(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
-        self.in_worktree(worktree, |worktree| GitCall::Push { worktree })
+    fn push(
+        &self,
+        worktree: &Worktree,
+        own_last_push: Option<&CommitSha>,
+    ) -> Result<CommitSha, PortError> {
+        let own_last_push = own_last_push.cloned();
+        self.in_worktree(worktree, |worktree| GitCall::Push {
+            worktree,
+            own_last_push,
+        })
+    }
+
+    fn move_branch(
+        &self,
+        worktree: &Worktree,
+        from: &CommitSha,
+        to: &CommitSha,
+    ) -> Result<(), PortError> {
+        let (from, to) = (from.clone(), to.clone());
+        self.in_worktree(worktree, |worktree| GitCall::MoveBranch {
+            worktree,
+            from,
+            to,
+        })
     }
 
     fn save_wip(&self, worktree: &Worktree) -> Result<CommitSha, PortError> {
@@ -165,6 +187,11 @@ impl Git for RemoteGit {
 
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
+    }
+
+    fn take_main(&self, worktree: &Worktree, paths: &[String]) -> Result<(), PortError> {
+        let paths = paths.to_vec();
+        self.in_worktree(worktree, |worktree| GitCall::TakeMain { worktree, paths })
     }
 
     fn undo_renumber(
@@ -200,6 +227,15 @@ impl Git for RemoteGit {
     fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
         let commit = commit.clone();
         self.in_worktree(worktree, |worktree| GitCall::Tree { worktree, commit })
+    }
+
+    fn merge_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::MergeBase { worktree, commit })
     }
 
     fn parents(

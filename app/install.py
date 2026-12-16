@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import xml.parsers.expat
 from pathlib import Path
 
@@ -44,6 +45,11 @@ IOS_TARGET = "aarch64-apple-ios"
 SIM_TARGET = "aarch64-apple-ios-sim"
 # Where the installed Mac app goes; the app reads its profile from inside it at run time.
 MAC_DEST = Path("/Applications/Yard.app")
+# How long install_mac waits for a running copy of the app to quit (D-827-1).
+QUIT_WAIT = 10.0
+# The clock and the pause quit_app waits by; a test replaces them to run its wait without time.
+CLOCK = time.monotonic
+SLEEP = time.sleep
 
 KEYS = {
     "": {"team", "bundle_id", "console_host", "identity"},
@@ -489,6 +495,33 @@ def bundle(platform: str, settings: dict[str, str], binary: Path, identity: str,
     return app
 
 
+def app_running() -> bool:
+    """Whether a process runs the executable of the app at MAC_DEST."""
+    return run("pgrep", "-f", "--", str(MAC_DEST / "Contents" / "MacOS" / EXECUTABLE)).returncode == 0
+
+
+def quit_app(bundle_id: str) -> bool:
+    """Asks a running app to quit with a normal quit request, never a signal, so replacing its
+    bundle doesn't leave it running against files that no longer match it (t-827). Whether it was
+    running: then the install opens the new copy. Refused, with the bundle untouched, when it is
+    still running after QUIT_WAIT seconds."""
+    if not app_running():
+        return False
+    print("Yard is running; asking it to quit.")
+    # One deadline bounds the quit request and the wait for the exit together: a hung app may
+    # never answer the Apple event, and the install must still stop when the wait is over.
+    ends = CLOCK() + QUIT_WAIT
+    try:
+        run("osascript", "-e", f'tell application id "{bundle_id}" to quit', timeout=QUIT_WAIT)
+    except subprocess.TimeoutExpired:
+        pass
+    while app_running():
+        if CLOCK() >= ends:
+            raise Refused(["Yard is still running and did not quit; quit it, then run install.py mac again"])
+        SLEEP(0.25)
+    return True
+
+
 def install_mac(app: Path, settings: dict[str, str]) -> None:
     if MAC_DEST.exists():
         try:
@@ -497,6 +530,7 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
             held = None
         if held != settings["bundle_id"]:
             raise Refused([f"{MAC_DEST} is another app ({held or 'unreadable'}): move it away first"])
+    relaunch = quit_app(settings["bundle_id"])
     # Copy beside the old app and swap only once the copy is whole, so a failed or interrupted
     # copy leaves the app that works.
     new = MAC_DEST.with_name(MAC_DEST.name + ".installing")
@@ -524,6 +558,11 @@ def install_mac(app: Path, settings: dict[str, str]) -> None:
     if old.exists():
         shutil.rmtree(old)
     print(f"Installed {MAC_DEST}.")
+    if relaunch:
+        opened = run("open", str(MAC_DEST))
+        if opened.returncode != 0:
+            raise Refused([f"{MAC_DEST} is installed but did not open ({opened.stderr.strip() or opened.returncode}): open it"])
+        print("Opened the new copy.")
 
 
 def choose_device(settings: dict[str, str], profile: dict) -> str:

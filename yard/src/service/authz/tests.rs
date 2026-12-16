@@ -144,6 +144,34 @@ fn only_a_role_records_an_owner_answer_given_in_session() {
     ])));
 }
 
+/// `ticket new --host` files a mark as `ticket mark` does: a worker, the
+/// owner and a lane are refused it, and the row holds under every `enforce`.
+#[test]
+fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner() {
+    let facts = holding();
+    let with = [
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T",
+        "--host",
+        "h",
+    ];
+    assert!(always_applied(&command(&with)));
+    assert!(!always_applied(&command(&[
+        "ticket",
+        "new",
+        "--repo",
+        "example/widgets",
+        "--title",
+        "T"
+    ])));
+    let worker = Actor::Identity("worker:h".to_string());
+    assert!(authorize(&worker, &command(&with), &facts, &config()).is_err());
+}
+
 /// A lane or worker may not queue or stop a role's activation, and the
 /// row holds under every `enforce` value: it has no warn period.
 #[test]
@@ -421,6 +449,11 @@ fn every_row_of_the_table_for_every_column() {
     row(&["unpark", "t-1"], &facts, "yyyyyy---");
     row(&["answer", "t-1", "--text", "A"], &facts, "-yyyy----");
     row(&["settle", "t-1", "3", "--text", "R"], &facts, "-yyyy----");
+    row(
+        &["finding", "cause", "3", "implementation", "--text", "R"],
+        &facts,
+        "-yyyy----",
+    );
     // Any role or admin orders milestones; a lane never.
     row(
         &["milestone", "rank", "v1", "1", "--why", "W"],
@@ -895,6 +928,31 @@ fn rotate_is_for_whoever_carries_a_token_but_not_for_no_one() {
     let lane = Actor::Identity("lane:t-1".to_string());
     assert_eq!(authorize(&lane, &rotate, &holding(), &config()), Ok(()));
     assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
+}
+
+/// t-837: a role, the owner and admin upload a post's file; a lane is
+/// still refused, whatever name its upload claims.
+#[test]
+fn a_lane_is_refused_an_upload() {
+    row(
+        &["file", "begin", "--name", "a.png", "--size", "3"],
+        &holding(),
+        "yyyyy----",
+    );
+    row(
+        &[
+            "file",
+            "begin",
+            "--name",
+            "a.png",
+            "--size",
+            "3",
+            "--by",
+            "coordinator",
+        ],
+        &holding(),
+        "yyyyy----",
+    );
 }
 
 /// Descriptions D3, D-88-1: every role and admin edits any open ticket,

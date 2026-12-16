@@ -215,6 +215,19 @@ impl Draft {
         self.last = self.edit.text.clone();
     }
 
+    /// Puts `quote` (a `> ` line and a blank one) before the text, unless the text starts with it.
+    pub fn quote(&mut self, quote: &str) {
+        if !self.edit.text.starts_with(quote) {
+            self.edit.text.insert_str(0, quote);
+            for p in &mut self.picks {
+                p.at += quote.len();
+            }
+        }
+        self.edit.anchor = self.edit.text.len();
+        self.edit.focus = self.edit.text.len();
+        self.last = self.edit.text.clone();
+    }
+
     /// Makes the text lead with `reference` (such as `t-38:`), keeping the rest: right after a
     /// leading `@role` mention, else at the start. Left alone when it already leads with it.
     pub fn lead_with(&mut self, reference: &str) {
@@ -714,26 +727,10 @@ pub fn view<S: 'static>(
     hooks: Hooks<S>,
     k: &Kit,
 ) -> El {
-    let Hooks {
-        edit,
-        changed,
-        key,
-        send,
-        paste,
-    } = hooks;
+    let send = hooks.send;
     let empty = draft.blank();
-    let empty_text = draft.empty_text();
-    let field = TextArea::new(&draft.edit)
-        .placeholder(&empty_text)
-        .label("New thread")
-        .width(None)
+    let field = area(draft, sending, &draft.empty_text(), hooks)
         .auto_grow(1, 8)
-        .read_only(sending)
-        .on_edit(edit)
-        .on_change(move |st: &mut S, _| changed(st))
-        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
-        .on_submit(move |st: &mut S, _| send(st))
-        .on_input_paste(paste)
         .build(k)
         .key("compose-text");
     let send = Button::new(match (sending, checking) {
@@ -747,6 +744,32 @@ pub fn view<S: 'static>(
     .build(k)
     .key("compose-send");
     line(attach, field, send, k).center_y().key("compose")
+}
+
+/// The text box, named "New thread", with `placeholder` while empty; the caller sizes it.
+pub fn area<S: 'static>(
+    draft: &Draft,
+    sending: bool,
+    placeholder: &str,
+    hooks: Hooks<S>,
+) -> TextArea {
+    let Hooks {
+        edit,
+        changed,
+        key,
+        send,
+        paste,
+    } = hooks;
+    TextArea::new(&draft.edit)
+        .placeholder(placeholder)
+        .label("New thread")
+        .width(None)
+        .read_only(sending)
+        .on_edit(edit)
+        .on_change(move |st: &mut S, _| changed(st))
+        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
+        .on_submit(move |st: &mut S, _| send(st))
+        .on_input_paste(paste)
 }
 
 /// The buttons that attach, the text box and Send on one line. At the largest text sizes the box

@@ -5,49 +5,52 @@ back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "running" 137 14 47 20 bg=#e0e0e0 ink=#606060
 - "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
-- "Yard is running, with 7 things to watch." 38 -164 336 21 empty
-- "✓" 18 -126 10 12 empty
-- "yardd up 6 h 20 min" 35 -126 104 12 empty
-- "!" 157 -126 3 12 empty
-- "main red in yard" 170 -126 84 12 empty
-- "!" 271 -126 3 12 empty
-- "backup 38 h ago" 285 -126 87 12 empty
-- "!" 21 -100 3 12 empty
-- "1 of 2 machines connected" 35 -100 139 12 empty
-- "Surveyor silent 1 h 20 min" 205 -100 133 12 empty
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -71 358 12 empty
-- "!" 33 -34 3 12 empty
-- "main is red in yard" 52 -35 310 20 empty
-- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 52 -13 310 24 cut by the top
-- "!" 33 28 3 12 cut by the top
-- "box is past its disk and memory guards" 52 27 310 20 cut by the top
-- "No new lane starts there until it is back under. Switchyard has it." 52 49 310 24 bg=#e0e0e0 ink=#606060
-- "!" 33 90 3 12 bg=#a04040 ink=#e0e0e0
-- "mac is not connected since 2 Dec 13:15" 52 89 310 20 bg=#e0e0e0 ink=#202020
-- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 52 111 310 24 bg=#e0e0e0 ink=#606060
-- "!" 33 152 3 12 bg=#a04040 ink=#e0e0e0
-- "Last night's backup failed" 52 151 310 20 bg=#e0e0e0 ink=#202020
-- "The last good one to second disk is 38 h old." 52 173 310 12 bg=#e0e0e0 ink=#606060
-- "t-49 is running longer than it should" 52 201 310 20 bg=#e0e0e0 ink=#202020
-- "It holds its lane until it ends." 52 223 310 12 bg=#e0e0e0 ink=#606060
-- "Design has no daily budget" 52 251 310 20 bg=#e0e0e0 ink=#202020
-- "3 posts to it since 2 Dec 09:50 started nothing." 52 273 310 12 bg=#e0e0e0 ink=#606060
-- "A topic waits for Surveyor to triage it" 52 301 310 20 bg=#e0e0e0 ink=#202020
-- "Since 2 Dec 10:06." 52 323 310 12 bg=#e0e0e0 ink=#606060
-- "Machines" 16 359 65 21 bg=#e0e0e0 ink=#202020
-- "1 of 2 connected" 89 364 285 12 bg=#e0e0e0 ink=#606060
-- "box" 16 388 358 20 bg=#e0e0e0 ink=#202020
-- "Lanes" 16 413 31 12 bg=#e0e0e0 ink=#808080
-- "Builds" 106 413 32 12 bg=#e0e0e0 ink=#808080
-- "Jobs" 175 413 25 12 bg=#e0e0e0 ink=#808080
-- "Disk" 259 413 22 12 bg=#e0e0e0 ink=#808080
-- "!" 293 413 3 12 bg=#a04040 ink=#e0e0e0
-- "9 GB free" 307 413 49 12 bg=#e0e0e0 ink=#202020
-- "Memory" 16 439 43 12 bg=#e0e0e0 ink=#808080
-- "!" 70 439 3 12 bg=#a04040 ink=#e0e0e0
-- "3 GB free" 84 439 49 12 bg=#e0e0e0 ink=#202020
-- "Worker" 145 439 38 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 4 threads" 189 439 79 12 bg=#e0e0e0 ink=#606060
+- "Yard is running, with 7 things to watch." 38 -220 336 21 empty
+- "✓" 18 -182 10 12 empty
+- "yardd up 6 h 20 min" 35 -182 104 12 empty
+- "!" 157 -182 3 12 empty
+- "main red in yard" 170 -182 84 12 empty
+- "!" 271 -182 3 12 empty
+- "backup 38 h ago" 285 -182 87 12 empty
+- "!" 21 -156 3 12 empty
+- "1 of 2 machines connected" 35 -156 139 12 empty
+- "Surveyor silent 1 h 20 min" 205 -156 133 12 empty
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 -127 358 12 empty
+- "!" 33 -90 3 12 empty
+- "main is red in yard" 52 -91 310 20 empty
+- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 52 -69 310 24 empty
+- "!" 33 -28 3 12 empty
+- "box is past its disk and memory guards" 52 -29 310 20 empty
+- "No new lane starts there until it is back under. Switchyard has it." 52 -7 310 24 cut by the top
+- "!" 33 34 3 12 cut by the top
+- "mac is not connected since 2 Dec 13:15" 52 33 310 20 bg=#e0e0e0 ink=#e0e0e0
+- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 52 55 310 24 bg=#e0e0e0 ink=#606060
+- "!" 33 96 3 12 bg=#a04040 ink=#e0e0e0
+- "Last night's backup failed" 52 95 310 20 bg=#e0e0e0 ink=#202020
+- "The last good one to second disk is 38 h old." 52 117 310 12 bg=#e0e0e0 ink=#606060
+- "t-49 is running longer than it should" 52 145 310 20 bg=#e0e0e0 ink=#202020
+- "It holds its lane until it ends." 52 167 310 12 bg=#e0e0e0 ink=#606060
+- "Design has no daily budget" 52 195 310 20 bg=#e0e0e0 ink=#202020
+- "3 posts to it since 2 Dec 09:50 started nothing." 52 217 310 12 bg=#e0e0e0 ink=#606060
+- "A topic waits for Surveyor to triage it" 52 245 310 20 bg=#e0e0e0 ink=#202020
+- "Since 2 Dec 10:06." 52 267 310 12 bg=#e0e0e0 ink=#606060
+- "Machines" 16 303 65 21 bg=#e0e0e0 ink=#202020
+- "1 of 2 connected" 89 308 285 12 bg=#e0e0e0 ink=#606060
+- "box" 16 332 358 20 bg=#e0e0e0 ink=#202020
+- "Lanes" 16 356 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 356 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Builds" 16 372 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 372 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Jobs" 16 388 64 12 bg=#e0e0e0 ink=#808080
+- "\u{a0}" 302 388 3 12 bg=#e0e0e0 ink=#e0e0e0
+- "Disk" 16 405 64 12 bg=#e0e0e0 ink=#808080
+- "!" 93 405 3 12 bg=#a04040 ink=#e0e0e0
+- "9 GB free" 107 405 49 12 bg=#e0e0e0 ink=#202020
+- "Memory" 16 423 64 12 bg=#e0e0e0 ink=#808080
+- "!" 93 423 3 12 bg=#a04040 ink=#e0e0e0
+- "3 GB free" 107 423 49 12 bg=#e0e0e0 ink=#202020
+- "Worker" 16 440 64 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 4 threads" 88 440 79 12 bg=#e0e0e0 ink=#606060
 - "!" 21 462 3 12 bg=#a04040 ink=#e0e0e0
 - "mac" 38 458 26 20 bg=#e0e0e0 ink=#202020
 - "not connected since 2 Dec 13:15" 72 462 168 12 bg=#e0e0e0 ink=#a04040
@@ -79,26 +82,6 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "Claude" 16 758 90 20 bg=#e0e0e0 ink=#202020
 - "58% left" 116 762 64 12 bg=#e0e0e0 ink=#202020
 - "resets Mon 09:00" 190 762 92 12 bg=#e0e0e0 ink=#606060
-- "Answers recorded for you" 16 794 358 21 under the bar
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 831 358 36 under the bar
-- "Ship t-118 with the flag, or without it?" 28 895 334 20 empty
-- "Yes, ship it without the flag." 28 923 334 22 empty
-- "Covers" 28 953 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 953 226 40 empty
-- "Lasts" 28 1001 96 20 empty
-- "Once" 136 1001 226 20 empty
-- "Recorded by" 28 1029 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1029 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1057 334 20 empty
-- "Which disk should nightly backups go to?" 28 1117 334 20 empty
-- "Use the second disk for backups." 28 1145 334 22 empty
-- "Covers" 28 1176 96 40 empty
-- "pointing nightly backups at the second disk." 136 1176 226 40 empty
-- "Lasts" 28 1224 96 20 empty
-- "Once" 136 1224 226 20 empty
-- "Recorded by" 28 1252 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1252 226 20 empty
-- "Not what I said" 28 1280 334 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

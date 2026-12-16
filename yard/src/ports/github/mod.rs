@@ -29,13 +29,52 @@ pub struct OpenPr {
     pub labels: Vec<String>,
 }
 
-/// The squash commit's title and message (descriptions.md, section 4a):
+/// The merge commit's title and message (descriptions.md, section 4a):
 /// `<PR title> (#N)`, and the link line with what changed and how to check
-/// it, so a branch commit's "fixes #N" never reaches main's log.
+/// it, and how GitHub merges the PR. Under `squash` a branch commit's
+/// "fixes #N" never reaches main's log.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Squash {
     pub title: String,
     pub message: String,
+    pub method: MergeMethod,
+}
+
+/// A repo's `merge_method` (repos.md section 2): how GitHub merges its PRs.
+/// `rebase` and `queue` are refused at config load (t-653, D-653-1).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum MergeMethod {
+    /// One squash commit on main: the default.
+    #[default]
+    Squash,
+    /// A merge commit; the branch's own commits reach main too.
+    Merge,
+}
+
+impl MergeMethod {
+    /// The name GitHub's merge call and the config use.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Squash => "squash",
+            Self::Merge => "merge",
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for MergeMethod {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        match String::deserialize(deserializer)?.as_str() {
+            "squash" => Ok(Self::Squash),
+            "merge" => Ok(Self::Merge),
+            other @ ("rebase" | "queue") => Err(D::Error::custom(format!(
+                "merge_method \"{other}\" is not supported; see t-653"
+            ))),
+            other => Err(D::Error::custom(format!(
+                "merge_method \"{other}\" is not one of \"squash\" or \"merge\""
+            ))),
+        }
+    }
 }
 
 /// CI on the head of a repo's base branch. `Pending` while a check is
@@ -128,12 +167,33 @@ pub struct WorkflowRun {
     pub url: String,
 }
 
+/// One Actions run a commit started, as [`GitHub::commit_runs`] lists it:
+/// its newest attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitRun {
+    /// The workflow's name, as a test's identity names it.
+    pub workflow: String,
+    pub run: RunAttempt,
+    /// What started it: `push`, `pull_request`...
+    pub event: String,
+    /// `completed` once it has ended; `queued`, `in_progress`... before.
+    pub status: String,
+    /// `success`, `failure`, `cancelled`... `None` while it runs.
+    pub conclusion: Option<String>,
+}
+
+/// The files of one artifact, by name, as [`GitHub::run_artifact`] reads
+/// them: only the text files a verdict reads.
+pub type ArtifactFiles = std::collections::BTreeMap<String, String>;
+
 /// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunJob {
     pub name: String,
     /// How it ended: `success`, `failure`, `skipped`... `None` while it runs.
     pub conclusion: Option<String>,
+    /// How long it ran, in seconds: `0` when GitHub gave no start or end.
+    pub seconds: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -512,7 +572,8 @@ pub trait GitHub {
     /// [`PortError::Failed`] naming GitHub's status and message.
     fn mark_ready(&self, repo: &str, pr: PrNumber) -> Result<(), PortError>;
 
-    /// Squash-merge the PR, as `squash` says, if its head is still `head`.
+    /// Merge the PR with the method, title and message `squash` names, if its
+    /// head is still `head`.
     /// Returns the merge commit.
     fn merge(
         &self,
@@ -803,6 +864,58 @@ pub trait GitHub {
         })
     }
 
+    /// The checks that failed on `commit` of the base branch, each once: how
+    /// a head is compared with main's newest red commit once a newer commit
+    /// is still running (order.md section 4). An adapter that cannot read
+    /// them fails.
+    fn commit_failed(&self, _repo: &str, _commit: &str) -> Result<Vec<Check>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_failed",
+        })
+    }
+
+    /// Every Actions run `commit` started, by any event, each at its newest
+    /// attempt (ci-throughput.md section 1).
+    fn commit_runs(&self, _repo: &str, _commit: &str) -> Result<Vec<CommitRun>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "commit_runs",
+        })
+    }
+
+    /// The artifact named `name` that attempt `run` of a run uploaded, its
+    /// `junit.xml` and `binaries.json` read; `None` when that attempt
+    /// uploaded none of that name (an earlier attempt's upload is not it).
+    /// A download or unpack that fails is an error.
+    fn run_artifact(
+        &self,
+        _repo: &str,
+        _run: crate::ports::github::RunAttempt,
+        _name: &str,
+    ) -> Result<Option<ArtifactFiles>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "run_artifact",
+        })
+    }
+
+    /// Post the CI verdict on `commit` as the commit status `yard/ci`,
+    /// through the reviewer App: `state` is `pending`, `success` or
+    /// `failure`.
+    fn post_ci_status(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _state: &str,
+        _description: &str,
+    ) -> Result<(), PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "post_ci_status",
+        })
+    }
+
     /// The jobs of one attempt of a run, with their conclusions. An adapter
     /// that cannot read them fails.
     fn run_jobs(&self, _repo: &str, _run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
@@ -1065,6 +1178,46 @@ impl GitHub for ForTicket<'_> {
 
     fn run_jobs(&self, repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {
         self.scoped(|github| github.run_jobs(repo, run))
+    }
+
+    fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
+        self.scoped(|github| github.commit_runs(repo, commit))
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+        name: &str,
+    ) -> Result<Option<ArtifactFiles>, PortError> {
+        self.scoped(|github| github.run_artifact(repo, run, name))
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.scoped(|github| github.post_ci_status(repo, commit, state, description))
+    }
+
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.scoped(|github| github.base_commits(repo, n))
+    }
+
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.scoped(|github| github.commit_main_state(repo, commit, counted))
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.scoped(|github| github.commit_failed(repo, commit))
     }
 }
 

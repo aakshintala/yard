@@ -208,7 +208,23 @@ impl Conductor<'_> {
         // The merge lock is kept by its own keeper, not renewed here.
         let state = loop {
             let (holder, lease) = (&self.config().holder, self.config().lease);
-            match self.jobs.wait_for(&handle, lease / 2)? {
+            let waited = match self.jobs.wait_for(&handle, lease / 2) {
+                Ok(waited) => waited,
+                // The host registered again without the job and yardd ended
+                // it as lost: the host's doing, not the ticket's, so no
+                // failure counts and the next pass starts a new job
+                // (D-857-1).
+                Err(error) => {
+                    let lost = self.store.jobs(spec.ticket)?.iter().any(|row| {
+                        row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER)
+                    });
+                    if lost {
+                        return Err(Halt::Wait(step, Wait::HostDown(self.config().host.clone())));
+                    }
+                    return Err(error.into());
+                }
+            };
+            match waited {
                 Some(state) => break state,
                 // The host marks are read at every renewal, so a mark set,
                 // changed or cleared while the job runs ends the pass at the
@@ -595,6 +611,7 @@ impl Conductor<'_> {
                     elsewhere,
                     quotes,
                     titles,
+                    failed,
                     ..
                 }) => JobOutput::Verify {
                     reading: reading.filter(|_| !open.is_empty()),
@@ -607,6 +624,7 @@ impl Conductor<'_> {
                     elsewhere,
                     quotes,
                     titles,
+                    failed,
                 },
                 Ok(output) => output,
                 // Checked when the job ended: a form that no longer reads,

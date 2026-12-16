@@ -236,9 +236,53 @@ pub(super) fn worker_line(worker: &Option<crate::ports::job_runner::remote::Work
     line
 }
 
+/// What a worker's host serves (D-820-1): its `capacity`'s repos and
+/// `only_marked`, `null` before one is heard or for a host in this process,
+/// and what its open `host:<name>:serves_none` names. The text is
+/// `; serves <repos>; only_marked <bool>`, then `; <what it names>`.
+fn serving(
+    shared: &Shared,
+    conditions: &[crate::store::OpenCondition],
+    name: &str,
+    in_process: bool,
+) -> (Value, Value, String) {
+    if in_process {
+        return (Value::Null, Value::Null, String::new());
+    }
+    let capacity = shared.workers.get(name).and_then(|c| c.capacity());
+    let condition = crate::store::serves_none_condition(name);
+    let none = conditions
+        .iter()
+        .find(|open| open.name == condition)
+        .map(|open| {
+            open.detail
+                .clone()
+                .unwrap_or_else(|| "Serves none".to_string())
+        });
+    let mut line = match &capacity {
+        Some(capacity) => format!(
+            "; serves {}; only_marked {}",
+            match capacity.repos.is_empty() {
+                true => "none".to_string(),
+                false => capacity.repos.join(", "),
+            },
+            capacity.only_marked
+        ),
+        None => String::new(),
+    };
+    if let Some(none) = &none {
+        line.push_str(&format!("; {none}"));
+    }
+    let serves = capacity.map_or(
+        Value::Null,
+        |capacity| json!({"repos": capacity.repos, "only_marked": capacity.only_marked}),
+    );
+    (serves, json!(none), line)
+}
+
 /// The `yard status` payload and its text: launching, red mains, running
 /// tickets, `parked` (the ids this host holds that are stopped; the text
-/// line `holding a lane while parked: <ids>`, left out when there are
+/// line `parked, claim kept here: <ids>`, left out when there are
 /// none), `parks` (every parked ticket with its reason, taker and since
 /// when; the text line `parked: <n>` counts them), builds and
 /// `conditions` (every open wait condition: name, role, since when, the
@@ -332,6 +376,7 @@ pub fn status(
         }
         let test_threads = test_threads_of(config, shared, name);
         let worker = worker_of(shared, name, in_process);
+        let (serves, serves_none, serving_line) = serving(shared, &conditions, name, in_process);
         // A worker host's token, when it needs saying; yardd's own host
         // has no worker.
         let token = match in_process {
@@ -354,6 +399,8 @@ pub fn status(
             "guards": host_slots.gauges_json(),
             "worker_token": super::super::workers::TokenState::json(token),
             "worker": worker_json(&worker),
+            "serves": serves,
+            "serves_none": serves_none,
         }));
         let standing = match (connected, down_since) {
             (true, _) => "connected".to_string(),
@@ -382,6 +429,7 @@ pub fn status(
             past.concat()
         ));
         host_lines.push(worker_line(&worker));
+        host_lines.push(serving_line);
         if let Some(token) = token {
             host_lines.push(format!("; {}", token.line(name)));
         }
@@ -555,7 +603,7 @@ pub fn status(
     };
     if !parked.is_empty() {
         let held: Vec<String> = parked.iter().map(ToString::to_string).collect();
-        text += &format!("\nholding a lane while parked: {}", held.join(", "));
+        text += &format!("\nparked, claim kept here: {}", held.join(", "));
     }
     let ids = merge_held.iter().map(|(ticket, _)| ticket.to_string());
     text += &format!("\nmerge held: {}", list(ids.collect()));

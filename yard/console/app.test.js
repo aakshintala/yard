@@ -126,7 +126,7 @@ test("a ticket page with more than one page of closed topics can show the rest",
   const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? { ok: true, status: 200, text: async () => JSON.stringify({ topics: closed }) } : down() });
   await tick();
   page.run(`state.open = { kind: "t", id: "t-49" }`);
-  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], steps: [], decisions: [] };
+  const t = { id: "t-49", repo: "fiber", title: "x", position: "p", group: "ready", done_when: [], decisions: [] };
   const first = JSON.parse(page.run(`fixtureTopics("topics?state=closed&ticket=t-49", ${JSON.stringify(JSON.stringify({ topics: closed }))})`));
   assert.equal(first.topics.length, 20);
   const html = page.run(`ticketView(${JSON.stringify(t)}, [{ topics: [] }, ${JSON.stringify(first)}])`);
@@ -1459,6 +1459,12 @@ test("System's Workers card gives a host's worker token one line and a refused w
   assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; })).el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
 });
 
+test("System's Workers card names a host that serves none of the ready repos, in the warning colour (D-820-1)", async () => {
+  assert.doesNotMatch((await systemAt(() => {})).el("#thread").innerHTML, /takes nothing/, "a host serving a ready repo says nothing");
+  const none = await systemAt(j => { j.hosts[1].serves_none = "Serves none of yard (no clone)"; });
+  assert.match(none.el("#thread").innerHTML, /<dt>Mac, takes nothing<\/dt><dd class="bad">Serves none of yard \(no clone\)<\/dd>/);
+});
+
 test("System states each role with no daily budget whose posts started nothing, at the top", async () => {
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
@@ -1469,6 +1475,19 @@ test("System states each role with no daily budget whose posts started nothing, 
   assert.match(one.el("#thread").innerHTML, /Flywheel has no daily budget: 1 post to it since/);
   const none = await systemAt(j => { j.trouble = []; });
   assert.doesNotMatch(none.el("#thread").innerHTML, /no daily budget/);
+});
+
+test("System states a nightly backup push that failed, and one that has not worked in 25 hours, at the top", async () => {
+  const page = await systemAt(j => { j.trouble = [
+    { kind: "backup_push", role: null, count: 2, since: 1796205000000, topic: null },
+    { kind: "backup_push_stale", role: null, count: 1, since: 1796200000000, topic: null },
+  ]; });
+  const html = page.el("#thread").innerHTML;
+  assert.match(html, /The nightly backup push has failed at 2 destinations since \d\d:\d\d\./);
+  assert.match(html, /No nightly backup push has worked since \d\d:\d\d\./);
+  assert.ok(html.indexOf("nightly backup push") < html.indexOf("<h2>System</h2>"), "the lines are at the top");
+  const one = await systemAt(j => { j.trouble = [{ kind: "backup_push", role: null, count: 1, since: 1796205000000, topic: null }]; });
+  assert.match(one.el("#thread").innerHTML, /failed at 1 destination since/);
 });
 
 test("a paused yard is stated at the top with who paused and why, and the time once launching.since is served", async () => {
@@ -2067,7 +2086,7 @@ test("the switch and other controls with no border keep the focus outline", () =
 const sectionsOf = html => { const r = parseHtml(html), s = r.kids.find(n => n.attrs.class === "screen"); return (s || r).kids.filter(n => n.attrs["data-part"]); };
 const parts = html => sectionsOf(html).map(n => n.attrs["data-part"]);
 
-test("a ticket page leads with its problem and outcome and ends with its steps, closed unless parked", async () => {
+test("a ticket page leads with its problem and outcome and ends with its threads", async () => {
   const page = boot({ fixtures: true, fetch: down, wide: true });
   await tick();
   /* Through renderOpen, the path the app takes: what the test reads is what was mounted in the thread column. */
@@ -2084,15 +2103,13 @@ test("a ticket page leads with its problem and outcome and ends with its steps, 
   const before = (html, ...marks) => marks.slice(1).forEach((m, i) => assert.ok(html.indexOf(marks[i]) >= 0 && html.indexOf(marks[i]) < html.indexOf(m), `${marks[i]} before ${m}`));
   const t44 = fixture("tickets/t-44.json");
   const html = view(t44, { topics: [] }, { topics: closedTopics(1, { ticket: "t-44" }), next_before: null });
-  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.match(html, /<details class="card" data-part="steps"><summary>/);   // in flight: closed
+  assert.deepEqual(parts(html), ["problem", "after", "done-when", "review", "decisions", "sessions", "topics"]);
   const spent = view({ ...t44, spend: fixture("tickets/t-33.json").spend }, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions", "steps"]);   // Spend, when a job gave any, after Review
+  assert.deepEqual(parts(spent), ["problem", "after", "done-when", "review", "spend", "decisions", "sessions"]);   // Spend, when a job gave any, after Review
   before(html, `class="qtitle">${page.run(`esc(${JSON.stringify(t44.title)})`)}<`, `class="pos`, 'data-part="problem"');   // title, then position, then Problem
   const t49 = fixture("tickets/t-49.json");
   const parked = view(t49, { topics: [] }, { topics: [], next_before: null });
-  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions", "steps"]);
-  assert.match(parked, /data-part="steps" open>/);
+  assert.deepEqual(parts(parked), ["intro", "review", "decisions", "sessions"]);
   before(parked, `class="qtitle">${page.run(`esc(${JSON.stringify(t49.title)})`)}<`, `class="pos`, "Parked</h3>", 'data-part="intro"');   // the park before what it is for
 });
 
@@ -2112,20 +2129,13 @@ function parseHtml(html) {
   return root;
 }
 
-test("the ticket page drawn into the thread column has its sections in order, and Steps open only while parked", async () => {
+test("the ticket page drawn into the thread column has its sections in order, with no steps", async () => {
   const sections = async id => {
     const page = await at(`#needs/t/${id}`);
-    const parts = sectionsOf(page.el("#thread").innerHTML);
-    return { order: parts.map(n => n.attrs["data-part"]), steps: parts.find(n => n.attrs["data-part"] === "steps") };
+    return sectionsOf(page.el("#thread").innerHTML).map(n => n.attrs["data-part"]);
   };
-  const flight = await sections("t-44");
-  assert.deepEqual(flight.order, ["problem", "after", "done-when", "review", "decisions", "sessions", "steps"]);
-  assert.equal(flight.steps.tag, "details");
-  assert.equal("open" in flight.steps.attrs, false);
-  const parked = await sections("t-49");
-  assert.deepEqual(parked.order, ["intro", "review", "decisions", "sessions", "topics", "steps"]);
-  assert.equal(parked.steps.tag, "details");
-  assert.equal("open" in parked.steps.attrs, true);
+  assert.deepEqual(await sections("t-44"), ["problem", "after", "done-when", "review", "decisions", "sessions"]);
+  assert.deepEqual(await sections("t-49"), ["intro", "review", "decisions", "sessions", "topics"]);
 });
 
 test("a ticket with no topic shows no Threads section", async () => {
@@ -3171,8 +3181,8 @@ test("System shows a builds row per repo and host, a dash for no data, and one l
   const page = await liveAt("#system", []);
   const html = page.el("#thread").innerHTML;
   assert.match(html, /<h3>Builds, last 7 days<\/h3><table><thead><tr><th>Repo<\/th><th>Host<\/th><th>Checks per ticket, mean \/ p90<\/th><th>Check, min<\/th>/);
-  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td>/);
-  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td>/);
+  assert.match(html, /<td>example\/fiber<\/td><td>Box<\/td><td>2\.4 \/ 4<\/td><td>11\.5 \/ 19<\/td><td>3 \/ 6\.5<\/td><td>62\.3<\/td><td>1\.5 \/ 8<\/td><td>6\.2 \/ 9\.8<\/td><td>slot-0 14\.2, slot-1 12\.9<\/td><td>17 \/ 140\.5<\/td><td>2<\/td><td>1\.4 \/ 3\.1<\/td><\/tr>/);
+  assert.match(html, /<td>example\/yard<\/td><td>Mac<\/td><td>–<\/td><td>4 \/ 7\.5<\/td><td>–<\/td><td>8\.1<\/td><td>0 \/ 0\.5<\/td><td>–<\/td><td>–<\/td><td>0 \/ 0<\/td><td>0<\/td><td>–<\/td><\/tr>/);
   page.run("data.system.repo_hosts = []");
   assert.match(page.run("systemHtml(data.system)"), /<h3>Builds, last 7 days<\/h3><p>No checks in the last 7 days<\/p>/);
 });

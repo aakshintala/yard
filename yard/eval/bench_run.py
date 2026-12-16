@@ -6,7 +6,8 @@ and for a `review` suite D-569-1 and D-569-2).
 
 A review suite runs the same steps with these changes (bench_review.py): each mirror's
 base branch is the diff's base, and before a ticket is filed its frozen head is pushed
-as the branch `yard/t-<n>` the instance will give it. The ticket's first job is stopped,
+as the branch `yard/t-<n>` the instance will give it, its ids moved past every ticket
+branch an earlier run left in the mirror. The ticket's first job is stopped,
 the park released with a ruling, and the ticket placed at code_review under it. Once its
 first review.done is recorded its jobs are stopped and it has ended. Replayed rulings
 do not apply. At the end the run writes blind/<diff>.json for the judges, key/<diff>.json
@@ -530,6 +531,13 @@ class World:
     def next_ticket(self, db):
         return bench_review.next_ticket(db)
 
+    def ticket_branches(self, repo):
+        """The ticket ids whose branch `yard/t-<n>` the mirror already holds."""
+        return bench_review.ticket_branch_ids(mirror.remote_refs("https://github.com/%s.git" % repo))
+
+    def start_ids(self, db, after):
+        bench_review.start_ids(db, after)
+
     def review_of(self, db, ticket_id):
         return bench_review.review_of(db, ticket_id)
 
@@ -759,8 +767,14 @@ def start_ticket(world, suite, inst, c, t, run_id, st):
     want = None
     if suite["kind"] == "review":
         # The ticket's branch must hold the frozen head before yardd claims the ticket, so
-        # the head is pushed under the id the instance will give it (D-569-2).
-        want = world.next_ticket(os.path.join(inst["dir"], inst["db"]))
+        # the head is pushed under the id the instance will give it (D-569-2). A reused
+        # mirror keeps earlier runs' ticket branches, which may hold other heads, so the
+        # instance's ids start past every one: no branch is forced, none collides.
+        db = os.path.join(inst["dir"], inst["db"])
+        held = world.ticket_branches(repo)
+        if held and max(held) >= world.next_ticket(db):
+            world.start_ids(db, max(held))
+        want = world.next_ticket(db)
         world.push(repo, t["head"], "yard/t-%d" % want)
     issue = world.file(repo, t["title"], t["body"], run_id)
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as f:

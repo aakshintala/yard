@@ -57,7 +57,7 @@ use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Usage,
+    JobState, LaneToken, Pick, QuotaView, Regenerate, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -304,6 +304,10 @@ pub struct LiveConfig {
     /// The repo's `cache_max_gb`: a slot directory over it is removed before
     /// the next build in it. `None`: no cap.
     pub cache_max_gb: Option<u64>,
+    /// Whether a model job's end measures the build output left in its
+    /// worktree ([`Order::measure_build`]): set for a repo whose
+    /// `job_build_dir` is not `worktree` (repos.md section 6).
+    pub measure_build: bool,
     /// The repo's `running_test_pattern`: a regex whose first group names a
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
@@ -577,6 +581,14 @@ pub struct Order {
     /// limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_limit: Option<u64>,
+    /// Whether the job's runner measures the build output left in
+    /// `worktree` when the job ends, and reports it as
+    /// [`super::Usage::worktree_build_mb`] (repos.md section 6,
+    /// `worktree_build_gb`). Set for a lane's model job in a repo whose
+    /// `job_build_dir` is `slot` or `slot_copy`: its builds belong in a
+    /// slot, so output in the worktree is left behind. Absent: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measure_build: bool,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -829,6 +841,10 @@ pub struct LiveJobRunner {
     /// `[hosts.<name>] build_threads`, for a host that runs in `yardd`: what
     /// each check it orders records as [`CheckOrder::build_threads`].
     build_threads: Option<u32>,
+    /// How long the detached `sccache --start-server` and `--show-stats`
+    /// before a job may each run: [`sccache::START_WAIT`], but in tests that
+    /// give their own.
+    sccache_wait: Duration,
 }
 
 /// Lane tokens in memory, by job key.
@@ -1054,6 +1070,7 @@ mod pick;
 mod process;
 mod record;
 mod runner;
+mod worktree_build;
 
 pub use self::pick::*;
 pub use self::process::*;

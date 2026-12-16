@@ -159,8 +159,14 @@ fn a_worker_with_under_seven_days_rotates_and_registers_with_the_new_token() {
     assert!(!rig.live(OLD), "the new token's register revokes the old");
     assert!(rig.live(&new));
     assert_eq!(rig.calls.load(Ordering::SeqCst), 1);
-    let connection = rig.shared.workers.get("lane-host").unwrap();
-    assert!(connection.alive());
+    // The token files settle before the register with the new token puts
+    // the connection back in the table: wait for it there.
+    wait_until("the new token's connection in the table", || {
+        rig.shared
+            .workers
+            .get("lane-host")
+            .is_some_and(|connection| connection.alive())
+    });
 }
 
 /// A rotated token that has under seven days too is not rotated again
@@ -619,7 +625,10 @@ fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
                 id,
                 ticket: TicketId(1),
                 base_branch: "main".to_string(),
-                call: GitCall::Push { worktree },
+                call: GitCall::Push {
+                    worktree,
+                    own_last_push: None,
+                },
                 token: None,
             })
         })
