@@ -751,19 +751,48 @@ mod tests {
         system["hosts"][0]["waiting"]["lanes"] = json!(14);
         let fake = Arc::new(Fake::console());
         fake.serve("/api/system", system.to_string());
-        let rt = opened(&fake);
-        let rects: Vec<(String, [f32; 4])> = ["lanes", "builds", "jobs"]
-            .iter()
-            .map(|c| {
-                let key = format!("machine-box-{c}");
-                let e = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(key.as_str())).expect(&key);
-                (key, e.rect)
-            })
-            .collect();
-        for (i, (ka, a)) in rects.iter().enumerate() {
-            for (kb, b) in rects.iter().skip(i + 1) {
-                let apart = a[0] + a[2] <= b[0] + 0.5 || b[0] + b[2] <= a[0] + 0.5 || a[1] + a[3] <= b[1] + 0.5 || b[1] + b[3] <= a[1] + 0.5;
-                assert!(apart, "{ka} {a:?} overlaps {kb} {b:?}");
+        // A frame is inside another or apart from it; one that straddles an edge overprints.
+        let inside = |a: [f32; 4], b: [f32; 4]| {
+            a[0] >= b[0] - 0.5
+                && a[1] >= b[1] - 0.5
+                && a[0] + a[2] <= b[0] + b[2] + 0.5
+                && a[1] + a[3] <= b[1] + b[3] + 0.5
+        };
+        let apart = |a: [f32; 4], b: [f32; 4]| {
+            a[0] + a[2] <= b[0] + 0.5
+                || b[0] + b[2] <= a[0] + 0.5
+                || a[1] + a[3] <= b[1] + 0.5
+                || b[1] + b[3] <= a[1] + 0.5
+        };
+        for size in [WIDE, PHONE] {
+            let mut rt = home(&fake, size);
+            rt.update(|st, _| open(st));
+            until(&mut rt, settled);
+            let all = rt.elements();
+            let section = all
+                .iter()
+                .find(|e| e.key.as_deref() == Some("system-machines"))
+                .expect("the Machines section")
+                .rect;
+            let frames: Vec<(String, [f32; 4])> = all
+                .iter()
+                .filter(|e| !e.path.contains("home-bar"))
+                .filter(|e| e.rect[2] > 0.0 && e.rect[3] > 0.0 && inside(e.rect, section) && e.rect != section)
+                .map(|e| {
+                    let name = e.key.clone().or_else(|| e.text.clone()).unwrap_or_else(|| e.path.clone());
+                    (name, e.rect)
+                })
+                .collect();
+            let waiting = frames.iter().filter(|(n, _)| n.contains("waiting")).count();
+            assert_eq!(waiting, 1, "the +14 waiting text is drawn once at {size:?}");
+            for key in ["machine-box", "machine-mac"] {
+                assert!(frames.iter().any(|(n, _)| n == key), "{key} at {size:?}");
+            }
+            for (i, (na, a)) in frames.iter().enumerate() {
+                for (nb, b) in frames.iter().skip(i + 1) {
+                    let ok = apart(*a, *b) || apart(*b, *a) || inside(*a, *b) || inside(*b, *a);
+                    assert!(ok, "{na} {a:?} overprints {nb} {b:?} at {size:?}");
+                }
             }
         }
     }
