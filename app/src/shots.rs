@@ -65,6 +65,36 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// `SCREENSHOTS` itself: the drawing test run as its own process with the variable set writes
+    /// the phone's and the Mac's PNGs at the drawing's pixel size, and one run without it writes
+    /// none.
+    #[test]
+    fn the_environment_variable_makes_the_drawing_tests_write_pngs() {
+        let dir = std::env::temp_dir().join(format!("yard-app-env-shots-{}", std::process::id()));
+        let run = |shots: Option<&std::path::Path>| {
+            let mut cmd = std::process::Command::new(std::env::current_exe().unwrap());
+            cmd.args(["ui_tests::first_launch_shows_the_field", "--exact"])
+                .env_remove("SCREENSHOTS");
+            if let Some(d) = shots {
+                cmd.env("SCREENSHOTS", d);
+            }
+            let out = cmd.output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stdout)
+            );
+        };
+        run(None);
+        assert!(!dir.exists());
+        run(Some(&dir));
+        for (name, size) in [("field-phone", (780, 1688)), ("field-mac", (2200, 1440))] {
+            let png = image::open(dir.join(format!("{name}.png"))).unwrap();
+            assert_eq!((png.width(), png.height()), size, "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     /// The drawing tests' own path (`compare_with`, which `SCREENSHOTS` feeds) writes each kept
     /// drawing's PNG at the drawing's pixel size, light and dark, phone and Mac.
     #[test]
