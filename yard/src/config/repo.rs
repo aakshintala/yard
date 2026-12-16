@@ -318,6 +318,55 @@ pub struct Repo {
     /// How long a park keeps them. Default 24 hours.
     #[serde(default)]
     pub park_clean_after: park_clean::ParkCleanAfter,
+    /// How long a red main's fix waits for a runner before yard cancels
+    /// other PRs' runs for it, in seconds (ci-throughput.md, section 6).
+    #[serde(default = "default_fix_cancel_after_secs")]
+    pub fix_cancel_after_secs: u64,
+    /// The share of its workflow's median time past which a run is never
+    /// cancelled for a fix.
+    #[serde(default = "default_fix_cancel_max_fraction")]
+    pub fix_cancel_max_fraction: Fraction,
+}
+
+/// A share, such as `fix_cancel_max_fraction`.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, Serialize)]
+#[serde(transparent)]
+pub struct Fraction(pub f64);
+
+impl Eq for Fraction {}
+
+/// A repo's two keys on cancelling CI for a red main's fix.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FixCancel {
+    pub after_secs: u64,
+    pub max_fraction: Fraction,
+}
+
+impl Default for FixCancel {
+    fn default() -> Self {
+        FixCancel {
+            after_secs: default_fix_cancel_after_secs(),
+            max_fraction: default_fix_cancel_max_fraction(),
+        }
+    }
+}
+
+impl Repo {
+    /// Its `fix_cancel_after_secs` and `fix_cancel_max_fraction`.
+    pub fn fix_cancel(&self) -> FixCancel {
+        FixCancel {
+            after_secs: self.fix_cancel_after_secs,
+            max_fraction: self.fix_cancel_max_fraction,
+        }
+    }
+}
+
+fn default_fix_cancel_after_secs() -> u64 {
+    60
+}
+
+fn default_fix_cancel_max_fraction() -> Fraction {
+    Fraction(0.5)
 }
 
 /// `[repos.<name>] job_build_dir`.
