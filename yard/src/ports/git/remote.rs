@@ -36,7 +36,7 @@ pub struct RemoteGit {
 }
 
 /// The lock that serializes whole park-bundle transfers of one ticket on one host.
-fn transfer_lock(host: &str, ticket: TicketId) -> Arc<std::sync::Mutex<()>> {
+pub(crate) fn transfer_lock(host: &str, ticket: TicketId) -> Arc<std::sync::Mutex<()>> {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
     static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();

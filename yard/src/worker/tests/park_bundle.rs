@@ -581,3 +581,35 @@ fn overlapping_transfers_of_one_ticket_both_succeed() {
     }
     assert!(sizes.iter().all(|s| *s > 9 << 20), "{sizes:?}");
 }
+
+/// A transfer of a ticket waits while another of the same ticket holds its
+/// lock, and goes on once that one lets go: the order is forced by holding the
+/// lock, not left to the scheduler.
+#[test]
+fn a_transfer_waits_for_another_of_the_same_ticket() {
+    use crate::ports::git::live::bundle::Outgoing;
+    let (lane, _, _, commit) = parked("bundle-waits", "push");
+    let ticket = lane.ticket;
+    let held = crate::ports::git::remote::transfer_lock("lane-host", ticket);
+    let guard = held.lock().unwrap();
+    std::thread::scope(|scope| {
+        let handle = scope.spawn(|| {
+            lane.git
+                .park_bundle(REPO, ticket, Outgoing::Commit(commit.clone()))
+        });
+        for _ in 0..30 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            assert!(
+                !handle.is_finished(),
+                "ran while another transfer held the ticket"
+            );
+        }
+        drop(guard);
+        let bundled = handle.join().unwrap().unwrap().unwrap();
+        assert_eq!(bundled.commit, commit);
+    });
+    // Another ticket's transfer is not held up by it.
+    let other =
+        crate::ports::git::remote::transfer_lock("lane-host", crate::types::TicketId(ticket.0 + 1));
+    assert!(other.try_lock().is_ok());
+}
