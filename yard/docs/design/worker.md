@@ -40,7 +40,7 @@ Until its token is proven the peer is anyone who can reach the address, so `yard
 
 ## 2. Messages
 
-One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the worker answers each with `reply {id, ok}` or `reply {id, error: {kind, message}}`, where `kind` is `failed`, `head_moved`, `rate_limited` (with `wait_secs`), `not_mergeable`, `claim_lost`, `branch_missing` or `no_tools`, matching `PortError`.
+One JSON object per line, with a `type`. Calls from `yardd` have an `id`; the worker answers each with `reply {id, ok}` or `reply {id, error: {kind, message}}`, where `kind` is `failed`, `head_moved`, `rate_limited` (with `wait_secs`), `not_mergeable`, `claim_lost`, `branch_missing`, `merge_blocked`, `workflow_refused` or `no_tools`, matching `PortError`.
 
 | Message | From | Fields | When and why |
 |---|---|---|---|

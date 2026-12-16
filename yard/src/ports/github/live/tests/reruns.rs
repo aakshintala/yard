@@ -633,3 +633,35 @@ fn a_cancel_whose_attempt_cannot_be_read_back_is_unconfirmed() {
         "{error:?}"
     );
 }
+
+/// A pending Actions job whose run finished cancelled fails, and its
+/// conclusion says `cancelled`, not the job's own null (t-913).
+#[test]
+fn a_pending_job_of_a_run_that_finished_cancelled_carries_that_conclusion() {
+    let runs = r#"{"total_count": 1, "check_runs": [
+        {"id": 71, "name": "a", "status": "in_progress", "conclusion": null,
+         "app": {"slug": "github-actions"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        runs.to_string(),
+        statuses(&[]),
+    ));
+    script.extend([
+        reply(
+            "GET /repos/example/widgets/actions/jobs/71",
+            200,
+            r#"{"id": 71, "run_id": 9, "run_attempt": 2}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/9",
+            200,
+            r#"{"id": 9, "run_attempt": 2, "status": "completed", "conclusion": "cancelled"}"#,
+        ),
+    ]);
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-cancelled-run");
+    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    assert_eq!(checks[0].state, CheckState::Failed);
+    assert_eq!(checks[0].conclusion.as_deref(), Some("cancelled"));
+}

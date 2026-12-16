@@ -194,8 +194,17 @@ impl Conductor<'_> {
         let effective = self.store.effective_priorities()?;
         let github = self.github.for_ticket(ticket.id);
         for payload in owed {
-            let Ok(run) = serde_json::from_value::<RunAttempt>(payload.clone()) else {
+            // The rerun endpoint takes the run alone; an event written before
+            // it recorded `attempt` is requeued all the same (t-913).
+            let Some(id) = payload["run"].as_i64() else {
                 continue;
+            };
+            let run = RunAttempt {
+                run: id,
+                attempt: payload["attempt"]
+                    .as_u64()
+                    .and_then(|attempt| u32::try_from(attempt).ok())
+                    .unwrap_or(1),
             };
             let fix = payload["for"]
                 .as_str()
