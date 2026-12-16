@@ -1394,7 +1394,13 @@ mod workflow_edit {
         }
         assert_eq!(
             world.record(ticket)[3..],
-            ["check.done", "push.held", "parked"]
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked"
+            ]
         );
 
         // The role pushed it from yardd's clone: the next pass drops the ref.
@@ -1452,7 +1458,14 @@ mod workflow_edit {
         assert!(report.seen.contains("yard park bundle"), "{}", report.seen);
         assert_eq!(
             world.record(ticket)[3..],
-            ["check.done", "push.held", "parked_save.failed", "parked"]
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked_save.failed",
+                "parked"
+            ]
         );
         let events = world.store.events(ticket).unwrap();
         let failed = events

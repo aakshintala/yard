@@ -8,6 +8,14 @@ fn waiting_for_ci() -> Vec<Event> {
     events
 }
 
+/// A ticket whose PR is open has already passed review: the record holds it.
+fn waiting_for_ci_reviewed() -> Vec<Event> {
+    let mut events = waiting_for_ci();
+    events.push(reviewed(&[]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    events
+}
+
 #[test]
 fn ci_waits_on_an_untrusted_read_or_a_pending_check() {
     let events = waiting_for_ci();
@@ -822,7 +830,7 @@ fn park_records_and_unknown_events_do_not_move_the_position() {
 
 #[test]
 fn no_checks_and_conflicting_merges_main() {
-    let events = waiting_for_ci();
+    let events = waiting_for_ci_reviewed();
     let pr = PrRead::Wait(PrWait::NoChecks {
         mergeable: Mergeable::Conflicting,
     });
@@ -870,7 +878,7 @@ fn a_judged_conflicting_pr_with_no_checks_merges_main_not_a_wait() {
     };
     let read = PrRead::judge(snapshot.clone(), &sha("c1"));
     assert!(matches!(read, PrRead::Ready(_)), "{read:?}");
-    for events in [waiting_for_ci(), up_to_review(&[])] {
+    for events in [waiting_for_ci_reviewed(), up_to_review(&[])] {
         assert_eq!(at(&events, Some(&read)), Position::Run(Step::MergeMain));
     }
     let unknown = PrSnapshot {
@@ -883,7 +891,7 @@ fn a_judged_conflicting_pr_with_no_checks_merges_main_not_a_wait() {
         "{read:?}"
     );
     assert!(matches!(
-        at(&waiting_for_ci(), Some(&read)),
+        at(&waiting_for_ci_reviewed(), Some(&read)),
         Position::Wait { .. }
     ));
 }
