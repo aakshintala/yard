@@ -340,6 +340,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
         shared,
 
         silence,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     (config, addr)
@@ -500,6 +501,8 @@ fn seed_bare(dir: &Path) {
 /// yardd's side of one ticket on `example/widgets` whose jobs and git run in
 /// a worker on the same host, with a fake GitHub.
 struct Lane {
+    /// The build slots' clock: it passes a start spacing at each job start.
+    spacing: Arc<crate::ports::clock::fake::FakeClock>,
     /// The worker serving the lane, until a test replaces it.
     worker: Arc<Worker>,
     /// The relay the worker reaches yardd through, when the lane has one.
@@ -542,6 +545,13 @@ impl Lane {
         // yardd's listener, and a worker on the same host.
         let shared = Arc::new(Shared::new(1));
         shared.lock().awaiting.insert("lane-host".to_string());
+        // The 30 seconds between build starts on a host that reads its CPU
+        // pressure are on a fake clock that `EndsItself` moves on by one
+        // spacing before it starts each job, so no test waits them out.
+        let spacing = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(0),
+        ));
+        shared.slots("lane-host").set_clock(spacing.clone());
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let mut config = yard_config(&dir, &addr);
@@ -555,6 +565,8 @@ impl Lane {
             shared: shared.clone(),
 
             silence: crate::service::workers::SILENCE,
+
+            register_timeout: crate::service::workers::REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let relay = relayed.then(|| Relay::new(&addr));
@@ -563,7 +575,10 @@ impl Lane {
             .map_or(addr.clone(), |relay| relay.addr.clone());
         let mut worker_config = worker_config(&dir, &to, RIGHT);
         worker_config.url = url;
-        let worker = Arc::new(Worker::new(worker_config).unwrap());
+        let mut worker = Worker::new(worker_config).unwrap();
+        worker.backoff_min = Duration::from_millis(10);
+        worker.backoff_max = Duration::from_millis(200);
+        let worker = Arc::new(worker);
         let state = worker.config.state.clone();
         let serving = worker.clone();
         match relayed {
@@ -617,6 +632,7 @@ impl Lane {
             send_mid_run: true,
         };
         Lane {
+            spacing,
             worker,
             relay,
             dir,
@@ -637,6 +653,7 @@ impl Lane {
             jobs: &self.jobs,
             store: &self.store,
             ticket: self.ticket,
+            spacing: &self.spacing,
         };
         let ports = Ports {
             store: &self.store,
@@ -671,6 +688,8 @@ struct EndsItself<'a> {
     jobs: &'a RemoteJobRunner,
     store: &'a Store,
     ticket: TicketId,
+    /// The build slots' clock, moved on a start spacing before each start.
+    spacing: &'a crate::ports::clock::fake::FakeClock,
 }
 
 impl EndsItself<'_> {
@@ -710,6 +729,7 @@ impl JobRunner for EndsItself<'_> {
         self.jobs.pick(spec)
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.spacing.advance(crate::gauges::START_SPACING);
         self.jobs.start(key, spec)
     }
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
