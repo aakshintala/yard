@@ -252,7 +252,6 @@ fn only_test_socket(socket: &Path) -> bool {
     let roots = [
         crate::testing::temp_root().to_path_buf(),
         crate::testing::shared_root().to_path_buf(),
-        std::env::temp_dir(),
         Path::new("/tmp").to_path_buf(),
     ];
     roots.iter().any(|root| socket.starts_with(root))
