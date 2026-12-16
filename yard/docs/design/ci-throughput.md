@@ -42,8 +42,6 @@ Already on main (c42ffd00): `--no-fail-fast` in the app's tests, the file-size c
 
 ## 1. yardd decides a PR's CI
 
-Waiting on the owner: this section lets a PR merge while a workflow test job on it is red, and replaces the workflow jobs in the ruleset with `yard/ci`. Both are keep-list items (merging past red CI, loosening a guard). Sections 2 to 6 do not depend on it: without it, yard reads CI as today and `main_red` waits as today.
-
 ### The verdict
 
 When every Actions run that a PR's head started has finished, yardd reads each run's jobs and their conclusions, and downloads the JUnit report each test job uploads. It posts the result on the head as the commit status `yard/ci`, through the reviewer App, which already posts `yard/review` and holds the statuses permission (identities.md section 5). No permission widens.
@@ -169,6 +167,8 @@ A repo that splits its check sets `check_build` and `check_test` in place of `ch
 
 A check takes a build slot and runs `check_build`, which writes the archive to `{archive}`. yard copies the archive out of the slot's directory, frees the build slot, takes a test slot and runs `check_test`. Running test binaries from a freed build slot would let the next build rewrite them under a running test.
 
+The hand-off is inside the gate: `check_build` and `check_test` are two ordinary supervised jobs, the second launched by the gate when the first ends in success, on the same host. The conductor, the worker protocol and the receipt still see one check with one outcome. A rerun runs `check_test` alone while the archive is kept, and both commands once it is gone.
+
 Tests read source files at run time (fixtures, scripts), by the path they were built at. The test slot therefore gets its own checkout of the same commit, `{source}`, and `check_test` unpacks the archive against it (`--workspace-remap`), so a test reads the tree its binary was built from.
 
 Tests that build things themselves stay in the build phase: a test that calls `cargo` (`yard_binary()` today, until t-851 makes that a no-op; the sccache probe) runs in `check_build`, which the repo's script decides.
@@ -238,7 +238,7 @@ From the store, weekly, against the four weeks before:
 - Briefs: `fix-ci.md` new; `fix.md`, `build.md` and the yard deploy briefs lose the stale line.
 - `.github/workflows`: nextest, a JUnit report and the binary list from every test job (a prerequisite of section 1, useful without it).
 
-For section 1, waiting on the owner:
+For section 1:
 
 - order.md section 4: `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
 - repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
