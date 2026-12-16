@@ -595,7 +595,7 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
 
 /// The System fixtures hold the states the page draws: quiet, paused, every
 /// trouble with a host not connected and a silent role, a host with tickets
-/// waiting for a lane, and a subscription under the warn value; each has the
+/// waiting for a lane, and a subscription that runs out before its reset; each has the
 /// served read's fields, and none `merged_today` or `quota_warn_pct`.
 #[test]
 fn the_system_fixtures_hold_each_state() {
@@ -624,12 +624,13 @@ fn the_system_fixtures_hold_each_state() {
     ] {
         same_fields(&served, fixture, name);
     }
-    let warn =
-        |d: &Value| {
-            d["quota"].as_array().unwrap().iter().any(|q| {
-                q["left"].as_u64().unwrap() < u64::from(crate::config::DEFAULT_QUOTA_WARN_PCT)
-            })
-        };
+    let warn = |d: &Value| {
+        d["quota"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| !q["runs_out_at"].is_null())
+    };
     let hosts = |d: &Value| d["hosts"].as_array().unwrap().clone();
     for (name, fixture) in [
         ("system", &busy),
@@ -752,7 +753,7 @@ fn the_system_fixtures_hold_each_state() {
         .map(|t| &t["kind"])
         .collect();
     assert!(kinds.contains(&&json!("unstarted")) && kinds.contains(&&json!("untriaged")));
-    // A subscription under the warn value, nothing else wrong.
+    // A subscription that runs out before its reset, nothing else wrong.
     assert!(warn(&quota) && !wrong(&quota));
 }
 
@@ -979,7 +980,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
             ..Default::default()
         },
     );
-    workers.note_threads("mac", Some(3));
+    workers.note_capacity("mac", Some(3), true);
     let sent = json!({
         "version": crate::worker::protocol::VERSION,
         "build": "170a8577",
