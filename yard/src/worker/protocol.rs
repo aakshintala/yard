@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -295,6 +295,10 @@ pub enum GitCall {
         worktree: Worktree,
         commit: CommitSha,
     },
+    MergeBase {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     ConflictMarkers {
         worktree: Worktree,
         paths: Vec<String>,
@@ -430,6 +434,7 @@ impl GitCall {
             | GitCall::MoveBranch { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
+            | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
