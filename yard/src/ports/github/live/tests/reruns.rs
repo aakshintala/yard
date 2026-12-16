@@ -542,3 +542,22 @@ fn failed_logs_reads_a_job_of_a_finished_run_whatever_its_status() {
         .unwrap();
     assert_eq!(logs.len(), 2);
 }
+
+/// A job reading in_progress with no conclusion, in a run that has failed,
+/// has finished with it: its log is read for the tests a rerun names.
+#[test]
+fn rerun_failed_names_the_tests_of_an_in_progress_job_of_a_finished_run() {
+    let log = "2026-12-01T10:00:01Z test store::c ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 1, "completed", FAILURE)]),
+        first_attempt_jobs(1, 1, &[(11, "in_progress", "null")]),
+        reply("GET /repos/example/widgets/actions/jobs/11/logs", 200, log),
+        rerun_post(1, 201, "{}"),
+    ]);
+    let Rerun::Requested { tests, .. } = rerun_c1(&stub, "rerun-finished-run-job") else {
+        panic!("expected a rerun");
+    };
+    assert_eq!(tests, ["store::c"]);
+}
