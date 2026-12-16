@@ -138,7 +138,10 @@ impl Conductor<'_> {
     /// commits, as its `wait_ci.rerun` or `ci_fix.sent` named them, and the
     /// tickets they failed on. A head shares the branch's commits when it is
     /// in the branch's history, or holds the branch's first pushed commit.
-    /// A git read that fails counts as not shared.
+    /// A branch whose own commits are known (the first-parent chain down to
+    /// main) shares when any of them is in the other head's history, so a
+    /// branch that diverged after a common first commit is related. A git
+    /// read that fails counts as not shared.
     fn shared_failures(
         &self,
         ticket: &Ticket,
@@ -154,6 +157,11 @@ impl Conductor<'_> {
         let worktree = facts.worktree.as_ref();
         let first = facts.pushed_all.first();
         let head = facts.pushed.as_ref();
+        // The branch's own commits: the first-parent chain from its head
+        // down to main. `None` when main cannot be read here.
+        let mine = worktree
+            .zip(head)
+            .and_then(|(worktree, head)| self.branch_commits(worktree, &ticket.repo, head));
         for row in self.store.events_since(since)? {
             if row.ticket == ticket.id {
                 continue;
@@ -170,16 +178,26 @@ impl Conductor<'_> {
             let related = match worktree {
                 Some(worktree) => {
                     facts.pushed_all.contains(&commit)
-                        || head.is_some_and(|head| {
-                            self.git
-                                .is_ancestor(worktree, &commit, head)
-                                .unwrap_or(false)
-                        })
-                        || first.is_some_and(|first| {
-                            self.git
-                                .is_ancestor(worktree, first, &commit)
-                                .unwrap_or(false)
-                        })
+                        || match &mine {
+                            Some(mine) => mine.iter().any(|ours| {
+                                ours == &commit
+                                    || self
+                                        .git
+                                        .is_ancestor(worktree, ours, &commit)
+                                        .unwrap_or(false)
+                            }),
+                            None => {
+                                head.is_some_and(|head| {
+                                    self.git
+                                        .is_ancestor(worktree, &commit, head)
+                                        .unwrap_or(false)
+                                }) || first.is_some_and(|first| {
+                                    self.git
+                                        .is_ancestor(worktree, first, &commit)
+                                        .unwrap_or(false)
+                                })
+                            }
+                        }
                 }
                 None => facts.pushed_all.contains(&commit),
             };
@@ -197,5 +215,26 @@ impl Conductor<'_> {
         }
         elsewhere.sort();
         Ok((shared, elsewhere))
+    }
+
+    /// The commits on the first-parent chain from `head` down to the first
+    /// one on main: what this branch holds that main does not. `None` when
+    /// the port cannot say what is on main, or the chain is over 500 long.
+    fn branch_commits(
+        &self,
+        worktree: &Worktree,
+        repo: &str,
+        head: &CommitSha,
+    ) -> Option<Vec<CommitSha>> {
+        let mut chain = Vec::new();
+        let mut at = head.clone();
+        for _ in 0..500 {
+            if self.git.commit_on_base(repo, &at.0).ok()? {
+                return Some(chain);
+            }
+            chain.push(at.clone());
+            at = self.git.parents(worktree, &at).ok()?.into_iter().next()?;
+        }
+        None
     }
 }

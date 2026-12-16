@@ -419,6 +419,13 @@ impl FakeGit {
             .insert(CommitSha(commit.to_string()), tree.to_string());
     }
 
+    /// Make `commit` a branch commit whose parent is `parent`.
+    pub fn add_commit(&self, commit: &str, parent: &str) {
+        self.parents
+            .borrow_mut()
+            .insert(CommitSha(commit.to_string()), CommitSha(parent.to_string()));
+    }
+
     /// Give the merge commit `commit` the parents `parents`, head first.
     pub fn set_parents(&self, commit: &str, parents: &[&str]) {
         self.merges.borrow_mut().insert(
@@ -1376,6 +1383,14 @@ impl Git for FakeGit {
     /// The base is main; any commit made on the branch is not.
     fn ahead_of_main(&self, _worktree: &Worktree) -> Result<bool, PortError> {
         Ok(self.branch_head().0 != BASE)
+    }
+
+    /// Main holds the base and any commit the fake did not make on a branch.
+    fn commit_on_base(&self, _repo: &str, commit: &str) -> Result<bool, PortError> {
+        Ok(!self
+            .parents
+            .borrow()
+            .contains_key(&CommitSha(commit.to_string())))
     }
 
     fn is_ancestor(

@@ -256,6 +256,12 @@ fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
     );
     assert_eq!(fixes(&world).len(), 1);
     assert_eq!(world.git.pushed(), [sha("c1")]);
+    // The park is written in the transaction of `fix.done`: the job's report
+    // is not lost to a pass that dies between them.
+    let record = world.record(ticket);
+    let done = record.iter().position(|name| name == "fix.done").unwrap();
+    assert_eq!(record[done + 1], "parked", "{record:?}");
+    assert_eq!(record.iter().filter(|name| *name == "parked").count(), 1);
 }
 
 #[test]
@@ -296,4 +302,120 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_
             .iter()
             .any(|name| name == "wait_ci.rerun")
     );
+}
+
+/// A branch that diverged from another ticket's after a commit they share
+/// (main-X-Y here, main-X-Z there) is related to it: the shared test is not
+/// a failure on an unrelated head.
+#[test]
+fn a_head_that_shares_an_early_branch_commit_but_diverged_is_related() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    // Our pushed head c1 sits on `x`, which the other head z1 sits on too.
+    world.git.add_commit("x", "c0");
+    world.git.add_commit("c1", "x");
+    world.git.add_commit("z1", "x");
+    failed_elsewhere(&world, "z1");
+    world.run(ticket);
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
+    assert_eq!(fixes(&world).len(), 1);
+}
+
+/// The same failure on a head that shares nothing of ours is shared.
+#[test]
+fn a_head_on_its_own_commits_is_unrelated() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    world.git.add_commit("x", "c0");
+    world.git.add_commit("c1", "x");
+    world.git.add_commit("y", "c0");
+    world.git.add_commit("z1", "y");
+    let other = failed_elsewhere(&world, "z1");
+    let report = ci_park(world.run(ticket));
+    assert_eq!(
+        report.seen,
+        format!("shared failure: {TEST} also on {other}")
+    );
+    assert!(fixes(&world).is_empty());
+}
+
+/// D-847-1 (4): the round limit stops the CI fix round; the user sees that
+/// brake's park with the note, and nothing is sent or recorded.
+#[test]
+fn the_round_limit_stops_the_ci_fix_round_with_its_note() {
+    let world = World::new();
+    let ticket = world.moved(Moved {
+        rounds_before: 5,
+        ..Moved::default()
+    });
+    rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
+    world.github.add_failed_log(&sha("c1"), "ci", &long_log(3));
+    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::RoundLimit);
+    assert!(
+        report.seen.starts_with("round 6 would start"),
+        "{}",
+        report.seen
+    );
+    assert!(
+        report
+            .seen
+            .ends_with("(was about to send a CI fix round for ci)"),
+        "{}",
+        report.seen
+    );
+    assert!(fixes(&world).is_empty());
+    assert!(!world.record(ticket).contains(&"ci_fix.sent".to_string()));
+}
+
+/// D-847-1 (4): the spend brake stops the CI fix round: `spend.stopped`
+/// carries the note, and nothing is sent or recorded.
+#[test]
+fn the_spend_brake_stops_the_ci_fix_round_with_its_note() {
+    let world = World::new();
+    let spend = |id: TicketId, cost_usd: f64| {
+        let run = world.store.start_run(id, "lane-host").unwrap();
+        let job = world.store.new_job(run, id, JobKind::Build).unwrap();
+        let usage = yard::ports::job_runner::Usage {
+            cost_usd: Some(cost_usd),
+            cost_estimated: Some(false),
+            ..Default::default()
+        };
+        world
+            .store
+            .finish_job_using(job.id, JobState::Succeeded, "log", Some(100), &usage)
+            .unwrap();
+        world.store.end_run(run, "done").unwrap();
+    };
+    for _ in 0..3 {
+        let merged = world.ticket(TicketKind::Task, &[]);
+        spend(merged, 1.0);
+        world
+            .store
+            .append_event(
+                merged,
+                "merge.done",
+                &serde_json::json!({"pr": 1, "commit": "m"}),
+            )
+            .unwrap();
+        world.store.close_ticket(merged).unwrap();
+    }
+    let ticket = failed_after_rerun(&world, &long_log(3));
+    spend(ticket, 1000.0);
+    let _ = world.conductor("lane-a").run(ticket);
+    let events = world.store.events(ticket).unwrap();
+    let stop = events
+        .iter()
+        .find(|event| event.name == "spend.stopped")
+        .expect("spend.stopped");
+    assert_eq!(
+        stop.payload["note"],
+        "(was about to send a CI fix round for ci)"
+    );
+    assert!(events.iter().all(|event| event.name != "ci_fix.sent"));
+    assert!(fixes(&world).is_empty());
 }

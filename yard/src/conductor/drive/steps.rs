@@ -923,14 +923,11 @@ impl Conductor<'_> {
             claims,
             node: self.job_node(ticket, facts, Step::Fix, Brief::Fix),
         });
-        let rows = events
-            .iter()
-            .map(Event::to_row)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(StoreError::Json)?;
-        self.store.append_held_all(self.held(ticket.id), &rows)?;
         // Yardd's own CI fix round whose job says the failure is not the
-        // change's parks as a fix that failed CI does (D-847-1).
+        // change's parks as a fix that failed CI does (D-847-1). The park is
+        // written with `fix.done`, so a pass that dies between them cannot
+        // lose the job's report.
+        let mut park = None;
         if let Some(fix) = &facts.ci_fix
             && let Some(reason) = form["not_this_change"].as_str().map(str::trim)
             && !reason.is_empty()
@@ -942,7 +939,7 @@ impl Conductor<'_> {
                 .chain(&fix.no_log)
                 .map(String::as_str)
                 .collect();
-            return Err(Halt::Park(ParkReport {
+            park = Some(ParkReport {
                 step: Step::Fix,
                 reason: ParkReason::CiFailed,
                 seen: format!(
@@ -950,9 +947,21 @@ impl Conductor<'_> {
                     checks.join(", ")
                 ),
                 logs: Vec::new(),
-            }));
+            });
         }
-        Ok(())
+        let mut rows = events
+            .iter()
+            .map(Event::to_row)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::Json)?;
+        if let Some(report) = park.as_mut() {
+            rows.push(self.parked_row(report)?);
+        }
+        self.store.append_held_all(self.held(ticket.id), &rows)?;
+        match park {
+            Some(report) => Err(Halt::Parked(report)),
+            None => Ok(()),
+        }
     }
 
     /// [`Self::step`]'s `Verify` arm, in its own frame (t-470).

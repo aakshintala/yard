@@ -1268,8 +1268,8 @@
 1728 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
-# t-798: the fake's push fails on demand and move_branch moves its head
-1596 yard/src/ports/git/fake.rs
+# t-847: the fake answers commit_on_base and adds branch commits, for the CI fix round's related-head test
+1611 yard/src/ports/git/fake.rs
 # t-798: the MoveBranch call, and the Push call's own_last_push
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
