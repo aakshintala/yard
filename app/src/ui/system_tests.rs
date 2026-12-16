@@ -114,13 +114,15 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 
 #[test]
 fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
-    // None of the fixtures gives a rate: this variant of Quota has one subscription whose fuel
+    // This variant of Quota has one subscription whose fuel
     // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
     let runway = edited(QUOTA, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][2]["resets_at"] = serde_json::Value::Null;
     });
     for (body, name) in [
         (SYSTEM, "running"),
@@ -825,7 +827,7 @@ fn a_ticket_row_opens_the_ticket() {
 #[test]
 fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
@@ -875,9 +877,9 @@ fn memory_is_watched_within_twice_the_hosts_own_floor() {
 #[test]
 fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
     });
     let fake = Arc::new(Fake::console());
@@ -947,7 +949,7 @@ fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
 #[test]
 fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
     });
     let (_, mut rt) = system(&body, WIDE);
