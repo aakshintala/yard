@@ -39,9 +39,8 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 section "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
-- "Answers recorded for you" 379 42 805 21 bg=#e0e0e0 ink=#202020
+back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Answers recorded for you" 368 42 816 21 bg=#e0e0e0 ink=#202020
 - "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 316 84 868 24 bg=#e0e0e0 ink=#606060
 confirm-D-131-1 "" 316 124 868 190 bg=#e0e0e0 ink=#202020
 - "May I rotate the deploy key for the docs repo?" 328 136 844 20 bg=#e0e0e0 ink=#202020
