@@ -89,6 +89,21 @@ The ruleset requires `yard/ci` and `yard/review`, in place of the workflow jobs.
 
 The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed, and the file-size step blocks in both.
 
+What each test job uploads, and how yardd finds it (D-858-1):
+
+- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` and `yard-junit-macos` from yard.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --list-type binaries-only --message-format json` run with the same profile, filter and features as the run.
+- A test's identity is (workflow, job, nextest binary-id, test name). The JUnit testsuite's name is the binary-id.
+- Which artifact is which job's is declared per repo next to `main_checks`: `ci_test_jobs`, a list of `{ job, artifact }`. yardd does not guess from names. A test job on that list that ran with no such artifact fails the verdict (rule 3); a job not on the list is held to rule 2.
+
+The verdict's code is built and tested against fixture artifacts of that shape. Its run against real artifacts waits on the workflows uploading `binaries.json`.
+
+How yardd holds it (as built):
+
+- yardd decides on every pass that reads an open, mergeable PR of a `ci_verdict` repo, lays the verdict over the checks it read (a success passes the failed Actions jobs, no verdict while a run goes on holds them pending, a failure keeps them failed and adds a failed `yard/ci` when none failed), and posts `yard/ci` once the pass holds the claim, only when the state, its description or the head's runs changed. Each post records `verdict.posted`, with the failures it read and main's list, so a later pass on the same runs reads no artifact again.
+- Because every read decides again, the pass that would merge judges against main's list at that moment; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
+- main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled.
+- The two held files join the second review's paths (`check_paths`) for a repo with `ci_verdict`, so a push that changes either is held as the workflow files are.
+
 ## 2. Review before the first push
 
 The default pipeline becomes:
@@ -152,6 +167,36 @@ Source scans written as tests (the hermetic lint, `this_tree_passes`, the migrat
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
 
+### As built (t-861)
+
+Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the file-size check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+
+- a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
+- a file under `yard/tests/<name>` selects that test binary;
+- a script selects its `tests/<name>_script.rs`;
+- a crate root, `testing`, a Cargo file, a brief, or anything outside `yard/` and `app/`, selects every test of yard's crates;
+- `yard/build.rs` selects `build_script` and `build_version`;
+- `yard/src/service` or `types` selects the app's `live_tests`, and the console contract test;
+- `console/` and the two docs select `console/check.sh`;
+- `eval/` selects the eval unit tests;
+- `app/` selects the app's own fmt, clippy and tests.
+
+Docs and the quarantine and ceiling lists select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
+
+Decisions made while building:
+
+- A change with no changed path selects no tests, only the fixed parts. A base run on main would otherwise run the whole suite.
+- The choice is per top-level module of `src/`, the unit the 26-PR count above used.
+- The check runs `cargo test`, not nextest, so `check_tests` and the libtest `failed_test_pattern` read it as before. Section 5's split moves it to nextest.
+- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration clashes, hermetic lint) and `file-size.sh`. The one source-scan test left, the migration-version test in `store/migration_checks.rs`, is removed: `migration_clashes` reads the same list and refuses the same clashes.
+- A `src/<module>` that does not exist, or has no `cfg(test)` and no `tests/<module>.rs`, selects every test, since a filter on it could run none.
+- The check's receipt keys on the head's commit and the base, as well as its tree (pipeline.md section 5). A `command` node and `merge_check` key on the tree.
+- The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it. It joins the receipt's command hash as `base=<sha>` for the `check` node only. A `command` node and `merge_check` diff nothing, so their keys are unchanged.
+
+`yard/eval/check_measures.py` gives measures 5 and 6 of section 7 from a copy of the store.
+
+The first whole check, on t-861's own change, ran on the box in a warm build slot. It chose every test, because the change touched `yard.example.toml`, which the tests read. It took 442 s: repo-checks 41, fmt 3, clippy 12, the test build 45, every test 297, eval 44. With the wait for the slot, it took 474 s end to end.
+
 ## 5. Builds and tests take separate slots
 
 A build slot today is held from the start of the build to the end of the tests. The tests use the slot's directory but not the compiler's memory and CPU in the same way, and on the slowest host most of a check is tests.
@@ -166,6 +211,8 @@ A build slot today is held from the start of the build to the end of the tests. 
 A repo that splits its check sets `check_build` and `check_test` in place of `check`; one that does not keeps `check` and holds a build slot throughout, as today. A host with `test_slots = 0` runs both commands in the build slot, so nothing changes until a host turns it on.
 
 A check takes a build slot and runs `check_build`, which writes the archive to `{archive}`. yard copies the archive out of the slot's directory, frees the build slot, takes a test slot and runs `check_test`. Running test binaries from a freed build slot would let the next build rewrite them under a running test.
+
+The hand-off is inside the gate: `check_build` and `check_test` are two ordinary supervised jobs, the second launched by the gate when the first ends in success, on the same host. The conductor, the worker protocol and the receipt still see one check with one outcome. A rerun runs `check_test` alone while the archive is kept, and both commands once it is gone.
 
 Tests read source files at run time (fixtures, scripts), by the path they were built at. The test slot therefore gets its own checkout of the same commit, `{source}`, and `check_test` unpacks the archive against it (`--workspace-remap`), so a test reads the tree its binary was built from.
 
@@ -211,14 +258,14 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 
 ## 7. Measures
 
-From the store, weekly, against the four weeks before:
+From the store, weekly, against the four weeks before. `python3 eval/verdict_measures.py --db yard.db [--repo NAME] [--days 7] [--before-weeks 4]`, on a copy of the store, prints measures 1, 2 and 4 for the last week and for the four weeks before it, each with the same fields (`Store::verdict_measures` gives the same figures in the service):
 
 1. Of PR runs that failed while main was red, how many failed only on tests main failed (forgiven by the verdict) and how many on a build, clippy, fmt or other job (not forgiven).
-2. CI runs per merged ticket, and runner-hours per merged ticket.
+2. CI runs per merged ticket, and runner-hours per merged ticket. `eval/verdict_measures.py` (below) reports it.
 3. Ticket-hours parked `ci_failed`, and `fix_ci` rounds per merged ticket.
-4. Forgiven failures, and masked ones: a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
-5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head.
-6. The whole local check's time, per host, and its parts.
+4. Forgiven failures, and masked ones (`eval/verdict_measures.py` reports the count): a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
+5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head. `eval/check_measures.py` reads the heads from `cache.suspect`, and whether a test was chosen from the passing check's log.
+6. The whole local check's time, per host, and its parts. `eval/check_measures.py` reads the check jobs' wall time and the `local-check:` lines of their logs.
 7. Wait for a build slot and for a test slot, per host; peak memory and disk of a test slot.
 8. Evictions and CI cancellations for a fix, with the time each saved the fix.
 
@@ -242,9 +289,14 @@ For section 1:
 - repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
 - identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
 - contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
+- A repo that sets `ci_verdict` must also set `ci_test_jobs` and a `second_review` section: the load fails otherwise, so the verdict cannot be green with no report read and the files that choose which tests run are always held.
+- The artifact read for a run attempt is the earliest of its name made since that attempt started (GitHub keeps every attempt's upload and gives an artifact no attempt number, only its creation time and the attempt's `run_started_at`); an attempt that uploaded none reads as none, so the verdict fails closed rather than judging it by an earlier attempt's report; the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
+- main's failing list is kept on `verdict.posted` with the commit and the (run, attempt) pairs it was read from; it is reused only while both are the same, so a rerun of main's run on the same commit is read again.
+- A test that passed on nextest's retry records `flake.seen` (source `ci`) once per head. Tests the verdict forgave are written to the PR body under "Known failing on main" (descriptions.md, `{forgiven}`).
+- `verdict.posted` also carries `main_failing` (main's failing tests), `main_red` (whether main's decided head had any run that did not succeed, on any job, which `main_failing` cannot say; measure 1 reads red or green from it and, in an older record without it, from `main_failing`), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs.
 - The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
 
 ## Open
 
-- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start, or the binary list must be checked separately. The verdict's rule 3 needs one of the two.
+- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start: settled by running nextest (verdict/tests.rs). A binary that aborts at start is a testsuite with one failed case (`type="test abort"`, message "process aborted with signal 6"), so it is a failure no main list forgives. A listed binary that did not run (nextest cancels the rest after a failure) or has no tests has no testsuite at all. yardd therefore requires every binary in `binaries.json` to have at least one case in the report, and fails the verdict naming one that has none. A binary with zero tests must be left out of the list, or the verdict fails for as long as it is on it.
 - The size of a nextest archive for yard with 26 integration binaries, and how long copying it takes; t-856's merge into one binary shrinks it.

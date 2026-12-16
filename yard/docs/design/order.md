@@ -66,9 +66,20 @@ What the order does not touch:
 - Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4, unless the repo sets `red_main_holds_merges = false`; it holds no start.
 - A hold (move.md section 3) and a blocker keep a ticket off the ready list. Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
-- Build slots, model quota and merges are not ordered by priority, with the one exception of a red main's fix at a build slot (section 4, The fix of a red main goes first for a build slot).
+- Model quota and merges are not ordered by priority. Build slots are not either, with two exceptions: a red main's fix (section 4, The fix of a red main goes first for a build slot), and a started ticket's build, which goes ahead of an unstarted ticket's (worker.md section 6, Slot order), so work with an open PR finishes before new work takes the slots.
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
+
+### Open pull requests limit new starts
+
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count.
+
+A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does.
+
+- Started tickets are not held: they already have their pull request, and finishing them is what lowers the count.
+- While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held.
+- A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
+- `yard status` shows `open PRs: <n> of <limit>` for each repo.
 
 ## 4. The ticket that fixes a red main
 
@@ -102,6 +113,8 @@ Only the merge hold is off. A ticket whose head is green merges while main is re
 `release_hold` is separate: a repo can hold merges on a red release run and not on a red main.
 
 It is a file key, so it changes with `yard config reload` and no release (settings.md). `yard status` shows a red main as `red, merges not held` when the key is `false`.
+
+yard's own repo sets `ci_verdict` and `red_main_holds_merges = false` (ci-throughput.md section 1): its PRs' CI is yardd's `yard/ci` verdict, which forgives a test only when main fails it now, so a red main holds no merge there, and the `main_red` wait does not apply to it. Main is still red by `main_checks`, with its alert and its fix first in the order.
 
 ### Work goes on while main is red
 
@@ -295,4 +308,6 @@ Two larger designs were weighed and left until the data asks for them:
 | Amendment 2026-12-12 (main's known failing tests, inline in section 4) | Section 4, Main's known failing tests |
 | Amendment 2026-12-12: the fix of a red main goes first for a build slot and gets one review round | Section 4, The fix of a red main goes first for a build slot |
 | Amendment 2026-12-12: whether a red main holds merges is the repo's | Section 4, Whether a red main holds merges |
+| Amendment 2026-12-15: a started ticket's build goes ahead of an unstarted one's at a build slot | Section 3, What the order does not touch |
+| Amendment 2026-12-16: open pull requests limit new starts | Section 3, Open pull requests limit new starts |
 | Amendment 2026-12-12 (2): upkeep has its own milestone | Section 7 |
