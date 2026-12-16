@@ -129,17 +129,36 @@ impl Conductor<'_> {
             })
             .collect();
         for chosen in choose_cancels(&candidates, needed, limits.max_fraction.0) {
-            github.cancel_run(&fix.repo, chosen.run)?;
-            self.store.append_event(
-                chosen.ticket,
-                CI_CANCELLED_FOR_FIX,
-                &json!({
-                    "run": chosen.run.run,
-                    "attempt": chosen.run.attempt,
-                    "for": fix_name,
-                    "saved_secs": chosen.left_secs,
-                }),
-            )?;
+            // The record comes first, so a stop between it and GitHub's
+            // answer leaves the run owed its requeue, never a cancelled run
+            // judged as a failure. A cancel that fails ends the debt.
+            let payload = json!({
+                "run": chosen.run.run,
+                "attempt": chosen.run.attempt,
+                "for": fix_name,
+                "saved_secs": chosen.left_secs,
+            });
+            self.store
+                .append_event(chosen.ticket, CI_CANCELLED_FOR_FIX, &payload)?;
+            let cancelled = match github.cancel_run(&fix.repo, chosen.run) {
+                Ok(cancelled) => cancelled,
+                Err(error) => {
+                    self.store
+                        .append_event(chosen.ticket, CI_REQUEUED, &payload)?;
+                    return Err(error.into());
+                }
+            };
+            if cancelled != chosen.run {
+                // Rerun since it was listed: the attempt GitHub cancelled is
+                // the one that gives no verdict.
+                // The listed attempt is settled, so only the moved one is owed.
+                self.store
+                    .append_event(chosen.ticket, CI_REQUEUED, &payload)?;
+                let mut moved = payload;
+                moved["attempt"] = json!(cancelled.attempt);
+                self.store
+                    .append_event(chosen.ticket, CI_CANCELLED_FOR_FIX, &moved)?;
+            }
         }
         Ok(())
     }
@@ -181,6 +200,7 @@ impl Conductor<'_> {
                         .get(&fix)
                         .is_some_and(|e| e.fixes_main_at.is_some())
                         && self.store.ticket(fix)?.state == TicketState::Open
+                        && !self.store.parked(fix)?
                         && self.queue_stretch_head(fix)?.is_some()
                 }
                 None => false,

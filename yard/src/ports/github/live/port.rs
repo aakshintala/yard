@@ -957,8 +957,8 @@ impl GitHub for LiveGitHub {
         self.in_progress_runs(repo)
     }
 
-    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
-        self.act_on_run(repo, run, "cancel")
+    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        self.cancel_current_attempt(repo, run)
     }
 
     fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {

@@ -849,8 +849,10 @@ pub trait GitHub {
         Ok(Vec::new())
     }
 
-    /// Cancel `run`, to free its runners for a red main's fix.
-    fn cancel_run(&self, _repo: &str, _run: RunAttempt) -> Result<(), PortError> {
+    /// Cancel `run`, to free its runners for a red main's fix. Answers the
+    /// attempt it cancelled: the run's current one, which is not `run`'s when
+    /// the run was rerun after it was listed.
+    fn cancel_run(&self, _repo: &str, _run: RunAttempt) -> Result<RunAttempt, PortError> {
         Err(PortError::NotImplemented {
             port: "github",
             operation: "cancel_run",
@@ -1202,7 +1204,7 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.active_runs(repo))
     }
 
-    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
         self.scoped(|github| github.cancel_run(repo, run))
     }
 

@@ -174,26 +174,25 @@ impl Dispatcher {
         let mut fits = HashMap::new();
         for (_, ticket) in fixes {
             let events = self.store.events(ticket.id)?;
-            let hosts = match self
+            // A held or pinned fix has one host, an unplaced one any; either
+            // must be one the fix can start on now.
+            let named = self
                 .held_on(ticket.id)?
-                .or_else(|| pinned(&events, &self.config))
-            {
-                Some(host) => vec![host],
-                None => {
-                    let tiers = self.tiers(&ticket)?;
-                    let mut hosts = Vec::new();
-                    for host in self.config.hosts.keys() {
-                        let can = connected(&self.config, &self.shared, host)
-                            && !self.shared.lock().awaiting.contains(host)
-                            && serves(&self.config, &self.shared, host, &ticket.repo)
-                            && self.fit_of(&mut fits, &ticket, tiers, host) == Fit::Fits;
-                        if can {
-                            hosts.push(host.clone());
-                        }
-                    }
-                    hosts
+                .or_else(|| pinned(&events, &self.config));
+            let tiers = self.tiers(&ticket)?;
+            let mut hosts = Vec::new();
+            for host in self.config.hosts.keys() {
+                if named.as_ref().is_some_and(|named| named != host) {
+                    continue;
                 }
-            };
+                let can = connected(&self.config, &self.shared, host)
+                    && !self.shared.lock().awaiting.contains(host)
+                    && serves(&self.config, &self.shared, host, &ticket.repo)
+                    && self.fit_of(&mut fits, &ticket, tiers, host) == Fit::Fits;
+                if can {
+                    hosts.push(host.clone());
+                }
+            }
             if !hosts.is_empty() {
                 out.push((ticket, hosts));
             }

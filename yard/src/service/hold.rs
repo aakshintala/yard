@@ -358,7 +358,7 @@ impl GitHub for HoldMerges<'_> {
         &self,
         repo: &str,
         run: crate::ports::github::RunAttempt,
-    ) -> Result<(), PortError> {
+    ) -> Result<crate::ports::github::RunAttempt, PortError> {
         self.github.cancel_run(repo, run)
     }
 

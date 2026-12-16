@@ -269,3 +269,26 @@ fn a_victim_on_a_host_that_cannot_run_the_fix_is_skipped() {
     assert_eq!(rig.stop(busy), None);
     assert!(!rig.passed().contains(&fix), "{:?}", rig.passed());
 }
+
+/// A fix pinned to a host that is not connected cannot start there, so no
+/// ticket waiting on CI is evicted for it.
+#[test]
+fn a_fix_pinned_to_a_host_that_cannot_run_it_evicts_no_one() {
+    let (config, dir, _service) = two_hosts("fix-first-pinned");
+    let mut config = one_build_entry(config, 1);
+    config.hosts.get_mut("fit-host").unwrap().lanes = 1;
+    config.hosts.get_mut("fit-host").unwrap().worker_token = Some("worker.token".into());
+    let mut rig = rig_with(config, dir);
+    rig.store.record_main(&rig.repo(), true).unwrap();
+    let busy = rig.held("waits on ci", "fit-host", Some(Reason::Ci));
+    let fix = rig.fix("fix");
+    rig.store
+        .append_event(fix, PLACED, &json!({"host": "fit-host"}))
+        .unwrap();
+
+    rig.tick();
+
+    assert_eq!(rig.stop(busy), None);
+    assert_eq!(rig.evicted(busy), None);
+    assert!(!rig.passed().contains(&fix), "{:?}", rig.passed());
+}

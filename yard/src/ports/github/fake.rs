@@ -112,6 +112,8 @@ pub struct FakeGitHub {
     run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
     /// Whether both reads fail, as GitHub not answering does.
     fail_workflow_reads: Cell<bool>,
+    fail_cancel: Cell<bool>,
+    cancels_attempt: Cell<Option<u32>>,
     /// How many times either read was asked.
     workflow_reads: Cell<u32>,
     /// The PRs [`GitHub::mark_ready`] marked ready, in order.
@@ -208,6 +210,8 @@ impl FakeGitHub {
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
+            fail_cancel: Cell::new(false),
+            cancels_attempt: Cell::new(None),
             workflow_reads: Cell::new(0),
             marked_ready: RefCell::new(Vec::new()),
             ready_failures: RefCell::new(Default::default()),
@@ -312,6 +316,17 @@ impl FakeGitHub {
 
     /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
     /// answer again.
+    /// Make [`GitHub::cancel_run`] cancel attempt `attempt` of the run it is
+    /// asked for: the run was rerun after it was listed.
+    pub fn cancel_attempt(&self, attempt: u32) {
+        self.cancels_attempt.set(Some(attempt));
+    }
+
+    /// Make [`GitHub::cancel_run`] fail, or answer again.
+    pub fn fail_cancel(&self, fail: bool) {
+        self.fail_cancel.set(fail);
+    }
+
     pub fn fail_workflow_reads(&self, fail: bool) {
         self.fail_workflow_reads.set(fail);
     }
@@ -1244,11 +1259,23 @@ impl GitHub for FakeGitHub {
         Ok(self.fix_runs.borrow().0.clone())
     }
 
-    fn cancel_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+    fn cancel_run(&self, _repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        if self.fail_cancel.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
         let mut fix_runs = self.fix_runs.borrow_mut();
+        // The run's current attempt, which a rerun since the listing moved.
+        let mut current = fix_runs
+            .0
+            .iter()
+            .find(|active| active.run.run == run.run)
+            .map_or(run, |active| active.run);
+        if let Some(attempt) = self.cancels_attempt.get() {
+            current.attempt = attempt;
+        }
         fix_runs.0.retain(|active| active.run.run != run.run);
-        fix_runs.1.push(("cancel", run));
-        Ok(())
+        fix_runs.1.push(("cancel", current));
+        Ok(current)
     }
 
     fn rerun_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {

@@ -1378,3 +1378,7 @@
 1838 yard/src/worker/runner.rs
 # t-863: the settings read lists repos.<name>.fix_cancel_after_secs, with its bound and test
 2935 yard/src/settings.rs
+# t-863: the fake can fail or move a cancel, for the cancel record's tests
+1738 yard/src/ports/github/fake.rs
+# t-863: cancel_run answers the attempt it cancelled
+1585 yard/src/ports/github/mod.rs

@@ -115,6 +115,34 @@ impl LiveGitHub {
         Ok(times.get(times.len() / 2).copied())
     }
 
+    /// Cancel `run` by its id, which GitHub does for whichever attempt is
+    /// current: read the attempt first and answer it, so a run rerun since it
+    /// was listed is recorded as the attempt that was cancelled.
+    pub(super) fn cancel_current_attempt(
+        &self,
+        repo: &str,
+        run: RunAttempt,
+    ) -> Result<RunAttempt, PortError> {
+        let id = run.run;
+        let what = format!("read CI run {id}");
+        let current: Listed = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/runs/{run_id}",
+                &format!("/repos/{repo}/actions/runs/{id}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        self.act_on_run(repo, run, "cancel")?;
+        Ok(RunAttempt {
+            run: id,
+            attempt: current.run_attempt.unwrap_or(run.attempt),
+        })
+    }
+
     /// POST `action` (`cancel`, `rerun`) on `run`.
     pub(super) fn act_on_run(
         &self,
