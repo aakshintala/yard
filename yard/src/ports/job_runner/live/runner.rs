@@ -681,9 +681,12 @@ impl LiveJobRunner {
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A rerun that passed leaves none failed: each test it ran by
-    /// name is flaky, and one that ran the whole check names none (the
-    /// conductor records that as the check's own flake). A rerun that failed
+    /// names. A rerun by name that passed leaves flaky each test it shows
+    /// passing, as below. With `test_report` set it leaves none failed;
+    /// without, each with no pass line stays failed: a `check_tests` that
+    /// matches none of the names runs nothing and passes. One that ran the
+    /// whole check and passed names none (the conductor records that as the
+    /// check's own flake). A rerun that failed
     /// as a run leaves flaky each test of the check that its log shows passing
     /// (its own `test <name> ... ok` line): a test it never reached, because
     /// an earlier command failed first, is not shown to pass, and stays
@@ -700,13 +703,22 @@ impl LiveJobRunner {
             return Ok((first, Vec::new()));
         };
         if again.trim() == "0" {
+            if self.rerun_names(key)?.is_none() {
+                return Ok((Vec::new(), Vec::new()));
+            }
             // With a report, only a test it shows passing is flaky.
-            let report = self.report(&rerun);
-            let pass = |t: &String| report.as_ref().is_none_or(|r| r.passes(t));
-            return Ok(match self.rerun_names(key)? {
-                Some(_) => (Vec::new(), first.into_iter().filter(pass).collect()),
-                None => (Vec::new(), Vec::new()),
-            });
+            if let Some(report) = self.report(&rerun) {
+                return Ok((
+                    Vec::new(),
+                    first.into_iter().filter(|t| report.passes(t)).collect(),
+                ));
+            }
+            // Without one, a test with no pass line in its log stays failed:
+            // a `check_tests` that matches none of the names (libtest's
+            // "running 0 tests") runs nothing and exits 0.
+            let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
+            let (flaky, still) = first.into_iter().partition(|test| passes_in(&log, test));
+            return Ok((still, flaky));
         }
         if CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok((first, Vec::new()));

@@ -3161,6 +3161,44 @@ fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
     }
 }
 
+/// A rerun by name that passes without running a failed test (a
+/// `check_tests` that matches none of it, as one for another directory of
+/// the repo does) does not show it passing: it stays failed and the check
+/// fails, and only the test the rerun shows passing is flaky (t-864).
+#[test]
+fn a_rerun_that_passes_without_running_a_failed_test_leaves_it_failed() {
+    let setup = Setup::new("check-rerun-none");
+    let lane = setup.repo();
+    let mut config = setup.config();
+    config.check = setup.script(
+        "check.sh",
+        "echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101\n",
+    );
+    config.check_tests = Some(setup.script(
+        "check_tests.sh",
+        "echo 'running 1 test'; echo 'test widgets::a ... ok'; echo 'running 0 tests'\n",
+    ));
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(failed, ["widgets::b"]);
+}
+
 /// A whole rerun that fails names flaky only the first run's failed tests
 /// its log shows passing: one it never reached, because an earlier command
 /// failed first, may still fail.
