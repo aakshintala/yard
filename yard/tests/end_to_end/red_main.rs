@@ -231,7 +231,7 @@ fn only_main_checks_count_as_what_fails_on_a_red_main() {
 #[test]
 fn a_fix_that_ends_blocked_on_a_red_main_counts_no_round_and_its_check_runs_again_once_main_is_green()
  {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),

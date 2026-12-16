@@ -772,13 +772,22 @@ fn a_ruling_on_a_ci_failed_park_runs_a_fix_in_place_of_the_rerun() {
     let failed = pr_read("c1", PrState::Open, &[CheckState::Failed]);
     let mut bare = events.clone();
     bare.push(unparked(None));
-    assert_eq!(at(&bare, Some(&failed)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&bare, Some(&failed)),
+        Position::Run(Step::RerunCi)
+    );
 
     events.push(unparked(Some("D-1-1")));
-    assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Fix));
+    assert_eq!(
+        at_published(&events, Some(&failed)),
+        Position::Run(Step::Fix)
+    );
     // With no failed check on the read, the CI wait judges it as usual.
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::WaitCi)
+    );
 
     // CI passing ends the debt: a later failure reruns.
     let mut passed = events.clone();
@@ -800,7 +809,10 @@ fn a_ruling_on_a_ci_failed_park_runs_a_fix_in_place_of_the_rerun() {
     let facts = Facts::fold(&events);
     assert_eq!(facts.fix_owed, None);
     assert_eq!(facts.fix_base, Some(sha("c1")));
-    assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Check));
+    assert_eq!(
+        at_published(&events, Some(&failed)),
+        Position::Run(Step::Check)
+    );
 }
 
 #[test]
@@ -824,7 +836,7 @@ fn a_ci_fix_on_an_imported_ticket_counts_the_rounds_before_yard() {
         kind: TicketKind::Task,
         diagnose_first: false,
         rounds_before,
-        pipeline: Pipeline::default_pipeline(),
+        pipeline: publish_first(),
         limits: Limits::DEFAULT,
     };
 
@@ -860,7 +872,10 @@ fn a_ci_fix_on_an_unverified_fix_keeps_that_fix_for_the_verify() {
     events.push(parked(Step::WaitCi, ParkReason::CiFailed));
     events.push(unparked(Some("D-1-1")));
     let failed = pr_read("f1", PrState::Open, &[CheckState::Failed]);
-    assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Fix));
+    assert_eq!(
+        at_published(&events, Some(&failed)),
+        Position::Run(Step::Fix)
+    );
     events.push(Event::Fixed {
         job: JobId(5),
         commit: sha("f2"),

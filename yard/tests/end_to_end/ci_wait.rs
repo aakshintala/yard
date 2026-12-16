@@ -46,11 +46,11 @@ fn a_ticket_runs_from_claim_to_after_merge_with_each_step_in_the_record_once() {
         "questions.done",
         "build.done",
         "check.done",
+        "review.done",
+        "review.done",
         "push.done",
         "open_pr.done",
         "wait_ci.done",
-        "review.done",
-        "review.done",
         "merge.done",
         "after_merge.worktree_removed",
         "after_merge.branch_deleted",
@@ -119,21 +119,9 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
         .jobs
         .script(JobKind::Review, JobState::Succeeded, review);
 
-    // The fix is a new commit. GitHub still shows the PR at the old head, so
-    // the conductor waits instead of trusting that head's green checks.
-    let stale = PrWait::StaleHead {
-        seen: sha("c1"),
-        pushed: sha("c2"),
-    };
-    let waiting = Outcome::Wait {
-        step: Step::WaitCi,
-        on: Wait::Pr(stale),
-    };
-    assert_eq!(world.run(ticket).outcome, waiting);
-
-    // GitHub catches up, and the next pass carries on from the record alone.
-    let caught_up = FakeGitHub::snapshot(&sha("c2"), CheckState::Passed);
-    world.github.set_pr(PrNumber(1), caught_up).unwrap();
+    // The reviews, the fix and its verify all run before the first push:
+    // one pass takes the ticket to the merge, and CI runs once, on the
+    // reviewed head.
     assert_eq!(world.run(ticket), done());
 
     assert_eq!(
@@ -143,16 +131,14 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
             "questions.done",
             "build.done",
             "check.done",
-            "push.done",
-            "open_pr.done",
-            "wait_ci.done",
             "review.done",
             "review.done",
             "fix.done",
             "check.done",
-            "push.done",
-            "wait_ci.done",
             "verify.done",
+            "push.done",
+            "open_pr.done",
+            "wait_ci.done",
             "merge.done",
             "after_merge.worktree_removed",
             "after_merge.branch_deleted",
@@ -190,10 +176,11 @@ fn a_review_finding_is_fixed_and_verified_before_the_merge() {
         world.github.statuses(),
         [(sha("c2"), ReviewStatus::Approved)]
     );
-    assert_eq!(world.git.pushed(), [sha("c1"), sha("c2")]);
+    assert_eq!(world.git.pushed(), [sha("c2")]);
+    assert_eq!(world.github.opened()[0].head, sha("c2"));
     let outcomes: Vec<_> = world.store.runs(ticket).unwrap();
     let outcomes: Vec<_> = outcomes.iter().map(|run| run.outcome.as_deref()).collect();
-    assert_eq!(outcomes, [Some("wait"), Some("done")]);
+    assert_eq!(outcomes, [Some("done")]);
 }
 
 /// Each job is named the repo docs its step, the ticket's labels and, for a
@@ -258,7 +245,7 @@ fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
 
 #[test]
 fn a_pr_read_with_a_stale_head_or_no_checks_is_a_wait() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
 
     // The record says c1 was pushed and a PR is open. GitHub still shows c0.
@@ -529,7 +516,7 @@ fn late_passed() -> PrSnapshot {
 #[test]
 fn a_draft_pr_is_reviewed_on_its_draft_checks_marked_ready_after_the_last_round_and_merged_on_the_required_ones()
  {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let conductor = draft_conductor(&world);
 
@@ -1309,7 +1296,7 @@ fn rounds_alert_from_round_4_and_round_6_waits_for_an_acknowledgement() {
 /// must not be written: the ticket goes on to merge.
 #[test]
 fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
     // Each verify closes the open finding and adds one, so none is left open
@@ -1396,7 +1383,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
 /// that is written must not name the settled finding.
 #[test]
 fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let findings = vec![
         (
