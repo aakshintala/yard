@@ -458,7 +458,10 @@ impl Listener {
         self.shared.workers.ack(&host);
         // The guards the register named, then those of each heartbeat the
         // cleanup takes: what the next heartbeat's guards are judged against.
-        let mut named = guards.clone();
+        let mut named = guards.clone().map(|keys| super::dead_holds::Heard {
+            keys,
+            at_ms: crate::ports::job_runner::remote::now_ms(),
+        });
         // Before the connection is anyone's to call through.
         let early = match review {
             true => Ok(Vec::new()),
@@ -518,8 +521,16 @@ impl Listener {
                 let freed = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                     .map_err(ServiceError::from)
                     .and_then(|store| {
-                        super::dead_holds::drop_dead_holds(&store, &self.shared, &host, named, &[])
-                            .map_err(ServiceError::from)
+                        let connected = store.now().0;
+                        super::dead_holds::drop_dead_holds(
+                            &store,
+                            &self.shared,
+                            &self.config.get(),
+                            &host,
+                            named,
+                            (&[], connected),
+                        )
+                        .map_err(ServiceError::from)
                     });
                 if let Err(error) = freed {
                     eprintln!("yardd: freeing {host}'s dead holds: {error}");
@@ -531,7 +542,11 @@ impl Listener {
         // kept for the connection. Opened at the review worker's first answer,
         // and kept for the connection: what its receipts are written to. Then
         // the guards the worker last named on this connection.
-        let mut stores: (Option<Store>, Option<Store>, Option<Vec<String>>) = (None, None, named);
+        let mut stores: (
+            Option<Store>,
+            Option<Store>,
+            Option<super::dead_holds::Heard>,
+        ) = (None, None, named);
         // Each way out says why in yardd's log (t-719): a line it cannot
         // read, silence, the worker's own close, or its token.
         loop {
@@ -606,7 +621,11 @@ impl Listener {
         review: bool,
         expires_at: Option<i64>,
         message: Message,
-        stores: &mut (Option<Store>, Option<Store>, Option<Vec<String>>),
+        stores: &mut (
+            Option<Store>,
+            Option<Store>,
+            Option<super::dead_holds::Heard>,
+        ),
     ) {
         let (log_store, receipt_store, named) = stores;
         match message {
@@ -871,7 +890,7 @@ impl Listener {
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
         proof: &Proof,
-        named: &mut Option<Vec<String>>,
+        named: &mut Option<super::dead_holds::Heard>,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))

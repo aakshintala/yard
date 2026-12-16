@@ -37,6 +37,15 @@ pub struct SlotHold {
     pub started_ms: Option<i64>,
 }
 
+impl SlotHold {
+    /// The job whose `yard slot run` holds it: its key without the tag.
+    pub fn job(&self) -> &str {
+        self.key
+            .split_once(".slot.")
+            .map_or(self.key.as_str(), |(job, _)| job)
+    }
+}
+
 impl Store {
     /// Keep a hold, as the slot is taken. A key already kept stays as it was.
     pub fn keep_slot_hold(&self, hold: &SlotHold) -> Result<(), StoreError> {
@@ -157,10 +166,18 @@ impl Store {
         survivors: Option<&[i64]>,
         set_aside: Option<&str>,
     ) -> Result<(), StoreError> {
-        let job = hold
-            .key
-            .split_once(".slot.")
-            .map_or(hold.key.as_str(), |(job, _)| job);
+        // One transaction: a failure after the drop would lose the event or
+        // the alert, and the hold, which the next tick retries from, with it.
+        self.joined(|| self.record_slot_expired(hold, survivors, set_aside))
+    }
+
+    fn record_slot_expired(
+        &self,
+        hold: &SlotHold,
+        survivors: Option<&[i64]>,
+        set_aside: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let job = hold.job();
         self.drop_slot_hold(&hold.key)?;
         if let Some(ticket) = hold.ticket {
             self.append_event(
@@ -181,7 +198,7 @@ impl Store {
                 .map(i64::to_string)
                 .collect::<Vec<_>>()
                 .join(", "),
-            None => "unknown (a worker host: its guard was still running)".to_string(),
+            None => "unknown (its host could not be asked)".to_string(),
         };
         let aside = set_aside.map_or(String::new(), |path| {
             format!(" Its build directory was set aside at {path} and is removed once they exit.")
@@ -438,5 +455,36 @@ mod tests {
         assert_eq!(alert.kind, crate::store::PostKind::Alert);
         assert!(alert.body.contains("test-host"), "{}", alert.body);
         assert!(alert.body.contains("77, 78"), "{}", alert.body);
+    }
+
+    /// A failure after the drop rolls it back: the hold stays kept, so the
+    /// next tick retries the event and the alert rather than losing them.
+    #[test]
+    fn an_expiry_that_cannot_be_recorded_keeps_the_hold() {
+        let (store, _) = store();
+        let hold = SlotHold {
+            key: "t-99999-build-1.slot.x".to_string(),
+            host: "test-host".to_string(),
+            // No such ticket: the event's write fails.
+            ticket: Some(99_999),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: Some(77),
+            started_ms: Some(1),
+        };
+        store.keep_slot_hold(&hold).unwrap();
+        assert!(store.slot_expired(&hold, Some(&[77]), None).is_err());
+        assert_eq!(store.slot_holds("test-host").unwrap().len(), 1);
+        assert!(
+            store
+                .posts_since(crate::types::Timestamp(0))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

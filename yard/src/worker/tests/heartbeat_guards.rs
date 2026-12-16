@@ -83,3 +83,51 @@ fn a_heartbeat_names_no_guards_when_the_runner_cannot_say() {
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// yardd's `expire` call (t-848, D-848-1) kills the command's group on the
+/// runner's host and, with a survivor it cannot remove, sets the slot's
+/// directory aside and names the survivor in the reply. A worker host's hold
+/// is expired by this call, not by dropping the row.
+#[test]
+fn an_expire_call_sets_aside_a_survivors_directory_on_the_runner() {
+    use crate::ports::job_runner::slots::{Expired, SlotPaths};
+    use std::os::unix::process::CommandExt;
+    let dir = temp_dir("expire-call");
+    let (_worker, theirs, mut yardd) = beating(&dir, |_| {});
+    let paths = SlotPaths::new(&theirs, Path::new("example/widgets"), 1);
+    paths.make(None).unwrap();
+    fs::write(paths.slot_dir.join("old"), "built").unwrap();
+    // A zombie in its own group: it stays in the group, and no signal
+    // removes it, until the test reaps it.
+    let mut survivor = crate::testing::command("true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = survivor.id();
+    let reply = yardd.call(
+        Message::Cache {
+            id: 1,
+            call: protocol::CacheCall::Expire {
+                repo: "example/widgets".to_string(),
+                slot: 1,
+                group: Some(group),
+                job: "t-1-build-1".to_string(),
+            },
+        },
+        1,
+    );
+    let Message::Reply { ok, .. } = reply else {
+        panic!("{reply:?}");
+    };
+    let left: Expired = serde_json::from_value(ok).unwrap();
+    let aside = paths
+        .cache
+        .join(format!("slot-1.expired-t-1-build-1-{group}"));
+    assert_eq!(left.set_aside, Some(aside.clone()));
+    assert!(left.survivors.contains(&i64::from(group)), "{left:?}");
+    assert!(aside.join("old").exists());
+    assert!(!paths.slot_dir.exists());
+    survivor.wait().unwrap();
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}

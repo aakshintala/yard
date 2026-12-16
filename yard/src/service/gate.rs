@@ -254,12 +254,26 @@ pub trait HoldLedger: Send + Sync {
     /// The build that took the slot under `key` waited `waited_ms` for it
     /// (repos.md section 6).
     fn waited(&self, _key: &str, _waited_ms: i64) {}
+    /// Whether `hold`, a run's, is past its deadline at `now_ms`.
+    fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
+        hold.until_ms.is_some_and(|until| until < now_ms)
+    }
+    /// Whether anything of `hold`'s build runs on a host yardd runs: its
+    /// guard, which frees the slot after it has copied the build back, or its
+    /// command's group.
+    fn runs(&self, hold: &crate::store::SlotHold) -> bool {
+        crate::service::slot::guard_alive(hold)
+    }
     /// `hold` passed its deadline and is freed, whatever still runs
     /// (D-848-1): where yardd runs the host, its command's group is killed
-    /// and, if a process outlives that, its build directory set aside;
-    /// `slot.expired` is recorded.
-    fn expired(&self, hold: &crate::store::SlotHold) {
+    /// and, if a process outlives that, its build directory set aside, and
+    /// `slot.expired` is recorded; on a worker host the worker is asked to,
+    /// from another thread, which then frees the slot itself. Whether the
+    /// hold is freed now: a hold whose expiry could not be recorded is kept,
+    /// and offered again at the next sweep.
+    fn expired(&self, hold: &crate::store::SlotHold) -> bool {
         self.dropped(&hold.key);
+        true
     }
     /// Whether yardd runs `host`, so its processes can be asked after.
     fn runs_here(&self, _host: &str) -> bool {

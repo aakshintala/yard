@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// t-718: yardd starts with a worker host awaited and an ended, claimed
-/// hold in its store. The worker's first register cannot name its guards,
+/// t-718: yardd starts with a worker host awaited and a claimed hold in its
+/// store, claimed long enough ago that a live guard would be listed. The worker's first register cannot name its guards,
 /// so the hold is kept; a reconnect that names only another guard
 /// frees the dead hold from the store and the live slots, and the hold
 /// whose guard is named stays.
@@ -35,9 +35,7 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
         guard_pid: None,
         started_ms: None,
     };
-    // The dead hold is past its end; the live one is not (t-848: a hold past
-    // its end is freed though its guard is named).
-    let (dead, live) = (hold("dead", 1, 1), hold("live", 2, i64::MAX));
+    let (dead, live) = (hold("dead", 1, i64::MAX), hold("live", 2, i64::MAX));
     store.keep_slot_hold(&dead).unwrap();
     store.keep_slot_hold(&live).unwrap();
     let shared = Arc::new(Shared::new(1));
@@ -62,7 +60,9 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
     wait_until("the connection to drop", || {
         shared.workers.get("lane-host").is_none()
     });
-    // The reconnect names the live guard only.
+    // The reconnect, past the time a listing takes to reach yardd, names the
+    // live guard only.
+    std::thread::sleep(std::time::Duration::from_millis(5_200));
     let _second = register_with(&addr, Some(vec![live.key.clone()]));
     wait_until("the dead hold to be freed", || {
         keys(&store) == vec![live.key.clone()]
@@ -73,9 +73,9 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
 }
 
 /// A listening yardd whose store holds one claimed hold of `lane-host` for
-/// each of `tags`, ending at `until_ms` (the one tagged `live` never ends:
-/// t-848 frees a hold past its end though its guard is named), behind a build job that has ended, so
-/// the reserve calls the worker for nothing and the connection stays up.
+/// each of `tags`, ending at `until_ms` (the one tagged `live` never ends),
+/// behind a build job that has ended, so the reserve calls the worker for
+/// nothing and the connection stays up.
 struct Beating {
     dir: PathBuf,
     addr: String,
@@ -226,24 +226,22 @@ fn beat_naming(
     }
 }
 
-/// t-772: a heartbeat that names the host's guards frees an ended, claimed
-/// hold whose guard is not named, with no register; the hold whose guard is
-/// named stays.
+/// t-848: a heartbeat that names the host's guards leaves a hold past its
+/// deadline alone, whether or not its guard is named: the gate's expiry asks
+/// the worker to kill and set aside, and records the event.
 #[test]
-fn a_heartbeat_naming_guards_frees_an_ended_hold_whose_guard_is_gone() {
+fn a_heartbeat_leaves_an_ended_hold_to_the_gates_expiry() {
     let host = Beating::start("listen-beat-dead-hold", 1, &["dead", "live"]);
     let (dead, live) = (host.key(0), host.key(1));
     // The register names no guards: nothing is dropped.
     let (mut stream, mut reader) = host.register(None);
     host.reserved();
     assert_eq!(host.kept(), vec![dead.clone(), live.clone()]);
+    // Each heartbeat is acked after the one before it was taken.
     beat_naming(&mut stream, &mut reader, 1, Some(vec![live.clone()]));
-    host.wait_freed(
-        "the heartbeat to free the dead hold",
-        vec![live.clone()],
-        std::slice::from_ref(&dead),
-    );
-    assert_eq!(host.shared.slots("lane-host").number(&live), Some(2));
+    beat_naming(&mut stream, &mut reader, 2, Some(vec![live.clone()]));
+    assert_eq!(host.kept(), vec![dead.clone(), live.clone()]);
+    assert_eq!(host.shared.slots("lane-host").number(&dead), Some(1));
 }
 
 /// t-772: a hold that has not ended, whose guard one heartbeat named and the
@@ -326,11 +324,12 @@ fn a_heartbeat_during_forgotten_worktree_cleanup_is_remembered() {
 }
 
 /// t-772: a heartbeat during cleanup, on a host whose reserve is not awaited
-/// (a reconnect), frees an ended hold at that heartbeat.
+/// (a reconnect), frees a hold whose guard the register named at that
+/// heartbeat.
 #[test]
-fn a_heartbeat_during_cleanup_frees_an_ended_hold_at_once() {
-    let host = Beating::start("listen-beat-cleanup-ended", 1, &["dead", "live"]);
-    let live = host.key(1);
+fn a_heartbeat_during_cleanup_frees_a_gone_hold_at_once() {
+    let host = Beating::start("listen-beat-cleanup-gone", i64::MAX, &["dead", "live"]);
+    let (dead, live) = (host.key(0), host.key(1));
     host.shared.lock().awaiting.clear();
     let placed = serde_json::json!({"host": "lane-host"});
     host.store.append_event(host.id, "placed", &placed).unwrap();
@@ -338,7 +337,7 @@ fn a_heartbeat_during_cleanup_frees_an_ended_hold_at_once() {
         "step": "wait_ci", "reason": "host_lost", "seen": "", "logs": [],
     });
     host.store.append_event(host.id, "parked", &parked).unwrap();
-    let (mut stream, mut reader) = host.register(None);
+    let (mut stream, mut reader) = host.register(Some(vec![dead.clone(), live.clone()]));
     let call = reply(&mut reader, "remove_worktree");
     let value: serde_json::Value = serde_json::from_str(&call).unwrap();
     let id = value["id"].as_u64().unwrap();

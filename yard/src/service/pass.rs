@@ -405,13 +405,18 @@ pub(super) fn restore_run_holds(
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
         let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
         let overdue = unclaimed_for.is_some_and(|left| left <= 0);
-        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+        let ended = slot::deadline_passed(config, hold, now_ms, store.now().0);
         if overdue || ended || unclaimed_for.is_some() {
             let seen = guards.is_some_and(|guards| guards.contains(&hold.key))
                 || slot::guard_runs(config, host, hold);
             let runs = seen || guards.is_none();
             if !runs && (overdue || ended) {
-                store.drop_slot_hold(&hold.key)?;
+                // One past its deadline is recorded as expired, as the gate's
+                // sweep does: nothing of it runs, so nothing is left to kill.
+                match ended {
+                    true => store.slot_expired(hold, Some(&[]), None)?,
+                    false => store.drop_slot_hold(&hold.key)?,
+                }
                 continue;
             }
             if runs && overdue {

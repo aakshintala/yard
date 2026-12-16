@@ -351,6 +351,14 @@ impl BuildSlots {
         self.reap_ended(&mut taken);
     }
 
+    /// [`BuildSlots::sweep_holds`] without waiting out [`ENDS_EVERY`].
+    #[cfg(test)]
+    pub fn sweep_holds_now(&self) {
+        let mut taken = self.lock();
+        taken.ends_read = None;
+        self.reap_ended(&mut taken);
+    }
+
     /// Give back every claimed slot whose hold is past its deadline, whatever
     /// still runs (D-848-1, [`HoldLedger::expired`]), and, on a host yardd
     /// runs, every one whose guard and command's group are gone, as yardd's
@@ -370,16 +378,17 @@ impl BuildSlots {
         let here = ledger.runs_here(host);
         let mut gave = false;
         for hold in ledger.holds(host) {
-            let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+            let ended = ledger.passed(&hold, now_ms);
             let claimed = hold.claim_by_ms.is_none() && !taken.unclaimed.contains_key(&hold.key);
             let run = hold.key.contains(crate::service::slot::MARK);
             if !run || !claimed || !taken.keys.contains_key(&hold.key) {
                 continue;
             }
             if ended {
-                ledger.expired(&hold);
-            } else if here && hold.guard_pid.is_some() && !crate::service::slot::guard_alive(&hold)
-            {
+                if !ledger.expired(&hold) {
+                    continue;
+                }
+            } else if here && hold.guard_pid.is_some() && !ledger.runs(&hold) {
                 ledger.dropped(&hold.key);
             } else {
                 continue;

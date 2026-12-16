@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 10;
+pub const PROTOCOL: u32 = 11;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -178,6 +178,16 @@ pub enum CacheCall {
     /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
     /// asks the runner, which can.
     Guards,
+    /// Expire the build of `job` that held slot `slot` of `repo` past its
+    /// deadline (D-848-1): kill its command's group, `group` when the slot
+    /// holds no group file, and set its directory aside when a process is
+    /// left. The reply is an `Expired`.
+    Expire {
+        repo: String,
+        slot: u32,
+        group: Option<u32>,
+        job: String,
+    },
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -1357,6 +1367,18 @@ mod tests {
             Message::Cache {
                 id: 7,
                 call: CacheCall::Guards,
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 8,
+                call: CacheCall::Expire {
+                    repo: "o/r".to_string(),
+                    slot: 2,
+                    group: Some(4242),
+                    job: "t-1-build-1".to_string(),
+                },
             },
             "cache",
         );

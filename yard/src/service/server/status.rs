@@ -374,7 +374,7 @@ pub fn status(
         if !disks.is_empty() {
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
         }
-        let (held_json, held_line) = held_slots(&store, name, now)?;
+        let (held_json, held_line) = held_slots(&store, name, store.now().0)?;
         let test_threads = test_threads_of(config, shared, name);
         let worker = worker_of(shared, name, in_process);
         let (serves, serves_none, serving_line) = serving(shared, &conditions, name, in_process);

@@ -396,6 +396,18 @@ impl Runner {
                     .ok();
                 serde_json::to_value(guards)
             }
+            super::protocol::CacheCall::Expire {
+                repo,
+                slot,
+                group,
+                job,
+            } => {
+                let paths = slots::SlotPaths::new(&self.config.worktrees, Path::new(&repo), slot);
+                let held = group.map(|group| (group, job.as_str()));
+                let left = slots::expire_slot(&paths.slot_dir, held, true)
+                    .map_err(|error| failed(format!("expiring {repo}'s slot {slot}: {error}")))?;
+                serde_json::to_value(left)
+            }
         };
         value
             .map(Answer::Value)

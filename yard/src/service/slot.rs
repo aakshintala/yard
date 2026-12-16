@@ -332,12 +332,45 @@ fn call_worker(
 /// Whether anything of `hold`'s build is running on `host`: its guard, or the
 /// command's process group, which outlives a guard that was killed. Known
 /// only for a host yardd runs, where its processes can be asked after.
+pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) -> bool {
+    !config.remote(host) && build_runs(config, hold)
+}
+
+/// Whether anything of `hold`'s build runs on this host: the pid its claim
+/// recorded, as a process or a group, or its guard, which frees the slot only
+/// after it has copied the build back, and is named in `.guards` until then.
 ///
 /// The guard records its own pid at its claim, and the command's group (the
 /// command's pid) once the command runs, so the one recorded is checked as a
-/// process and as a group.
-pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) -> bool {
-    !config.remote(host) && guard_alive(hold)
+/// process and as a group; once the command's group is the one recorded, the
+/// guard file says whether the guard still runs.
+pub fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
+    guard_alive(hold)
+        || slots::guard_files_running(&config.worktrees)
+            .is_ok_and(|running| running.contains(&hold.key))
+}
+
+/// Whether `hold`, a run's, is past its deadline: its `until_ms`, or the
+/// command's start plus its repo's check timeout and the kill grace, whichever
+/// comes first. The second bounds a hold kept by an earlier release, whose
+/// `until_ms` was moved on, by when its command started (D-848-1). `now_ms` is
+/// wall time, `started_now` the store's.
+pub fn deadline_passed(
+    config: &Config,
+    hold: &crate::store::SlotHold,
+    now_ms: i64,
+    started_now: i64,
+) -> bool {
+    let timeout = config.repos.get(&hold.repo).map_or_else(
+        || config.check_timeout(),
+        |settings| config.repo_check_timeout(settings),
+    );
+    let limit = i64::try_from((timeout + super::gate::HOLD_GRACE).as_millis()).unwrap_or(i64::MAX);
+    hold.until_ms.is_some_and(|until| until < now_ms)
+        || hold.until_ms.is_some()
+            && hold
+                .started_ms
+                .is_some_and(|started| started_now > started.saturating_add(limit))
 }
 
 /// Expire `hold`, past its deadline on yardd's own host (D-848-1): kill its
@@ -346,7 +379,12 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
 pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> slots::Expired {
     let paths = slots::SlotPaths::new(&config.worktrees, Path::new(&hold.repo), hold.slot);
     let group = hold.guard_pid.and_then(|pid| u32::try_from(pid).ok());
-    slots::expire_slot(&paths.slot_dir, group, true).unwrap_or_else(|error| {
+    slots::expire_slot(
+        &paths.slot_dir,
+        group.map(|group| (group, hold.job())),
+        true,
+    )
+    .unwrap_or_else(|error| {
         eprintln!(
             "yardd: setting aside {} of the expired hold {}: {error}",
             paths.slot_dir.display(),
@@ -357,6 +395,26 @@ pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> slots::Exp
             set_aside: None,
         }
     })
+}
+
+/// Expire `hold` on `host`'s worker, as [`expire_here`] does: what it left,
+/// or `None` when the worker is not connected or does not answer. Waits for the
+/// worker's reply, so never from the thread that reads its connection.
+pub fn expire_on_worker(
+    shared: &Shared,
+    host: &str,
+    hold: &crate::store::SlotHold,
+) -> Option<slots::Expired> {
+    let call = CacheCall::Expire {
+        repo: hold.repo.clone(),
+        slot: hold.slot,
+        group: hold.guard_pid.and_then(|pid| u32::try_from(pid).ok()),
+        job: hold.job().to_string(),
+    };
+    on_worker(shared, host, call)
+        .and_then(|ok| serde_json::from_value(ok).map_err(|error| error.to_string()))
+        .inspect_err(|error| eprintln!("yardd: expiring {} on {host}: {error}", hold.key))
+        .ok()
 }
 
 /// Whether `hold`'s recorded guard pid runs here, as a process or a group.
@@ -510,9 +568,23 @@ mod tests {
         std::sync::atomic::AtomicBool,
         std::sync::atomic::AtomicBool,
         Mutex<Vec<String>>,
+        // Whether expiry cannot be recorded, and whether a guard (copying
+        // files back) is still running though its command is gone.
+        std::sync::atomic::AtomicBool,
+        std::sync::atomic::AtomicBool,
     );
 
     impl Kept {
+        /// Make recording an expiry fail: the hold stays.
+        fn refuse_expiry(&self, refuse: bool) {
+            self.4.store(refuse, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        /// Make a guard run on after its command's group is gone.
+        fn copying_back(&self, copying: bool) {
+            self.5.store(copying, std::sync::atomic::Ordering::SeqCst);
+        }
+
         /// Make the host one yardd does not run, as a worker is.
         fn remote(&self) {
             self.2.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -561,9 +633,16 @@ mod tests {
                 .cloned()
                 .collect()
         }
-        fn expired(&self, hold: &SlotHold) {
+        fn expired(&self, hold: &SlotHold) -> bool {
+            if self.4.load(std::sync::atomic::Ordering::SeqCst) {
+                return false;
+            }
             self.3.lock().unwrap().push(hold.key.clone());
             self.dropped(&hold.key);
+            true
+        }
+        fn runs(&self, hold: &SlotHold) -> bool {
+            self.5.load(std::sync::atomic::Ordering::SeqCst) || guard_alive(hold)
         }
         fn runs_here(&self, _host: &str) -> bool {
             !self.2.load(std::sync::atomic::Ordering::SeqCst)
@@ -1057,6 +1136,139 @@ mod tests {
         assert!(ledger.0.lock().unwrap().is_empty());
     }
 
+    /// A hold whose command is gone while its guard copies files back is kept:
+    /// freeing it would let the next build prepare the directory the guard
+    /// reads (t-848).
+    #[test]
+    fn a_hold_whose_guard_is_copying_back_is_kept_until_it_is_done() {
+        let (ledger, shared, config, _store, _id, _job, key) =
+            expired_claim(i64::from(i32::MAX), false);
+        ledger.0.lock().unwrap()[0].until_ms = Some(i64::MAX);
+        ledger.copying_back(true);
+        let host = config.service.host.clone();
+        shared.slots(&host).sweep_holds();
+        assert_eq!(shared.slots(&host).number(&key), Some(1));
+        assert_eq!(ledger.0.lock().unwrap().len(), 1);
+        ledger.copying_back(false);
+        shared.slots(&host).sweep_holds_now();
+        assert!(shared.slots(&host).number(&key).is_none());
+        assert!(ledger.0.lock().unwrap().is_empty());
+    }
+
+    /// An expiry that cannot be recorded leaves the hold held and its slot
+    /// taken, so the next sweep tries again rather than lose the event.
+    #[test]
+    fn a_hold_whose_expiry_cannot_be_recorded_stays_held_and_is_retried() {
+        let (ledger, shared, config, _store, _id, _job, key) =
+            expired_claim(i64::from(i32::MAX), false);
+        ledger.refuse_expiry(true);
+        let host = config.service.host.clone();
+        shared.slots(&host).sweep_holds();
+        assert_eq!(shared.slots(&host).number(&key), Some(1));
+        assert_eq!(ledger.0.lock().unwrap().len(), 1);
+        ledger.refuse_expiry(false);
+        shared.slots(&host).sweep_holds_now();
+        assert!(shared.slots(&host).number(&key).is_none());
+        assert_eq!(*ledger.3.lock().unwrap(), vec![key]);
+    }
+
+    fn hold_of(config: &Config, tag: &str, guard: Option<i64>) -> SlotHold {
+        SlotHold {
+            key: format!("t-1-build-1{MARK}{tag}"),
+            host: config.service.host.clone(),
+            ticket: Some(1),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(i64::MAX),
+            claim_by_ms: None,
+            guard_pid: guard,
+            started_ms: Some(1),
+        }
+    }
+
+    /// A hold an earlier release extended past its command's start plus the
+    /// check timeout and the kill grace is past its deadline all the same
+    /// (t-848): the deadline is rebuilt from the recorded start.
+    #[test]
+    fn a_hold_extended_past_its_start_and_timeout_is_past_its_deadline() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let hold = hold_of(&config, "x", None);
+        let limit =
+            i64::try_from((config.check_timeout() + crate::service::gate::HOLD_GRACE).as_millis())
+                .unwrap();
+        assert!(!deadline_passed(&config, &hold, 5, 1 + limit));
+        assert!(deadline_passed(&config, &hold, 5, 1 + limit + 1));
+        // One whose command has not started has only its `until_ms`.
+        let unstarted = SlotHold {
+            started_ms: None,
+            ..hold.clone()
+        };
+        assert!(!deadline_passed(&config, &unstarted, 5, i64::MAX));
+        let ended = SlotHold {
+            until_ms: Some(4),
+            ..hold
+        };
+        assert!(deadline_passed(&config, &ended, 5, 1));
+    }
+
+    /// Its guard, which copies the build back before the slot is freed, keeps
+    /// a hold whose command's group is gone; with the guard gone too it is
+    /// not running (t-848).
+    #[test]
+    fn a_hold_is_running_while_its_guard_file_names_a_live_guard() {
+        let root = crate::testing::TempDir::new("slot", "build-runs");
+        let config = config(&root);
+        // The command's group is the pid the claim recorded, and is gone.
+        let hold = hold_of(&config, "x", Some(i64::from(i32::MAX)));
+        assert!(!build_runs(&config, &hold));
+        slots::mark_guard(&root, &hold.key, &[std::process::id()]).unwrap();
+        assert!(build_runs(&config, &hold));
+        slots::unmark_guard(&root, &hold.key);
+        assert!(!build_runs(&config, &hold));
+    }
+
+    /// At its deadline a survivor that cannot be killed (here a zombie, whose
+    /// parent has not waited for it) leaves the slot's directory set aside
+    /// with its pid named, the next build gets a fresh one, and the old one
+    /// goes once the survivor is reaped (D-848-1).
+    #[test]
+    fn a_survivor_at_the_deadline_has_the_directory_set_aside_and_then_removed() {
+        use std::os::unix::process::CommandExt;
+        let root = crate::testing::TempDir::new("slot", "expire-survivor");
+        let config = config(&root);
+        let paths = slots::SlotPaths::new(&root, Path::new("example/widgets"), 1);
+        paths.make(None).unwrap();
+        std::fs::write(paths.slot_dir.join("old"), "built").unwrap();
+        let mut leader = crate::testing::command("true")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let group = leader.id();
+        // Exited, not yet waited for: still in its group, and SIGKILL-proof.
+        std::thread::sleep(Duration::from_millis(300));
+        let hold = hold_of(&config, "x", Some(i64::from(group)));
+
+        let left = expire_here(&config, &hold);
+        let aside = paths
+            .cache
+            .join(format!("slot-1.expired-t-1-build-1-{group}"));
+        assert_eq!(left.set_aside, Some(aside.clone()));
+        assert!(left.survivors.contains(&i64::from(group)), "{left:?}");
+        assert!(aside.join("old").exists());
+        // The next build starts cold in a fresh directory.
+        paths.make(None).unwrap();
+        assert!(!paths.slot_dir.join("old").exists());
+        assert!(slots::sweep_set_aside(&root).is_empty());
+
+        leader.wait().unwrap();
+        assert_eq!(slots::sweep_set_aside(&root), vec![aside.clone()]);
+        assert!(!aside.exists());
+        assert!(paths.slot_dir.is_dir());
+    }
+
     /// At its deadline a hold on a host yardd runs has its command's
     /// process group killed; with none left, no directory is set aside
     /// (t-848).
@@ -1429,6 +1641,18 @@ mod tests {
                 group.key.clone()
             ]
         );
+        // The hold past its end with nothing running is recorded as expired,
+        // naming the job, as the gate's sweep records one; the overdue
+        // unclaimed one is only dropped.
+        let expired: Vec<_> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "slot.expired")
+            .collect();
+        assert_eq!(expired.len(), 1, "{expired:?}");
+        assert_eq!(expired[0].payload["job"], job.as_str());
+        assert_eq!(expired[0].payload["slot"], 4);
         // The running guard's hold is kept with its end, for the first tick
         // to expire: a restart never moves a deadline on (t-848).
         let kept = store.slot_holds(&host).unwrap().remove(1);

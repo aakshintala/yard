@@ -245,6 +245,37 @@ pub fn pipeline_parks(config: &Config, store: &Store) -> Result<Vec<String>, Ser
 /// The slot holds kept in the store the config names.
 pub(super) struct StoreHolds {
     config: Config,
+    /// Where a worker host's connection is found, to expire a hold on it.
+    shared: std::sync::Weak<Shared>,
+    /// The keys of the holds a worker is being asked to expire.
+    expiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
+
+/// Record `hold` as expired, with what expiring it `left` (`None` when its
+/// host could not be asked), and drop it; whether that was kept. A hold not
+/// recorded stays kept, so the next sweep tries again.
+fn record_expired(
+    config: &Config,
+    hold: &crate::store::SlotHold,
+    left: Option<&crate::ports::job_runner::slots::Expired>,
+) -> bool {
+    let aside = left
+        .and_then(|left| left.set_aside.as_ref())
+        .map(|path| path.display().to_string());
+    let recorded = Store::open_configured(config, Arc::new(SystemClock)).and_then(|store| {
+        store.slot_expired(
+            hold,
+            left.map(|left| left.survivors.as_slice()),
+            aside.as_deref(),
+        )
+    });
+    if let Err(error) = &recorded {
+        eprintln!(
+            "yardd: recording the expired slot hold {}: {error}",
+            hold.key
+        );
+    }
+    recorded.is_ok()
 }
 
 impl gate::HoldLedger for StoreHolds {
@@ -287,26 +318,45 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
-    fn expired(&self, hold: &crate::store::SlotHold) {
-        let left = match self.runs_here(&hold.host) {
-            true => Some(super::slot::expire_here(&self.config, hold)),
-            false => None,
-        };
-        let aside = left
-            .as_ref()
-            .and_then(|left| left.set_aside.as_ref())
-            .map(|path| path.display().to_string());
-        let recorded =
-            Store::open_configured(&self.config, Arc::new(SystemClock)).and_then(|store| {
-                let survivors = left.as_ref().map(|left| left.survivors.as_slice());
-                store.slot_expired(hold, survivors, aside.as_deref())
-            });
-        if let Err(error) = recorded {
-            eprintln!(
-                "yardd: recording the expired slot hold {}: {error}",
-                hold.key
-            );
+    fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
+        super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
+    }
+
+    fn runs(&self, hold: &crate::store::SlotHold) -> bool {
+        super::slot::build_runs(&self.config, hold)
+    }
+
+    fn expired(&self, hold: &crate::store::SlotHold) -> bool {
+        if self.runs_here(&hold.host) {
+            let left = super::slot::expire_here(&self.config, hold);
+            return record_expired(&self.config, hold, Some(&left));
         }
+        // A worker answers on a connection its own thread reads: ask from
+        // another, and free the slot once the expiry is recorded.
+        let expiring = self.expiring.clone();
+        if !expiring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hold.key.clone())
+        {
+            return false;
+        }
+        let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
+        std::thread::spawn(move || {
+            let left = shared
+                .upgrade()
+                .and_then(|shared| super::slot::expire_on_worker(&shared, &hold.host, &hold));
+            if record_expired(&config, &hold, left.as_ref())
+                && let Some(shared) = shared.upgrade()
+            {
+                shared.slots(&hold.host).free_key(&hold.key);
+            }
+            expiring
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&hold.key);
+        });
+        false
     }
 
     /// A configured host with no worker: yardd's own processes. The review
@@ -327,6 +377,8 @@ pub fn started(
     let shared = Arc::new(Shared::new(configured_build_cap(config)?));
     shared.keep_holds(Arc::new(StoreHolds {
         config: config.clone(),
+        shared: Arc::downgrade(&shared),
+        expiring: Arc::default(),
     }));
     shared.read_local_gauges();
     shared.lock().keys = keys;

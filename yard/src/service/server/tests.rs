@@ -667,12 +667,15 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
 /// command started and its age (t-848).
 #[test]
 fn status_lists_a_held_slot_with_its_ticket_job_and_age() {
-    use crate::ports::clock::{Clock, SystemClock};
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
     let dir = crate::testing::temp_path("status-held");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
-    let clock: Arc<dyn Clock> = Arc::new(SystemClock);
+    let fake = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
     let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
     let host = config.service.host.clone();
     let key = format!("t-9-build-1{}abc", crate::service::slot::MARK);
@@ -695,19 +698,30 @@ fn status_lists_a_held_slot_with_its_ticket_job_and_age() {
     store.claim_slot_hold(&key, Some(1)).unwrap();
     let started = store.slot_holds(&host).unwrap()[0].started_ms.unwrap();
     let shared = Shared::new(1);
+    let held_of = |value: &serde_json::Value| {
+        value["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == host.as_str())
+            .unwrap()["held"]
+            .clone()
+    };
+    fake.advance(Duration::from_secs(95));
     let (value, text) = status(&config, &clock, &shared).unwrap();
-    let held = value["hosts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|h| h["name"] == host.as_str())
-        .unwrap()["held"]
-        .clone();
+    let held = held_of(&value);
     assert_eq!(held[0]["ticket"], 9, "{held}");
     assert_eq!(held[0]["job"], "t-9-build-1", "{held}");
     assert_eq!(held[0]["slot"], 2, "{held}");
     assert_eq!(held[0]["started_ms"], started, "{held}");
-    assert!(held[0]["age_secs"].as_i64().is_some_and(|age| age >= 0));
-    let line = format!("held: slot 2 of example/widgets by t-9 job t-9-build-1, started {started}");
+    assert_eq!(held[0]["age_secs"], 95, "{held}");
+    let line = format!(
+        "held: slot 2 of example/widgets by t-9 job t-9-build-1, started {started} (ms since the epoch), age 95s"
+    );
     assert!(text.contains(&line), "{text}");
+    // The age grows with the clock.
+    fake.advance(Duration::from_secs(25));
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(held_of(&value)[0]["age_secs"], 120);
+    assert!(text.contains("age 120s"), "{text}");
 }

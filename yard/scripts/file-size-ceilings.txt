@@ -1292,3 +1292,13 @@
 1812 yard/src/worker/runner.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
+# t-848 (review fixes): a failed mark_group fails the run
+1793 yard/src/cli/slot_run.rs
+# t-848 (review fixes): the guard-file and deadline checks, worker expiry, and their tests
+1964 yard/src/service/slot.rs
+# t-848 (review fixes): the heartbeat's guard names carry when they were heard (Heard)
+3364 yard/src/service/workers.rs
+# t-848 (review fixes): CacheCall::Expire and its round-trip test
+1573 yard/src/worker/protocol.rs
+# t-848 (review fixes): the runner answers CacheCall::Expire
+1824 yard/src/worker/runner.rs

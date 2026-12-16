@@ -772,7 +772,10 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 if let Some(dir) = &slot_dir
                     && let Err(error) = mark_group(dir, group, &job)
                 {
+                    // Without the marker a survivor of this group could not be
+                    // told from a slot a later build may enter: stop the command.
                     eprintln!("yard slot-guard: recording the group of {key}: {error}");
+                    return false;
                 }
                 sampler.replace(Some(Sampler::watch(group)));
                 let (config, key) = (config.to_os_string(), key.clone());
