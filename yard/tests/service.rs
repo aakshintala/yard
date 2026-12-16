@@ -56,6 +56,9 @@ struct FakeLanes {
     errors: AtomicU32,
     /// How many stops of a ticket's jobs from now fail before listing them.
     stop_errors: AtomicU32,
+    /// A host whose worker is gone: reading its worktree or stopping a job
+    /// there says `HostDown`.
+    host_down: Mutex<Option<String>>,
 }
 
 impl Lanes for FakeLanes {
@@ -138,8 +141,10 @@ impl Lanes for FakeLanes {
         yard::service::stop_jobs(&store, host, shared, &*jobs, ticket, keys)
     }
 
-    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<(), ConductorError> {
-        Ok(self.jobs.lock().unwrap().stop(key)?)
+    fn stop_job(&self, _ticket: TicketId, key: &str) -> Result<yard::cli::JobStop, ConductorError> {
+        self.down()?;
+        self.jobs.lock().unwrap().stop(key)?;
+        Ok(yard::cli::JobStop::Stopped)
     }
 
     fn delete_closed(&self, ticket: TicketId) -> Result<(), ConductorError> {
@@ -156,6 +161,7 @@ impl Lanes for FakeLanes {
         ticket: TicketId,
     ) -> Result<Option<yard::ports::git::WorktreeState>, ConductorError> {
         use yard::ports::git::Git;
+        self.down()?;
         Ok(self.git.lock().unwrap().state("example/widgets", ticket)?)
     }
 
@@ -170,6 +176,17 @@ impl Lanes for FakeLanes {
         let github = self.github.lock().unwrap();
         let git = self.git.lock().unwrap();
         yard::conductor::adopt(&store, &*git, &*github, ticket, by, note, rewritten)
+    }
+}
+
+impl FakeLanes {
+    fn down(&self) -> Result<(), ConductorError> {
+        match self.host_down.lock().unwrap().clone() {
+            Some(host) => Err(ConductorError::Port(yard::ports::PortError::HostDown {
+                host,
+            })),
+            None => Ok(()),
+        }
     }
 }
 
@@ -294,6 +311,7 @@ impl World {
             green: AtomicBool::new(true),
             errors: AtomicU32::new(0),
             stop_errors: AtomicU32::new(0),
+            host_down: Mutex::new(None),
         });
         let shared = Arc::new(Shared::new(1));
         let dispatcher =
