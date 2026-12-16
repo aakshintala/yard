@@ -554,24 +554,18 @@ fn values(
     (false, lines)
 }
 
-/// Where the text of series `j` of day `day` starts in a row `w` wide holding `n` days of `m` bars
-/// each, `width` wide: its centre over its own bar's. `None` when it would pass the row's start
-/// or end, so it is flush with that edge instead; the second is whether that is the end.
-pub(super) fn value_left(w: f32, n: usize, day: usize, j: usize, m: usize, width: f32) -> (Option<f32>, bool) {
-    let centre = (day as f32 + (j as f32 + 0.5) / m as f32) / n.max(1) as f32 * w;
-    let left = centre - width / 2.0;
-    if left <= 0.0 {
-        (None, false)
-    } else if left >= w - width {
-        (None, true)
-    } else {
-        (Some(left), false)
-    }
+/// Where series `j` of day `day` has its bar in a row `w` wide holding `n` days of `m` bars each:
+/// its start and its width, as `plot` lays them out.
+pub(super) fn bar_at(w: f32, n: usize, day: usize, j: usize, m: usize) -> (f32, f32) {
+    let gap = if n > 31 { 1.0 } else { 3.0 };
+    let slot = (w - (n.max(1) - 1) as f32 * gap) / n.max(1) as f32;
+    let bar = (slot - (m - 1) as f32) / m as f32;
+    (day as f32 * (slot + gap) + j as f32 * (bar + 1.0), bar)
 }
 
-/// One labelled day's values, each on a line of its own, each centred over its own bar as near as
-/// the row allows: the text keeps its width, so it may run into the gap between bars, and a
-/// label at an edge stays inside the chart.
+/// One labelled day's values, each on a line of its own, each centred over its own bar: the text
+/// keeps its width, so it may run into the gap between bars. A label that would pass the chart's
+/// start or end is flush with that edge instead, so it stays inside the chart.
 fn value_line(
     p: &Plot,
     day: usize,
@@ -583,25 +577,21 @@ fn value_line(
     let (w, m) = (row_width(device), across(p));
     let mut out = col().w_full();
     for (j, v) in values {
-        let (left, end) = value_left(w, n, day, *j, m, text_width(v, 6.5, k));
-        let spacer = match left {
-            Some(x) => el().w(x),
-            None if end => el().grow(1.0),
-            None => el().w(0.0),
+        let (x, bar) = bar_at(w, n, day, *j, m);
+        let half = text_width(v, 6.5, k) / 2.0;
+        let t = text(v.clone())
+            .key(format!("{}-value-{day}-{j}", p.chart.key()))
+            .font(k.ty.small)
+            .color(k.c.text_muted);
+        let line = row().w_full().px(SIDE);
+        let line = if x + bar / 2.0 - half <= 0.0 {
+            line.child(t)
+        } else if x + bar / 2.0 + half >= w {
+            line.child(el().grow(1.0)).child(t)
+        } else {
+            line.child(el().w(x)).child(row().w(bar).justify_center().child(t))
         };
-        out = out.child(
-            row()
-                .w_full()
-                .px(SIDE)
-                .child(spacer)
-                .child(
-                    text(v.clone())
-                        .key(format!("{}-value-{day}-{j}", p.chart.key()))
-                        .font(k.ty.small)
-                        .color(k.c.text_muted),
-                )
-                .a11y_hidden(),
-        );
+        out = out.child(line.a11y_hidden());
     }
     out
 }

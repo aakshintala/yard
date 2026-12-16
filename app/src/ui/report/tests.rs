@@ -557,7 +557,14 @@ fn this_week_at_the_largest_iphone_text_size_keeps_all_seven_values() {
 
 /// Every value of `chart` sits over its own bar and inside the chart: the label's span holds the
 /// centre of the bar it says, and lies within the row of days.
-fn assert_over_own_bars(rt: &Runtime<State>, chart: &str, days: usize, across: usize, at: &str) {
+fn assert_over_own_bars(
+    rt: &Runtime<State>,
+    chart: &str,
+    days: usize,
+    across: usize,
+    above: bool,
+    at: &str,
+) {
     let first = rect(rt, &format!("{chart}-day-0"));
     let last = rect(rt, &format!("{chart}-day-{}", days - 1));
     let (left, right) = (first[0], last[0] + last[2]);
@@ -571,6 +578,14 @@ fn assert_over_own_bars(rt: &Runtime<State>, chart: &str, days: usize, across: u
             label[0] - 2.0 <= bar && bar <= label[0] + label[2] + 2.0,
             "{chart} day {d} series {j} {at}: label {label:?} not over its bar at {bar}"
         );
+        // Centred on its own bar, unless that would pass the chart's edge: then flush with it.
+        let off = (label[0] + label[2] / 2.0 - bar).abs();
+        let flush = (label[0] - left).abs() <= 1.0 || (label[0] + label[2] - right).abs() <= 1.0;
+        assert!(off <= 2.0 || flush, "{chart} day {d} series {j} {at}: label {label:?} off its bar {bar} by {off}");
+        if above {
+            // On a line of its own over the bars, not squeezed inside the narrow bar.
+            assert!(label[1] + label[3] <= day[1] + 1.0, "{chart} day {d} {at}: {label:?} in the bars {day:?}");
+        }
         assert!(
             label[0] >= left - 1.0 && label[0] + label[2] <= right + 1.0,
             "{chart} day {d} {at}: label {label:?} outside {left}..{right}"
@@ -590,9 +605,11 @@ fn this_weeks_values_sit_over_their_own_bars_at_text_sizes_1_and_1_5() {
                 rt.frame(1.0 / 60.0);
             }
             let at = format!("at {size:?}, text {scale}");
-            assert_over_own_bars(&rt, "flow", 7, 2, &at);
-            assert_over_own_bars(&rt, "parks", 7, 1, &at);
-            assert_over_own_bars(&rt, "spend", 7, 1, &at);
+            // A flow value, two bars to a day, fits inside its bar at 1.0 and none does at 1.5.
+            let above = scale > 1.0;
+            assert_over_own_bars(&rt, "flow", 7, 2, above, &at);
+            assert_over_own_bars(&rt, "parks", 7, 1, false, &at);
+            assert_over_own_bars(&rt, "spend", 7, 1, false, &at);
         }
     }
 }
@@ -613,9 +630,17 @@ fn the_latest_days_value_sits_over_its_bar_at_text_sizes_1_and_1_5() {
                 }
                 let at = format!("at {range}, {size:?}, text {scale}");
                 assert!(values_of(&rt, "flow").iter().any(|(d, _, _)| *d == n - 1), "{at}");
-                assert_over_own_bars(&rt, "flow", n, 2, &at);
-                assert_over_own_bars(&rt, "parks", n, 1, &at);
-                assert_over_own_bars(&rt, "spend", n, 1, &at);
+                assert_over_own_bars(&rt, "flow", n, 2, true, &at);
+                assert_over_own_bars(&rt, "parks", n, 1, true, &at);
+                assert_over_own_bars(&rt, "spend", n, 1, true, &at);
+                // The latest day's label ends at the chart's end, not inward by half its width.
+                let last = rect(&rt, &format!("spend-day-{}", n - 1));
+                let label = rect(&rt, &format!("spend-value-{}-0", n - 1));
+                assert!(
+                    (label[0] + label[2] - (last[0] + last[2])).abs() <= 1.0
+                        || (label[0] + label[2] / 2.0 - (last[0] + last[2] / 2.0)).abs() <= 2.0,
+                    "{at}: {label:?} {last:?}"
+                );
             }
         }
     }
