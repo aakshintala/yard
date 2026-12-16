@@ -40,7 +40,7 @@ pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
     }
 }
 
-/// Answers a role recorded in the owner's name wait on System, where the confirm card is
+/// Answers a role recorded in the owner's name wait in Settings > Answers, where the confirm card is
 /// (D-300-1 (3)): the page's line, which opens it. None while none waits.
 pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
     let line = match nav.pending_answers {
@@ -49,7 +49,7 @@ pub(super) fn recorded(nav: &Nav, k: &Kit) -> Option<El> {
         n => format!("{n} answers roles recorded in your name wait for you to confirm."),
     };
     Some(
-        home::press_row("needs-recorded".into(), line.clone(), super::system::open_answers).child(
+        home::press_row("needs-recorded".into(), line.clone(), super::answers::open).child(
             text(line)
                 .font(k.ty.ui)
                 .color(k.c.text_base)

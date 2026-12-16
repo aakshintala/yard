@@ -86,60 +86,23 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "0 min" 233 762 29 12 bg=#e0e0e0 ink=#606060
 - "Fuel" 16 794 28 21 under the bar
 - "0 of 4 run out before their reset" 52 799 322 12 under the bar
-- "Codex" 16 823 90 20 under the bar
-- "31% left" 116 827 64 12 under the bar
-- "resets Fri 00:00" 190 827 82 12 under the bar
-- "Claude" 16 851 90 20 empty
-- "58% left" 116 855 64 12 empty
-- "resets Mon 09:00" 190 855 92 12 empty
-- "OpenCode" 16 879 90 20 empty
-- "74% left" 116 883 64 12 empty
-- "resets in 3 h" 190 883 64 12 empty
-- "Muse" 16 907 90 20 empty
-- "88% left" 116 911 64 12 empty
-- "resets Dec 14" 190 911 70 12 empty
-- "Answers recorded for you" 16 943 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 980 358 48 empty
-confirm-D-131-1 "" 16 1044 358 210 empty
-- "May I rotate the deploy key for the docs repo?" 28 1056 334 20 empty
-- "Yes, rotate the deploy key." 28 1084 334 22 empty
-- "Covers" 28 1114 96 40 empty
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 1114 226 40 empty
-- "Lasts" 28 1162 96 20 empty
-- "Once" 136 1162 226 20 empty
-- "Recorded by" 28 1190 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 136 1190 226 20 empty
-confirm-D-131-1-yes "" 28 1218 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 1220 50 20 empty
-confirm-D-131-1-no "" 110 1218 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 1220 92 20 empty
-- "Ship t-118 with the flag, or without it?" 28 1282 334 20 empty
-- "Yes, ship it without the flag." 28 1310 334 22 empty
-- "Covers" 28 1341 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1341 226 40 empty
-- "Lasts" 28 1389 96 20 empty
-- "Once" 136 1389 226 20 empty
-- "Recorded by" 28 1417 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1417 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1445 334 20 empty
-- "Which disk should nightly backups go to?" 28 1505 334 20 empty
-- "Use the second disk for backups." 28 1533 334 22 empty
-- "Covers" 28 1563 96 40 empty
-- "pointing nightly backups at the second disk." 136 1563 226 40 empty
-- "Lasts" 28 1611 96 20 empty
-- "Once" 136 1611 226 20 empty
-- "Recorded by" 28 1639 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1639 226 20 empty
-- "Not what I said" 28 1667 334 20 empty
-- "Do docs-only tickets need your look before merging?" 28 1727 334 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 1755 334 45 empty
-- "Covers" 28 1808 96 40 empty
-- "merging docs-only tickets once their checks are green." 136 1808 226 40 empty
-- "Lasts" 28 1856 96 40 empty
-- "Standing, until the docs move to their own repo" 136 1856 226 40 empty
-- "Recorded by" 28 1904 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 136 1904 226 20 empty
-- "Holds" 28 1932 334 20 empty
+- "Claude" 16 824 90 20 under the bar
+- "58% left" 116 828 64 12 under the bar
+- "now" 190 833 134 12 under the bar
+- "reset" 324 833 26 12 under the bar
+- "lasts, 17% to spare" 16 855 97 12 empty
+- "resets Mon 09:00" 123 855 92 12 empty
+- "Codex" 16 875 90 20 empty
+- "31% left" 116 879 64 12 empty
+- "lasts, 19% to spare" 16 905 98 12 empty
+- "resets Fri 00:00" 124 905 82 12 empty
+- "OpenCode" 16 925 90 20 empty
+- "74% left" 116 929 64 12 empty
+- "lasts, 70% to spare" 16 955 99 12 empty
+- "resets in 3 h" 125 955 64 12 empty
+- "Muse" 16 975 90 20 empty
+- "88% left" 116 979 64 12 empty
+- "resets Dec 14" 190 979 70 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

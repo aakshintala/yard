@@ -1390,6 +1390,8 @@ mod tests {
     #[test]
     fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_not_drawn() {
         let mut q = read(QUOTA).quota.remove(1);
+        q.rate = None;
+        q.resets_at = None;
         assert_eq!(runway(&q, NOW), Runway::Unknown);
         q.rate = Some(4.0);
         q.resets_at = Some(NOW + 2 * DAY);

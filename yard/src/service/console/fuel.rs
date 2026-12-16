@@ -1,0 +1,32 @@
+//! `GET /api/system` `quota[]` (`docs/design/console-api.md`, System,
+//! "Fuel"): each subscription's percent left, its reset, its burn rate and
+//! what is projected at the reset, least left at reset first. The read only
+//! informs: nothing here writes a post, an alert or a needs-you row.
+
+use serde_json::{Value, json};
+
+use crate::store::{Store, StoreError};
+
+/// One entry per subscription the feed lists: `name`, `left`, `reset` (in
+/// words), `resets_at`, `rate_per_day` (points a day, to one decimal),
+/// `at_reset` and `runs_out_at`.
+pub fn quota(store: &Store) -> Result<Value, StoreError> {
+    let now = store.now();
+    let offset = store.utc_offset_ms(now);
+    let rows: Vec<Value> = store
+        .fuel()?
+        .into_iter()
+        .map(|fuel| {
+            json!({
+                "name": fuel.name(),
+                "left": fuel.left,
+                "reset": crate::store::reset_words(now, fuel.resets_at, offset),
+                "resets_at": fuel.resets_at.map(|at| at.0),
+                "rate_per_day": fuel.rate_per_day.map(|rate| (rate * 10.0).round() / 10.0),
+                "at_reset": fuel.at_reset,
+                "runs_out_at": fuel.runs_out_at.map(|at| at.0),
+            })
+        })
+        .collect();
+    Ok(Value::Array(rows))
+}
