@@ -52,6 +52,15 @@ impl Drop for TempDir {
 }
 
 pub(crate) fn temp_dir(name: &str) -> TempDir {
+    // The worker refuses a bare root below a directory others can write, and
+    // many tests make their own `worker/` with create_dir_all, which a
+    // group-writable umask (0002) leaves 0775. Every test here runs under
+    // 022, whatever umask the run began with.
+    static UMASK: std::sync::Once = std::sync::Once::new();
+    // SAFETY: umask cannot fail.
+    UMASK.call_once(|| unsafe {
+        libc::umask(0o022);
+    });
     // The guard's counter keeps two tests that pick the same name from
     // sharing a directory or the runner socket derived from it.
     temp_dir_in(crate::testing::TempDir::new("worker", name))
