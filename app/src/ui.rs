@@ -89,7 +89,7 @@ mod system_page;
 #[cfg(test)]
 mod foot_tests;
 #[cfg(test)]
-mod system_tests;
+pub(crate) mod system_tests;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";

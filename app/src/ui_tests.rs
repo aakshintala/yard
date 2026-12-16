@@ -4,6 +4,7 @@
 //! A drawing holds each text's place and size, so it measures text with nothing taken from the
 //! host (see [`headless`]): it is the same file on the Mac and on Linux.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -554,6 +555,11 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
 }
 
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
+    compare_with(rt, name, crate::shots::dir());
+}
+
+/// [`compare`] with the screenshot directory given, which `compare` takes from `SCREENSHOTS`.
+pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<PathBuf>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
@@ -566,7 +572,9 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     clear_of_the_window_buttons(rt, name);
     crate::ui::split::level(rt, name);
     let now = drawing(rt);
-    crate::shots::when_asked(rt, name);
+    if let Some(dir) = shots {
+        crate::shots::write(rt, &dir, name);
+    }
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &now).unwrap();

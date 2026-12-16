@@ -11,12 +11,11 @@ use rune::Runtime;
 
 use crate::ui::State;
 
-/// Writes the screen to the directory `SCREENSHOTS` names, and nothing when it is unset or
-/// empty.
-pub(crate) fn when_asked(rt: &mut Runtime<State>, name: &str) {
-    if let Some(dir) = std::env::var_os("SCREENSHOTS").filter(|d| !d.is_empty()) {
-        write(rt, Path::new(&dir), name);
-    }
+/// The directory `SCREENSHOTS` names, and nothing when it is unset or empty.
+pub(crate) fn dir() -> Option<PathBuf> {
+    std::env::var_os("SCREENSHOTS")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
 }
 
 /// Writes the screen as drawn now to `<dir>/<name>.png`, making `dir` when it is missing, and
@@ -43,7 +42,9 @@ mod tests {
     use rune::prefs::Prefs;
 
     use crate::fixtures::Fake;
-    use crate::ui_tests::{MAC, PHONE, field_settled, runtime, until};
+    use crate::fixtures::system::QUIET;
+    use crate::ui::system_tests::system;
+    use crate::ui_tests::{MAC, PHONE, WIDE, compare_with, field_settled, runtime, until};
 
     #[test]
     fn a_screen_is_written_as_a_png_at_its_drawing_size() {
@@ -60,6 +61,43 @@ mod tests {
             // Not one flat colour: the field's text is drawn.
             let first = *png.get_pixel(0, 0);
             assert!(png.pixels().any(|p| *p != first), "{name} is blank");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The drawing tests' own path (`compare_with`, which `SCREENSHOTS` feeds) writes each kept
+    /// drawing's PNG at the drawing's pixel size, light and dark, phone and Mac.
+    #[test]
+    fn compare_writes_each_kept_drawing_as_a_png_light_and_dark() {
+        let dir = std::env::temp_dir().join(format!("yard-app-cmp-shots-{}", std::process::id()));
+        let mut ink_of = std::collections::HashMap::new();
+        for (size, on) in [(PHONE, "phone"), (WIDE, "mac")] {
+            for dark in [false, true] {
+                let shade = if dark { "dark" } else { "light" };
+                let (_, mut rt) = system(QUIET, size);
+                rt.set_system_dark(dark);
+                rt.frame(1.0 / 60.0);
+                let name = format!("system-quiet-{on}-{shade}");
+                compare_with(&mut rt, &name, Some(dir.clone()));
+                let png = image::open(dir.join(format!("{name}.png")))
+                    .unwrap()
+                    .to_rgba8();
+                // The headless scale is 2: the drawing's points, doubled.
+                assert_eq!(
+                    (png.width(), png.height()),
+                    ((size.0 * 2.0) as u32, (size.1 * 2.0) as u32),
+                    "{name}"
+                );
+                ink_of.insert(name, *png.get_pixel(0, 0));
+            }
+        }
+        for on in ["phone", "mac"] {
+            let light = ink_of[&format!("system-quiet-{on}-light")];
+            let dark = ink_of[&format!("system-quiet-{on}-dark")];
+            assert!(
+                dark.0[0] < light.0[0],
+                "{on}: dark is not darker than light"
+            );
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
