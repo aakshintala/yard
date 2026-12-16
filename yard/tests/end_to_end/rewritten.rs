@@ -195,7 +195,7 @@ fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothi
 
 #[test]
 fn an_amended_head_beside_a_remote_head_with_the_same_parent_is_pushed_not_parked() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     // t-894: x1, not this ticket's last push, and the amended a1 share p0:
     // the push sends b1, a merge of the two, not a park.
@@ -319,7 +319,7 @@ fn merged_sibling(world: &World, ticket: TicketId) {
 
 #[test]
 fn a_sibling_merge_that_landed_without_its_event_is_recorded_though_another_pushed_the_tip() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     merged_sibling(&world, ticket);
     unpark(&world, ticket);
@@ -340,7 +340,7 @@ fn a_sibling_merge_that_landed_without_its_event_is_recorded_though_another_push
 
 #[test]
 fn a_sibling_merge_recorded_but_not_yet_moved_to_moves_the_branch_and_keeps_receipts() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     merged_sibling(&world, ticket);
     receipts::append(
