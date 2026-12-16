@@ -455,7 +455,9 @@ pub struct JobResult {
     pub cut: bool,
     /// The runner recorded the job `lost`: no `exit` was written and no
     /// supervisor ran it. It counts toward no failure limit (D-883-1).
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Not sent on the wire: a remote runner's result sets it from the exit
+    /// it read, so worker messages stay as they were.
+    #[serde(skip)]
     pub lost: bool,
 }
 
