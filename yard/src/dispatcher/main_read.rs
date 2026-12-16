@@ -207,10 +207,25 @@ impl Dispatcher {
 
     /// A read of main answered, so GitHub answers for `repo`: `github` and
     /// `github:<repo>` that no ticket holds, as a failed read leaves them,
-    /// close, whether or not the repo has a `release_hold` (t-904). One a
+    /// close for a repo with no `release_hold`, whose release read keeps them otherwise (t-904). One a
     /// ticket holds is that ticket's, closed by its pass or the sweep.
     fn main_answered(&self, repo: &str) {
-        let names = ["github".to_string(), format!("github:{repo}")];
+        // A repo with a `release_hold` has its release read keep both, and
+        // that read's failure holds them open; `github` also stays while any
+        // repo's release read may hold it.
+        let reads_release = |repo: &str| {
+            self.config
+                .repos
+                .get(repo)
+                .is_some_and(|settings| settings.release_hold.is_some())
+        };
+        if reads_release(repo) {
+            return;
+        }
+        let mut names = vec![format!("github:{repo}")];
+        if !self.config.repos.keys().any(|of| reads_release(of)) {
+            names.push("github".to_string());
+        }
         let held = match self.store.open_conditions() {
             Ok(open) => open,
             Err(error) => {
