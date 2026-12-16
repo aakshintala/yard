@@ -669,6 +669,11 @@ pub enum Message {
         /// (worker.md section 6c), 0 for none; absent from an older worker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         test_threads: Option<u32>,
+        /// The host's OS, from the worker's build target: `mac` for macOS,
+        /// `linux` (worker.md section 6, the placement by label). Absent
+        /// from an older worker: its host is of no kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused { reason: String },
@@ -1469,6 +1474,7 @@ mod tests {
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
             test_threads: Some(4),
+            os: Some("mac".to_string()),
         };
         round_trip(message, "capacity");
     }

@@ -203,11 +203,31 @@ pub(super) struct CiRun {
     pub(super) conclusion: Option<String>,
 }
 
+/// The one definition of finished for a check run, an Actions run and a job:
+/// `completed`, or carrying a conclusion whatever its status says. GitHub
+/// sometimes reports a finished job `in_progress` with a conclusion.
+pub(super) fn finished(status: &str, conclusion: Option<&str>) -> bool {
+    status == "completed" || conclusion.is_some()
+}
+
 /// The one definition of failed for a check run, an Actions run and a job:
-/// completed, with any conclusion but success, neutral or skipped. So
+/// [`finished`], with any conclusion but success, neutral or skipped. So
 /// `timed_out`, `cancelled` and `startup_failure` are failures.
 pub(super) fn failed_conclusion(status: &str, conclusion: Option<&str>) -> bool {
-    status == "completed" && !matches!(conclusion, Some("success" | "neutral" | "skipped"))
+    finished(status, conclusion) && !matches!(conclusion, Some("success" | "neutral" | "skipped"))
+}
+
+impl Job {
+    /// Whether this job failed. A job whose run has finished has finished
+    /// too, whatever its own status says.
+    pub(super) fn failed(&self, run_finished: bool) -> bool {
+        let status = if run_finished {
+            "completed"
+        } else {
+            self.status.as_str()
+        };
+        failed_conclusion(status, self.conclusion.as_deref())
+    }
 }
 
 #[derive(Deserialize)]
@@ -233,7 +253,7 @@ impl CheckRun {
     pub(super) fn state(&self) -> CheckState {
         if failed_conclusion(&self.status, self.conclusion.as_deref()) {
             CheckState::Failed
-        } else if self.status == "completed" {
+        } else if finished(&self.status, self.conclusion.as_deref()) {
             CheckState::Passed
         } else {
             CheckState::Pending

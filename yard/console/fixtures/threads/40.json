@@ -99,6 +99,7 @@
       },
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "coordinator",
       "tags": [],
       "text": "Schedule the maintenance window this week?",
@@ -135,6 +136,7 @@
       "question": null,
       "quote": null,
       "reply_to": 40,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Schedule the maintenance window\nMachines to restart: The box\nAnything to keep running: the review lane on t-231",
@@ -165,6 +167,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Schedule the maintenance window this week?",
   "to": "owner",
   "unread": false,

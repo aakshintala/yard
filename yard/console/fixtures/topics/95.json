@@ -67,6 +67,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "switchyard",
       "tags": [],
       "text": "Should lanes on the Mac pause while it runs on battery?",
@@ -90,6 +91,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": 95,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "A. Pause on battery",
@@ -149,6 +151,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",
   "to": "owner",
   "triage_note": false,
