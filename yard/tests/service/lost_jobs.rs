@@ -130,6 +130,24 @@ fn an_unrelated_result_error_on_an_unfound_job_still_counts() {
     assert!(lost(&world, a).is_empty());
 }
 
+/// A job with no `exit` whose supervisor still runs has not finished: the
+/// pass waits, the job is found throughout, and nothing is lost or rerun.
+#[test]
+fn a_job_with_no_exit_and_a_live_supervisor_is_waited_for_not_rerun() {
+    let (mut world, a) = one_error_parks("lost-live");
+    world.lanes.jobs.lock().unwrap().slow_waits(3);
+    world.tick();
+    for _ in 0..5 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    let jobs = world.store.jobs(a).unwrap();
+    let questions = jobs.iter().filter(|j| j.kind == JobKind::Questions);
+    assert_eq!(questions.count(), 1, "the live job was rerun: {jobs:?}");
+    assert!(lost(&world, a).is_empty(), "a live job was lost");
+    assert!(!parked(&world, a), "waiting parked the ticket");
+}
+
 /// A job whose `exit` holds a failure failed: it is not taken as lost.
 #[test]
 fn a_job_whose_exit_holds_a_failure_still_counts_as_a_failure() {

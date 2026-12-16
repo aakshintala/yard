@@ -75,6 +75,8 @@ pub struct FakeJobRunner {
     confirmed: std::cell::Cell<Option<u32>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
+    /// How many more waits give "not finished" before the job's end shows.
+    slow_waits: std::cell::Cell<u32>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
@@ -148,6 +150,7 @@ impl FakeJobRunner {
             confirmed: std::cell::Cell::new(None),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
+            slow_waits: std::cell::Cell::new(0),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
             check_command: RefCell::new(None),
@@ -180,6 +183,12 @@ impl FakeJobRunner {
 
     /// Hold every job running: [`JobRunner::wait_for`] says it still runs
     /// until `hold(false)`.
+    /// Make the next `waits` calls of `wait_for` give `None`, as a job whose
+    /// supervisor runs and has written no `exit` does; `find` still gives it.
+    pub fn slow_waits(&self, waits: u32) {
+        self.slow_waits.set(waits);
+    }
+
     pub fn hold(&self, held: bool) {
         self.held.set(held);
     }
@@ -719,6 +728,10 @@ impl JobRunner for FakeJobRunner {
                 port: "job_runner",
                 message,
             });
+        }
+        if self.slow_waits.get() > 0 {
+            self.slow_waits.set(self.slow_waits.get() - 1);
+            return Ok(None);
         }
         match self.held.get() {
             true => Ok(None),
