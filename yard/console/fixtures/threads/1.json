@@ -6,6 +6,7 @@
   "from": "coordinator",
   "to": "owner",
   "ticket": null,
+  "ticket_repo": null,
   "label": "eval",
   "keep_list": false,
   "title": "Create the 22 eval repos now?",
@@ -88,6 +89,7 @@
       "headline": "Create the 22 eval repos now?",
       "tags": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": {
         "context": [
