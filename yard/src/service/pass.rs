@@ -647,7 +647,11 @@ pub fn stop_jobs(
             // then: a stop that fails now (its dir or `exit` is gone on the
             // host) can never get through, so it ends lost and is not
             // tried again (t-888).
-            Err(error) if recorded.contains(&job.key) => {
+            Err(error)
+                if recorded.contains(&job.key)
+                    && (jobs.find(&job.key).is_ok_and(|found| found.is_none())
+                        || jobs.supervisor_gone(&job.key)) =>
+            {
                 eprintln!(
                     "{}; it is recorded stopped, so it ends lost",
                     stop_failure_line(ticket, &job.key, &error)
@@ -790,6 +794,9 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn recorded_lost(&self, job: &JobHandle) -> bool {
         self.held().recorded_lost(job)
+    }
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.held().supervisor_gone(key)
     }
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held().recorded_by(kind)

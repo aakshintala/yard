@@ -184,14 +184,16 @@ pub fn stop_jobs(
         // lost now, with no second `job.stopped`, so no pass reads it again
         // (t-888). Its stop is tried once more, and a failure is only noted.
         if already.contains(&job.id) {
-            let tried = match stop(&job.key) {
-                Ok(_) => String::new(),
-                Err(error) => format!(" (its stop failed: {error})"),
-            };
+            // A stop that fails says nothing of whether the job still runs:
+            // it is not ended then, and the failure is returned.
+            if let Err(error) = stop(&job.key) {
+                failed.get_or_insert(error);
+                continue;
+            }
             let none = (None, crate::ports::job_runner::Usage::default());
             store.end_job_unfenced(&job.key, crate::store::LOST_UNREAD, none)?;
             lines.push(format!(
-                "job {} of {ticket} was already stopped: it is ended in the store as lost{tried}",
+                "job {} of {ticket} was already stopped: it is ended in the store as lost",
                 job.id
             ));
             continue;

@@ -324,3 +324,40 @@ fn a_repeated_job_stop_ends_the_job_lost_once_then_is_a_no_op() {
     assert!(third.text.contains("nothing to stop"), "{}", third.text);
     assert_eq!(stops(&world), 1);
 }
+
+/// t-888: a stop that fails for a job recorded stopped, which the host still
+/// has, is not taken as gone: it stays listed as stuck and the job is not
+/// ended, so no other job runs beside it.
+#[test]
+fn a_failed_stop_of_a_recorded_stopped_job_the_host_still_has_is_kept() {
+    let mut world = World::new("t888-kept");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    world.ask(&["job", "stop", "t-1", "--why", "lost in the restart"]);
+    world.shared.lock().unstopped.insert(job.key.clone(), a);
+    {
+        let jobs = world.lanes.jobs.lock().unwrap();
+        jobs.know(&job.key);
+        jobs.fail_next_stop();
+    }
+    world.tick();
+    assert!(world.shared.lock().unstopped.contains_key(&job.key));
+    // A repeated `job stop` whose stop fails does not end it either.
+    world.lanes.jobs.lock().unwrap().fail_next_stop();
+    let cli = Cli::try_parse_from([
+        "yard", "--config", "c", "job", "stop", "t-1", "--why", "again",
+    ])
+    .unwrap();
+    let request = Request {
+        command: cli.command,
+        stdin: String::new(),
+        token: None,
+    };
+    assert!(matches!(
+        world.server().answer(&request),
+        Response::Error(_)
+    ));
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+}

@@ -332,6 +332,10 @@ impl LiveJobRunner {
     /// Stop a job and, for a check, its base run and the base checkout.
     pub(super) fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
         self.stop_run(key)?;
+        // The dir went while it was stopped: nothing is left to stop.
+        if !self.dir(key).is_dir() {
+            return Ok(());
+        }
         if self.kind(key)? == JobKind::Check {
             // A check's base run goes with it. Claimed before any checkout is
             // made, so a start that comes later finds it stopped.
