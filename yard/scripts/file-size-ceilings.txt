@@ -1380,7 +1380,9 @@
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
 # t-823: the conductor Config gains host_marks and host_kinds, which two job_end.rs test configs name
-2904 yard/tests/job_end.rs
+2905 yard/tests/job_end.rs
+# t-823: the end-to-end host tests changed merge_conflicts.rs's Config literals, one line over 1500
+1501 yard/tests/end_to_end/merge_conflicts.rs
 # t-835: the worker's capacity message gains its os, and the remote host's reading of it
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
