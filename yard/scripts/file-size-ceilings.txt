@@ -1356,15 +1356,14 @@
 # t-816: grew 1829 -> 1830 lines
 1830 yard/src/worker/runner.rs
 # t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
-1734 yard/src/store/mod.rs
+# t-816: grew 1734 -> 1735 lines
+1733 yard/src/store/mod.rs
 # over 1500 on main before t-859; split tracked separately
 1546 yard/tests/end_to_end/red_main.rs
 # t-859: the review checkout reads an unpushed head from its wip ref; the merge of main grew runner.rs further
-1870 yard/src/worker/runner.rs
+1871 yard/src/worker/runner.rs
 # t-859: the review order names the wip ref; the merge of main grew remote.rs further
 1527 yard/src/ports/job_runner/remote.rs
-# t-816: grew 1734 -> 1735 lines
-1733 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
 # t-835: the worker's capacity message gains its os, and the remote host's reading of it
