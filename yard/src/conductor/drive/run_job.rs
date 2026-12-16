@@ -15,6 +15,13 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// The ticket's facts, boxed and folded apart from `run_job`, whose
+    /// frame they would grow past the stack limit.
+    #[inline(never)]
+    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -117,7 +124,7 @@ impl Conductor<'_> {
             if let Some(author) = author_node(spec) {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
-                let facts = Facts::fold(&self.events(spec.ticket)?);
+                let facts = self.folded(spec.ticket)?;
                 // A build's result is of the node it was sent for, which a
                 // restart on a changed config must still read back.
                 if author == "build"
