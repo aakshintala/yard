@@ -53,6 +53,7 @@ pub fn fake_worker_jobs(
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     assert!(shared.workers.insert(connection));
     peer

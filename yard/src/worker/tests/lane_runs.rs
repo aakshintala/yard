@@ -181,6 +181,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
         jobs: &lane.jobs,
         store: &lane.store,
         ticket: lane.ticket,
+        spacing: &lane.spacing,
     };
     let launches = std::cell::Cell::new(0);
     let fresh = crate::settings::fresh(&lane.config, &lane.store, |now, launch| {
@@ -213,6 +214,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
             jobs: &runner,
             store: &lane.store,
             ticket: lane.ticket,
+            spacing: &lane.spacing,
         });
         true
     });

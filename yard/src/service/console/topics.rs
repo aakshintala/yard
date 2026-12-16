@@ -883,6 +883,7 @@ fn post_json(
         "sender": post.sender,
         "kind": post.kind.word(),
         "text": text_of(post),
+        "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
         "headline": post.headline(),
         "tags": post.tags,
         "reply_to": post.reply_to,
@@ -1017,6 +1018,10 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "ci_failed": ci_failed(store, &topic)?,
+        "ticket_repo": match topic.root.ticket {
+            Some(ticket) => json!(store.ticket(ticket)?.repo),
+            None => Value::Null,
+        },
         // What the owner's park bar offers (t-618): null off a park thread.
         "park_offer": match topic.root.ticket.filter(|_| topic.root.kind == PostKind::Park) {
             Some(ticket) => json!(store.park_offer(ticket)?.word()),
@@ -1535,6 +1540,49 @@ mod tests {
     }
 
     #[test]
+    fn a_repo_decision_with_no_ticket_carries_its_repo_for_the_apps_pr_links() {
+        let (store, _) = store();
+        let asked = crate::store::NewReach {
+            reach: Some(crate::store::ReachKind::Repo),
+            repo: Some("example/yard".to_string()),
+            doc: Some("docs/design/worker.md".to_string()),
+            doc_ticket: None,
+            replaces: None,
+            major: false,
+            repos: vec!["example/yard".to_string()],
+        };
+        let new = NewPost {
+            sender: "flywheel".to_string(),
+            addressee: Some("surveyor".to_string()),
+            kind: PostKind::Decision,
+            ticket: None,
+            reply_to: None,
+            body: "Merged in PR #1589".to_string(),
+        };
+        let root = store.new_post_reaching(&new, Some(&asked)).unwrap();
+        let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
+        assert_eq!(thread["ticket_repo"], json!(null));
+        assert_eq!(thread["posts"][0]["repo"], json!("example/yard"));
+        // A post with no reach has none.
+        let plain = store.new_post(&NewPost {
+            kind: PostKind::Post,
+            addressee: None,
+            reply_to: Some(root.id),
+            body: "ok".to_string(),
+            ..new
+        });
+        let plain = plain.unwrap();
+        let thread = one(&store, &ROLES, root.id).unwrap().unwrap();
+        let reply = thread["posts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|post| post["id"] == json!(plain.id))
+            .unwrap();
+        assert_eq!(reply["repo"], json!(null));
+    }
+
+    #[test]
     fn a_thread_names_the_pull_request_while_its_ticket_is_parked_on_a_failing_check() {
         let (store, _) = store();
         let ticket = crate::store::testing::ticket(&store, "one", &[]);
@@ -1567,6 +1615,11 @@ mod tests {
         assert_eq!(
             one(&store, &ROLES, root).unwrap().unwrap()["ci_failed"],
             json!({"pr": 42, "pr_url": url})
+        );
+        // The ticket's repo rides along for the app's `PR #<n>` links.
+        assert_eq!(
+            one(&store, &ROLES, root).unwrap().unwrap()["ticket_repo"],
+            json!(ticket.repo)
         );
         // An annotation after the park leaves it the last record.
         store

@@ -395,6 +395,11 @@ pub struct TicketCloseArgs {
     /// Why it closes: won't-do, duplicate, split, abandoned.
     #[arg(long, value_parser = parse_note)]
     pub note: String,
+    /// Close it as covered by this other open ticket of the same repo. A flake
+    /// ticket's test is then tracked on that ticket.
+    #[arg(long, value_parser = parse_ticket)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<TicketId>,
     /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]

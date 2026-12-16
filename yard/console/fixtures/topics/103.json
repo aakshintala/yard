@@ -37,6 +37,7 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
@@ -66,6 +67,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Check the Mac's free disk before the next Mac lane. It was at 88% yesterday.",
   "to": "switchyard",
   "triage_note": false,

@@ -689,7 +689,7 @@ fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
     let number = store.ticket(id).unwrap().github_issue.unwrap();
     let payload = serde_json::json!({"reason": "dup", "by": "surveyor"});
     let done = store
-        .close_or_request(id, "close.requested", &payload, || Ok(()))
+        .close_or_request(id, None, "close.requested", &payload, || Ok(()))
         .unwrap();
     assert!(matches!(done, crate::store::CloseDone::Closed { .. }));
     assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
@@ -1035,7 +1035,7 @@ fn a_close_that_parked_and_was_unparked_is_asked_again_by_a_close_on_github() {
         )
         .unwrap();
     store
-        .append_event(id, "parked", &json!({"step": "close", "reason": "unsaved"}))
+        .append_event(id, "parked", &json!({"step": "after_merge", "reason": "x"}))
         .unwrap();
     store
         .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
