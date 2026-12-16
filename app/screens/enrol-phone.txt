@@ -4,6 +4,7 @@ back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
 thread-heading "Thread" 79 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "#identities" 134 14 64 20 bg=#c0c0c0 ink=#404040 label="#identities"
+thread-more "" 341 12 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
 - "⋯" 353 14 9 20 bg=#c0c0c0 ink=#202020
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
 thread-top "" 16 -1803 358 16 empty
@@ -112,3 +113,4 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "open it" 117 -1341 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 -183 190 23 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 54 19 178 23 bg=#c0c0c0 ink=#202020 label="https://example.com/notes"
+- "#12" 264 19 23 23 bg=#c0c0c0 ink=#c0c0c0 label="#12"

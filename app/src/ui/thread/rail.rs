@@ -1,0 +1,691 @@
+//! The thread's rail (console-api.md, Screens, "The thread's rail" and "The thread's bar";
+//! D-795-1): Waiting on you, Decisions, Tickets this thread made, Also mentioned, and Continues
+//! and Continued in. Summary and On the shelf are not drawn. The questions come from the
+//! thread's posts and the tickets from `refs[]`.
+//!
+//! From 900 points the rail is a 360 point panel that drops under the thread's bar from its own
+//! glyph there, and closes on the glyph, Escape or a press outside it (app.md, On the Mac). Under
+//! 900 it is the first line of the thread's ⋯ menu, which opens the rail as a sheet.
+
+use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
+use rune_kit::{
+    IconButton, IconButtonVariant, Kit, MenuItem, Popover, Sheet, SheetDetent, SheetState,
+};
+
+use super::{Read, Thread};
+use crate::client::thread::{self as client, Ref};
+use crate::ui::{Screen, State, WIDE, cards};
+
+/// The rail's glyph in the bar: a panel with its right column.
+static PANEL: Icon = Icon::svg(
+    "thread-panel",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>"#,
+);
+
+/// A thread row's chevron.
+static CHEVRON: Icon = Icon::svg(
+    "rail-chevron",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 6 6 6-6 6"/></svg>"#,
+);
+
+/// A done ticket's tick.
+static TICK: Icon = Icon::svg(
+    "rail-tick",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12 5 5 9-10"/></svg>"#,
+);
+
+/// The panel's width, and the most of the window's height it takes.
+const WIDTH: f32 = 360.0;
+const TALLEST: f32 = 0.72;
+/// A row's glyph is this wide.
+const GLYPH: f32 = 7.0;
+
+/// Whether the rail is open, and for which thread; kept on [`State`].
+#[derive(Default)]
+pub struct Open {
+    /// The thread whose panel is dropped under its bar, from 900 points.
+    panel: Option<u64>,
+    /// The thread's ⋯ sheet under 900 points, and whether it shows the rail.
+    sheet: SheetState,
+    details: bool,
+    /// The "<n> done" row was opened in place.
+    done: bool,
+}
+
+/// What a row shows, and what pressing it opens.
+#[derive(Debug, Clone, PartialEq)]
+enum Mark {
+    Waiting,
+    Open,
+    Done,
+    Thread,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+enum Go {
+    /// Scrolls the thread to its post.
+    Post(u64),
+    Ticket(String),
+    Thread(u64, String),
+    /// "<n> done": opens the done tickets in place.
+    Fold,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+struct Line {
+    mark: Mark,
+    title: String,
+    /// Bold under the title: a decision's option chosen.
+    chosen: Option<String>,
+    shown: Option<String>,
+    go: Go,
+}
+
+/// The rail's sections, each named, in order; a section with nothing in it is left out.
+pub(super) struct Rail {
+    sections: Vec<(&'static str, Vec<Line>)>,
+    /// How many items wait on the owner.
+    pub(super) waiting: usize,
+}
+
+fn first_line(s: &str) -> String {
+    s.trim().lines().next().unwrap_or("").trim().to_owned()
+}
+
+fn ticket(r: &Ref, mark: Mark) -> Line {
+    Line {
+        mark,
+        title: r.title.clone(),
+        chosen: None,
+        shown: Some(r.shown.clone()),
+        go: Go::Ticket(r.id.clone()),
+    }
+}
+
+fn of_ref(r: &Ref) -> Line {
+    let mark = match () {
+        () if r.done() => Mark::Done,
+        () if r.waits_on_owner => Mark::Waiting,
+        () => Mark::Open,
+    };
+    ticket(r, mark)
+}
+
+fn linked(l: &client::Linked) -> Line {
+    Line {
+        mark: Mark::Thread,
+        title: l.title.clone(),
+        chosen: None,
+        shown: None,
+        go: Go::Thread(l.id, l.title.clone()),
+    }
+}
+
+impl Rail {
+    /// The rail of `thread`; `done` when its "<n> done" row was opened.
+    pub(super) fn of(thread: &client::Thread, done: bool) -> Rail {
+        let posts = &thread.posts;
+        let mut waiting = Vec::new();
+        let mut decisions = Vec::new();
+        for p in posts {
+            let Some(q) = &p.question else { continue };
+            match cards::answer_of(p, q, posts) {
+                None if p.to.as_deref() == Some("owner") => waiting.push(Line {
+                    mark: Mark::Waiting,
+                    title: first_line(&p.text),
+                    chosen: None,
+                    shown: None,
+                    go: Go::Post(p.id),
+                }),
+                None => {}
+                Some(a) => decisions.push(Line {
+                    mark: Mark::Thread,
+                    title: first_line(&p.text),
+                    chosen: Some(a.opt.map_or_else(|| first_line(&a.post.text), |o| o.label.clone())),
+                    shown: None,
+                    go: Go::Post(p.id),
+                }),
+            }
+        }
+        let refs = &thread.refs;
+        waiting.extend(refs.iter().filter(|r| r.waits_on_owner).map(|r| ticket(r, Mark::Waiting)));
+        let made: Vec<&Ref> = refs.iter().filter(|r| r.made_here).collect();
+        let mut made_lines: Vec<Line> = made.iter().filter(|r| !r.done()).map(|r| of_ref(r)).collect();
+        let finished: Vec<&&Ref> = made.iter().filter(|r| r.done()).collect();
+        if finished.len() >= 3 && !done {
+            made_lines.push(Line {
+                mark: Mark::Done,
+                title: format!("{} done", finished.len()),
+                chosen: None,
+                shown: None,
+                go: Go::Fold,
+            });
+        } else {
+            made_lines.extend(finished.iter().map(|r| of_ref(r)));
+        }
+        let mentioned = refs.iter().filter(|r| !r.made_here).map(of_ref).collect();
+        let mut continues: Vec<Line> = thread.continues.iter().map(linked).collect();
+        continues.extend(thread.continued_in.iter().map(linked));
+        let count = waiting.len();
+        let sections = [
+            ("Waiting on you", waiting),
+            ("Decisions", decisions),
+            ("Tickets this thread made", made_lines),
+            ("Also mentioned", mentioned),
+            ("Continues, Continued in", continues),
+        ];
+        Rail {
+            sections: sections.into_iter().filter(|(_, l)| !l.is_empty()).collect(),
+            waiting: count,
+        }
+    }
+
+    pub(super) fn is_empty(&self) -> bool {
+        self.sections.is_empty()
+    }
+}
+
+/// "Thread details", stating how many items wait on the owner.
+fn name(waiting: usize) -> String {
+    match waiting {
+        0 => "Thread details".to_owned(),
+        n => format!("Thread details, {n} waiting on you"),
+    }
+}
+
+/// The amber count beside the control, when anything waits on the owner.
+fn count(waiting: usize, k: &Kit) -> Option<El> {
+    (waiting > 0).then(|| {
+        text(waiting.to_string())
+            .font(k.ty.small_medium)
+            .color(k.c.warning.fg)
+            .a11y_hidden()
+    })
+}
+
+/// The control in the thread's bar, from 900 points: the rail's glyph, before the ⋯. Nothing
+/// when the rail would be empty, and under 900, where [`details_item`] is the ⋯'s first line.
+pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) -> Option<El> {
+    let rail = Rail::of(thread, false);
+    if rail.is_empty() || !wide {
+        return None;
+    }
+    let id = t.id;
+    let open = t.rail_open;
+    let button = IconButton::new(&PANEL)
+        .variant(IconButtonVariant::Ghost)
+        .side(44.0)
+        .help("Thread details")
+        .expanded(open)
+        .on_press(move |st: &mut State| {
+            // This screen's own state, not the id kept in `st.rail.panel`: Back leaves that behind.
+            let shut = open;
+            close(st);
+            if !shut {
+                st.rail.panel = Some(id);
+                set_open(st, id, true);
+            }
+        })
+        .build(k)
+        .key("thread-rail")
+        .label(name(rail.waiting));
+    let trigger = row().center_y().gap(2.0).child(button).children(count(rail.waiting, k));
+    Some(Popover::new("thread-rail-panel").trigger(trigger).open(open).build_trigger(k))
+}
+
+/// Under 900 points, the first line of thread `id`'s ⋯ menu: "Thread details", which opens the
+/// rail as a sheet. Nothing from 900, or when the rail would be empty.
+pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
+    if st.width.get() >= WIDE {
+        return None;
+    }
+    let open = st.nav.entries();
+    let thread = st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id => match &t.read {
+            Read::Ready(th) => Some(&**th),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    let rail = Rail::of(thread, false);
+    if rail.is_empty() {
+        return None;
+    }
+    Some(
+        MenuItem::new(name(rail.waiting))
+            .key("thread-details")
+            .on_select(move |st: &mut State| {
+                st.acts.thread.close();
+                st.rail.details = true;
+                st.rail.panel = Some(id);
+                drop(st.rail.sheet.open_at(SheetDetent::Large));
+            }),
+    )
+}
+
+/// Marks the thread screen `id` as showing its panel, so its glyph reads as expanded.
+fn set_open(st: &mut State, id: u64, open: bool) {
+    for (_, s) in &mut st.screens {
+        if let Screen::Thread(t) = s
+            && t.id == id
+        {
+            t.rail_open = open;
+        }
+    }
+}
+
+/// Closes the panel and the sheet.
+fn close(st: &mut State) {
+    if let Some(id) = st.rail.panel.take() {
+        set_open(st, id, false);
+    }
+    if st.rail.sheet.is_open() {
+        drop(st.rail.sheet.close());
+    }
+    st.rail.details = false;
+    st.rail.done = false;
+}
+
+/// Escape closes the panel; false when none is open.
+pub fn escape(st: &mut State) -> bool {
+    if st.rail.panel.is_none() || st.rail.sheet.is_open() {
+        return false;
+    }
+    close(st);
+    true
+}
+
+/// What a row does when pressed.
+fn press(st: &mut State, id: u64, go: &Go, tx: &mut Tx) {
+    if *go == Go::Fold {
+        st.rail.done = true;
+        return;
+    }
+    close(st);
+    match go {
+        Go::Post(post) => {
+            if let Some(t) = super::find(st, id) {
+                super::show(t, *post);
+                tx.scroll_into_view(format!("post-{post}"));
+            }
+        }
+        Go::Ticket(ticket) => crate::ui::ticket::open(st, ticket.clone()),
+        Go::Thread(to, title) => {
+            let origin = super::find(st, id).map(|t| t.origin.clone());
+            if let Some(origin) = origin {
+                super::open(st, origin, *to, title.clone());
+            }
+        }
+        Go::Fold => {}
+    }
+}
+
+/// A row: the glyph, the title that wraps, and the reference at the right.
+fn line(id: u64, at: usize, l: &Line, k: &Kit) -> El {
+    let glyph = match l.mark {
+        Mark::Waiting => el().w(GLYPH).h(GLYPH).radius(GLYPH / 2.0).fill(k.c.warning.fg),
+        Mark::Open => el()
+            .w(GLYPH)
+            .h(GLYPH)
+            .radius(GLYPH / 2.0)
+            .border(1.0, k.c.text_muted),
+        Mark::Done => icon(&TICK, GLYPH + 3.0).color(k.c.success.fg),
+        Mark::Thread => icon(&CHEVRON, GLYPH + 3.0).color(k.c.text_muted),
+    };
+    let mut words = col()
+        .grow(1.0)
+        .min_w(0.0)
+        .child(text(l.title.clone()).font(k.ty.ui).color(k.c.text_base).wrap());
+    if let Some(c) = &l.chosen {
+        words = words.child(text(c.clone()).font(k.ty.ui_medium).color(k.c.text_strong).wrap());
+    }
+    let mut out = row()
+        .key(format!("rail-row-{at}"))
+        .w_full()
+        .min_h(32.0)
+        .py(6.0)
+        .gap(8.0)
+        .center_y()
+        .role("button")
+        .label(match &l.chosen {
+            Some(c) => format!("{}, {c}", l.title),
+            None => l.title.clone(),
+        })
+        .child(el().w(GLYPH + 3.0).center().child(glyph.a11y_hidden()))
+        .child(words);
+    if let Some(r) = &l.shown {
+        out = out.child(text(r.clone()).font(k.ty.small).color(k.c.text_muted));
+    }
+    let go = l.go.clone();
+    out.on_press(move |st: &mut State, tx: &mut Tx| press(st, id, &go, tx))
+}
+
+/// The rail's sections, as the panel and the sheet show them.
+fn body(id: u64, rail: &Rail, k: &Kit) -> El {
+    let mut out = col().key("rail-body").w_full().gap(12.0);
+    let mut at = 0;
+    for (head, lines) in &rail.sections {
+        let mut section = col().w_full().child(
+            text(*head)
+                .font(k.ty.small_medium)
+                .color(k.c.text_muted)
+                .wrap()
+                .role("heading")
+                .pb(2.0),
+        );
+        for l in lines {
+            section = section.child(line(id, at, l, k));
+            at += 1;
+        }
+        out = out.child(section);
+    }
+    out
+}
+
+/// The thread whose rail is open, and its read.
+fn shown(st: &State) -> Option<(&Thread, &client::Thread)> {
+    let id = st.rail.panel?;
+    let open = st.nav.entries();
+    st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id => match &t.read {
+            Read::Ready(th) => Some((t, &**th)),
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
+/// The panel under the bar from 900 points, or the ⋯ sheet under it.
+pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    let Some((t, thread)) = shown(st) else {
+        return;
+    };
+    let rail = Rail::of(thread, st.rail.done);
+    if st.width.get() >= WIDE {
+        if !t.rail_open || rail.is_empty() {
+            return;
+        }
+        let tallest = cx.window_size().1 * TALLEST;
+        Popover::new("thread-rail-panel")
+            .label(name(rail.waiting))
+            .width(WIDTH)
+            .open(true)
+            .on_close(close)
+            .child(
+                col()
+                    .key("rail-panel")
+                    .w_full()
+                    .max_h(tallest)
+                    .scroll(ScrollSpec::default())
+                    .child(body(t.id, &rail, k)),
+            )
+            .build_overlay(k, layer);
+        return;
+    }
+    let id = t.id;
+    let mut sheet = Sheet::new("thread-sheet", &st.rail.sheet)
+        .label(if st.rail.details { "Thread details" } else { "Thread actions" })
+        .bind(|st: &mut State| &mut st.rail.sheet)
+        .on_close(close);
+    sheet = if st.rail.details {
+        sheet.title("Thread details").child(
+            col()
+                .w_full()
+                .px(16.0)
+                .scroll(ScrollSpec::default())
+                .child(body(id, &rail, k)),
+        )
+    } else {
+        let mut first = row()
+            .key("thread-details")
+            .w_full()
+            .min_h(44.0)
+            .px(16.0)
+            .gap(8.0)
+            .center_y()
+            .role("button")
+            .label(name(rail.waiting))
+            .on_press(|st: &mut State| {
+                st.rail.details = true;
+                drop(st.rail.sheet.set_detent(SheetDetent::Large));
+            })
+            .child(text("Thread details").font(k.ty.ui).color(k.c.text_base).grow(1.0));
+        if let Some(c) = count(rail.waiting, k) {
+            first = first.child(c);
+        }
+        sheet.child(first)
+    };
+    sheet.build(k, cx, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::{Key, Runtime};
+
+    use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui::thread::tests::opened;
+    use crate::ui_tests::{PHONE, WIDE, has, press, read, texts};
+
+    /// Thread 30 as served, with a question to the owner still open, the thread it continues
+    /// and the one it continues in, and a ticket of each kind in `refs[]`: parked on the
+    /// owner, made here and open, three made here and done, and one named.
+    fn served(fake: &Fake) {
+        served_with(fake, 0);
+    }
+
+    /// `served`, with `filler` long posts ahead of the rest.
+    fn served_with(fake: &Fake, filler: u64) {
+        let mut thread: serde_json::Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/30").unwrap()).unwrap();
+        thread["id"] = 500.into();
+        let posts = thread["posts"].as_array_mut().unwrap();
+        let mut ask = posts.iter().find(|p| p["id"] == 34).unwrap().clone();
+        ask["id"] = 39.into();
+        ask["to"] = "owner".into();
+        ask["answered"] = serde_json::Value::Null;
+        ask["text"] = "Keep the Mac's queue as a spare?\nIt costs one lane.".into();
+        posts.push(ask);
+        let mut long = posts.iter().find(|p| p["question"].is_null()).unwrap().clone();
+        long["text"] = "Filler. ".repeat(60).into();
+        for i in 0..filler {
+            long["id"] = (1000 + i).into();
+            posts.push(long.clone());
+        }
+        thread["continues"] = serde_json::json!({"id": 80, "title": "The box's first week"});
+        thread["continued_in"] = serde_json::json!([{"id": 85, "title": "The third worker"}]);
+        let r = |id: &str, title: &str, state: &str, made: bool, waits: bool, shown: &str| {
+            serde_json::json!({"id": id, "title": title, "state": state, "made_here": made,
+                "waits_on_owner": waits, "ref": shown})
+        };
+        thread["refs"] = serde_json::json!([
+            r("t-9", "Pick the box's disk", "parked", true, true, "t-9"),
+            r("t-11", "Move the socket", "done", true, false, "t-11"),
+            r("t-10", "Add a box worker", "open", true, false, "t-10"),
+            r("t-12", "Shorten the run path", "done", true, false, "t-12"),
+            r("t-13", "Hold fiber merges", "done", true, false, "t-13"),
+            r("t-14", "The socket test", "done", false, false, "#40"),
+        ]);
+        fake.serve("/api/topics/500", thread.to_string());
+    }
+
+    /// The rows' labels, in order.
+    fn rows(rt: &Runtime<State>) -> Vec<String> {
+        let mut out = Vec::new();
+        for at in 0.. {
+            let key = format!("rail-row-{at}");
+            let Some(l) = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&key)) else {
+                break;
+            };
+            out.push(l.label.unwrap_or_default());
+        }
+        out
+    }
+
+    const HEADS: [&str; 5] = [
+        "Waiting on you",
+        "Decisions",
+        "Tickets this thread made",
+        "Also mentioned",
+        "Continues, Continued in",
+    ];
+
+    fn rows_shown(rt: &Runtime<State>) {
+        let shown = texts(rt);
+        for head in HEADS {
+            assert!(shown.contains(&head.to_owned()), "{head}: {shown:?}");
+        }
+        for left_out in ["Summary", "On the shelf"] {
+            assert!(!shown.contains(&left_out.to_owned()), "{left_out} is not drawn");
+        }
+        assert!(shown.contains(&"#40".to_owned()), "a ref shows as sent: {shown:?}");
+        assert_eq!(
+            rows(rt),
+            [
+                "Keep the Mac's queue as a spare?",
+                "Pick the box's disk",
+                "Move the queue now, or after the third box worker?, Move now with 2 workers",
+                // A parked ticket shows in Waiting on you and in its own section too.
+                "Pick the box's disk",
+                "Add a box worker",
+                "3 done",
+                "The socket test",
+                "The box's first week",
+                "The third worker",
+            ]
+        );
+    }
+
+    #[test]
+    fn from_900_the_glyph_drops_the_rail_and_escape_a_press_outside_or_the_glyph_close_it() {
+        let fake = Arc::new(Fake::console());
+        served(&fake);
+        let mut rt = opened(&fake, WIDE, 500);
+        assert!(!has(&rt, "thread-actions"), "no ⋯ from 900");
+        let glyph = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-rail"));
+        assert_eq!(glyph.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
+        assert!(texts(&rt).contains(&"2".to_owned()), "the amber count");
+        assert!(!has(&rt, "rail-panel"));
+
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rail-panel"));
+        let [x, y, w, h] = crate::ui_tests::rect(&rt, "rail-panel");
+        let bar = crate::ui_tests::rect(&rt, "thread-bar");
+        assert!(w <= WIDTH && y >= bar[1] + bar[3] - 1.0, "under the bar, 360 wide: {:?}", [x, y, w, h]);
+        assert!(h <= WIDE.1 * TALLEST + 0.5, "{h}");
+        rows_shown(&rt);
+        crate::ui_tests::compare(&mut rt, "thread-rail-mac");
+
+        // "3 done" opens the done tickets in place.
+        rt.click("rail-row-5");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rail-panel"), "the fold opens in place");
+        let made: Vec<String> = rows(&rt)[3..8].to_vec();
+        assert_eq!(made, ["Pick the box's disk", "Add a box worker", "Move the socket", "Shorten the run path", "Hold fiber merges"]);
+
+        press(&mut rt, Key::Escape);
+        assert!(!has(&rt, "rail-panel"), "Escape closes it");
+        assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(_))), "and leaves the thread");
+
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(rows(&rt).contains(&"3 done".to_owned()), "the fold is shut again");
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "rail-panel"), "the glyph closes it");
+
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        rt.pointer_down(x - 40.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        rt.pointer_up(x - 40.0, y + h / 2.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "rail-panel"), "a press outside closes it");
+
+        // A ticket row opens the ticket, and closes the panel.
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        rt.click("rail-row-1");
+        rt.frame(1.0 / 60.0);
+        let ticket = read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Ticket(t) if t.id == "t-9")));
+        assert!(ticket, "t-9 opens");
+        assert!(!has(&rt, "rail-panel"));
+    }
+
+    #[test]
+    fn under_900_the_first_line_of_the_actions_sheet_opens_the_rail() {
+        let fake = Arc::new(Fake::console());
+        served(&fake);
+        let mut rt = opened(&fake, PHONE, 500);
+        assert!(!has(&rt, "thread-rail"), "no panel glyph under 900");
+        rt.click("thread-more");
+        rt.frame(1.0 / 60.0);
+        let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
+        assert_eq!(line.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));
+        assert!(!has(&rt, "rail-body"), "the rail waits for its line");
+
+        rt.click("thread-details");
+        rt.frame(1.0 / 60.0);
+        rows_shown(&rt);
+        crate::ui_tests::compare(&mut rt, "thread-rail-iphone");
+
+        // A thread row opens that thread, and the sheet closes.
+        rt.click("rail-row-8");
+        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 85));
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "rail-body"), "the sheet closed");
+        assert!(!read(&mut rt, |st| st.rail.sheet.is_open()));
+    }
+
+    #[test]
+    fn a_question_row_scrolls_to_its_post() {
+        let fake = Arc::new(Fake::console());
+        // Long posts after the question push it above the window: the thread opens at its end.
+        served_with(&fake, 30);
+        let mut rt = opened(&fake, WIDE, 500);
+        let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
+        assert!(y < 0.0 || y + h > WIDE.1, "the question starts out of view: y {y}, h {h}");
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        rt.click("rail-row-2");
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "rail-panel"));
+        assert!(has(&rt, "post-34"), "the question is drawn");
+        let [_, y, _, h] = crate::ui_tests::rect(&rt, "post-34");
+        assert!(y >= 0.0 && y + h <= WIDE.1, "the question is in view: y {y}, h {h}");
+    }
+
+    #[test]
+    fn after_back_the_same_thread_opens_its_rail_on_the_first_press() {
+        let fake = Arc::new(Fake::console());
+        served(&fake);
+        let mut rt = opened(&fake, WIDE, 500);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rail-panel"));
+        rt.update(|st, _| crate::ui::back(st));
+        rt.frame(1.0 / 60.0);
+        rt.update(|st, _| {
+            super::super::open(st, crate::ui_tests::KEPT.into(), 500, "Opened".into())
+        });
+        crate::ui_tests::until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 500));
+        rt.frame(1.0 / 60.0);
+        rt.click("thread-rail");
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "rail-panel"), "one press opens it");
+    }
+
+    #[test]
+    fn a_thread_with_nothing_for_its_rail_has_no_control_at_either_width() {
+        let fake = Arc::new(Fake::console());
+        let bare = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
+        fake.serve("/api/topics/501", bare.to_string());
+        for size in [WIDE, PHONE] {
+            let rt = opened(&fake, size, 501);
+            assert!(!has(&rt, "thread-rail") && !has(&rt, "thread-actions"), "{size:?}");
+        }
+    }
+}

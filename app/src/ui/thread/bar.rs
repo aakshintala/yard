@@ -41,16 +41,24 @@ pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
     }
 }
 
-/// The header: Back, "Thread" and the place, which opens it, and the thread's ⋯. No title
-/// (D-734-1).
-pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &Kit) -> El {
+/// The header: Back, "Thread" and the place, which opens it, the rail's glyph from 900 points
+/// (`wide`) and the thread's ⋯. No title (D-734-1).
+pub(super) fn bar(
+    t: &Thread,
+    thread: Option<&client::Thread>,
+    back: bool,
+    wide: bool,
+    k: &Kit,
+) -> El {
     let mut bar = row()
         .key("thread-bar")
         .w_full()
         .min_h(48.0)
         .px(16.0)
         .gap(8.0)
-        .center_y();
+        .center_y()
+        // At a large text size the rail's control takes a line of its own, not the side.
+        .flex_wrap();
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -86,11 +94,12 @@ pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &K
                 }),
         ));
     }
-    // The place takes the room left, so ⋯ stays at the end at every text size.
+    // The place takes the room left, so the controls stay at the end at every text size.
     if thread.is_none() {
         bar = bar.child(el().grow(1.0));
     }
-    bar.child(super::menu::trigger(t.id, t.title.clone(), k))
+    bar.children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
+        .child(super::menu::trigger(t.id, t.title.clone(), k))
 }
 
 #[cfg(test)]

@@ -468,9 +468,6 @@ worker_token_days = 30
 # summary_reserve_tokens = 20000
 # Tokens thread summaries may use in a UTC day.
 # max_summary_tokens_per_day = 200000
-# Under this percent left, System names the subscription that runs out
-# first. 1 to 100.
-# quota_warn_pct = 20
 # Minutes a post a role owes on may wait before System calls the role
 # silent. 10 to 1440.
 # silent_minutes = 120

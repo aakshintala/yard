@@ -49,6 +49,9 @@ back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 379 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 434 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-rail "" 893 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 939 46 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 951 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 963 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -1541 668 16 empty
@@ -145,3 +148,4 @@ send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
 - "open it" 417 -1190 45 23 empty label="open it"
 - "https://example.com/pull/118" 441 110 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 545 245 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
+- "#12" 755 245 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

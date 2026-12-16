@@ -5,10 +5,12 @@
 //! threads and those that need the owner. The box at the foot starts a thread there.
 
 use crate::ui::Fit as _;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use rune::{El, KeyEvent, ScrollSpec, TextEdit, Tx, col, el, row, text};
+use rune::{El, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 use serde::{Deserialize, Serialize};
 
@@ -188,6 +190,9 @@ pub struct Channel {
     /// Layouts of the list since its rows last changed. The first places the list before it
     /// sticks to the bottom, so the top is not taken as reached until the second.
     laid: u8,
+    /// Where the list is and how far it can scroll, `[offset, max]`, as the last layout since its
+    /// rows changed reported it.
+    reach: Rc<Cell<Option<[f32; 2]>>>,
     /// The console its rows were read from: the root's images are read from there.
     origin: String,
 }
@@ -220,8 +225,15 @@ impl Channel {
             rects: HashMap::new(),
             stepped: None,
             laid: 0,
+            reach: Rc::default(),
             origin: String::new(),
         }
+    }
+
+    /// The rows changed: the list is laid out again before it is measured.
+    fn relaid(&mut self) {
+        self.laid = 0;
+        self.reach.set(None);
     }
 
     /// A box as a new one starts in this place.
@@ -275,6 +287,14 @@ fn find(st: &mut State) -> Option<&mut Channel> {
             Screen::Channel(c) => Some(c),
             _ => None,
         })
+}
+
+/// Where the open channel's list is and how far it scrolls, `[offset, max]` (`0` max when no taller
+/// than its view), once its threads are read and it is laid out with them, and whether older
+/// threads are yet to be read.
+pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
+    let c = find(st).filter(|c| matches!(c.read, Read::Ready))?;
+    Some((c.reach.get()?, c.next_before.is_some() || c.older))
 }
 
 /// Opens `place` from Home, and reads its threads.
@@ -455,12 +475,12 @@ fn landed(
             if rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
                 c.next_before = next;
-                c.laid = 0;
+                c.relaid();
             }
             c.read = Read::Ready;
         }
         (Ok(page), Some(_)) => {
-            c.laid = 0;
+            c.relaid();
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id));
             rows.append(&mut c.rows);
@@ -470,7 +490,7 @@ fn landed(
         }
         // Older threads that fail to read stay unread; reaching the top again asks again.
         (Err(_), Some(_)) => {
-            c.laid = 0;
+            c.relaid();
             c.older = false
         }
         // A read again that fails keeps what is drawn.
@@ -487,7 +507,7 @@ fn reload(st: &mut State) {
 }
 
 /// The top of the list is on screen: read the page of older threads, when there is one.
-fn top_shown(st: &mut State) {
+pub(super) fn top_shown(st: &mut State) {
     let Some(c) = find(st) else {
         return;
     };
@@ -933,12 +953,14 @@ fn list(c: &Channel, k: &Kit) -> El {
             }
         }
     }
+    let reach = Rc::clone(&c.reach);
     col()
         .key("channel-list")
         .w_full()
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
@@ -1238,7 +1260,6 @@ mod tests {
                 "work": "identities",
                 "to": null,
                 "tags": ["surveyor"],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1261,7 +1282,6 @@ mod tests {
                 "work": null,
                 "to": "surveyor",
                 "tags": [],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1654,7 +1674,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor cc @flywheel look",
-                "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
+                "work": "identities", "to": null, "tags": ["surveyor"],
                 "files": [],
             })
         );
@@ -1667,7 +1687,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": null, "tags": [], "files": [],
             })
         );
     }
@@ -1679,7 +1699,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor look",
-                "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1691,7 +1711,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1706,7 +1726,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor @flywheel look",
-                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
+                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "files": [],
             })
         );
     }
@@ -1741,7 +1761,7 @@ mod tests {
             body,
             json!({
                 "text": "look",
-                "work": "identities", "to": null, "tags": [], "cc": [], "files": [],
+                "work": "identities", "to": null, "tags": [], "files": [],
             })
         );
     }

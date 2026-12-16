@@ -20,6 +20,8 @@ impl LiveJobRunner {
             send_mid_run: true,
             build_threads: None,
             sccache_wait: super::sccache::START_WAIT,
+            #[cfg(test)]
+            sample_every: None,
         }
     }
 
@@ -29,6 +31,14 @@ impl LiveJobRunner {
     #[cfg(test)]
     pub(crate) fn with_sccache_wait(mut self, wait: Duration) -> LiveJobRunner {
         self.sccache_wait = wait;
+        self
+    }
+
+    /// This runner with its supervisors sampling a build's memory every
+    /// `every` rather than every second.
+    #[cfg(test)]
+    pub(crate) fn with_sample_every(mut self, every: Duration) -> LiveJobRunner {
+        self.sample_every = Some(every);
         self
     }
 
@@ -233,6 +243,11 @@ impl LiveJobRunner {
     /// the config names one.
     pub(super) fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
+        #[cfg(test)]
+        if let Some(every) = self.sample_every {
+            let ms = every.as_millis().max(1);
+            command.arg("--sample-every-ms").arg(ms.to_string());
+        }
         if let Some((lease, every)) = &self.config.lease {
             command.arg("--lease").arg(lease);
             if *every != supervise::LEASE_CHECK {
@@ -343,6 +358,8 @@ impl LiveJobRunner {
     ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
+        // The supervisor ends the check once this process is not its parent.
+        command.arg("--runner").arg(std::process::id().to_string());
         command
             .arg("--cwd")
             .arg(cwd)
@@ -561,6 +578,25 @@ impl LiveJobRunner {
         // An empty lock names no supervisor: there is no session to stop.
         if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
+        }
+        // A check's process that left the session carries its mark (t-755).
+        if !model && !session_stopped {
+            if let Some(cgroup) = CheckCgroup::find(dir.as_os_str()) {
+                let left = cgroup.kill(STOP_WAIT);
+                if !left.is_empty() {
+                    eprintln!("yard: {key}: still running in the check's cgroup: {left:?}");
+                }
+            }
+            match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
+                Ok(left) => {
+                    if let Some(note) = left.note() {
+                        eprintln!("yard: {key}: {note}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("yard: {key}: could not look for what the check started: {error}")
+                }
+            }
         }
         // A model job's harness ran in the supervisor's session: nothing
         // else to stop. A token file it left, killed before it removed it,
@@ -892,7 +928,12 @@ impl LiveJobRunner {
 
     pub(super) fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
         let setup = Arc::new(Setup::default());
-        let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[allow(unused_mut)]
+        let mut runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[cfg(test)]
+        {
+            runner.sample_every = self.sample_every;
+        }
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
         let finishing = Finishing(setup.clone());
         thread::spawn(move || {

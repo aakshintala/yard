@@ -223,6 +223,41 @@ fn the_feed_is_read_every_refresh_while_a_ticket_is_open() {
     assert_eq!(*reads.lock().unwrap(), 2);
 }
 
+/// A read of the feed records each subscription's reading for Fuel
+/// (console-api.md, System): the quota's, not the provider's own.
+#[test]
+fn a_read_of_the_feed_records_each_subscriptions_reading() {
+    let (store, _clock, _dir) = store_with("history", &feed(json!([])));
+    crate::store::testing::ticket(&store, "open", &[]);
+    let body = feed(json!([provider(
+        "claude",
+        "healthy",
+        json!([limit("weekly", 37, "2026-12-14T09:00:00Z", "healthy")])
+    )]));
+    let mut reader = Reader::new(Arc::new(move |_| Ok(body.clone())));
+    let quota = Quota {
+        feed: Some("http://quota.invalid/v1".to_string()),
+        ..Quota::default()
+    };
+    reader.turn(&store, &quota, Duration::ZERO);
+    crate::testing::wait::wait_until("the read is stored", || {
+        reader.turn(&store, &quota, Duration::ZERO);
+        reader.pending.is_none()
+    });
+    assert_eq!(
+        store
+            .quota_history("claude", "weekly", Timestamp(0))
+            .unwrap(),
+        vec![(now(), 37)]
+    );
+    assert!(
+        store
+            .quota_history("claude", "", Timestamp(0))
+            .unwrap()
+            .is_empty()
+    );
+}
+
 /// A `depleted` reading skips its entry for the next one.
 #[test]
 fn a_depleted_reading_skips_its_entry() {

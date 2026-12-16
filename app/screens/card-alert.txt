@@ -4,6 +4,7 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 134 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
+thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 1186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 959 358 16 bg=#e0e0e0 ink=#e0e0e0

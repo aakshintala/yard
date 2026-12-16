@@ -25,6 +25,13 @@ pub struct ThreadMenu {
     moving: Option<u64>,
 }
 
+impl ThreadMenu {
+    /// Closes the menu.
+    pub(super) fn close(&mut self) {
+        self.open = None;
+    }
+}
+
 /// The ⋯ button for the thread's bar.
 pub(in crate::ui) fn trigger(id: u64, title: String, k: &Kit) -> El {
     let button = Button::new("⋯")
@@ -56,6 +63,9 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
             .on_close(|st: &mut State| st.acts.thread.open = None);
         if let Some([x, y]) = point {
             menu = menu.at(*x, *y);
+        }
+        if let Some(details) = super::rail::details_item(st, id) {
+            menu = menu.item(details);
         }
         menu.item(
             MenuItem::new("Rename")

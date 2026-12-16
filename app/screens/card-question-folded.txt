@@ -4,6 +4,7 @@ back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
 thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#fiber-cutover" 134 42 88 20 bg=#e0e0e0 ink=#606060 label="#fiber-cutover"
+thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 - "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 2186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 1478 358 16 bg=#e0e0e0 ink=#e0e0e0
@@ -55,3 +56,5 @@ bar-tickets "" 195 2342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 2369 38 12 bg=#e0e0e0 ink=#606060
 bar-search "" 285 2342 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 2369 37 12 bg=#e0e0e0 ink=#606060
+- "#50" 158 2126 26 23 bg=#e0e0e0 ink=#2080e0 label="#50"
+- "@flywheel" 54 2228 69 23 bg=#e0e0e0 ink=#2080e0 label="@flywheel"

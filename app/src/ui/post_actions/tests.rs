@@ -433,10 +433,7 @@ fn copy_text_copy_link_and_share_take_the_post() {
     });
     assert_eq!(
         copied,
-        vec![
-            "About two hours.".to_owned(),
-            format!("{KEPT}/#inbox/topic/90/post/91")
-        ]
+        vec!["About two hours.".to_owned(), "#91".to_owned()]
     );
     let who = crate::ui::home::name("coordinator");
     assert_eq!(

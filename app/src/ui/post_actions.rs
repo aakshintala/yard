@@ -439,11 +439,11 @@ fn copy_text(st: &mut State, at: At, tx: &mut Tx) {
     }
 }
 
+/// Copy link: `#<post id>`, which links again wherever it is pasted into a post (app.md, Links in
+/// a post).
 fn copy_link(st: &mut State, at: At, tx: &mut Tx) {
     close(st);
-    if let Some(s) = said(st, at) {
-        copy(st, link(&s.origin, at.thread, at.post), tx);
-    }
+    copy(st, format!("#{}", at.post), tx);
 }
 
 fn copy(st: &mut State, words: String, tx: &mut Tx) {

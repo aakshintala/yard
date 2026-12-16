@@ -304,7 +304,7 @@ fn reconnects_back_off_from_one_second_doubling_to_thirty() {
     let mut pause = None;
     let mut pauses = Vec::new();
     for _ in 0..7 {
-        let next = backoff(pause);
+        let next = backoff(pause, BACKOFF_MIN, BACKOFF_MAX);
         pauses.push(next.as_secs());
         pause = Some(next);
     }
@@ -406,6 +406,7 @@ fn a_worker_drops_a_yardd_silent_past_its_limit_and_reconnects() {
     let addr = listener.local_addr().unwrap().to_string();
     let mut worker = Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap();
     worker.silence = Duration::from_millis(300);
+    worker.backoff_min = Duration::from_millis(10);
     let worker = Arc::new(worker);
     let serving = worker.clone();
     std::thread::spawn(move || serving.run());

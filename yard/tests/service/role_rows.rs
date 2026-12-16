@@ -616,3 +616,22 @@ fn completing_a_role_rotation_records_the_bare_role_name() {
         .unwrap();
     assert_eq!(revoke.0, "coordinator");
 }
+
+/// console-api.md, The board, "Who may post": a lane's post is refused
+/// whatever `enforce`, and writes nothing.
+#[test]
+fn a_lane_token_is_refused_a_post_under_enforce_off() {
+    let world = enforcing("off-lane-post", "off");
+    let a = world.ticket("a", TicketKind::Task);
+    let lane = lane_token(&world, a);
+    let error = refusal(ask_as(
+        &world,
+        &[
+            "post", "--from", "lane:t-1", "--to", "flywheel", "--kind", "note", "--text", "hi",
+        ],
+        own() + 3,
+        Some(&lane),
+    ));
+    assert!(error.contains("may not post"), "{error}");
+    assert!(world.store.posts_since(Timestamp(0)).unwrap().is_empty());
+}

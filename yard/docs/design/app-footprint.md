@@ -8,13 +8,19 @@ Every step runs from a terminal on the Mac with no extra permission, against the
 
 1. Quit the app, then start it: `open -a /Applications/Yard.app`. Wait 60 seconds for the first reads to land.
 2. Note the window's size: `window.size` in `~/Library/Application Support/dev.yard.app/prefs.json`, in pixels. The largest part of the footprint scales with it.
-3. Take a snapshot, with `P=$(pgrep -x yard-app)`:
+3. Take a snapshot. `P` is the pid of the copy you measure: with the installed app running alone, `P=$(pgrep -x yard-app)`; with a second copy beside it (step 4), the pid captured when you launched that copy, since `pgrep` would return both:
    - `footprint -p $P`: the physical footprint by category. This is the number Activity Monitor's Memory column shows.
    - `vmmap --summary $P`: the same by region, with resident and swapped sizes.
    - `heap -s $P`: the live malloc heap, its node count and fragmentation.
    - `ps -o rss,%cpu,time -p $P`: resident size.
    - `top -l 31 -s 2 -pid $P -stats pid,cpu,power,idlew,mem,threads`: CPU and energy impact, every 2 seconds for a minute. Drop the first sample (it has no interval) and average the rest.
-4. Repeat step 3 with the window hidden (Command-H), minimised (Command-M), while scrolling a long channel from its foot to its top, and after an hour of normal use. These states need a hand on the keyboard, or Accessibility permission for a script to press the keys, which a job does not have.
+4. Repeat step 3 in each state, with a copy that puts itself there (`app.md`, The toolkit), so no key press and no Accessibility permission is needed. Seed a scratch directory with the console's address and start one copy per state, beside the owner's copy:
+   ```sh
+   D=$(mktemp -d); cp ~/Library/Application\ Support/dev.yard.app/prefs.json "$D/"
+   /Applications/Yard.app/Contents/MacOS/yard-app --data-dir "$D" --measure-state hidden 2> "$TMPDIR/state.log" &
+   P=$!
+   ```
+   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. Do the same with `minimised` and `scrolling`. `hidden` is a window hide, not Command-H, until Rune has a whole-app hide (`app.md`, The toolkit), so it does not measure the state a user's Command-H leaves. `scrolling` exits 3 with `measuring scrolling: unavailable, no list scrolls` when no channel's list scrolls: measure against a console with a long channel. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
 
 For where malloc memory goes by caller, quit the app and start it with stack logging on, so every allocation from launch carries its stack: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
 
@@ -103,10 +109,9 @@ Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, neve
 
 ## Not yet measured
 
-- OPEN, t-743: hidden and minimised. A job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
-- OPEN, t-743: scrolling a long channel, CPU and energy.
-- OPEN, t-753: measured sizes by owner. The tables above give measured totals and bounds from the code: the GPU memory, the heap by node size, avatars. What an attach cannot show is which texture or which caller owns a block: the per-resource trace and the malloc-caller history need a fresh start of the app, which a job cannot do while the owner's copy is running (a second copy shares its settings file).
-- OPEN, t-743: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
+- OPEN: hidden, minimised and scrolling: footprint, CPU and energy. Step 4 now measures them with `--data-dir` and `--measure-state` (t-763); no run has been recorded yet, and t-826 records it on the Mac. The hidden row stays OPEN after that run until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN, t-753: measured sizes by owner. The tables above give measured totals and bounds from the code: the GPU memory, the heap by node size, avatars. What an attach cannot show is which texture or which caller owns a block: the per-resource trace and the malloc-caller history need a fresh start of the app, which a job could not do while the owner's copy is running, as a second copy shared its settings file; `--data-dir` now gives a copy its own (t-763).
+- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
 
 Each is step 4 above, taken by the owner or by a job once a script may press keys. The largest cause found then gets a ticket with a target, as the swap chain does below.
 
