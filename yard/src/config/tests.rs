@@ -6,6 +6,7 @@ mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod sections;
+mod subjects;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
