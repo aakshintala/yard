@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 11;
+pub const PROTOCOL: u32 = 12;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -401,6 +401,18 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Keep the bundle (always whole) in a file and answer its size in
+        /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
+        /// reply passes the cap on a worker's line.
+        #[serde(default)]
+        kept: bool,
+    },
+    /// The next part of the bundle a `bundle` call with `kept` kept: up to
+    /// 4 MiB from `offset`. The runner answers a `BundlePart`, and removes
+    /// the file once a part reaches its end.
+    BundlePart {
+        repo: String,
+        offset: u64,
     },
 }
 
@@ -454,7 +466,8 @@ impl GitCall {
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
-            | GitCall::Bundle { .. } => None,
+            | GitCall::Bundle { .. }
+            | GitCall::BundlePart { .. } => None,
         }
     }
 
@@ -503,6 +516,7 @@ impl GitCall {
                     outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
+                | GitCall::BundlePart { .. }
         )
     }
 }
