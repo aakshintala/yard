@@ -78,6 +78,7 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "0 min" 233 1007 29 12 empty
 - "Fuel" 16 1039 28 21 empty
 - "0 of 4 run out before their reset" 52 1044 322 12 empty
+<<<<<<< HEAD
 - "Claude" 16 1069 90 20 empty
 - "58% left" 116 1073 64 12 empty
 - "now" 190 1078 134 12 empty
@@ -137,6 +138,20 @@ confirm-state-D-118-2 "Holds" 28 1758 334 20 empty
 - "Recorded by" 28 2217 96 20 empty
 - "Surveyor, said 10 Sep 00:26" 136 2217 226 20 empty
 - "Holds" 28 2245 334 20 empty
+=======
+- "Codex" 16 1068 90 20 empty
+- "31% left" 116 1072 64 12 empty
+- "resets Fri 00:00" 190 1072 82 12 empty
+- "Claude" 16 1096 90 20 empty
+- "58% left" 116 1100 64 12 empty
+- "resets Mon 09:00" 190 1100 92 12 empty
+- "OpenCode" 16 1124 90 20 empty
+- "74% left" 116 1128 64 12 empty
+- "resets in 3 h" 190 1128 64 12 empty
+- "Muse" 16 1152 90 20 empty
+- "88% left" 116 1156 64 12 empty
+- "resets Dec 14" 190 1156 70 12 empty
+>>>>>>> origin/main
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0

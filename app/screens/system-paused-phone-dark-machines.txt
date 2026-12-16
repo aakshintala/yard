@@ -60,6 +60,7 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Nothing is running." 16 635 358 20 bg=#202020 ink=#a0a0a0
 - "Fuel" 16 671 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 2 run out before their reset" 52 676 322 12 bg=#202020 ink=#a0a0a0
+<<<<<<< HEAD
 - "Claude" 16 701 90 20 bg=#202020 ink=#e0e0e0
 - "58% left" 116 705 64 12 bg=#202020 ink=#e0e0e0
 - "now" 190 710 134 12 bg=#202020 ink=#808080
@@ -90,6 +91,14 @@ confirm-state-D-118-2 "Holds" 28 1073 334 20 empty
 - "Recorded by" 28 1268 96 20 empty
 - "Flywheel, said 28 Nov 21:06" 136 1268 226 20 empty
 - "Not what I said" 28 1296 334 20 empty
+=======
+- "Codex" 16 700 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 116 704 64 12 bg=#202020 ink=#e0e0e0
+- "resets Fri 00:00" 190 704 82 12 bg=#202020 ink=#a0a0a0
+- "Claude" 16 728 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 116 732 64 12 bg=#202020 ink=#e0e0e0
+- "resets Mon 09:00" 190 732 92 12 bg=#202020 ink=#a0a0a0
+>>>>>>> origin/main
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0

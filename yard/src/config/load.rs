@@ -688,6 +688,11 @@ impl Config {
             repo.pull_requests.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
             })?;
+            if repo.ci_verdict.is_some() {
+                repo.check_ci_verdict().map_err(|error| {
+                    serde::de::Error::custom(format!("[repos.{name:?}] {error}"))
+                })?;
+            }
             if let Some(second) = &repo.second_review {
                 second.check().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}.second_review] {error}"))
