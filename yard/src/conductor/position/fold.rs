@@ -1179,8 +1179,29 @@ impl Facts {
                 | Event::SightingFiled { .. }
                 // A smell is for a reader: no step reads it.
                 | Event::PipelineSmell { .. }
-                | Event::Other { .. }
                 | Event::Unknown => {}
+                // A role's hand mark naming the host the diagnosis chose and
+                // the mark was refused for: the refusal is mended, and the
+                // check on that host is the proof (D-823-11). A mark naming
+                // another host leaves the refusal as it is.
+                Event::Other { name, payload } => {
+                    if name == crate::store::TICKET_MARKED {
+                        let marked = payload.get("host").and_then(|host| host.as_str());
+                        let diagnosed = match &facts.verdict {
+                            Some(Diagnosis::Confirmed {
+                                local: false,
+                                host: Some(host),
+                                ..
+                            }) => Some(host.as_str()),
+                            _ => None,
+                        };
+                        if facts.host_refused.is_some() && marked.is_some() && marked == diagnosed {
+                            facts.host_refused = None;
+                            facts.proof_host = marked.map(str::to_string);
+                            facts.proof_needed = false;
+                        }
+                    }
+                }
             }
             // The losses count in a row on one head: a new head, or a check
             // that ran to a result of its own, ends the streak.

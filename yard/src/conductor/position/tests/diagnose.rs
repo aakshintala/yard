@@ -566,3 +566,35 @@ fn a_ci_job_named_in_place_of_a_host_proof_is_required_again() {
     assert_eq!(named.proof_host, None);
     assert_eq!(named.proof_job(), Some("check-macos"));
 }
+
+/// D-823-11: a hand mark naming the host a refused diagnosis chose mends
+/// the refusal and makes that host the proof, so the check on it proves the
+/// fix and one on another host does not; a hand mark naming another host
+/// leaves the refusal.
+#[test]
+fn a_hand_mark_for_the_refused_host_makes_it_the_proof() {
+    let marked = |host: &str| Event::Other {
+        name: crate::store::TICKET_MARKED.to_string(),
+        payload: serde_json::json!({"by": "surveyor", "host": host}),
+    };
+    let why = "the diagnosis names host mac, and t-1 was already marked for linux";
+    let refused = vec![claimed(), asked(&[]), on_host(Some(why))];
+    let facts = Facts::fold(&refused);
+    assert!(facts.proof_needed);
+    assert_eq!(facts.proof_host, None);
+
+    let mut other = refused.clone();
+    other.push(marked("linux"));
+    let facts = Facts::fold(&other);
+    assert_eq!(facts.host_refused.as_deref(), Some(why));
+    assert_eq!(facts.proof_host, None);
+
+    let mut mended = refused.clone();
+    mended.push(marked("mac"));
+    let facts = Facts::fold(&mended);
+    assert_eq!(facts.host_refused, None);
+    assert!(!facts.proof_needed);
+    // The check on mac is the proof; the guard parks a check on any host
+    // the mark does not name.
+    assert_eq!(facts.proof_host.as_deref(), Some("mac"));
+}
