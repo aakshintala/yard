@@ -24,7 +24,12 @@ impl LiveGit {
     /// `$YARD_CONFIG`, made absolute: the config a worker's helper reads
     /// when the worker reaches `yardd` by its socket. `yardd`'s own git
     /// never reads it: it has the config it was started with.
+    /// A test's environment is the lane's it runs in, whose `YARD_CONFIG`
+    /// names the live `yardd`: under test there is none (t-905).
     pub fn credential_config_from_env() -> Option<PathBuf> {
+        if cfg!(test) {
+            return None;
+        }
         std::env::var_os("YARD_CONFIG")
             .filter(|path| !path.is_empty())
             .and_then(|path| std::path::absolute(path).ok())
@@ -98,8 +103,8 @@ impl LiveGit {
     /// differs from what yard writes, so a job's edit lasts until the next
     /// git process at most. On a host reached by URL, also `YARD_URL`, the
     /// lane's `YARD_TOKEN` and no `YARD_CONFIG`; with a config for the
-    /// helper and no URL, no `YARD_URL`. A `None` value removes the
-    /// name. When the file cannot be written this is an error: nothing
+    /// helper and no URL, or with neither, no `YARD_URL`. A `None` value
+    /// removes the name. When the file cannot be written this is an error: nothing
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
         let file = self.clones.join(GLOBAL_CONFIG);
@@ -125,7 +130,16 @@ impl LiveGit {
             // config says, never at a `YARD_URL` in `yardd`'s own
             // environment, where it would have no token that works.
             (None, Some(_)) => env.push(("YARD_URL", None)),
-            (None, None) => {}
+            // Named neither: the helper never reaches a `yardd` an
+            // inherited `YARD_URL` names, as a lane's names the live one to
+            // a test run in it (t-905). Under test, nor one its
+            // `YARD_CONFIG` names.
+            (None, None) => {
+                env.push(("YARD_URL", None));
+                if cfg!(test) {
+                    env.push(("YARD_CONFIG", None));
+                }
+            }
         }
         // The lane's token goes out on either transport: a worker that
         // reaches `yardd` by socket holds none of its own, so the helper
