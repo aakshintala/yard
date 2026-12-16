@@ -115,19 +115,19 @@ fn direct_writes_carry_the_uid_whatever_by_says() {
     let a = world.ticket("a", TicketKind::Task);
     let path = &world.config_path;
     let direct = format!("direct:{}", own());
-    cli::run(&cli(path, &["--direct", "ack", "t-1", "--by", "surveyor"])).unwrap();
+    run_cli(&cli(path, &["--direct", "ack", "t-1", "--by", "surveyor"])).unwrap();
     assert_eq!(
         last_by(&world, a),
         ("rounds.acknowledged".into(), direct.clone())
     );
-    cli::run(&cli(path, &["--direct", "unpark", "t-1"])).unwrap();
+    run_cli(&cli(path, &["--direct", "unpark", "t-1"])).unwrap();
     assert_eq!(last_by(&world, a), ("unparked".into(), direct.clone()));
-    cli::run(&cli(path, &["--direct", "ticket", "tier", "t-1", "deep"])).unwrap();
+    run_cli(&cli(path, &["--direct", "ticket", "tier", "t-1", "deep"])).unwrap();
     assert_eq!(last_by(&world, a), ("tier.set".into(), direct.clone()));
     let close = [
         "--direct", "ticket", "close", "t-1", "--note", "split", "--by", "x",
     ];
-    cli::run(&cli(path, &close)).unwrap();
+    run_cli(&cli(path, &close)).unwrap();
     assert_eq!(last_by(&world, a), ("close.requested".into(), direct));
 }
 
@@ -136,7 +136,7 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     let world = World::new("board-question-body");
     let path = &world.config_path;
     let post = |kind: &str, text: &str| {
-        cli::run(&cli(
+        run_cli(&cli(
             path,
             &[
                 "--direct", "post", "--from", "surveyor", "--to", "owner", "--kind", kind,
@@ -160,7 +160,7 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
             "{error}"
         );
     }
-    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    let read = run_cli(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
     assert_eq!(read.text, "");
     // Every other kind keeps a plain-text body.
     assert_eq!(post("note", "Tier?").unwrap().text, "1");
@@ -174,7 +174,7 @@ fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_o
     let post = |option: serde_json::Value| {
         let mut body = serde_json::from_str::<serde_json::Value>(&question("Tier?")).unwrap();
         body["options"] = json!([option]);
-        cli::run(&cli(
+        run_cli(&cli(
             path,
             &[
                 "--direct",
@@ -219,7 +219,7 @@ fn a_question_option_takes_body_or_for_and_against_and_is_refused_with_neither_o
         let error = post(bad).unwrap_err().to_string();
         assert!(error.contains(says), "{error}");
     }
-    let read = cli::run(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
+    let read = run_cli(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
     assert_eq!(read.text, "", "a refused question writes nothing");
     let prose = with(json!({"body": ["First paragraph.", "Second paragraph."]}));
     assert_eq!(post(prose).unwrap().text, "1");
@@ -816,4 +816,73 @@ fn the_socket_refuses_a_ticket_filed_by_yardd_and_yardd_still_files_its_own() {
         .file_once(held, "flake.filed", &[("t1".to_string(), flake)], &[])
         .unwrap();
     assert_eq!(world.store.ticket(filed[0]).unwrap().filed_by, "yardd");
+}
+
+/// A role whose session shares `yardd`'s uid reaches the socket as admin
+/// (identities.md): its lane note naming the role it is is accepted and
+/// stored under every enforce value; any other mismatched `--from` on a lane
+/// post stays refused.
+#[test]
+fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("lane-note-shared-uid-{enforce}"), enforce);
+        world.ticket("a", TicketKind::Task);
+        let ask = |from: &str, to: &str, extra: &[&str]| {
+            let mut args = vec![
+                "post", "--from", from, "--to", to, "--kind", "note", "--text", "go",
+            ];
+            args.extend(extra);
+            ask_as(&world, &args, own(), None)
+        };
+        let lane = ask("surveyor", "lane", &["--ticket", "t-1"]);
+        assert!(matches!(lane, Response::Ok(_)), "{enforce}: {lane:?}");
+        let stored = world
+            .store
+            .posts_from("surveyor", Timestamp(0), &[yard::store::PostKind::Note])
+            .unwrap();
+        assert_eq!(stored.len(), 1, "{enforce}");
+        assert_eq!(stored[0].addressee, "lane", "{enforce}");
+        assert_eq!(stored[0].body, "go", "{enforce}");
+        assert_eq!(stored[0].ticket, Some(TicketId(1)), "{enforce}");
+        // With no job running it waits for the next author-side brief, which
+        // carries it once and no brief after that.
+        let waiting = world.store.lane_notes_waiting(TicketId(1)).unwrap();
+        assert_eq!(
+            waiting.iter().map(|n| n.id).collect::<Vec<_>>(),
+            [stored[0].id],
+            "{enforce}"
+        );
+        let brief = format!("- P-{} by surveyor: go\n", stored[0].id);
+        let carried = world
+            .store
+            .brief_lane_notes(TicketId(1), "t-1-fix-1-1", &brief)
+            .unwrap();
+        assert_eq!(carried.len(), 1, "{enforce}");
+        assert!(
+            world
+                .store
+                .lane_notes_waiting(TicketId(1))
+                .unwrap()
+                .is_empty()
+        );
+        for from in ["admin", "stranger"] {
+            let refused = ask(from, "lane", &["--ticket", "t-1"]);
+            assert!(
+                matches!(refused, Response::Error(_)),
+                "{enforce} {from}: {refused:?}"
+            );
+        }
+        // A role naming another role is refused for a role's own caller.
+        let surveyor = role_token(&world, "surveyor");
+        let args = [
+            "post", "--from", "flywheel", "--to", "lane", "--kind", "note", "--text", "go",
+            "--ticket", "t-1",
+        ];
+        let other = ask_as(&world, &args, role_uid(), Some(&surveyor));
+        assert!(matches!(other, Response::Error(_)), "{enforce}: {other:?}");
+        if enforce != "on" {
+            let owner = ask("surveyor", "owner", &[]);
+            assert!(matches!(owner, Response::Ok(_)), "{enforce}: {owner:?}");
+        }
+    }
 }

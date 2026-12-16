@@ -534,8 +534,10 @@ fn role_picture_sets_by_the_bytes_and_refuses_a_bad_file_storing_nothing() {
     assert!(Cli::try_parse_from(args).is_err(), "a file or --clear");
 }
 
+/// `YARD_URL` comes first, config or not; `[client] url` next; the socket
+/// last (t-350, D27).
 #[test]
-fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
+fn yard_url_wins_over_the_config_and_the_client_url_over_the_socket() {
     let text = testing::text("yard.db").replacen(
         "[client]\n",
         "[client]\nurl = \"https://config.example.ts.net\"\n",
@@ -544,39 +546,41 @@ fn yard_url_decides_without_a_config_and_for_gh_token_only_with_one() {
     let with = Config::parse(&text, Path::new("/nonexistent")).unwrap();
     let without = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
     let env = || Some("https://env.example.ts.net".to_string());
-    let status = Command::Status(StatusArgs {
-        role: None,
-        doing: None,
-        waiting: Vec::new(),
-    });
-    let gh_token = Command::GhToken(GhTokenArgs {
-        repo: "example/widgets".to_string(),
-        workflows: false,
-        read_only: false,
-        job: None,
-    });
-    let url = |config: Option<&Config>, command: &Command, env: Option<String>| {
-        api_url(config, command, env)
+    assert_eq!(api_url(None, env()).as_deref(), env().as_deref());
+    assert_eq!(api_url(Some(&with), env()).as_deref(), env().as_deref());
+    assert_eq!(api_url(Some(&without), env()).as_deref(), env().as_deref());
+    assert_eq!(
+        api_url(Some(&with), None).as_deref(),
+        Some("https://config.example.ts.net")
+    );
+    assert_eq!(
+        api_url(Some(&with), Some(String::new())).as_deref(),
+        Some("https://config.example.ts.net")
+    );
+    assert_eq!(api_url(Some(&without), Some(String::new())), None);
+    assert_eq!(api_url(None, None), None);
+}
+
+/// A config that names a socket does not let a caller with `YARD_URL`
+/// and no token reach `yardd` unauthenticated: the send fails, naming
+/// the token it lacks.
+#[test]
+fn yard_url_with_no_token_fails_naming_the_token_though_a_config_names_a_socket() {
+    let config = Config::parse(&testing::text("yard.db"), Path::new("/nonexistent")).unwrap();
+    let request = Request {
+        command: Command::Status(StatusArgs {
+            role: None,
+            doing: None,
+            waiting: Vec::new(),
+        }),
+        stdin: String::new(),
+        token: None,
     };
-    // No config: the environment's address, for every command.
-    assert_eq!(url(None, &status, env()).as_deref(), env().as_deref());
-    // A config named: an ordinary command goes where the config says, or
-    // to the socket, never to YARD_URL.
-    assert_eq!(
-        url(Some(&with), &status, env()).as_deref(),
-        Some("https://config.example.ts.net")
-    );
-    assert_eq!(url(Some(&without), &status, env()), None);
-    // gh-token, which the credential helper asks, takes YARD_URL first.
-    assert_eq!(
-        url(Some(&with), &gh_token, env()).as_deref(),
-        env().as_deref()
-    );
-    assert_eq!(
-        url(Some(&with), &gh_token, None).as_deref(),
-        Some("https://config.example.ts.net")
-    );
-    assert_eq!(url(Some(&without), &gh_token, Some(String::new())), None);
+    let url = Some("http://127.0.0.1:9".to_string());
+    let error = send_to(Some(&config), &request, url)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("YARD_TOKEN"), "{error}");
 }
 
 /// `--direct` opens the store as `yardd` does; while `yardd` holds the
@@ -601,4 +605,37 @@ fn direct_is_refused_while_yardd_owns_the_store_and_runs_when_nothing_does() {
             .unwrap()
             .is_empty()
     );
+}
+
+/// t-837: a role's own token may not take admin's waiting upload onto its
+/// post: only an owner or admin caller writes `--from` a role with its own.
+#[test]
+fn a_role_token_is_refused_an_upload_admin_made() {
+    let world = World::new("role-file-role-token");
+    let page = world.dir.join("shot.png.txt");
+    std::fs::write(&page, "hi").unwrap();
+    let mut ask = |command: Command, stdin: String| {
+        let mut command = command;
+        set_by(&mut command, "admin", true);
+        world.yard_command(&command, &stdin)
+    };
+    let id = file::upload(&page, None, &mut ask).unwrap().to_string();
+    let posted = world.yard_as(
+        "coordinator",
+        &[
+            "post",
+            "--from",
+            "coordinator",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file-id",
+            &id,
+        ],
+    );
+    let error = posted.unwrap_err().to_string();
+    assert!(error.contains("is not an upload of yours"), "{error}");
 }

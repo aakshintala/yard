@@ -479,6 +479,9 @@ pub struct Workers {
     /// What each host's worker last sent of itself in this run, kept after
     /// it drops: `worker` on `GET /api/system`.
     sent: Mutex<HashMap<String, WorkerSent>>,
+    /// Each host's latest `only_marked` in this run, kept after its worker
+    /// drops: a stop while it is down reads it (worker.md section 5).
+    marked: Mutex<HashMap<String, bool>>,
     /// Where connect and disconnect times come from; the wall clock unless a
     /// test sets one.
     stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
@@ -514,6 +517,7 @@ impl Default for Workers {
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
+            marked: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -612,11 +616,38 @@ impl Workers {
         self.lock_sent().insert(host.to_string(), sent);
     }
 
-    /// Note the `test_threads` of `host`'s worker's latest `capacity`.
-    pub fn note_threads(&self, host: &str, threads: Option<u32>) {
+    /// `note_capacity` of `message`, if it is a `capacity` from `host`.
+    pub fn heard(&self, host: &str, message: &Message) {
+        if let Message::Capacity {
+            test_threads,
+            only_marked,
+            ..
+        } = *message
+        {
+            self.note_capacity(host, test_threads, only_marked);
+        }
+    }
+
+    /// Note the `test_threads` and `only_marked` of `host`'s worker's latest
+    /// `capacity`.
+    pub fn note_capacity(&self, host: &str, threads: Option<u32>, only_marked: bool) {
         if let Some(entry) = self.lock_sent().get_mut(host) {
             entry.threads = threads;
         }
+        self.marked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(host.to_string(), only_marked);
+    }
+
+    /// The `only_marked` of `host`'s worker's latest `capacity` in this run,
+    /// connected or not; `None` if none was heard.
+    pub fn marked(&self, host: &str) -> Option<bool> {
+        self.marked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .copied()
     }
 
     /// What `host`'s worker last sent of itself in this run, connected or
@@ -1386,10 +1417,32 @@ impl JobRunner for RemoteJobRunner {
                 ended.log
             )));
         }
+        // A job its worker stopped before it wrote anything has no files, so
+        // no local copy to mark: say so as the worker's, naming its host, not
+        // as a missing path on this side (t-849).
+        // One whose dir exists from an earlier partial copy is marked as before.
+        if ended.files.is_empty() && !self.policy.state().join(key).is_dir() {
+            return Err(failed(format!(
+                "worker {}: job {key} ended ({}) with no files to copy",
+                self.host,
+                ended.exit.trim()
+            )));
+        }
         let dir = self.policy.state().join(key);
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;
         }
+        // Last, so a copy made in part is not taken as whole: the mark that
+        // the job ended, as its own dir has one, which the tick's removal of
+        // a closed ticket's job dirs reads (D21).
+        let exit = dir.join("exit");
+        fs::write(&exit, &ended.exit).map_err(|e| {
+            failed(format!(
+                "copy of job {key} from worker {}: {}: {e}",
+                self.host,
+                exit.display()
+            ))
+        })?;
         // A worker that predates the check's `exit` still sends it here.
         let mut output = ended.output;
         if let JobOutput::Check { exit, .. } = &mut output

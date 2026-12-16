@@ -124,9 +124,9 @@ pub struct PostArgs {
     /// Who writes it: a name.
     #[arg(long)]
     pub from: String,
-    /// Who it is for: a name, or `all`. A reply or answer goes to the
-    /// other party of its topic, so needs none; when given it must be
-    /// that party. `lane` with `--kind note --ticket <id>` is a note for
+    /// Who it is for: a name, or `all`. A reply goes to everyone
+    /// subscribed to its thread and takes none; an answer goes to its
+    /// question's writer, so needs none, and when given it must be that. `lane` with `--kind note --ticket <id>` is a note for
     /// the job doing the ticket's work now: sent to it while it runs, or
     /// put in the next author-side job's brief, once. A role or the
     /// owner writes one, never a lane.
@@ -179,15 +179,11 @@ pub struct PostArgs {
     /// section 2b, when the author has one.
     #[arg(long)]
     pub major: bool,
-    /// Tag a configured role or `owner`: it must answer, and becomes a
-    /// member of the topic. Repeat for each. Only a role or the owner,
-    /// as a member, may tag; nothing in the body tags.
+    /// Tag a configured role or `owner`: the post is sent to it, and it
+    /// is subscribed to the thread. Repeat for each. Only a role or the
+    /// owner may tag; nothing in the body tags.
     #[arg(long = "tag")]
     pub tags: Vec<String>,
-    /// Copy in a configured role or `owner`: it becomes a member and owes
-    /// nothing. Repeat for each.
-    #[arg(long = "cc")]
-    pub cc: Vec<String>,
     /// On a topic root: the piece of work or stream, by slug, the topic
     /// opens in, current or finished.
     #[arg(long)]
@@ -203,12 +199,6 @@ pub struct PostArgs {
     /// owner's posts carry none: both refuse it.
     #[arg(long)]
     pub headline: Option<String>,
-    /// A reply that asks nothing: addressed to `all`, it makes no one
-    /// owe and starts no one. Only a role's `--kind reply`, with no
-    /// `--tag`, not to a question, and not while a question to the
-    /// writer in the topic is unanswered.
-    #[arg(long)]
-    pub quiet: bool,
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else
@@ -625,6 +615,14 @@ pub struct NewArgs {
     #[arg(long)]
     #[serde(default)]
     pub fixes_main: bool,
+    /// Mark the ticket for the one host it runs on, `host:<name>`, as it is
+    /// filed (a role or admin; it needs yardd). Refused, filing nothing, as
+    /// `yard ticket mark` refuses the mark: a host not in [hosts], one that
+    /// does not list the repo, and an `outside` ticket for an
+    /// `only_marked` host.
+    #[arg(long)]
+    #[serde(default)]
+    pub host: Option<String>,
     /// Never publish this ticket to GitHub.
     #[arg(long)]
     pub internal: bool,

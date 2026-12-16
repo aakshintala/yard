@@ -979,3 +979,107 @@ fn the_spend_brake_stops_a_ticket_between_its_jobs() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 }
+
+/// t-797, pipeline.md section 2: a reviewer job's token takes, claims and
+/// frees a build slot for its own job over the socket, under every `enforce`
+/// value; another job's slot is refused it, and its free still lands once
+/// the token is revoked.
+#[test]
+fn a_reviewer_token_takes_claims_and_frees_a_slot_for_its_own_job_only() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("reviewer-slot-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let holder = "run@lane-host";
+        world
+            .store
+            .claim(a, holder, Duration::from_secs(3600))
+            .unwrap();
+        let run = world.store.start_run(a, "lane-host").unwrap();
+        let review = world.store.new_job(run, a, JobKind::Review).unwrap();
+        let other = world.store.new_job(run, a, JobKind::Behaviour).unwrap();
+        let hash = yard::service::actor::hash("yard_reviewer_slot");
+        world
+            .store
+            .issue_reviewer_token(a, holder, &hash, &review.key)
+            .unwrap();
+        let token = "yard_reviewer_slot";
+        let host = world.config().service.host.clone();
+        world.shared.slots(&host).set_cap(3);
+        let ask = |args: &[&str]| ask_as(&world, args, own() + 3, Some(token));
+
+        let other_take = ask(&["slot", "take", "--job", &other.key]);
+        let error = refusal(other_take);
+        assert!(error.contains("another job"), "{enforce}: {error}");
+
+        let Response::Ok(taken) = ask(&["slot", "take", "--job", &review.key]) else {
+            panic!("{enforce}: own take refused");
+        };
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        let claimed = ask(&["slot", "claim", &key, "--pid", "1"]);
+        assert!(matches!(claimed, Response::Ok(_)), "{enforce}: {claimed:?}");
+        // A key of another job is refused its claim and free.
+        let foreign = format!("{}.slot.1-1", other.key);
+        for verb in ["claim", "free"] {
+            let error = refusal(ask(&["slot", verb, &foreign]));
+            assert!(error.contains("another job"), "{enforce} {verb}: {error}");
+        }
+        let freed = ask(&["slot", "free", &key]);
+        assert!(matches!(freed, Response::Ok(_)), "{enforce}: {freed:?}");
+        assert!(world.shared.slots(&host).number(&key).is_none());
+
+        // Revoked, its free of its own slot still lands.
+        let Response::Ok(taken) = ask(&["slot", "take", "--job", &review.key]) else {
+            panic!("{enforce}: second take refused");
+        };
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        world
+            .store
+            .revoke_tokens(
+                &yard::store::Revoke::Identity(&format!("reviewer:{a}")),
+                "admin",
+            )
+            .unwrap();
+        assert_eq!(refusal(ask(&["ticket", "list"])), "unauthorized");
+        let freed = ask(&["slot", "free", &key]);
+        assert!(matches!(freed, Response::Ok(_)), "{enforce}: {freed:?}");
+        assert!(world.shared.slots(&host).number(&key).is_none());
+    }
+}
+
+/// D-857-1: a pass waiting on a job its host then lost (the host registered
+/// again without it, and yardd ended it as lost) counts toward no failure
+/// limit: reboots in a row never park the ticket `pass_failed`.
+#[test]
+fn a_pass_waiting_on_a_job_its_host_lost_counts_no_failure() {
+    // One error would park the ticket.
+    let mut world = World::with("lost-no-failure", |text| {
+        format!("{text}\n[limits]\npass_errors = 1\n")
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    world.running_build(a);
+    for _ in 0..=MAX_ERRORS {
+        let (path, clock) = (world.config().database.clone(), world.clock.clone());
+        world.lanes.jobs.lock().unwrap().fail_next_wait(move || {
+            let store = Store::open(&path, clock).unwrap();
+            for job in store.unfinished_jobs(a).unwrap() {
+                let none = (None, Usage::default());
+                store
+                    .end_job_unfenced(&job.key, yard::service::LOST_ON_REGISTER, none)
+                    .unwrap();
+            }
+        });
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    let parked = world.store.events(a).unwrap();
+    assert!(
+        parked.iter().all(|event| event.name != "parked"),
+        "{:?}",
+        parked.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    let runs = world.store.jobs(a).unwrap();
+    assert!(
+        runs.iter()
+            .any(|job| job.log.as_deref() == Some(yard::service::LOST_ON_REGISTER))
+    );
+}

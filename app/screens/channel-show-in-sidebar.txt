@@ -1,7 +1,8 @@
 channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 79 14 164 21 bg=#e0e0e0 ink=#202020
+- "Flaky tests" 79 8 164 21 bg=#e0e0e0 ink=#202020
+channel-counts "3 threads" 79 29 164 12 bg=#e0e0e0 ink=#808080
 - "Show in sidebar" 263 14 99 20 bg=#e0e0e0 ink=#202020
 channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
 - "2 Dec" 180 419 30 12 bg=#e0e0e0 ink=#808080
@@ -17,12 +18,10 @@ channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
 - "Coordinator" 54 651 74 20 bg=#e0e0e0 ink=#202020
 - "13:40" 136 655 28 12 bg=#e0e0e0 ink=#808080
 - "Fixed by pinning the time zone." 54 675 320 20 bg=#e0e0e0 ink=#202020
-compose "" 12 715 366 51 bg=#e0e0e0 ink=#202020
-- "Photo" 24 731 36 20 bg=#e0e0e0 ink=#202020
-- "File" 88 731 22 20 bg=#e0e0e0 ink=#202020
-compose-text "" 168 715 146 51 bg=#e0e0e0 ink=#808080
-compose-send "" 322 729 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
-- "Send" 334 731 32 20 bg=#e0e0e0 ink=#a0a0a0
+phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 16 719 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 31 730 15 22 bg=#e0e0e0 ink=#202020
+compose-text "" 64 724 310 34 bg=#e0e0e0 ink=#808080
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

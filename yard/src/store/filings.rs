@@ -388,19 +388,21 @@ pub const TRIAGE_ASKED: &str = "triage.asked";
 pub const TRIAGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Store {
-    /// Post once to the triage role about each open bug the conductor filed
+    /// Post once to its repo's triage role ([`super::ParkRouting::repo_triage`]:
+    /// the repo's `import.triage`, else `[console] triage`; D-741-1) about each open bug the conductor filed
     /// from a review finding or a flake, in a repo with at least one
     /// milestone, that still has no milestone 24 hours after it was filed
     /// (`docs/design/order.md`, Amendment 2026-12-10, O8; D-531-1). The note
-    /// goes from `yardd` to `triage` with the ticket set, and
+    /// goes from `yardd` to that role with the ticket set, and
     /// [`TRIAGE_ASKED`] on the bug's record keeps it from being sent again.
     /// Each bug is read again inside the transaction that posts, so a
     /// milestone or a close that lands first ends its wait. Returns the bugs
     /// asked about.
-    pub fn ask_triage(&self, triage: &str) -> Result<Vec<TicketId>, StoreError> {
+    pub fn ask_triage(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut asked = Vec::new();
         for id in self.untriaged_bugs(None)? {
-            if self.ask_one(id, triage)? {
+            let repo = self.ticket(id)?.repo;
+            if self.ask_one(id, self.routing.repo_triage(&repo))? {
                 asked.push(id);
             }
         }
@@ -519,10 +521,18 @@ mod tests {
     /// A bug filed from `filing` on another ticket's record, and a task in
     /// milestone `v1` so its repo has a milestone. Returns the bug.
     fn filed_bug(store: &Store, filing: &str) -> TicketId {
+        filed_bug_in(store, filing, &new_ticket("", &[]).repo)
+    }
+
+    /// As `filed_bug`, in `repo`.
+    fn filed_bug_in(store: &Store, filing: &str, repo: &str) -> TicketId {
         let from = ticket(store, "from", &[]).id;
-        let other = ticket(store, "planned", &[]).id;
+        let mut planned = new_ticket("planned", &[]);
+        planned.repo = repo.to_string();
+        let other = store.new_ticket(&planned).unwrap().id;
         store.set_milestone(other, Some("v1")).unwrap();
         let mut new = new_ticket("Drops an item", &[]);
+        new.repo = repo.to_string();
         new.kind = super::super::TicketKind::Bug;
         let bug = store.new_ticket(&new).unwrap().id;
         store
@@ -542,9 +552,9 @@ mod tests {
             let (store, clock) = store();
             let bug = filed_bug(&store, filing);
             clock.advance(DAY - Duration::from_millis(1));
-            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
+            assert_eq!(store.ask_triage().unwrap(), [], "{filing}");
             clock.advance(Duration::from_millis(1));
-            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [bug], "{filing}");
+            assert_eq!(store.ask_triage().unwrap(), [bug], "{filing}");
             let asked: Vec<_> = store
                 .events(bug)
                 .unwrap()
@@ -561,7 +571,37 @@ mod tests {
             assert_eq!(post.body, triage_post(bug, "Drops an item"));
             // Never a second post for the same bug.
             clock.advance(DAY);
-            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
+            assert_eq!(store.ask_triage().unwrap(), [], "{filing}");
+        }
+    }
+
+    /// D-741-1: a bug's ask goes to its repo's `import.triage` role when the
+    /// repo sets one, and to `[console] triage` when it does not.
+    #[test]
+    fn a_bugs_ask_goes_to_its_repos_triage_role_else_the_console_triage_role() {
+        let (store, clock) = store();
+        let mut routing = super::super::ParkRouting {
+            triage: SURVEYOR.to_string(),
+            ..Default::default()
+        };
+        routing
+            .repo_triage
+            .insert("example/yard".to_string(), "design".to_string());
+        let store = store.with_routing(routing);
+        let yard = filed_bug_in(&store, "flake.filed", "example/yard");
+        let widgets = filed_bug_in(&store, "flake.filed", "example/widgets");
+        clock.advance(DAY);
+        assert_eq!(store.ask_triage().unwrap(), [yard, widgets]);
+        for (bug, role) in [(yard, "design"), (widgets, SURVEYOR)] {
+            let asked = store
+                .events(bug)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.name == TRIAGE_ASKED)
+                .unwrap();
+            assert_eq!(asked.payload["to"], role, "{bug}");
+            let post = store.post(asked.payload["post"].as_i64().unwrap()).unwrap();
+            assert_eq!(post.addressee, role, "{bug}");
         }
     }
 
@@ -592,7 +632,7 @@ mod tests {
         store.set_milestone(set, Some("v1")).unwrap();
         store.close_ticket(closed).unwrap();
         clock.advance(DAY);
-        assert_eq!(store.ask_triage(SURVEYOR).unwrap(), []);
+        assert_eq!(store.ask_triage().unwrap(), []);
     }
 
     /// The bug is read again where the post is written: a milestone set
@@ -636,7 +676,7 @@ mod tests {
             .unwrap();
         store.set_milestone(from, Some("v1")).unwrap();
         clock.advance(DAY);
-        assert_eq!(store.ask_triage(SURVEYOR).unwrap(), []);
+        assert_eq!(store.ask_triage().unwrap(), []);
     }
 
     #[test]

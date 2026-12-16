@@ -37,9 +37,7 @@ fn note(
         reply_to: None,
         body: "a note".to_string(),
     };
-    h.store
-        .new_post_placed(&new, tags, &[], work, None)
-        .unwrap()
+    h.store.new_post_placed(&new, tags, work, None).unwrap()
 }
 
 #[test]
@@ -48,7 +46,6 @@ fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes
     assert!(h.rows().is_empty(), "opening it starts no activation");
     let topic = h.store.topic(root).unwrap();
     assert!(topic.open);
-    assert_eq!(topic.owes, None);
     // Opening again opens nothing; opening a second by hand is refused.
     assert!(
         h.store
@@ -81,7 +78,7 @@ fn two_owner_notes_an_hour_apart_are_two_activations_of_one_dm_session() {
             first_note.topic,
             first_note.addressee.as_str()
         ),
-        (PostKind::Reply, Some(root), ROLE)
+        (PostKind::Reply, Some(root), "all")
     );
     h.jobs.hold(true);
     let [first] = h.tick().try_into().unwrap();
@@ -216,7 +213,7 @@ fn a_note_to_a_removed_role_is_refused_though_its_standing_topic_stays() {
     };
     let refused = h
         .store
-        .new_post_placed(&new, &[], &[], None, None)
+        .new_post_placed(&new, &[], None, None)
         .unwrap_err()
         .to_string();
     assert!(refused.contains("was removed as a role"), "{refused}");
@@ -238,11 +235,41 @@ fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
         body: "bring in surveyor".to_string(),
     };
     h.store
-        .new_post_placed(&tag, &[OTHER.to_string()], &[], None, None)
+        .new_post_placed(&tag, &[OTHER.to_string()], None, None)
         .unwrap();
-    assert_eq!(h.store.members(root).unwrap().len(), 3);
+    assert_eq!(h.store.subscribers(root).unwrap().len(), 3);
     let later = note(&h, None, &[], None);
     assert_eq!((later.topic, later.addressee.as_str()), (Some(root), "all"));
-    let owes = h.store.topic(root).unwrap().owes.unwrap_or_default();
-    assert!(owes.split(',').any(|name| name == ROLE), "owes: {owes}");
+    assert!(h.store.topic(root).unwrap().unread_by(ROLE));
+}
+
+#[test]
+fn the_standing_topic_opens_with_a_post_from_yardd() {
+    let (h, root) = standing();
+    let post = h.store.topic(root).unwrap().root;
+    assert_eq!(
+        post.sender, "yardd",
+        "the opening post is yardd's, not the owner's"
+    );
+    assert_eq!(post.addressee, ROLE);
+}
+
+#[test]
+fn the_standing_topic_is_between_the_owner_and_the_role_though_yardd_opened_it() {
+    let (h, root) = standing();
+    let topic = h.store.topic(root).unwrap();
+    let mut members = topic.subscribers.clone();
+    members.sort();
+    assert_eq!(members, vec![ROLE.to_string(), "owner".to_string()]);
+    // Every reply goes to the thread's subscribers; the owner's line tags
+    // the role, not a `yardd` reader: the topic is the owner's and the role's.
+    let reply = h.post(ROLE, "", PostKind::Reply, Some(root));
+    assert_eq!(h.store.post(reply).unwrap().addressee, "all");
+    let note = note(&h, None, &[], None);
+    assert_eq!(
+        (note.topic, note.addressee.as_str(), &note.tags[..]),
+        (Some(root), "all", &[ROLE.to_string()][..])
+    );
+    let answer = h.post("owner", "", PostKind::Reply, Some(reply));
+    assert_eq!(h.store.post(answer).unwrap().tags, [ROLE]);
 }

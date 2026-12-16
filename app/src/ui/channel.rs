@@ -1,7 +1,8 @@
 //! A channel and a role's page (console-api.md, Amendment 2026-12-05 (5), "Inside a channel or a
-//! role", with Done from Amendment 2026-12-06 (10) and the box from Amendment 2026-12-07 (17)).
-//! One entry per thread, open or done, by when it started, the oldest at the top, with a line
-//! for each day; it opens at the newest. The box at the foot starts a thread there.
+//! role", and the box from Amendment 2026-12-07 (17)). Threads never close, so an entry has no
+//! Done (app.md, A thread's actions). One entry per thread, by when it started, the oldest at
+//! the top, with a line for each day; it opens at the newest. The header's quiet line counts the
+//! threads and those that need the owner. The box at the foot starts a thread there.
 
 use crate::ui::Fit as _;
 use std::collections::HashMap;
@@ -18,6 +19,9 @@ use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::topics::{self, Page, Row};
 use crate::client::{ReadError, direct};
+
+mod head;
+pub(super) use head::head;
 
 /// Where the screen is: a channel, or the threads between the owner and a role.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -230,7 +234,7 @@ impl Channel {
     }
 
     /// A send got no answer and no read has yet found that it did not go through.
-    fn checking(&self) -> bool {
+    pub(super) fn checking(&self) -> bool {
         self.unsure.as_ref().is_some_and(|u| u.check != Check::Missing)
     }
 
@@ -433,11 +437,11 @@ fn landed(
     match (answer, before) {
         (Ok(page), None) => {
             // Older threads already read stay, below the newest page.
-            let oldest = page.topics.first().map(|r| r.at);
+            let oldest = page.topics.first().map(|r| r.id);
             let mut rows: Vec<Row> = c
                 .rows
                 .iter()
-                .filter(|o| oldest.is_some_and(|a| o.at < a))
+                .filter(|o| oldest.is_some_and(|a| o.id < a))
                 .filter(|o| page.topics.iter().all(|r| r.id != o.id))
                 .cloned()
                 .collect();
@@ -766,9 +770,9 @@ fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
     )
 }
 
-/// One thread: who started it, with the "needs you" tag or "Done", the time, the root's text
-/// with "Show more" when it was cut, the root's files as a post draws them, and the line of
-/// replies. A done thread is dimmed. A press opens the thread.
+/// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
+/// more" when it was cut, the root's files as a post draws them, and the line of replies. A
+/// press opens the thread.
 fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     let from = r.from.clone().unwrap_or_else(|| "owner".into());
     let mut head = row()
@@ -788,14 +792,6 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
                 .radius(4.0)
                 .fill(k.c.warning.bg)
                 .child(text("needs you").font(k.ty.small_medium).color(k.c.warning.fg)),
-        );
-    }
-    if r.done() {
-        head = head.child(
-            text("Done")
-                .font(k.ty.small_medium)
-                .color(k.c.text_muted)
-                .key(format!("done-{}", r.id)),
         );
     }
     head = head.child(text(hm(r.at)).font(k.ty.small).color(k.c.text_faint));
@@ -825,7 +821,7 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
         body = body.child(line);
     }
     let (id, title) = (r.id, r.title.clone());
-    let mut out = row()
+    row()
         .key(format!("entry-{id}"))
         .w_full()
         .px(16.0)
@@ -844,11 +840,7 @@ fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
             }
         })
         .child(mark_of(nav, &from, 28.0, k))
-        .child(body);
-    if r.done() {
-        out = out.opacity(0.55);
-    }
-    out
+        .child(body)
 }
 
 fn day_line(words: String, k: &Kit) -> El {
@@ -938,6 +930,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         .grow(1.0)
         .min_h(0.0)
         .scroll(ScrollSpec::stick_bottom())
+        .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
         .on_layout(|st: &mut State, rect: [f32; 4]| {
             if let Some(c) = find(st) {
                 c.view = Some(rect);
@@ -949,7 +942,7 @@ fn list(c: &Channel, k: &Kit) -> El {
 
 /// The foot: the button for threads with new replies off screen, why a send failed, the open
 /// panel, the files attached, and the box. A drop on it attaches to the box.
-fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
+fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     let mut out = col()
         .key("compose-foot")
         .w_full()
@@ -985,9 +978,7 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
     if let Some(panel) = compose::panel(&c.draft, &c.names, pick, k) {
         out = out.child(panel);
     }
-    if let Some(chips) = attach::chips(&c.files, Target::NewThread, c.sending, k) {
-        out = out.child(chips);
-    }
+    let chips = attach::chips(&c.files, Target::NewThread, c.sending, k);
     let hooks = compose::Hooks {
         edit,
         changed,
@@ -995,15 +986,13 @@ fn foot(c: &Channel, k: &Kit, phone: bool) -> El {
         send,
         paste,
     };
-    let buttons = attach::buttons(Target::NewThread, phone, c.sending, k);
-    out.child(compose::view(
-        &c.draft,
-        c.sending,
-        c.checking(),
-        buttons,
-        hooks,
-        k,
-    ))
+    if device.phone {
+        return out.child(super::phone_box::channel(c, chips, hooks, device, k));
+    }
+    let attach = attach::button(Target::NewThread, c.sending, k);
+    let (sending, checking) = (c.sending, c.checking());
+    out.children(chips)
+        .child(compose::view(&c.draft, sending, checking, attach, hooks, k))
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
@@ -1014,7 +1003,7 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
         .child(list(c, k))
-        .child(foot(c, k, device.phone))
+        .child(foot(c, k, device))
 }
 
 #[cfg(test)]
@@ -1097,6 +1086,7 @@ mod tests {
             fake.asked()
         );
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        // Root id is the order they started in; 80's `at` is earlier, and is not sorted on.
         assert_eq!(ids, [10, 75, 80, 85]);
         for id in ids {
             assert!(has(&rt, &format!("entry-{id}")), "{id}");
@@ -1127,9 +1117,24 @@ mod tests {
     }
 
     #[test]
-    fn a_done_thread_is_dimmed_and_reads_done_never_unread_or_tagged() {
+    fn a_channel_lists_threads_by_root_id_and_a_closed_one_keeps_its_place_with_no_done() {
         let fake = Arc::new(Fake::console());
-        // Thread 80 is closed; mark it owed and unread to show both are ignored.
+        // Identities holds closed thread 80, which started between 75 and 85.
+        let rt = &mut opened(&fake, PHONE, "channel-identities");
+        let ids = channel(rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, [10, 75, 80, 85]);
+        let tops: Vec<f32> = ids.iter().map(|id| rect(rt, &format!("entry-{id}"))[1]).collect();
+        assert!(tops.windows(2).all(|w| w[0] < w[1]), "drawn out of order: {tops:?}");
+        assert!(!has(rt, "done-80"), "Done is drawn");
+        // General holds closed Direct-looking threads too: none is tagged.
+        let rt = &mut opened(&fake, PHONE, "channel-general");
+        assert!(!has(rt, "done-102") && !has(rt, "done-104"), "Done is drawn");
+    }
+
+    #[test]
+    fn a_closed_thread_is_drawn_as_any_other_with_its_tag_and_dot() {
+        let fake = Arc::new(Fake::console());
+        // Thread 80 is closed in the fixture; owed and unread, it is tagged and dotted.
         let mut body: Value =
             serde_json::from_str(&crate::fixtures::topics::page(
                 crate::fixtures::topics::THREADS,
@@ -1147,8 +1152,16 @@ mod tests {
             body.to_string(),
         );
         let rt = opened(&fake, PHONE, "channel-identities");
-        assert!(has(&rt, "done-80"));
-        assert!(!has(&rt, "needs-you-80") && !has(&rt, "new-80"));
+        assert!(!has(&rt, "done-80"));
+        assert!(has(&rt, "needs-you-80") && has(&rt, "new-80"));
+    }
+
+    #[test]
+    fn the_header_counts_the_threads_and_those_that_need_you() {
+        let fake = Arc::new(Fake::console());
+        let rt = opened(&fake, PHONE, "channel-general");
+        assert!(has(&rt, "channel-counts"));
+        assert!(texts(&rt).contains(&"2 threads, 1 needs you".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]
@@ -1166,7 +1179,8 @@ mod tests {
     fn the_box_has_no_role_control_and_no_chip() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, "channel-identities");
-        assert!(has(&rt, "compose-text") && has(&rt, "compose-send"));
+        // On iPhone, Send shows once the box holds text (app.md, The box on iPhone).
+        assert!(has(&rt, "compose-text") && !has(&rt, "compose-send"));
         assert!(!has(&rt, "compose-panel"));
         let words = texts(&rt);
         for gone in ["Roles", "Let triage choose", "Piece of work"] {
@@ -1215,7 +1229,6 @@ mod tests {
                 "work": "identities",
                 "to": null,
                 "tags": ["surveyor"],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1238,7 +1251,6 @@ mod tests {
                 "work": null,
                 "to": "surveyor",
                 "tags": [],
-                "cc": [],
                 "files": [],
             })]
         );
@@ -1359,6 +1371,100 @@ mod tests {
         assert!(fake.asked().iter().any(|u| u.ends_with("before=6")));
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, (1..=35).collect::<Vec<u64>>());
+    }
+
+    /// 35 threads as `many` makes them, whose five oldest roots have the newest `at`: a clock
+    /// that stepped back after they were made. Thread 1 needs the owner.
+    fn stepped_back() -> String {
+        let mut body: Value = serde_json::from_str(&many(35)).unwrap();
+        for t in body["topics"].as_array_mut().unwrap() {
+            let id = t["id"].as_i64().unwrap();
+            if id <= 5 {
+                t["at"] = (1_797_000_000_000 + id * 3_600_000).into();
+            }
+            if id == 1 {
+                t["owes"] = json!(["owner"]);
+            }
+        }
+        body.to_string()
+    }
+
+    fn serve_two_pages(fake: &Fake, threads: &str) {
+        fake.serve(EVAL, crate::fixtures::topics::page(threads, "work=eval"));
+        fake.serve(
+            "/api/topics?work=eval&state=any&order=started&before=6",
+            crate::fixtures::topics::page(threads, "work=eval&before=6"),
+        );
+    }
+
+    #[test]
+    fn an_older_page_goes_above_the_newest_by_root_id_whatever_its_at() {
+        let fake = Arc::new(Fake::console());
+        serve_two_pages(&fake, &stepped_back());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        rt.update(|st, _| top_shown(st));
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+        });
+        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, (1..=35).collect::<Vec<u64>>(), "by `at` the five oldest would be last");
+        // A read again of the newest page keeps them where they are.
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+        });
+        let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(ids, (1..=35).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn the_header_counts_the_whole_channel_before_its_older_page_is_read() {
+        let fake = Arc::new(Fake::console());
+        let mut nav: Value = serde_json::from_str(crate::fixtures::nav::NAV).unwrap();
+        nav["works"][0]["open"] = 35.into();
+        nav["works"][0]["needs_you"] = 1.into();
+        fake.serve("/api/nav", nav.to_string());
+        serve_two_pages(&fake, &stepped_back());
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        // Thread 1, the one that needs the owner, is on the page not yet read.
+        assert_eq!(channel(&mut rt, |c| c.rows.len()), 30);
+        assert!(texts(&rt).contains(&"35 threads, 1 needs you".to_owned()), "{:?}", texts(&rt));
+        rt.update(|st, _| top_shown(st));
+        until(&mut rt, |st| {
+            st.screens
+                .iter()
+                .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(texts(&rt).contains(&"35 threads, 1 needs you".to_owned()), "{:?}", texts(&rt));
+    }
+
+    #[test]
+    fn the_button_steps_through_unseen_threads_in_the_order_they_are_drawn() {
+        let fake = Arc::new(Fake::console());
+        let mut body: Value = serde_json::from_str(&many(12)).unwrap();
+        // The clock stepped back after thread 3: its `at` is the earliest, and it is not moved.
+        body["topics"][2]["at"] = 1.into();
+        fake.serve(EVAL, crate::fixtures::topics::page(&body.to_string(), "work=eval"));
+        let mut rt = opened(&fake, PHONE, "channel-eval");
+        for _ in 0..10 {
+            rt.frame(1.0 / 60.0);
+        }
+        let drawn = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(drawn, (1..=12).collect::<Vec<u64>>());
+        let unseen = channel(&mut rt, Channel::unseen);
+        assert!(unseen.len() >= 2 && unseen.windows(2).all(|w| w[0] < w[1]), "{unseen:?}");
+        rt.click("new-replies");
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(channel(&mut rt, |c| c.stepped), Some(unseen[0]));
     }
 
     /// The thread `text` as the owner's list would read it, started at `at`.
@@ -1537,7 +1643,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor cc @flywheel look",
-                "work": "identities", "to": null, "tags": ["surveyor"], "cc": ["flywheel"],
+                "work": "identities", "to": null, "tags": ["surveyor"],
                 "files": [],
             })
         );
@@ -1550,7 +1656,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": null, "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": null, "tags": [], "files": [],
             })
         );
     }
@@ -1562,7 +1668,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor look",
-                "work": null, "to": "surveyor", "tags": [], "cc": [], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1574,7 +1680,7 @@ mod tests {
             body,
             json!({
                 "text": "cc @flywheel look",
-                "work": null, "to": "surveyor", "tags": [], "cc": ["flywheel"], "files": [],
+                "work": null, "to": "surveyor", "tags": [], "files": [],
             })
         );
     }
@@ -1589,7 +1695,7 @@ mod tests {
             body,
             json!({
                 "text": "@surveyor @flywheel look",
-                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "cc": [], "files": [],
+                "work": null, "to": ["surveyor", "flywheel"], "tags": [], "files": [],
             })
         );
     }
@@ -1624,7 +1730,7 @@ mod tests {
             body,
             json!({
                 "text": "look",
-                "work": "identities", "to": null, "tags": [], "cc": [], "files": [],
+                "work": "identities", "to": null, "tags": [], "files": [],
             })
         );
     }
@@ -1831,7 +1937,8 @@ mod tests {
         });
         assert!(texts(&rt).contains(&"This may not have sent.".to_owned()));
         assert!(channel(&mut rt, |c| c.checking()), "Send is not offered");
-        assert!(texts(&rt).contains(&"Checking".to_owned()));
+        // iPhone's Send is an arrow: held, it is dimmed rather than saying "Checking".
+        assert!(rt.elements().iter().any(|e| e.key.as_deref() == Some("compose-send") && e.disabled));
         rt.click("compose-send");
         rt.frame(1.0 / 60.0);
         assert!(!channel(&mut rt, |c| c.sending), "a press does nothing");
@@ -1841,7 +1948,7 @@ mod tests {
             tick(st);
         });
         until(&mut rt, settled);
-        assert!(texts(&rt).contains(&"Send".to_owned()));
+        assert!(!channel(&mut rt, |c| c.checking()), "Send is offered again");
         assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "hi");
         assert!(sent(&fake).is_empty(), "nothing is sent without a press");
     }
@@ -1918,18 +2025,6 @@ mod tests {
         assert_eq!(all.len(), 1);
         assert_eq!(all[0]["files"], json!([101]));
         assert_eq!(held(&mut rt), (0, 0), "the file leaves the draft once sent");
-    }
-
-    #[test]
-    fn the_phone_mounts_the_system_paste_control_over_the_new_thread_box_too() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, PHONE, "channel-identities");
-        rt.frame(1.0 / 60.0);
-        assert!(crate::platform::placed().is_some(), "the control is over the box");
-        crate::platform::press_paste(Ok(vec![png()]));
-        rt.frame(1.0 / 60.0);
-        assert!(texts(&rt).contains(&"pasted-1.png".to_owned()));
-        assert!(fake.uploads().is_empty(), "nothing goes until Send");
     }
 
     #[test]

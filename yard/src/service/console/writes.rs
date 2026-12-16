@@ -29,8 +29,10 @@ pub enum Target {
     Hidden(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
-    /// `POST /api/topics/{id}/mute`.
-    Mute(String),
+    /// `POST /api/topics/{id}/subscribe`.
+    Subscribe(String),
+    /// `POST /api/topics/{id}/unsubscribe`.
+    Unsubscribe(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
     /// `POST /api/topics/{id}/title`: rename the thread.
@@ -78,6 +80,9 @@ pub enum Target {
     /// `POST /api/passkeys/{id}`: rename or remove a passkey. `Console`
     /// answers it, not [`run`].
     Passkey(String),
+    /// `POST /api/needs-you/dismiss`: the owner takes alerts out of Needs
+    /// you (console-api.md, Needs you, Dismiss). A session write.
+    Dismiss,
 }
 
 impl Target {
@@ -97,6 +102,7 @@ impl Target {
             ["files", id] => return Some(Target::File(id.to_string())),
             ["permissions", id] => return Some(Target::Permission(id.to_string())),
             ["passkeys", id] => return Some(Target::Passkey(id.to_string())),
+            ["needs-you", "dismiss"] => return Some(Target::Dismiss),
             _ => {}
         }
         let [base, id, action] = parts[..] else {
@@ -107,7 +113,8 @@ impl Target {
             ("works", "hidden") => Some(Target::Hidden(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
-            ("topics", "mute") => Some(Target::Mute(id)),
+            ("topics", "subscribe") => Some(Target::Subscribe(id)),
+            ("topics", "unsubscribe") => Some(Target::Unsubscribe(id)),
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "title") => Some(Target::Title(id)),
             ("topics", "close") => Some(Target::Close(id)),
@@ -267,8 +274,6 @@ struct Reply {
     reply_to: Option<i64>,
     #[serde(default)]
     tags: Vec<String>,
-    #[serde(default)]
-    cc: Vec<String>,
     /// The newest post of the thread the owner had read: the reply is
     /// refused, 409 `stale`, while a newer one by someone else is there.
     #[serde(default)]
@@ -288,8 +293,6 @@ struct Open {
     to: Option<To>,
     #[serde(default)]
     tags: Vec<String>,
-    #[serde(default)]
-    cc: Vec<String>,
     /// A closed topic this one continues.
     #[serde(default)]
     continues: Option<i64>,
@@ -334,14 +337,15 @@ pub(super) struct Works {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Mute {
-    muted: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Hidden {
     hidden: bool,
+}
+
+/// `POST /api/needs-you/dismiss`: the alert roots to dismiss.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Dismiss {
+    topics: Vec<i64>,
 }
 
 /// `POST /api/works/{slug}/hidden`: `yard work hide` or `show` by `owner`
@@ -665,14 +669,24 @@ pub fn run(
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
-        Target::Mute(id) => {
-            let Mute { muted } = parse(body)?;
-            store.set_muted(post_id(id)?, OWNER, muted)?;
-            let text = match muted {
-                true => "Muted",
-                false => "Unmuted",
-            };
-            Ok((json!({ "ok": true, "text": text }), None))
+        Target::Dismiss => {
+            let Dismiss { topics } = parse(body)?;
+            let dismissed = store.dismiss_alerts(&topics)?;
+            let text = format!("Dismissed {dismissed} alerts");
+            Ok((
+                json!({ "ok": true, "text": text, "dismissed": dismissed }),
+                None,
+            ))
+        }
+        Target::Subscribe(id) => {
+            let Nothing {} = parse(body)?;
+            store.subscribe_topic(post_id(id)?, OWNER)?;
+            Ok((json!({ "ok": true, "text": "Subscribed" }), None))
+        }
+        Target::Unsubscribe(id) => {
+            let Nothing {} = parse(body)?;
+            store.unsubscribe_topic(post_id(id)?, OWNER)?;
+            Ok((json!({ "ok": true, "text": "Unsubscribed" }), None))
         }
         Target::React(id) => {
             let Reaction { emoji } = parse(body)?;
@@ -864,7 +878,6 @@ fn open_write(
         work,
         to,
         mut tags,
-        cc,
         continues,
         files,
     } = parse(body)?;
@@ -948,7 +961,7 @@ fn open_write(
             reply_to: from,
             body: text,
         };
-        let write = || store.new_post_placed(&new, &tags, &cc, work.as_deref(), None);
+        let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
         // A note to be triaged opens its own thread; a Direct one lands in
         // the role's standing topic (roles.md section 10).
         let post = match triaged {
@@ -1063,7 +1076,6 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
         text,
         reply_to,
         tags,
-        cc,
         seen,
         files,
     } = parse(body)?;
@@ -1107,7 +1119,6 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
                     body: text,
                 },
                 &tags,
-                &cc,
                 &files,
                 OWNER,
                 seen,

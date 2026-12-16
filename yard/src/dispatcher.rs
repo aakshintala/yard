@@ -58,11 +58,15 @@ mod waits;
 pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
 
 mod admits;
+mod backup;
 mod fit;
 mod hosts;
 mod launch;
+mod main_fix;
 mod main_read;
+mod moves;
 mod passes;
+mod serving;
 mod upkeep;
 pub use admits::{
     HOST_LOST, LaneUse, admission, admit, forgotten, host_lanes, parked, placed, saved_given_up,
@@ -81,6 +85,7 @@ pub use hosts::{
     serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
+pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
 pub use passes::{Medians, brake, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
@@ -130,8 +135,13 @@ pub struct Dispatcher {
     lanes: Arc<dyn Lanes>,
     shared: Arc<Shared>,
     passes: Vec<JoinHandle<()>>,
-    /// When the last backup was made, on the clock's monotonic reading.
-    last_backup: Option<Duration>,
+    /// The nightly push off the host, while one runs (contracts.md, the
+    /// store, "Off-host push").
+    push: Option<JoinHandle<()>>,
+    /// When the next backup is due, on the clock's monotonic reading: now
+    /// when none was tried, `backup_secs` after one written,
+    /// `backup_retry_secs` after one that failed.
+    next_backup: Option<Duration>,
     /// When the closed wait spans were last deleted, on the same clock.
     last_span_delete: Option<Duration>,
     /// When each repo's issues were last polled, on the same clock.
@@ -178,7 +188,8 @@ impl Dispatcher {
             lanes,
             shared,
             passes: Vec::new(),
-            last_backup: None,
+            push: None,
+            next_backup: None,
             last_span_delete: None,
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
@@ -257,10 +268,14 @@ impl Dispatcher {
         Ok(())
     }
 
-    /// Wait for every pass this dispatcher launched to end.
+    /// Wait for every pass this dispatcher launched, and the backup push,
+    /// to end.
     pub fn settle(&mut self) {
         for pass in self.passes.drain(..) {
             let _ = pass.join();
+        }
+        if let Some(push) = self.push.take() {
+            let _ = push.join();
         }
     }
 
@@ -316,13 +331,16 @@ impl Dispatcher {
         self.sync_issues();
         self.ask_triage();
         self.read_hosts();
+        self.read_serving();
         // A harness wait on a host whose worker is not connected cannot be
-        // told from a gap: that host's own wait alerts (D-164-2).
+        // told from a gap: that host's own wait alerts (D-164-2). A
+        // `serves_none` sent its one alert when it opened (D-820-1).
         let unread = |name: &str| {
-            crate::store::harness_host(name).is_some_and(|host| {
-                !connected(&self.config, &self.shared, host)
-                    || self.shared.lock().awaiting.contains(host)
-            })
+            crate::store::serves_none_host(name).is_some()
+                || crate::store::harness_host(name).is_some_and(|host| {
+                    !connected(&self.config, &self.shared, host)
+                        || self.shared.lock().awaiting.contains(host)
+                })
         };
         if let Err(error) = self
             .store
@@ -360,75 +378,6 @@ impl Dispatcher {
         self.read_guards();
         backup?;
         Ok(launched?)
-    }
-
-    /// Write a backup when none was made in this run of the service or the
-    /// last is `backup_secs` old, then delete the oldest beyond
-    /// `backup_keep`. The schedule runs on the monotonic clock; the name
-    /// carries the wall clock, so after the wall clock steps back the new
-    /// backup sorts first, and the prune never deletes it.
-    fn backup(&mut self, now: Timestamp) -> Result<(), DispatchError> {
-        let service = &self.config.service;
-        let every = Duration::from_secs(service.backup_secs);
-        let since = self.clock.monotonic();
-        if self.last_backup.is_some_and(|last| since < last + every) {
-            return Ok(());
-        }
-        let dir = &service.backup_dir;
-        let error = |source| DispatchError::Backup {
-            path: dir.clone(),
-            source,
-        };
-        std::fs::create_dir_all(dir).map_err(error)?;
-        // After the wall clock steps back, `now` can name a backup kept from
-        // before the step, and `VACUUM INTO` refuses a file that exists.
-        let mut at = now.0;
-        while dir.join(format!("yard-{at}.db")).exists() {
-            at += 1;
-        }
-        let written = dir.join(format!("yard-{at}.db"));
-        self.store.backup_into(&written)?;
-        // One `files/` beside the copies, synced after each (D-318-1 part 2).
-        crate::store::sync_files(&self.store.files_dir()?, &dir.join("files"))?;
-        self.last_backup = Some(since);
-        let mut kept: Vec<(i64, PathBuf)> = std::fs::read_dir(dir)
-            .map_err(error)?
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                let name = path.file_name()?.to_str()?;
-                let at = name
-                    .strip_prefix("yard-")?
-                    .strip_suffix(".db")?
-                    .parse()
-                    .ok()?;
-                Some((at, path))
-            })
-            .filter(|(_, path)| *path != written)
-            .collect();
-        kept.sort();
-        // The one just written is kept whatever its name.
-        let extra = kept
-            .len()
-            .saturating_sub(service.backup_keep.saturating_sub(1));
-        for (_, path) in kept.into_iter().take(extra) {
-            std::fs::remove_file(&path).map_err(error)?;
-        }
-        // The copies taken before migrating, `yard-before-<migration>-<UTC
-        // time>.db`, are kept to the newest `backup_keep` of their own.
-        let mut before: Vec<(Timestamp, PathBuf)> = std::fs::read_dir(dir)
-            .map_err(error)?
-            .filter_map(|entry| {
-                let path = entry.ok()?.path();
-                let at = crate::store::pre_migration_copy_time(path.file_name()?.to_str()?)?;
-                Some((at, path))
-            })
-            .collect();
-        before.sort();
-        let extra = before.len().saturating_sub(service.backup_keep);
-        for (_, path) in before.into_iter().take(extra) {
-            std::fs::remove_file(&path).map_err(error)?;
-        }
-        Ok(())
     }
 }
 

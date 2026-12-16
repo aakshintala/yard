@@ -268,7 +268,7 @@ impl GitHub for LiveGitHub {
         Ok(())
     }
 
-    /// Squash-merge only if the head is still `head`. GitHub answers 409 when
+    /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
     /// the head moved and 405 when the PR cannot be merged.
     fn merge(
         &self,
@@ -289,7 +289,7 @@ impl GitHub for LiveGitHub {
                 "/repos/{owner}/{repo}/pulls/{pull_number}/merge",
                 &format!("/repos/{repo}/pulls/{pr}/merge"),
                 Some(&json!({
-                    "merge_method": "squash",
+                    "merge_method": squash.method.as_str(),
                     "sha": head.0,
                     "commit_title": squash.title,
                     "commit_message": squash.message,
@@ -830,6 +830,19 @@ impl GitHub for LiveGitHub {
         self.read_commit_ci(repo, commit)
     }
 
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.read_commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.read_commit_failed(repo, commit)
+    }
+
     /// The base branch's head, from its combined status, which names the
     /// commit it was read on.
     fn merged_pr(
@@ -1013,11 +1026,54 @@ impl GitHub for LiveGitHub {
         Ok(self
             .jobs(repo, run.run, run.attempt)?
             .into_iter()
-            .map(|job| super::super::RunJob {
-                name: job.name,
-                conclusion: job.conclusion,
+            .map(|job| {
+                let seconds = match (
+                    job.started_at
+                        .as_deref()
+                        .and_then(crate::store::parse_stamp),
+                    job.completed_at
+                        .as_deref()
+                        .and_then(crate::store::parse_stamp),
+                ) {
+                    (Some(start), Some(end)) => {
+                        (end.0.saturating_sub(start.0).max(0) / 1000) as u64
+                    }
+                    _ => 0,
+                };
+                super::super::RunJob {
+                    name: job.name,
+                    conclusion: job.conclusion,
+                    seconds,
+                }
             })
             .collect())
+    }
+
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<super::super::CommitRun>, PortError> {
+        self.list_commit_runs(repo, commit)
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+        name: &str,
+    ) -> Result<Option<super::super::ArtifactFiles>, PortError> {
+        self.read_artifact(repo, run, name)
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.post_verdict(repo, commit, state, description)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {

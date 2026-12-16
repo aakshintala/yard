@@ -4,7 +4,7 @@ home-status "Design has no daily budget: 3 posts to it since 09:50 started nothi
 side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 512 bg=#e0e0e0 ink=#202020
+home-list "" 0 135 300 476 bg=#e0e0e0 ink=#202020
 needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
 - "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
@@ -29,15 +29,19 @@ needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
 - "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
 - "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
 - "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 612 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 620 44 20 bg=#e0e0e0 ink=#202020
 side-system "" 0 648 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 656 46 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 needs "" 300 28 800 692 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 768 21 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 649 21 bg=#e0e0e0 ink=#202020
+dismiss-alerts "" 973 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
+- "Dismiss alerts" 985 42 87 20 bg=#e0e0e0 ink=#202020
 needs-recorded "" 300 76 800 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 84 768 20 bg=#e0e0e0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 660 20 bg=#e0e0e0 ink=#202020
@@ -46,6 +50,8 @@ needs-recorded "" 300 76 800 36 bg=#e0e0e0 ink=#202020 label="An answer a role r
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 663 20 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 192 663 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 1023 181 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 663 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 242 663 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1023 231 61 12 bg=#e0e0e0 ink=#808080
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 574 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 574 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 934 231 61 12 bg=#e0e0e0 ink=#808080
+dismiss-215 "" 1012 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
+- "Dismiss" 1024 227 48 20 bg=#e0e0e0 ink=#202020

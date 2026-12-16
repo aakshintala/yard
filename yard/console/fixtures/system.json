@@ -26,6 +26,7 @@
         "refused": null,
         "threads": 4
       },
+      "serves_none": null,
       "worker_token": null
     },
     {
@@ -72,6 +73,7 @@
         "refused": null,
         "threads": 2
       },
+      "serves_none": null,
       "worker_token": {
         "state": "expires_soon",
         "days": 3
@@ -88,7 +90,9 @@
       "slot_wait_minutes": { "median": 1.5, "p90": 8.0 },
       "build_peak_mem_gb": { "median": 6.2, "max": 9.8 },
       "slot_dir_gb": [{ "dir": "slot-0", "gb": 14.2 }, { "dir": "slot-1", "gb": 12.9 }],
-      "job_builds": { "count": 17, "slot_minutes": 140.5 }
+      "job_builds": { "count": 17, "slot_minutes": 140.5 },
+      "cache_suspect": 2,
+      "worktree_build_gb": { "median": 1.4, "max": 3.1 }
     },
     {
       "repo": "example/yard",
@@ -99,7 +103,9 @@
       "slot_wait_minutes": { "median": 0.0, "p90": 0.5 },
       "build_peak_mem_gb": null,
       "slot_dir_gb": [],
-      "job_builds": { "count": 0, "slot_minutes": 0.0 }
+      "job_builds": { "count": 0, "slot_minutes": 0.0 },
+      "cache_suspect": 0,
+      "worktree_build_gb": null
     }
   ],
   "launching": {
@@ -226,22 +232,38 @@
     {
       "name": "Claude",
       "left": 58,
-      "reset": "resets Mon 09:00"
+      "reset": "resets Mon 09:00",
+      "resets_at": 1796608800000,
+      "rate_per_day": 9.0,
+      "at_reset": 18,
+      "runs_out_at": null
     },
     {
       "name": "Codex",
       "left": 31,
-      "reset": "resets Fri 00:00"
+      "reset": "resets Fri 00:00",
+      "resets_at": 1796392800000,
+      "rate_per_day": 6.0,
+      "at_reset": 19,
+      "runs_out_at": null
     },
     {
       "name": "OpenCode",
       "left": 74,
-      "reset": "resets in 3 h"
+      "reset": "resets in 3 h",
+      "resets_at": 1796230800000,
+      "rate_per_day": 20.0,
+      "at_reset": 72,
+      "runs_out_at": null
     },
     {
       "name": "Muse",
       "left": 88,
-      "reset": "resets Dec 14"
+      "reset": "resets Dec 14",
+      "resets_at": 1797256800000,
+      "rate_per_day": null,
+      "at_reset": null,
+      "runs_out_at": null
     }
   ],
   "models": {

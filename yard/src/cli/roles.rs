@@ -61,6 +61,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
         })
         | Command::Answer(AnswerArgs { by, .. })
         | Command::Settle(SettleArgs { by, .. })
+        | Command::Finding {
+            command: crate::cli::FindingCommand::Cause { by, .. },
+        }
         | Command::Decision {
             command:
                 DecisionCommand::Record { by, .. }
@@ -114,7 +117,9 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
                 | TopicCommand::Reopen { by, .. }
-                | TopicCommand::Detach { by, .. },
+                | TopicCommand::Detach { by, .. }
+                | TopicCommand::Subscribe { by, .. }
+                | TopicCommand::Unsubscribe { by, .. },
         }
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },

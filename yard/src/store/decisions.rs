@@ -45,7 +45,7 @@ pub fn round_limit_acknowledgement(
 
 /// The reason of the park an unpark would release: the last `parked` after
 /// the last release.
-fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+pub(super) fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
     open_park_report(rows).map(|report| report.reason)
 }
 
@@ -117,7 +117,7 @@ fn refuse_questions_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), Stor
             ticket,
             reason: format!(
                 "{ticket} is parked questions: an unpark leaves them unanswered and it parks \
-                 again at once; answer them with `yard answer {ticket}`"
+                 again at once; answer them with `yard answer {ticket} --text-file <file>`"
             ),
         }),
         _ => Ok(()),
@@ -1262,6 +1262,8 @@ mod tests {
             open: findings.clone(),
             surveyor: findings.clone(),
             causes: [(findings[1], Cause::Implementation)].into_iter().collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1327,6 +1329,8 @@ mod tests {
                 .iter()
                 .map(|id| (*id, Cause::Implementation))
                 .collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1372,6 +1376,8 @@ mod tests {
                 .iter()
                 .map(|id| (*id, crate::store::Cause::Implementation))
                 .collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = causes.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();

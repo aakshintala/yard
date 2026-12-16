@@ -59,7 +59,6 @@ pub fn report_stop(
             ),
         },
         &[],
-        &[],
         headline.as_deref(),
     )?;
     Ok(())
@@ -129,6 +128,17 @@ pub fn record_lane_stop(
     Ok((recorded, warning))
 }
 
+/// How one job's stop went (`yard job stop`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobStop {
+    /// The runner stopped it, or it no longer runs.
+    Stopped,
+    /// Nothing runs it, for the reason given: the host has no such job, or
+    /// its lease ended while it was unreachable (worker.md section 5). The
+    /// stop ends it in the store as lost.
+    Gone(String),
+}
+
 /// `yard job stop`: for each job of `ticket` that has not ended, `stop` it
 /// by key and, once that succeeds, append `job.stopped`. The check that the
 /// job has not ended and the append are one transaction. A job whose stop
@@ -137,7 +147,9 @@ pub fn record_lane_stop(
 /// loop reaches its job, so a process that dies mid-loop leaves the later
 /// jobs unfinished in the record. A job that ended before its stop began
 /// gets no event: the output names it and the command fails. One that ended
-/// after the stop began is taken as ended by it, and is recorded.
+/// after the stop began is taken as ended by it, and is recorded. A job
+/// whose stop finds it [`JobStop::Gone`] is also ended in the store, failed
+/// as lost, so no later pass waits on it (t-857).
 ///
 /// `why` is required. `state` is what the worktree held, read before any
 /// stop: each `job.stopped` records it with `why`. Once a stop is recorded
@@ -149,7 +161,7 @@ pub fn stop_jobs(
     by: &Option<String>,
     why: &str,
     state: Option<WorktreeState>,
-    stop: &dyn Fn(&str) -> Result<(), ConductorError>,
+    stop: &dyn Fn(&str) -> Result<JobStop, ConductorError>,
 ) -> Result<Output, CliError> {
     let by = named(by)?;
     let why = stop_why(why)?;
@@ -163,10 +175,14 @@ pub fn stop_jobs(
     let mut ended = false;
     for job in &jobs {
         let began = store.now();
-        if let Err(error) = stop(&job.key) {
-            failed.get_or_insert(error);
-            continue;
-        }
+        let gone = match stop(&job.key) {
+            Ok(JobStop::Stopped) => None,
+            Ok(JobStop::Gone(why)) => Some(why),
+            Err(error) => {
+                failed.get_or_insert(error);
+                continue;
+            }
+        };
         let recorded = store.append_unless_ended_before(ticket, job.id, began, || {
             let event = Event::JobStopped {
                 job: job.id,
@@ -185,6 +201,14 @@ pub fn stop_jobs(
                 "stopped {} job {} of {ticket}; its pass parks it",
                 job.kind, job.id
             ));
+            if let Some(gone) = gone {
+                let none = (None, crate::ports::job_runner::Usage::default());
+                store.end_job_unfenced(&job.key, &format!("lost: {gone}"), none)?;
+                lines.push(format!(
+                    "{gone}: job {} is ended in the store as lost",
+                    job.id
+                ));
+            }
             stopped.push(job);
         } else {
             let result = match store

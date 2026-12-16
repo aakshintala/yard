@@ -19,7 +19,27 @@ impl LiveJobRunner {
             through_tool: false,
             send_mid_run: true,
             build_threads: None,
+            sccache_wait: super::sccache::START_WAIT,
+            #[cfg(test)]
+            sample_every: None,
         }
+    }
+
+    /// This runner with `wait` as the limit on each detached sccache
+    /// command before a job: a test's hung probe ends sooner, and a test on a
+    /// loaded machine gives its probe longer.
+    #[cfg(test)]
+    pub(crate) fn with_sccache_wait(mut self, wait: Duration) -> LiveJobRunner {
+        self.sccache_wait = wait;
+        self
+    }
+
+    /// This runner with its supervisors sampling a build's memory every
+    /// `every` rather than every second.
+    #[cfg(test)]
+    pub(crate) fn with_sample_every(mut self, every: Duration) -> LiveJobRunner {
+        self.sample_every = Some(every);
+        self
     }
 
     /// This runner with `[hosts.<name>] build_threads` as given, for a host
@@ -223,6 +243,11 @@ impl LiveJobRunner {
     /// the config names one.
     pub(super) fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
+        #[cfg(test)]
+        if let Some(every) = self.sample_every {
+            let ms = every.as_millis().max(1);
+            command.arg("--sample-every-ms").arg(ms.to_string());
+        }
         if let Some((lease, every)) = &self.config.lease {
             command.arg("--lease").arg(lease);
             if *every != supervise::LEASE_CHECK {
@@ -263,6 +288,12 @@ impl LiveJobRunner {
         }
         command.env("PATH", &self.config.path);
         self.git_env(&mut command)?;
+        // As `model_job_env` does for the sccache start: a test's job takes
+        // its wrapper from its cargo config or its order, not its caller.
+        #[cfg(test)]
+        for name in super::sccache::CALLER_WRAPPER_NAMES {
+            command.env_remove(name);
+        }
         for (name, value) in &order.env {
             command.env(name, value);
         }
@@ -434,6 +465,17 @@ impl LiveJobRunner {
         let exit = dir.join("exit");
         let token = dir.join(builtin::TOKEN_FILE);
         let until = Instant::now() + timeout;
+        // `exit` is read at every poll; whether the supervisor lives, which
+        // starts `ps`, at most once a [`LIVENESS`].
+        let begun = Instant::now();
+        let mut ask_alive = AskAlive::default();
+        // Once the supervisor is found dead it stays dead: the probe is not
+        // throttled again, so a token file's removal is retried every poll.
+        let mut dead = false;
+        // Set once `end_job` has stopped the session and stopped only at the
+        // token file: a retry then tries the removal and nothing else, so no
+        // `ps` is started at each poll.
+        let mut session_stopped = false;
         loop {
             let kept = if let Some(ended) = read(&exit)? {
                 match builtin::remove_token(&dir) {
@@ -448,7 +490,7 @@ impl LiveJobRunner {
                     self.end(key, &lock, "stopped", "the job was stopped")?;
                     return Ok(Some("stopped".to_string()));
                 }
-                if alive(&lock) {
+                if !dead && (!ask_alive.due(begun.elapsed()) || alive(&lock)) {
                     let now = Instant::now();
                     if now >= until {
                         return Ok(None);
@@ -456,6 +498,7 @@ impl LiveJobRunner {
                     thread::sleep(POLL.min(until - now));
                     continue;
                 }
+                dead = true;
                 // It may have written `exit` just before it ended.
                 if let Some(ended) = read(&exit)? {
                     match builtin::remove_token(&dir) {
@@ -463,9 +506,12 @@ impl LiveJobRunner {
                         Err(error) => io_failed(&token)(error),
                     }
                 } else {
-                    match self.end_job(key, &lock, "lost", LOST_NOTE) {
+                    match self.end_job(key, &lock, "lost", LOST_NOTE, session_stopped) {
                         Ok(()) => return Ok(Some("lost".to_string())),
-                        Err(EndError::TokenKept(error)) => error,
+                        Err(EndError::TokenKept(error)) => {
+                            session_stopped = true;
+                            error
+                        }
                         Err(EndError::Other(error)) => return Err(error),
                     }
                 }
@@ -493,18 +539,22 @@ impl LiveJobRunner {
         ended: &str,
         note: &str,
     ) -> Result<(), PortError> {
-        self.end_job(key, lock, ended, note)
+        self.end_job(key, lock, ended, note, false)
             .map_err(PortError::from)
     }
 
     /// [`Self::end`], saying whether it stopped at a token file it could not
     /// remove: the job is then still to end, and the removal is tried again.
+    ///
+    /// `session_stopped` says an earlier call stopped the session and left
+    /// only the token file: the session is not stopped again.
     pub(super) fn end_job(
         &self,
         key: &str,
         lock: &str,
         ended: &str,
         note: &str,
+        session_stopped: bool,
     ) -> Result<(), EndError> {
         let dir = self.dir(key);
         let exit = dir.join("exit");
@@ -515,7 +565,7 @@ impl LiveJobRunner {
             return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
         }
         let model = self.kind(key)? != JobKind::Check;
-        if model && read(&exit)?.is_none() && builtin::stop(&dir) {
+        if model && !session_stopped && read(&exit)?.is_none() && builtin::stop(&dir) {
             // Asked to stop, the supervisor stops its harness and records
             // the end; its session is killed after, if it has not.
             let until = Instant::now() + CTL_STOP_WAIT;
@@ -524,7 +574,7 @@ impl LiveJobRunner {
             }
         }
         // An empty lock names no supervisor: there is no session to stop.
-        if read(&exit)?.is_none() && !lock.trim().is_empty() {
+        if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
         }
         // A model job's harness ran in the supervisor's session: nothing
@@ -857,7 +907,12 @@ impl LiveJobRunner {
 
     pub(super) fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
         let setup = Arc::new(Setup::default());
-        let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[allow(unused_mut)]
+        let mut runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[cfg(test)]
+        {
+            runner.sample_every = self.sample_every;
+        }
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
         let finishing = Finishing(setup.clone());
         thread::spawn(move || {

@@ -135,9 +135,14 @@ pub(super) fn park(world: &World, ticket: TicketId, reason: &str) {
         .unwrap();
 }
 
+/// The last event and who it names. A close done at once ends in
+/// `after_merge.done`, which names no one: the close's own row says who.
 pub(super) fn last_by(world: &World, ticket: TicketId) -> (String, String) {
     let events = world.store.events(ticket).unwrap();
-    let last = events.last().unwrap();
+    let mut events = events.iter().rev();
+    let last = events
+        .find(|event| event.name != "after_merge.done")
+        .unwrap();
     let by = last.payload["by"].as_str().unwrap_or_default().to_string();
     (last.name.clone(), by)
 }
@@ -293,6 +298,7 @@ fn under_on_settle_is_any_roles_and_carries_its_name() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -393,6 +399,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         jobs.script(JobKind::Verify, JobState::Succeeded, verify);
     }
@@ -600,4 +607,38 @@ fn a_role_cannot_take_over_a_pause_another_name_set_by_pausing_again() {
     let again = as_role(&["pause", "--reason", "longer"]);
     assert!(matches!(again, Response::Ok(_)), "{again:?}");
     assert_eq!(world.shared.lock().pause_reason.as_deref(), Some("longer"));
+}
+
+/// A lane files no ticket with a host mark, under every `enforce` value, as
+/// it runs no `ticket mark`: the refusal is not a logged warning under `off`
+/// or `warn`, and nothing is filed.
+#[test]
+fn a_lane_files_no_ticket_with_a_host_mark_under_any_enforce() {
+    for enforce in ["off", "warn", "on"] {
+        let world = enforcing(&format!("lane-new-host-{enforce}"), enforce);
+        let a = world.ticket("a", TicketKind::Task);
+        let token = lane_token(&world, a);
+        let before = world.store.list_tickets().unwrap().len();
+        let args = [
+            "ticket",
+            "new",
+            "--repo",
+            "example/widgets",
+            "--title",
+            "T",
+            "--internal",
+            "--host",
+            "lane-host",
+        ];
+        let error = refusal(ask_as(&world, &args, own() + 3, Some(&token)));
+        assert!(
+            error.contains("may not mark a ticket for a host"),
+            "{enforce}: {error}"
+        );
+        assert_eq!(
+            world.store.list_tickets().unwrap().len(),
+            before,
+            "{enforce}"
+        );
+    }
 }

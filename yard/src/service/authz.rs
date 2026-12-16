@@ -102,8 +102,8 @@ enum Who<'a> {
     /// A lane-host worker, and its host.
     Worker(&'a str),
     ReviewWorker,
-    /// A reviewer job's token: `job end` on its own job and nothing else
-    /// (`docs/design/pipeline.md`, section 2).
+    /// A reviewer job's token: `job end` on its own job and `slot run` for
+    /// it, and nothing else (`docs/design/pipeline.md`, section 2).
     Reviewer,
 }
 
@@ -150,10 +150,8 @@ pub fn authorize(
     {
         return refuse("ask yardd for anything: no role of that name is configured");
     }
-    if matches!(who, Who::Reviewer) && !ends_a_job(command) {
-        return refuse(
-            "run anything but `yard job end`: a reviewer job's token ends its own job only",
-        );
+    if matches!(who, Who::Reviewer) && !reviewer_may(command) {
+        return refuse(REVIEWER_ONLY);
     }
     let check = |fact: Result<bool, StoreError>, why: &str| match fact {
         Ok(true) => Ok(()),
@@ -180,6 +178,7 @@ pub fn authorize(
                 Owner | ReviewWorker => refuse("create a ticket"),
                 Lane(_) if new.priority.is_some() => refuse("set a ticket's priority"),
                 Lane(_) if new.fixes_main => refuse("mark a ticket as fixing main"),
+                Lane(_) if new.host.is_some() => refuse("mark a ticket for a host"),
                 Worker(_) => refuse(
                     "create a ticket: yardd files flake and host tickets itself, in the \
                      conductor's pass",
@@ -457,6 +456,11 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("settle findings: only a role or admin rules"),
         },
+        Command::Finding { .. } => match who {
+            Admin => Ok(()),
+            _ if role => Ok(()),
+            _ => refuse("correct a finding's cause: only a role or admin rules"),
+        },
         // Only a lane or a reviewer job ends a job, and yardd refuses it any
         // job but the one its token names (`docs/design/pipeline.md`,
         // section 2).
@@ -486,11 +490,11 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("stop, move or show a ticket's jobs"),
         },
-        // A lane takes and frees a build slot for its own ticket's job;
-        // yardd checks the job is the lane's.
+        // A lane takes and frees a build slot for its own ticket's job, and
+        // a reviewer job for itself; yardd checks the job is the caller's.
         Command::Build(BuildCommand::Slot { .. }) => match who {
-            Lane(_) => Ok(()),
-            _ => refuse("take a build slot: only a lane does, for its own job"),
+            Lane(_) | Who::Reviewer => Ok(()),
+            _ => refuse("take a build slot: only a lane or a reviewer job does, for its own job"),
         },
         Command::Build(BuildCommand::Cache { .. }) => match who {
             Admin => Ok(()),
@@ -897,6 +901,18 @@ pub fn ends_a_job(command: &Command) -> bool {
     )
 }
 
+/// What a reviewer job's token is refused everything else with, after its
+/// name and "may not".
+pub const REVIEWER_ONLY: &str = "run anything but `yard job end` and `yard slot run`: a reviewer \
+     job's token ends its own job and runs its builds only";
+
+/// Whether a reviewer job's token may send `command`: `job end`, or `slot
+/// run` and the take, claim and free it makes, each for its own job, which
+/// yardd checks (`docs/design/pipeline.md`, section 2).
+pub fn reviewer_may(command: &Command) -> bool {
+    ends_a_job(command) || matches!(command, Command::Build(BuildCommand::Slot { .. }))
+}
+
 /// Whether `command` sets a ticket's priority: `ticket priority`, or
 /// `ticket new --priority`. A lane is refused it under every `enforce`
 /// value (`docs/design/order.md`, section 2).
@@ -927,15 +943,35 @@ pub fn marks_fixes_main(command: &Command) -> bool {
     }
 }
 
+/// Whether `command` files a ticket with a `host:` mark (`ticket new
+/// --host`). A lane is refused it under every `enforce` value, as it is
+/// `ticket mark` (`docs/design/identities.md`, section 3).
+pub fn sets_host_mark(command: &Command) -> bool {
+    matches!(
+        command,
+        Command::Ticket { command: TicketCommand::New(new) } if new.host.is_some()
+    )
+}
+
+/// Whether `command` is a post to the lane: a note to the job doing a
+/// ticket's work (`docs/design/harness.md` section 2).
+pub fn notes_the_lane(command: &Command) -> bool {
+    matches!(command, Command::Post(PostArgs { to: Some(to), .. }) if to == crate::store::LANE)
+}
+
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
+    // `ticket new --host` is `ticket mark` at filing: its row holds under
+    // every `enforce` value, for every caller the table refuses.
+    if sets_host_mark(command) {
+        return true;
+    }
     // A note to the lane reaches a running job as a message from yard
     // (`docs/design/harness.md` section 2): never a lane's, whatever
-    // `enforce`.
-    if let Command::Post(PostArgs { to: Some(to), .. }) = command
-        && to == crate::store::LANE
-    {
+    // `enforce`. A lane's own post is refused in `Server::refuse`
+    // (console-api.md, The board, "Who may post").
+    if notes_the_lane(command) {
         return true;
     }
     matches!(

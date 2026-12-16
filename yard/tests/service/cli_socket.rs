@@ -117,13 +117,20 @@ pub(super) fn cli(config: &Path, args: &[&str]) -> Cli {
     Cli::try_parse_from(base.iter().chain(args)).unwrap()
 }
 
+/// `cli::run` with an empty environment: a lane's check sets `YARD_URL` and
+/// `YARD_TOKEN`, which win over `--config` (t-350, D27) and would send the
+/// command to the live `yardd` in place of this test's socket.
+pub(super) fn run_cli(cli: &Cli) -> Result<Output, cli::CliError> {
+    cli::run_in(cli, &|_| None)
+}
+
 #[test]
 fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
     let world = World::new("socket");
     let socket = &world.config().service.socket;
     let path = &world.config_path;
 
-    let error = cli::run(&cli(path, &["ticket", "list"])).unwrap_err();
+    let error = run_cli(&cli(path, &["ticket", "list"])).unwrap_err();
     assert!(error.to_string().contains("--direct"), "{error}");
 
     let listener = yard::service::bind(socket, None).unwrap();
@@ -146,25 +153,25 @@ fn the_cli_writes_through_the_socket_and_direct_only_when_asked() {
         "--body-file",
         body.to_str().unwrap(),
     ];
-    let made = cli::run(&cli(path, &new)).unwrap();
+    let made = run_cli(&cli(path, &new)).unwrap();
     assert_eq!(made.value["body"], "Make the widget.");
 
-    let done = cli::run(&cli(path, &["run", "t-1"])).unwrap();
+    let done = run_cli(&cli(path, &["run", "t-1"])).unwrap();
     assert_eq!((done.code, done.text.as_str()), (cli::EXIT_DONE, "done"));
-    let refused = cli::run(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
+    let refused = run_cli(&cli(path, &["run", "t-1", "--host", "elsewhere"])).unwrap_err();
     assert!(refused.to_string().contains("host elsewhere"), "{refused}");
 
-    let shown = cli::run(&cli(path, &["ticket", "show", "t-1"])).unwrap();
+    let shown = run_cli(&cli(path, &["ticket", "show", "t-1"])).unwrap();
     assert_eq!(shown.value["state"], "closed");
-    let status = cli::run(&cli(path, &["status"])).unwrap();
+    let status = run_cli(&cli(path, &["status"])).unwrap();
     assert_eq!(status.value["paused"], false);
 
-    let direct = cli::run(&cli(path, &["--direct", "pause"])).unwrap_err();
+    let direct = run_cli(&cli(path, &["--direct", "pause"])).unwrap_err();
     assert_eq!(
         direct.to_string(),
         "pause needs yardd: run it without --direct"
     );
-    let listed = cli::run(&cli(path, &["--direct", "ticket", "list"])).unwrap();
+    let listed = run_cli(&cli(path, &["--direct", "ticket", "list"])).unwrap();
     assert_eq!(listed.value.as_array().unwrap().len(), 1);
 }
 
@@ -346,4 +353,47 @@ fn an_explicit_pass_ends_the_wait_the_last_pass_ended_in() {
     assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(rows[0].ended_at, Some(rows[1].started_at), "{rows:?}");
     assert!(rows[1].ended_at.is_none());
+}
+
+/// t-837: `yard post --from <role> --file <png>` with the CLI's admin token
+/// uploads the file as the post's sender, so the post stores with it.
+#[test]
+fn a_role_post_with_a_file_through_the_socket_stores_the_file() {
+    let world = World::new("role-file-socket");
+    let socket = &world.config().service.socket;
+    let listener = yard::service::bind(socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+
+    let png = world.dir.join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    std::fs::write(&png, &bytes).unwrap();
+    let png = png.to_str().unwrap();
+    let posted = run_cli(&cli(
+        &world.config_path,
+        &[
+            "post",
+            "--from",
+            "coordinator",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file",
+            png,
+        ],
+    ))
+    .unwrap_or_else(|error| panic!("{error}"));
+    let post = posted.value["id"].as_i64().unwrap().to_string();
+    let read = run_cli(&cli(&world.config_path, &["read", "--id", &post])).unwrap();
+    assert_eq!(
+        read.value["files"].as_array().unwrap().len(),
+        1,
+        "{}",
+        read.value
+    );
+    assert_eq!(read.value["files"][0]["name"], json!("shot.png"));
 }

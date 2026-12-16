@@ -114,13 +114,15 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 
 #[test]
 fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
-    // None of the fixtures gives a rate: this variant of Quota has one subscription whose fuel
+    // This variant of Quota has one subscription whose fuel
     // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
     let runway = edited(QUOTA, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][2]["resets_at"] = serde_json::Value::Null;
     });
     for (body, name) in [
         (SYSTEM, "running"),
@@ -410,7 +412,10 @@ fn reopened(rt: &mut Runtime<State>) {
 fn release_and_wait(rt: &mut Runtime<State>, fake: &Fake) {
     let seen = crate::ui::posted::count();
     fake.release_writes();
-    crate::ui::posted::wait_past(seen);
+    assert!(
+        crate::ui::posted::wait_past(seen, std::time::Duration::from_secs(10)),
+        "no answer was posted after the writes were released"
+    );
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -822,7 +827,7 @@ fn a_ticket_row_opens_the_ticket() {
 #[test]
 fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
@@ -830,8 +835,9 @@ fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
         ("Codex runs out", "system-fuel"),
         ("All 4 lanes on box are taken", "system-machines"),
     ] {
-        // A window too short to hold the page, so each section starts off screen.
-        let (_, mut rt) = system(&body, (PHONE.0, 420.0));
+        // A window too short to hold the page, so each section starts off screen, and tall
+        // enough to hold Machines' row per column on a phone.
+        let (_, mut rt) = system(&body, (PHONE.0, 520.0));
         let key = attention_row(&rt, says);
         assert!(!in_window(&rt, section), "{section} starts on screen");
         click(&mut rt, &key);
@@ -871,9 +877,9 @@ fn memory_is_watched_within_twice_the_hosts_own_floor() {
 #[test]
 fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
     });
     let fake = Arc::new(Fake::console());
@@ -943,7 +949,7 @@ fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
 #[test]
 fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
     });
     let (_, mut rt) = system(&body, WIDE);
@@ -1049,6 +1055,69 @@ fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
     assert!(!table);
     assert!(super::system_page::content(900.0) < super::system_page::table());
     assert!(super::system_page::content(1200.0) >= super::system_page::table());
+}
+
+/// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
+/// block's height, with `waiting` tickets waiting on its lanes.
+fn mac_rows(fake: &Arc<Fake>, rt: &mut Runtime<State>, waiting: u32) -> (Vec<[f32; 4]>, f32) {
+    mac_rows_of(fake, rt, waiting, None)
+}
+
+/// `mac_rows` with `lanes` slots on mac, when given.
+fn mac_rows_of(
+    fake: &Arc<Fake>,
+    rt: &mut Runtime<State>,
+    waiting: u32,
+    lanes: Option<u32>,
+) -> (Vec<[f32; 4]>, f32) {
+    let body = edited(SYSTEM, |v| {
+        v["hosts"][1]["waiting"]["lanes"] = waiting.into();
+        if let Some(n) = lanes {
+            v["hosts"][1]["lanes"] = n.into();
+        }
+    });
+    fake.serve("/api/system", &body);
+    rt.update(|st, _| super::system::refresh(st));
+    until(rt, settled);
+    rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-mac"));
+    rt.frame(1.0 / 60.0);
+    let [x, y, _, h] = rect(rt, "machine-mac");
+    let shown = texts(rt).contains(&format!("+{waiting} waiting"));
+    assert_eq!(shown, waiting > 0, "{:?}", texts(rt));
+    let rows = ["lanes", "builds", "jobs", "disk", "memory", "worker"]
+        .map(|r| {
+            let [rx, ry, w, rh] = rect(rt, &format!("machine-mac-row-{r}"));
+            [rx - x, ry - y, w, rh]
+        })
+        .to_vec();
+    (rows, h)
+}
+
+#[test]
+fn a_phones_machines_rows_stay_put_as_waits_come_and_go() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows(&fake, &mut rt, 0);
+    // Six rows, one under the other, with their values in one column.
+    for pair in before.windows(2) {
+        assert!(pair[1][1] >= pair[0][1] + pair[0][3], "{before:?}");
+    }
+    let value = |r: &str| rect(&rt, &format!("machine-mac-{r}"))[0];
+    assert_eq!(value("lanes"), value("builds"));
+    let (waits, waits_height) = mac_rows(&fake, &mut rt, 3);
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits[0][3], before[0][3], "the Lanes row changes height");
+    assert_eq!(waits[1..], before[1..], "a row below Lanes moves");
+    let (after, after_height) = mac_rows(&fake, &mut rt, 0);
+    assert_eq!((after, after_height), (before, height));
+}
+
+#[test]
+fn a_phones_wait_text_does_not_wrap_even_with_many_dots() {
+    let (fake, mut rt) = system(SYSTEM, PHONE);
+    let (before, height) = mac_rows_of(&fake, &mut rt, 0, Some(22));
+    let (waits, waits_height) = mac_rows_of(&fake, &mut rt, 1, Some(22));
+    assert_eq!(waits_height, height, "the host's block changes height");
+    assert_eq!(waits, before, "a row changes with the wait");
 }
 
 /// The colour at the point `(x, y)`, in points, of what is drawn.

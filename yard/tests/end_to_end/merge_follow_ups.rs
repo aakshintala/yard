@@ -1,4 +1,5 @@
 use super::*;
+use yard::ports::git::live::LiveGit;
 
 // t-802, D-802-1: a conflict repair whose job commits after its merge commit.
 
@@ -411,4 +412,115 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
         serde_json::json!(["c3"]),
         "{resolved}"
     );
+}
+
+// t-762, D-762-1: git refuses a merge of main for the worktree's own files.
+
+/// Runs `git` in `dir` and gives its output; a failure fails the test.
+fn git_in(dir: &std::path::Path, args: &[&str]) -> String {
+    let output = hermetic::command("git")
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+/// A bare remote whose main holds `app/Cargo.toml`, a clone of it where live
+/// git makes worktrees, and the ticket's worktree on a branch at main.
+fn real_worktree(root: &std::path::Path, ticket: TicketId) -> (LiveGit, Worktree) {
+    let _ = std::fs::remove_dir_all(root);
+    std::fs::create_dir_all(root).unwrap();
+    git_in(
+        root,
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let remote = root.join("remote.git");
+    let clone = |dir: &std::path::Path| {
+        std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+        git_in(
+            root,
+            &[
+                "clone",
+                "--quiet",
+                remote.to_str().unwrap(),
+                dir.to_str().unwrap(),
+            ],
+        );
+        for (key, value) in [
+            ("user.name", "yard test"),
+            ("user.email", "yard-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            git_in(dir, &["config", key, value]);
+        }
+    };
+    let main_sets = |name: &str, text: &str| {
+        let dir = root.join(name);
+        clone(&dir);
+        std::fs::create_dir_all(dir.join("app")).unwrap();
+        std::fs::write(dir.join("app/Cargo.toml"), text).unwrap();
+        git_in(&dir, &["add", "app/Cargo.toml"]);
+        git_in(&dir, &["commit", "--quiet", "-m", "main moves"]);
+        git_in(&dir, &["push", "--quiet", "origin", "main"]);
+    };
+    main_sets("seed", "one\n");
+    clone(&root.join("clones").join(REPO));
+    let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
+    let worktree = git.worktree(REPO, ticket).unwrap();
+    main_sets("later", "two\n");
+    (git, worktree)
+}
+
+/// The ticket's case: the worktree holds an uncommitted change to a tracked
+/// file main also changed, and live git, not a scripted error, refuses.
+#[test]
+fn a_merge_of_main_git_refuses_for_local_changes_parks_once_naming_the_files() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    let root = hermetic::temp_path("merge-blocked");
+    let (git, worktree) = real_worktree(&root, ticket);
+    let file = worktree.path.join("app/Cargo.toml");
+    std::fs::write(&file, "local edit\n").unwrap();
+    world.git.merge_main_in(git, worktree.clone());
+    let before = world.record(ticket);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(
+        report.seen.starts_with("git refused to merge main: "),
+        "{}",
+        report.seen
+    );
+    assert!(
+        report.seen.contains("Your local changes"),
+        "{}",
+        report.seen
+    );
+    assert!(report.seen.contains("app/Cargo.toml"), "{}", report.seen);
+
+    // One park, and no check or WIP save of the unchanged head after it; the
+    // worktree is left as it was.
+    let record = world.record(ticket);
+    assert_eq!(record[before.len()..], ["parked"], "{record:?}");
+    assert!(world.store.parked(ticket).unwrap());
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "local edit\n");
+    let checks = jobs_of(&world, JobKind::Check).len();
+
+    // Someone cleans the worktree: a plain unpark merges main.
+    git_in(&worktree.path, &["checkout", "--", "app/Cargo.toml"]);
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    unpark(&world, ticket);
+    world.run(ticket);
+    let record = world.record(ticket);
+    assert!(
+        record.contains(&"wait_ci.merged_main".to_string()),
+        "{record:?}"
+    );
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), checks + 1);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -59,7 +59,7 @@ kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
 diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
 default_kind = "task"
-triage = "surveyor"            # takes gates, unlabelled and unmapped parks
+triage = "design"              # takes gates, unlabelled and unmapped parks; unset, [console] triage
 scheduler = "flywheel"         # takes a park file with no for: line
 blocked_marker = '(?i)\bblock(s|ed|er|ing)?\b'
 ```
@@ -106,7 +106,7 @@ An issue with several mapped labels. Of its state labels the most cautious wins:
 
 Two open issues that block each other cannot both have an edge, since the store takes none that closes a cycle. The lower is written first with an `issue` hold on the other, and is parked `imported` for the triage role with `seen` naming both, so a person decides which waits.
 
-The roles the import names are config: `triage` (default `surveyor`) and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role.
+The roles the import names are config: `triage` and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role. `triage` is optional: unset, the repo's triage role is `[console] triage`, and with no console `surveyor` (D-741-1). The same role takes the repo's imported parks, its outside-comment topics, its bugs' milestone asks (order.md section 7) and its unclaimed `spec_gap` parks (parks.md section 2), all resolved by one function, `Config::repo_triage`. A repo's own key comes first because `[console] triage` places the owner's threads across every project, while a repo's triage belongs with that repo's design role.
 
 Blockers that are not tickets. Most of a large repo's blocked issues wait on something that happens by itself, and a topic each for a role would be fifty topics nobody needs. A blocker rule is a pattern over a blocking sentence and what to do:
 
@@ -196,8 +196,9 @@ The spec settles who owns what (section 4.2): yard owns a published ticket's tit
 | Outside comment | Stored in the archive against the ticket. The outside comments one poll finds on one ticket go into one new topic with that ticket set, addressed to the triage role, because a closed topic is shown to nobody. It never enters a job's brief by itself: a role that wants it there writes a note in its own words. Text from outside is data, not instruction (identities.md) |
 | Someone edits an issue yard owns | While the ticket is parked `imported`, an edit to the issue's title or body is taken into the ticket. After triage yard's text is the source: any difference from the text yard last published is overwritten, and the replaced text is kept in the archive as a comment, whoever made the edit, since the API does not say who did. Nothing is lost and the triage role sees it |
 | A report of a vulnerability | Belongs in a private advisory, which is not an issue and which yard never reads. One filed as an issue by mistake is handled by the repo's people; a `skip_labels` label keeps it out of yard from the next poll |
-| Yard to GitHub | On a change to title, body, state, carried labels or milestone, `yardd` writes the issue. A ticket made with `yard ticket new` gets its issue then, unless `--internal`; a ticket made in yard and not `internal` gets an issue on its first publish, closed at once if the ticket has closed. Yard adds and removes only the carried labels: the `only_label` label and labels people added stay. A carried label or the milestone changed on GitHub is put back to yard's value. The issue's body ends with a hidden line holding a random word kept for the ticket, so an issue filed whose number was not recorded is found again by that word, never by its text |
+| Yard to GitHub | On a change to title, body, state, carried labels or milestone, `yardd` writes the issue. A ticket made with `yard ticket new` gets its issue then, unless `--internal`; a ticket made in yard and not `internal` gets an issue on its first publish, closed at once if the ticket has closed and the repo's `close_issue` closes it (repos.md section 2). Yard adds and removes only the carried labels: the `only_label` label and labels people added stay. A carried label or the milestone changed on GitHub is put back to yard's value. The issue's body ends with a hidden line holding a random word kept for the ticket, so an issue filed whose number was not recorded is found again by that word, never by its text |
 | Closed on GitHub by hand | Read as a close request, recorded as made on GitHub by that login; the conductor's close steps run |
+| An issue `close_issue` leaves open | When a ticket closes and the repo's `close_issue` (repos.md section 2) leaves its issue open, the open issue is intended: the close steps post the resolution note and record no `after_merge.issue_closed`, and no sync closes the issue or reads it as a reason to reopen the ticket. That holds for a ticket closed under the key and for the first publish of a ticket already closed. Only an observed `reopened` event on the issue, which is what a person reopening it on purpose produces, could reopen a ticket; an issue that was never closed has none (D-654-1) |
 
 So new work is filed in yard, and GitHub stays the public front door. A role files with `yard ticket new`; a person outside files an issue.
 

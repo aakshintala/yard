@@ -473,9 +473,51 @@ fn a_formatter_that_rewrites_an_already_dirty_file_is_fail() {
     assert_eq!(failed.payload["files"], serde_json::json!(["src/lib.rs"]));
 }
 
+/// The binary half of the case above (t-661): git prints no content for a
+/// binary file, only `Binary files ... differ`, so the change shows in the
+/// diff's index line, whose hashes move. The failure names the file.
+#[test]
+fn a_command_that_rewrites_an_already_dirty_binary_file_names_it() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let checks = Cell::new(0);
+    let binary = |index: &str| {
+        format!(
+            "diff --git a/img.png b/img.png\nindex {index} 100644\n\
+             Binary files a/img.png and b/img.png differ"
+        )
+    };
+    let at_start = |kind| {
+        if kind == JobKind::Build && checks.get() == 0 {
+            world.git.touch();
+            world.git.set_uncommitted(&["img.png"]);
+            world.git.set_worktree_diff(&binary("1111111..2222222"));
+        }
+        if kind == JobKind::Check {
+            checks.set(checks.get() + 1);
+            if checks.get() == 1 {
+                world.git.set_worktree_diff(&binary("1111111..3333333"));
+            }
+        }
+    };
+
+    drive_on(&world, ticket, format_pipelines(false), &at_start);
+
+    let names = nodes_done(&world, ticket);
+    assert_eq!(names[..2], ["build.done", "command.failed"], "{names:?}");
+    let failed = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|event| event.name == "command.failed")
+        .unwrap();
+    assert_eq!(failed.payload["files"], serde_json::json!(["img.png"]));
+}
+
 /// A `command` node without `receipt = true` runs again on a tree it has
 /// passed: a fix whose commit holds the build's files runs the formatter
-/// again, while the check takes its receipt. With `receipt = true` the
+/// again, and so does the check, keyed on the head commit. With `receipt = true` the
 /// formatter takes its receipt too.
 #[test]
 fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
@@ -505,11 +547,8 @@ fn a_command_without_a_receipt_runs_again_on_a_tree_it_has_passed() {
         assert_eq!(done.len(), 2, "receipt = {receipt}");
         assert_eq!(done[1]["commit"], "c2");
         assert_eq!(done[1].get("receipt").is_some(), receipt, "{}", done[1]);
-        // The check took its receipt either way.
-        assert_eq!(
-            checks_done(&world, ticket)[1]["receipt"],
-            checks_done(&world, ticket)[0]["job"]
-        );
+        // The check keys on the head's commit: it ran again either way.
+        assert!(checks_done(&world, ticket)[1].get("receipt").is_none());
     }
 }
 
@@ -544,6 +583,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
         preexisting: Vec::new(),
         causes: Vec::new(),
         elsewhere: Vec::new(),
+        failed: Vec::new(),
     };
     world
         .jobs

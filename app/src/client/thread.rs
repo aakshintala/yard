@@ -33,7 +33,7 @@ pub fn reply(
     reply_to: Option<u64>,
 ) -> Result<(), WriteError> {
     let body = serde_json::json!({
-        "text": text, "reply_to": reply_to, "tags": [], "cc": [], "files": files,
+        "text": text, "reply_to": reply_to, "tags": [], "files": files,
     });
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
@@ -122,12 +122,22 @@ pub struct Thread {
     pub id: u64,
     pub title: String,
     pub state: String,
-    #[serde(default)]
+    /// The thread's subscribers (the console's `subscribers`; `members` before subscriptions).
+    #[serde(default, alias = "subscribers")]
     pub members: Vec<String>,
     /// Who owes the next move: `owner` among them while a question waits for the owner.
     #[serde(default)]
     pub owes: Vec<String>,
     pub posts: Vec<Post>,
+    /// The thread's kind: `park` for a stop's thread, whose bar offers the owner's park writes.
+    #[serde(default)]
+    pub kind: String,
+    /// Whom the root is addressed to: `owner` for a card to the owner.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// On a park thread, what the owner may do (`plain`, `push`, `unknown`, `close`); else null.
+    #[serde(default)]
+    pub park_offer: Option<String>,
     /// With `?q=`: the posts that hold the words, oldest first.
     #[serde(default)]
     pub matches: Vec<u64>,
@@ -184,6 +194,9 @@ pub struct Post {
     pub sender: String,
     pub kind: String,
     pub text: String,
+    /// Its first line, as `yardd` keeps it; the text's first line when absent.
+    #[serde(default)]
+    pub headline: Option<String>,
     /// A card's fold from `yardd`: a command and log names (Amendment 14, "The detail").
     #[serde(default)]
     pub detail: Option<String>,
@@ -473,7 +486,7 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": [], "files": [3]})
+            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "files": [3]})
         );
     }
 

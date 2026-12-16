@@ -31,15 +31,15 @@ pub enum PostKind {
     /// A ticket parked: a topic from `yardd` to the park's taker, written
     /// and closed by `yardd` only (`docs/design/parks.md`, section 2).
     Park,
-    /// A fact about a topic, such as a member added: written by `yardd`
-    /// only, inside a topic. It makes no one owe and starts nothing.
+    /// A fact about a topic, such as a placement: written by `yardd`
+    /// only, inside a topic. It subscribes no one and starts nothing.
     Event,
     /// The owner pressed a console button: written by the console only, to
-    /// `all`, one plain line. It opens no topic and makes no one owe.
+    /// `all`, one plain line. It opens no topic and starts nothing.
     Action,
     /// A role's session asks the owner for a tool call (harness.md,
     /// Amendment 2026-12-05): written by `yardd` only, from the role to the
-    /// owner. It opens a topic the owner owes until the request is answered
+    /// owner. It opens a topic in Needs you until the request is answered
     /// or expires, which closes it.
     Permission,
 }
@@ -94,12 +94,9 @@ pub struct Post {
     /// it had before topics.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub topic: Option<i64>,
-    /// The names the post tagged: each must answer.
+    /// The names the post tagged: each is subscribed to its thread.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
-    /// The names the post copied in: each may want to read it.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub cc: Vec<String>,
     /// A decision's reach, document and what it replaces; none on posts of
     /// other kinds. In JSON its fields sit beside the post's.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
@@ -108,10 +105,6 @@ pub struct Post {
     /// reader. None for the owner's posts and posts from before the column.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub headline: Option<String>,
-    /// A reply that asks nothing (`yard post --quiet`): addressed to `all`,
-    /// it makes no one owe and starts no activation.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub quiet: bool,
     /// What `yardd` puts under "Show the detail", apart from the text it
     /// composes: a park's `seen`, commands, log names. None on every post
     /// but `yardd`'s, and on posts from before the column.
@@ -271,37 +264,49 @@ pub struct Topic {
     pub root: Post,
     pub replies: Vec<Post>,
     pub open: bool,
-    /// Who owes the next post while the topic is open, comma-separated in
-    /// join order (contracts.md, Board): a name with an unanswered question
-    /// to it, and a name a post addressed or tagged that has not written
-    /// since. None once closed, and while nobody owes.
-    pub owes: Option<String>,
-    /// The topic's members in join order, ties broken by name.
-    pub members: Vec<String>,
+    /// The thread's subscribers in the order they subscribed, ties broken
+    /// by name (console-api.md, The board, Subscriptions).
+    pub subscribers: Vec<String>,
+    /// When each of [`Topic::subscribers`] subscribed, in the same order.
+    #[serde(skip)]
+    pub subscribed_at: Vec<Timestamp>,
     /// The title a rename stored on the root, if any. Read [`Topic::title`].
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stored_title: Option<String>,
+    /// Whether `yardd` resolved the alert at its root: an `event` from it
+    /// with detail [`RESOLVED_DETAIL`]. Kept here, so a reader that drops
+    /// the thread's events still knows it.
+    #[serde(skip)]
+    pub resolved: bool,
+    /// Whether the owner dismissed the alert at its root: an `event` from
+    /// `owner` with detail [`DISMISSED_DETAIL`].
+    #[serde(skip)]
+    pub dismissed: bool,
 }
 
 impl Topic {
-    fn new(root: Post, replies: Vec<Post>, members: Vec<String>) -> Topic {
+    fn new(root: Post, replies: Vec<Post>, subscriptions: Vec<(String, Timestamp)>) -> Topic {
         let open = !replies.iter().any(|post| closes(post, &root, &replies));
-        let owes = match (open, root.kind) {
-            (false, _) => None,
-            // An open park stays with its taker, whoever writes in it.
-            // A reopened park owes nothing: a reopen adds nothing owed.
-            (true, PostKind::Park) if last_reopen(&replies).is_none() => {
-                Some(root.addressee.clone())
-            }
-            (true, _) => owing(&root, &replies, &members),
-        };
+        let (subscribers, subscribed_at) = subscriptions.into_iter().unzip();
+        let resolved = replies.iter().any(|post| {
+            post.kind == PostKind::Event
+                && post.sender == super::commitments::YARDD
+                && post.detail.as_deref() == Some(RESOLVED_DETAIL)
+        });
+        let dismissed = replies.iter().any(|post| {
+            post.kind == PostKind::Event
+                && post.sender == OWNER
+                && post.detail.as_deref() == Some(DISMISSED_DETAIL)
+        });
         Topic {
             root,
             replies,
             open,
-            owes,
-            members,
+            subscribers,
+            subscribed_at,
             stored_title: None,
+            resolved,
+            dismissed,
         }
     }
 
@@ -327,156 +332,124 @@ impl Topic {
         })
     }
 
-    /// The members other than `name`, comma-separated in join order. In a
-    /// topic for `all` only its author and those who have written count,
-    /// not names merely tagged or copied in; for every viewer it is `all`
-    /// while nobody but its author has written.
+    /// Whether `name` is subscribed to the thread.
+    pub fn is_subscribed(&self, name: &str) -> bool {
+        self.subscribers.iter().any(|subscriber| subscriber == name)
+    }
+
+    /// The subscribers other than `name`, comma-separated in the order
+    /// they subscribed; `-` when there are none.
     pub fn others(&self, name: &str) -> String {
-        if self.root.addressee != "all" {
-            let others: Vec<&str> = self
-                .members
-                .iter()
-                .map(String::as_str)
-                .filter(|member| *member != name)
-                .collect();
-            return others.join(",");
-        }
-        let wrote = |member: &str| {
-            member == self.root.sender
-                || self
-                    .replies
-                    .iter()
-                    .any(|post| post.kind != PostKind::Event && post.sender == member)
-        };
-        let writers: Vec<&str> = self
-            .members
+        let others: Vec<&str> = self
+            .subscribers
             .iter()
             .map(String::as_str)
-            .filter(|member| wrote(member))
+            .filter(|subscriber| *subscriber != name)
             .collect();
-        match writers.iter().all(|writer| *writer == self.root.sender) {
-            true => "all".to_string(),
-            false => writers
-                .into_iter()
-                .filter(|writer| *writer != name)
-                .collect::<Vec<_>>()
-                .join(","),
+        match others.is_empty() {
+            true => "-".to_string(),
+            false => others.join(","),
         }
     }
 
-    /// Whether `name` owes the next post.
-    pub fn owed_by(&self, name: &str) -> bool {
-        self.owes
-            .as_deref()
-            .is_some_and(|owes| owes.split(',').any(|owing| owing == name))
+    /// The posts in the thread that are not `event`s, root first.
+    fn said(&self) -> impl Iterator<Item = &Post> {
+        std::iter::once(&self.root)
+            .chain(&self.replies)
+            .filter(|post| post.kind != PostKind::Event)
     }
 
-    /// The oldest post in the open topic that `name` still owes for: the
-    /// one that has waited longest. `None` when `name` owes nothing. The
-    /// topic must hold its `event` posts: the last reopen is one, and it
-    /// settles what came before.
-    pub fn owed_since(&self, name: &str) -> Option<&Post> {
-        if !self.owed_by(name) {
+    /// The oldest post in the open thread sent to `name` that `name` has
+    /// not written after: one addressed to it or tagging it, by another
+    /// (console-api.md, System, "A silent role"). `None` when there is none,
+    /// and on a closed thread.
+    pub fn waiting_on(&self, name: &str) -> Option<&Post> {
+        self.waiting_after(name, |_| false)
+    }
+
+    /// [`Topic::waiting_on`], leaving out each post `cleared` accepts: the
+    /// oldest post sent to `name` that is not cleared. A silent role's
+    /// check clears every post older than the role's last act anywhere
+    /// (t-832).
+    pub fn waiting_after(&self, name: &str, cleared: impl Fn(&Post) -> bool) -> Option<&Post> {
+        if !self.open {
             return None;
         }
-        // An open park the owner took is owed from its root; a reopened one
-        // owes only what a post since the reopen adds.
-        if self.root.kind == PostKind::Park && last_reopen(&self.replies).is_none() {
-            return Some(&self.root);
-        }
-        let posts: Vec<&Post> = std::iter::once(&self.root)
-            .chain(&self.replies)
-            .filter(|post| post.kind != PostKind::Event && !post.quiet)
-            .collect();
-        let reopened = last_reopen(&self.replies).unwrap_or(0);
-        posts.iter().enumerate().find_map(|(i, post)| {
-            let later = &posts[i + 1..];
-            owes_for(
-                post,
-                later,
-                &self.root,
-                &self.replies,
-                &self.members,
-                reopened,
-            )
-            .contains(&name)
-            .then_some(*post)
+        let posts: Vec<&Post> = self.said().collect();
+        let last_own = posts.iter().rposition(|post| post.sender == name);
+        let after = last_own.map_or(0, |i| i + 1);
+        posts[after..].iter().copied().find(|post| {
+            post.sender != name
+                && (post.addressee == name || post.tags.iter().any(|tag| tag == name))
+                && !cleared(post)
         })
     }
 
-    /// Whether post `id` made `name` owe the next post: `name` owed it just
-    /// after `id`, as the topic stood then, and did not just before. False
-    /// when `id` is not in the topic, or when `name` already owed an earlier
-    /// post, which `id` leaves owed.
-    pub fn entered_owing_at(&self, id: i64, name: &str) -> bool {
-        let upto = match id == self.root.id {
-            true => 0,
-            false => match self.replies.iter().position(|post| post.id == id) {
-                Some(index) => index + 1,
-                None => return false,
-            },
-        };
-        let owed_upto = |upto: usize| {
-            Topic::new(
-                self.root.clone(),
-                self.replies[..upto].to_vec(),
-                self.members.clone(),
-            )
-            .owed_by(name)
-        };
-        owed_upto(upto) && (upto == 0 || !owed_upto(upto - 1))
+    /// What in the open thread waits on `name` (console-api.md, The board,
+    /// Needs you): the oldest of a question to it with no answer, and a
+    /// root to it that is a park, a permission request or an alert `yardd`
+    /// has not resolved. `None` on a closed thread.
+    pub fn needs(&self, name: &str) -> Option<&Post> {
+        if !self.open {
+            return None;
+        }
+        let resolved = self.resolved;
+        let dismissed = name == OWNER && self.dismissed;
+        self.said().find(|post| {
+            post.addressee == name
+                && match post.kind {
+                    PostKind::Question => !self.is_answered(post),
+                    PostKind::Park | PostKind::Permission => post.id == self.root.id,
+                    PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
+                    _ => false,
+                }
+        })
     }
 
-    /// The roles that owed the next post once the post `id` was written: who
-    /// [`owing`] names for the topic as it stood at that post, by the same
-    /// rule as `owes`, with `all` read as the members in a topic of two
-    /// (console-api.md, "Whose pick-up counts"). Empty for an id not in the
-    /// topic. The owner is not a role and is left out.
-    pub fn owing_at(&self, id: i64) -> Vec<String> {
-        let upto = match id == self.root.id {
-            true => 0,
-            false => match self.replies.iter().position(|post| post.id == id) {
-                Some(index) => index + 1,
-                None => return Vec::new(),
-            },
-        };
-        let Some(owes) = owing(&self.root, &self.replies[..upto], &self.members) else {
+    /// The roles subscribed to the thread when post `id` was written: whose
+    /// pick-up counts (console-api.md, "Whose pick-up counts"). Empty for an
+    /// id not in the thread. The owner and the post's writer are left out.
+    pub fn subscribed_at_post(&self, id: i64) -> Vec<String> {
+        let Some(post) = std::iter::once(&self.root)
+            .chain(&self.replies)
+            .find(|post| post.id == id)
+        else {
             return Vec::new();
         };
-        let mut names: Vec<String> = Vec::new();
-        for name in owes.split(',') {
-            let named = match name {
-                "all" => self.members.clone(),
-                name => vec![name.to_string()],
-            };
-            for name in named {
-                if name != OWNER && name != "all" && !names.contains(&name) {
-                    names.push(name);
-                }
-            }
-        }
-        names
+        self.subscribers
+            .iter()
+            .zip(&self.subscribed_at)
+            .filter(|(name, since)| {
+                **since <= post.at && name.as_str() != OWNER && **name != post.sender
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
-    /// Whether `name` waits on another in this open topic: someone else owes,
-    /// or `name`'s newest post went to the owner and the owner has not written
-    /// since. The owner owes nothing for it but is still the one who writes
-    /// next, whatever a third role posts in between (roles.md section 3,
-    /// `waiting`).
+    /// Whether the thread holds a post `name` has not read: one after its
+    /// own last post, neither its own nor an `event` (`yard read
+    /// --open-topics` lists these first).
+    pub fn unread_by(&self, name: &str) -> bool {
+        let last = self
+            .said()
+            .filter(|post| post.sender == name)
+            .map(|post| post.id)
+            .max()
+            .unwrap_or(0);
+        self.said()
+            .any(|post| post.id > last && post.sender != name)
+    }
+
+    /// Whether `name` waits on another in this open thread: `name` has
+    /// posted in it, nothing since its last post is sent to it
+    /// ([`Topic::waiting_on`]), and another is subscribed to read it
+    /// (roles.md section 3, `waiting`). A later post to everyone that tags
+    /// no one asks `name` nothing, so it still waits.
     pub fn waits_on_other(&self, name: &str) -> bool {
-        if !self.open || self.owed_by(name) {
-            return false;
-        }
-        let posts: Vec<&Post> = std::iter::once(&self.root)
-            .chain(&self.replies)
-            .filter(|post| post.kind != PostKind::Event && !post.quiet)
-            .collect();
-        let mine = posts.iter().rposition(|post| post.sender == name);
-        self.owes.is_some()
-            || mine.is_some_and(|i| {
-                posts[i].addressee == OWNER
-                    && posts[i + 1..].iter().all(|post| post.sender != OWNER)
-            })
+        self.open
+            && self.said().any(|post| post.sender == name)
+            && self.waiting_on(name).is_none()
+            && self.subscribers.iter().any(|subscriber| subscriber != name)
     }
 }
 
@@ -548,14 +521,6 @@ fn reopens(event: &Post, close: &Post) -> bool {
         && event.id > close.id
 }
 
-/// The id of the last reopen event among `replies`, if any.
-fn last_reopen(replies: &[Post]) -> Option<i64> {
-    replies
-        .iter()
-        .rfind(|event| replies.iter().any(|close| reopens(event, close)))
-        .map(|event| event.id)
-}
-
 /// SQL: post `c`, in a topic, closes it, and no reopen `event` names it
 /// since. An answer to a question inside the topic closes only that
 /// question.
@@ -576,150 +541,10 @@ pub(super) const RESOLVED_DETAIL: &str = "card resolved";
 pub(super) const RESOLVES: &str = "(e.topic = r.id AND e.kind = 'event' AND e.sender = 'yardd'
      AND e.detail = 'card resolved')";
 
-/// Whether `replies` hold the resolution of an alert root: an `event`
-/// from `yardd` carrying [`RESOLVED_DETAIL`].
-fn resolved(replies: &[Post]) -> bool {
-    replies.iter().any(|post| {
-        post.kind == PostKind::Event
-            && post.sender == super::commitments::YARDD
-            && post.detail.as_deref() == Some(RESOLVED_DETAIL)
-    })
-}
-
-/// Whether being the addressee of `post` makes its addressee owe. The owner
-/// owes only for what asks it something: a question or a tag (counted
-/// elsewhere), a park it takes, and an alert or a permission request that is the topic's root
-/// (console-api.md, "Who owes"; D-193-1). A plain post addressed to the owner
-/// is read when the owner reads it. Every other name owes for any post.
-///
-/// In a decision's topic (roles.md section 2b) the ratifier owes for a
-/// major decision, and no one for a minor one, which stands as recorded;
-/// a ratification makes no one owe, and an objection makes the one it goes
-/// to owe.
-fn owed_by_address(post: &Post, root: &Post) -> bool {
-    if root.kind == PostKind::Decision {
-        if post.id == root.id {
-            return root.decision.as_ref().is_some_and(|reach| reach.major);
-        }
-        let ratifies = post.kind == PostKind::Reply
-            && matches!(
-                super::major::verdict_line(&post.body),
-                Some(Ok((super::major::DecisionVerdict::Ratified, id))) if id == root.id
-            );
-        if ratifies {
-            return false;
-        }
-    }
-    post.addressee != OWNER
-        || (post.id == root.id && matches!(post.kind, PostKind::Alert | PostKind::Permission))
-}
-
-/// Who owes in an open topic, by the two rules, in join order with names
-/// that are not members (`all`) last. An `event` makes no one owe and
-/// answers nothing. A post to `all` makes `all` owe only while the topic has
-/// at most two members, until anyone writes after it. A quiet reply asks
-/// nothing and answers nothing: it is left out, so it neither makes anyone
-/// owe nor clears anyone's owing (console-api.md ticket 21). Before the
-/// last reopen only an unanswered question counts: the close settled every
-/// other hand-off, and a reopen adds nothing owed (D-274-1, 2).
-fn owing(root: &Post, replies: &[Post], members: &[String]) -> Option<String> {
-    let reopened = last_reopen(replies).unwrap_or(0);
-    let posts: Vec<&Post> = std::iter::once(root)
-        .chain(replies)
-        .filter(|post| post.kind != PostKind::Event && !post.quiet)
-        .collect();
-    let mut owes: Vec<&str> = Vec::new();
-    for (i, post) in posts.iter().enumerate() {
-        owes.extend(owes_for(
-            post,
-            &posts[i + 1..],
-            root,
-            replies,
-            members,
-            reopened,
-        ));
-    }
-    let rank = |name: &&str| {
-        members
-            .iter()
-            .position(|member| member == name)
-            .unwrap_or(usize::MAX)
-    };
-    owes.sort_by_key(rank);
-    owes.dedup();
-    (!owes.is_empty()).then(|| owes.join(","))
-}
-
-/// The names `post` makes owe, with `later` the counted posts after it and
-/// `reopened` the id of the last reopen (0 if none).
-fn owes_for<'a>(
-    post: &'a Post,
-    later: &[&Post],
-    root: &Post,
-    replies: &[Post],
-    members: &[String],
-    reopened: i64,
-) -> Vec<&'a str> {
-    let mut owes: Vec<&str> = Vec::new();
-    let answered = |question: &Post| {
-        replies.iter().any(|answer| {
-            answer.kind == PostKind::Answer && answered_by(answer, root, replies) == question.id
-        })
-    };
-    if post.kind == PostKind::Question && post.addressee != "all" && !answered(post) {
-        owes.push(&post.addressee);
-    }
-    // Before the reopen only a question still open counts: the close
-    // settled every other hand-off, and the close itself is not a post
-    // written after the question.
-    let settled = post.id < reopened;
-    if post.addressee == "all" {
-        let open_question = post.kind == PostKind::Question && !answered(post);
-        let after = later.iter().filter(|next| next.kind != PostKind::Closed);
-        if members.len() <= 2 && (!settled || open_question) && after.count() == 0 {
-            owes.push("all");
-        }
-    } else if !settled {
-        let written = later.iter().any(|next| next.sender == post.addressee);
-        // A resolved alert is owed by no one, though its thread stays open.
-        let cleared = post.id == root.id && post.kind == PostKind::Alert && resolved(replies);
-        if post.addressee != post.sender && !written && !cleared && owed_by_address(post, root) {
-            owes.push(&post.addressee);
-        }
-    }
-    if settled {
-        return owes;
-    }
-    for tag in &post.tags {
-        if *tag != post.sender && !later.iter().any(|next| next.sender == *tag) {
-            owes.push(tag);
-        }
-    }
-    owes
-}
-
-/// Who a post by `sender` in the topic of `root` is addressed to. In a topic
-/// between two names it is the other one, and no one else may write. In a
-/// topic for `all`, anyone may: the author writes to `all` and everyone else
-/// to the author.
-fn other_party(root: &Post, sender: &str) -> Result<String, StoreError> {
-    if root.addressee == "all" {
-        return Ok(match sender == root.sender {
-            true => "all".to_string(),
-            false => root.sender.clone(),
-        });
-    }
-    if sender == root.sender {
-        Ok(root.addressee.clone())
-    } else if sender == root.addressee {
-        Ok(root.sender.clone())
-    } else {
-        Err(StoreError::NotAParty {
-            name: sender.to_string(),
-            topic: root.id,
-        })
-    }
-}
+/// The detail of the owner's `event` that dismisses an alert root to the
+/// owner (console-api.md, Needs you, Dismiss): the alert leaves Needs you
+/// and stays unresolved.
+pub(super) const DISMISSED_DETAIL: &str = "alert dismissed";
 
 /// A name is lowercase letters, digits, hyphens and underscores, starting
 /// with a letter: what a configured role name is, so every role can be
@@ -961,10 +786,8 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         body: row.get(7)?,
         topic: row.get(8)?,
         tags: names(9)?,
-        cc: names(10)?,
         headline: row.get(11)?,
         decision: super::reach::row_reach(row, 12, kind == PostKind::Decision)?,
-        quiet: row.get(17)?,
         detail: row.get(18)?,
         card: json_column(row, 19)?,
         card_text: row.get(20)?,
@@ -1004,17 +827,19 @@ pub enum PostActivation {
     Unbudgeted(String),
 }
 
-/// The one place that decides which activations `post` starts: one for its
-/// addressee and one for each name it tags, other than its writer, among
-/// the roles `yardd` activates. A copy, a quiet reply, a report, a close and
-/// `yardd`'s own `due`, `park`, `event` and `action` posts start none here
-/// (a park and a fired commitment start theirs from the record, not the
-/// post). A role with no daily budget is started only by the owner's post.
-///
-/// roles.md ticket R5 wires this to the runner: until then no post starts
-/// anything, and only [`PostActivation::Unbudgeted`] is read, by `yard post`'s
-/// line on stderr and `trouble[]` on `GET /api/system`.
-pub fn post_activations(post: &Post, routing: &super::ParkRouting) -> Vec<PostActivation> {
+/// The one place that decides which activations `post` starts: one for
+/// its addressee, each name it tags, and each of `subscribers`, the
+/// thread's subscribers once it is written, other than its writer, among
+/// the roles `yardd` activates (console-api.md, The board, "Who gets a
+/// post"). A report, a close and `yardd`'s own `due`, `park`, `event` and
+/// `action` posts start none here (a park and a fired commitment start
+/// theirs from the record, not the post). A role with no daily budget is
+/// started only by the owner's post.
+pub fn post_activations(
+    post: &Post,
+    routing: &super::ParkRouting,
+    subscribers: &[String],
+) -> Vec<PostActivation> {
     let starts = matches!(
         post.kind,
         PostKind::Question
@@ -1024,11 +849,14 @@ pub fn post_activations(post: &Post, routing: &super::ParkRouting) -> Vec<PostAc
             | PostKind::Alert
             | PostKind::Decision
     );
-    if !starts || post.quiet {
+    if !starts {
         return Vec::new();
     }
     let mut names: Vec<&String> = Vec::new();
-    for name in std::iter::once(&post.addressee).chain(&post.tags) {
+    for name in std::iter::once(&post.addressee)
+        .chain(&post.tags)
+        .chain(subscribers)
+    {
         if *name != post.sender && routing.starting.contains(name) && !names.contains(&name) {
             names.push(name);
         }
@@ -1055,12 +883,12 @@ pub struct Unstarted {
     pub since: Timestamp,
 }
 
-/// A role that owes a post longer than `[console] silent_minutes`:
-/// `silent[]` on `GET /api/system`.
+/// A role with a post sent to it unanswered longer than `[console]
+/// silent_minutes`: `silent[]` on `GET /api/system`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Silent {
     pub role: String,
-    /// When the oldest post it owes on was written.
+    /// When the oldest such post was written.
     pub since: Timestamp,
 }
 
@@ -1108,7 +936,7 @@ impl Store {
                  WHERE r.topic IS NULL
                    AND (r.sender = ?3
                         OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = ?3))
-                   AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
+                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                    AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
                    AND NOT EXISTS (SELECT 1 FROM role_alerts a
@@ -1160,7 +988,7 @@ impl Store {
                  WHERE r.topic IS NULL AND r.kind = 'alert' AND r.sender = 'yardd'
                    AND r.addressee = ?2
                    AND (r.body = ?1 OR substr(r.body, 1, length(?1) + 1) = ?1 || char(10))
-                   AND EXISTS (SELECT 1 FROM topic_members m WHERE m.topic = r.id)
+                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.id LIMIT 1"
             ))?
@@ -1181,7 +1009,6 @@ impl Store {
                 body: format!("Main is green again; {held} merges were held"),
             },
             &[],
-            &[],
             Some(MAIN_GREEN_HEADLINE),
         )?;
         let closed = self.close_topic(root, &yardd, None)?;
@@ -1189,18 +1016,6 @@ impl Store {
             tx.commit()?;
         }
         Ok(Some(closed))
-    }
-}
-
-/// A given addressee must be the derived one.
-fn check_given(given: Option<&str>, derived: &str, topic: i64) -> Result<(), StoreError> {
-    match given {
-        Some(given) if given != derived => Err(StoreError::WrongAddressee {
-            given: given.to_string(),
-            derived: derived.to_string(),
-            topic,
-        }),
-        _ => Ok(()),
     }
 }
 
@@ -1219,7 +1034,7 @@ mod thread_tests;
 #[cfg(test)]
 mod headline_tests;
 
-/// A reply that asks nothing, and which posts start whom (console-api.md,
-/// ticket 21).
+/// Subscriptions, and who gets and is started by a post (console-api.md,
+/// The board, Subscriptions and "Who gets a post").
 #[cfg(test)]
-mod quiet_tests;
+mod subscription_tests;

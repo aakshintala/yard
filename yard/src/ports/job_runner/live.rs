@@ -57,7 +57,7 @@ use super::slots;
 use super::supervise::{self, LOCKED, STOPPED, TIMED_OUT};
 use super::{
     CheckEnd, CheckFailure, JobHandle, JobKind, JobModel, JobOutput, JobResult, JobRunner, JobSpec,
-    JobState, LaneToken, Pick, QuotaView, Usage,
+    JobState, LaneToken, Pick, QuotaView, Regenerate, Usage,
 };
 use crate::config::Harness;
 use crate::ports::PortError;
@@ -181,6 +181,27 @@ fn sccache_wrapper(cwd: &Path, env: &impl Fn(&str) -> Option<OsString>) -> Optio
 /// How long a supervisor may take to lock its job dir once started.
 const LOCK_WAIT: Duration = Duration::from_secs(10);
 const POLL: Duration = Duration::from_millis(20);
+/// How often a wait on a job asks the host whether its supervisor still
+/// runs: each ask starts `ps`, so it is not done at every [`POLL`].
+const LIVENESS: Duration = Duration::from_secs(1);
+
+/// When a wait asks whether the supervisor lives: at once, then at most
+/// once a [`LIVENESS`]. It is told the time since the wait began, so a test
+/// gives it the times and never waits for them.
+#[derive(Default)]
+struct AskAlive {
+    next: Duration,
+}
+
+impl AskAlive {
+    fn due(&mut self, elapsed: Duration) -> bool {
+        let due = elapsed >= self.next;
+        if due {
+            self.next = elapsed + LIVENESS;
+        }
+        due
+    }
+}
 /// How long a stop waits for a `builtin` job's supervisor to stop its
 /// harness and record the end, before its session is killed.
 const CTL_STOP_WAIT: Duration = Duration::from_secs(15);
@@ -283,6 +304,10 @@ pub struct LiveConfig {
     /// The repo's `cache_max_gb`: a slot directory over it is removed before
     /// the next build in it. `None`: no cap.
     pub cache_max_gb: Option<u64>,
+    /// Whether a model job's end measures the build output left in its
+    /// worktree ([`Order::measure_build`]): set for a repo whose
+    /// `job_build_dir` is not `worktree` (repos.md section 6).
+    pub measure_build: bool,
     /// The repo's `running_test_pattern`: a regex whose first group names a
     /// test still running when a check was killed at its timeout. `None`:
     /// libtest's `has been running for over 60 seconds` line.
@@ -556,6 +581,14 @@ pub struct Order {
     /// limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token_limit: Option<u64>,
+    /// Whether the job's runner measures the build output left in
+    /// `worktree` when the job ends, and reports it as
+    /// [`super::Usage::worktree_build_mb`] (repos.md section 6,
+    /// `worktree_build_gb`). Set for a lane's model job in a repo whose
+    /// `job_build_dir` is `slot` or `slot_copy`: its builds belong in a
+    /// slot, so output in the worktree is left behind. Absent: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub measure_build: bool,
 }
 
 /// The tools a job is pinned to: the version's dir, and the variables each
@@ -808,6 +841,14 @@ pub struct LiveJobRunner {
     /// `[hosts.<name>] build_threads`, for a host that runs in `yardd`: what
     /// each check it orders records as [`CheckOrder::build_threads`].
     build_threads: Option<u32>,
+    /// How long the detached `sccache --start-server` and `--show-stats`
+    /// before a job may each run: [`sccache::START_WAIT`], but in tests that
+    /// give their own.
+    sccache_wait: Duration,
+    /// The peak memory sampler's interval its supervisors are told, for a
+    /// test whose measured runs are shorter than the second it takes.
+    #[cfg(test)]
+    sample_every: Option<Duration>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -998,6 +1039,12 @@ fn base_key(key: &str) -> String {
     format!("{key}{BASE_SUFFIX}")
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times this thread called [`alive`].
+    pub(crate) static ALIVE_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether `log` shows `test` passing: its own libtest line
 /// `test <test> ... ok`, with or without the timestamp prefix. A name in a
 /// failure message, a longer name or a runner that prints no pass line shows
@@ -1027,6 +1074,7 @@ mod pick;
 mod process;
 mod record;
 mod runner;
+mod worktree_build;
 
 pub use self::pick::*;
 pub use self::process::*;

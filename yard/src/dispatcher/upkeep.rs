@@ -4,10 +4,11 @@
 use super::*;
 
 impl Dispatcher {
-    /// Ask `[console] triage` about the bugs the conductor filed that have
-    /// no milestone after a day (`docs/design/order.md`, O8; D-531-1).
+    /// Ask each bug's repo triage role (`Config::repo_triage`, D-741-1)
+    /// about the bugs the conductor filed that have no milestone after a day
+    /// (`docs/design/order.md`, O8; D-531-1).
     pub(super) fn ask_triage(&self) {
-        if let Err(error) = self.store.ask_triage(self.config.triage()) {
+        if let Err(error) = self.store.ask_triage() {
             eprintln!("yardd: asking triage about bugs with no milestone: {error}");
         }
     }
@@ -67,13 +68,27 @@ impl Dispatcher {
     /// The session log (`docs/design/harness.md`, section 3) of the jobs
     /// this host ran itself: the new events of each, as a worker sends a
     /// lane host's. Then the events past `[session_log] keep_days` go.
+    /// A job directory of a closed ticket, merged or not, goes once its
+    /// job has ended and its log is stored whole (D21): one not yet whole
+    /// stays for a later tick, and a parked ticket is open, so its
+    /// directories stay.
     pub(super) fn keep_session_log(&self) {
         let state = &self.config.jobs.state;
         if let Ok(dirs) = std::fs::read_dir(state) {
             for dir in dirs.flatten() {
                 let key = dir.file_name().to_string_lossy().into_owned();
-                if let Err(error) = self.read_local_log(&key, &dir.path()) {
-                    eprintln!("yardd: storing the session log of {key}: {error}");
+                let whole = match self.read_local_log(&key, &dir.path()) {
+                    Ok(whole) => whole,
+                    Err(error) => {
+                        eprintln!("yardd: storing the session log of {key}: {error}");
+                        continue;
+                    }
+                };
+                if whole
+                    && self.ticket_closed(&key)
+                    && let Err(error) = std::fs::remove_dir_all(dir.path())
+                {
+                    eprintln!("yardd: removing the job directory {key}: {error}");
                 }
             }
         }
@@ -85,16 +100,27 @@ impl Dispatcher {
         }
     }
 
+    /// Whether `key` names a job of a closed ticket.
+    fn ticket_closed(&self, key: &str) -> bool {
+        crate::worker::key_ticket(key)
+            .and_then(|ticket| ticket.strip_prefix("t-")?.parse().ok())
+            .and_then(|id| self.store.ticket(TicketId(id)).ok())
+            .is_some_and(|ticket| ticket.state == crate::store::TicketState::Closed)
+    }
+
     /// Store the events of the job in `dir` past those stored, unless its
-    /// run has ended and so is whole.
-    fn read_local_log(&self, key: &str, dir: &std::path::Path) -> Result<(), String> {
+    /// run has ended and so is whole. Returns whether the log is whole: the
+    /// job has ended and no event of it is left unstored.
+    fn read_local_log(&self, key: &str, dir: &std::path::Path) -> Result<bool, String> {
+        let ended = dir.join("exit").is_file();
         let path = dir.join(crate::ports::job_runner::builtin::EVENTS);
         if !path.is_file() || crate::worker::key_kind(key).is_none() {
-            return Ok(());
+            // No log to store; a job that wrote none is whole once it ended.
+            return Ok(ended && !path.is_file());
         }
         let run = self.store.session_run(key).map_err(|e| e.to_string())?;
         if run.as_ref().is_some_and(|run| run.ended_at.is_some()) {
-            return Ok(());
+            return Ok(ended);
         }
         let mut next = self.store.log_next(key).map_err(|e| e.to_string())?;
         loop {
@@ -102,14 +128,14 @@ impl Dispatcher {
                 crate::ports::job_runner::builtin::read_events(dir, next, crate::worker::LOG_BATCH)
                     .map_err(|e| e.to_string())?;
             if lines.is_empty() {
-                return Ok(());
+                return Ok(ended);
             }
             next = self
                 .store
                 .log_append(key, next, &lines)
                 .map_err(|e| e.to_string())?;
             if eof {
-                return Ok(());
+                return Ok(ended);
             }
         }
     }
@@ -117,7 +143,8 @@ impl Dispatcher {
     /// Once a day, delete the closed rows of `condition_spans`,
     /// `ticket_waits` and `ticket_blocks` older than `[store] wait_days` and
     /// move each report's cut forward (D-158-1, worker.md section 6b, parks.md
-    /// section 5a).
+    /// section 5a), and the rows of `github_calls` older than
+    /// `[store] github_call_days` (D21).
     pub(super) fn delete_old_spans(&mut self, now: Timestamp) {
         let day = Duration::from_secs(24 * 60 * 60);
         let since = self.clock.monotonic();
@@ -130,7 +157,12 @@ impl Dispatcher {
             .store
             .prune_condition_spans(before)
             .and_then(|_| self.store.prune_waits(before))
-            .and_then(|_| self.store.prune_blocks(before));
+            .and_then(|_| self.store.prune_blocks(before))
+            .and_then(|_| {
+                let kept = day * self.config.store.github_call_days;
+                let before = Timestamp(now.0.saturating_sub(kept.as_millis() as i64));
+                self.store.prune_github_calls(before)
+            });
         match pruned {
             Ok(_) => self.last_span_delete = Some(since),
             Err(error) => eprintln!("yardd: deleting old wait spans: {error}"),

@@ -112,6 +112,36 @@ fn store_wait_days_defaults_to_90_and_takes_1_to_90() {
 }
 
 #[test]
+fn store_github_call_days_defaults_to_30_and_is_at_least_1() {
+    let full = testing::text("yard.db");
+    let config = Config::parse(&full, Path::new("")).unwrap();
+    assert_eq!(config.store.github_call_days, 30);
+    let set = full.replace("github_call_days = 30", "github_call_days = 7");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(config.store.github_call_days, 7);
+    let zero = full.replace("github_call_days = 30", "github_call_days = 0");
+    let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("github_call_days"), "{error}");
+}
+
+#[test]
+fn service_backup_retry_secs_is_at_least_1() {
+    let full = testing::text("yard.db");
+    assert!(full.contains("backup_retry_secs = 300"));
+    let zero = full.replace("backup_retry_secs = 300", "backup_retry_secs = 0");
+    let error = Config::parse(&zero, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("backup_retry_secs"), "{error}");
+    let one = full.replace("backup_retry_secs = 300", "backup_retry_secs = 1");
+    assert_eq!(
+        Config::parse(&one, Path::new(""))
+            .unwrap()
+            .service
+            .backup_retry_secs,
+        1
+    );
+}
+
+#[test]
 fn owner_once_days_defaults_to_7_and_is_at_least_1() {
     let full = testing::text("yard.db");
     assert_eq!(
@@ -284,22 +314,35 @@ fn the_triage_role_needs_room_for_its_instructions() {
     Config::parse(&other, Path::new("")).unwrap();
 }
 
-/// parks.md section 2: each repo's `import.triage` reaches the park
-/// routing, surveyor when the repo sets none.
+/// parks.md section 2, D-741-1: each repo's triage role reaches the park
+/// routing: its `import.triage` when set, else `[console] triage`, else
+/// surveyor.
 #[test]
 fn park_routing_carries_each_repos_import_triage() {
     let text = testing::text("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "surveyor");
     assert_eq!(
         config.park_routing().repo_triage["example/widgets"],
         "surveyor"
     );
-    let named = format!("{text}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
+    let console =
+        format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\ntriage = \"switchyard\"\n");
+    let config = Config::parse(&console, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "switchyard");
+    assert_eq!(
+        config.park_routing().repo_triage["example/widgets"],
+        "switchyard"
+    );
+    assert_eq!(config.repo_triage("example/unlisted"), "switchyard");
+    let named = format!("{console}\n[repos.\"example/widgets\".import]\ntriage = \"flywheel\"\n");
     let config = Config::parse(&named, Path::new("")).unwrap();
+    assert_eq!(config.repo_triage("example/widgets"), "flywheel");
     assert_eq!(
         config.park_routing().repo_triage["example/widgets"],
         "flywheel"
     );
+    assert_eq!(config.triage(), "switchyard");
 }
 
 #[test]
@@ -356,39 +399,15 @@ fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
     assert!(error.contains("workflow_diff_max_lines"), "{error}");
 }
 
+/// `quota_warn_pct` is gone (console-api.md, System, "Fuel"): System says
+/// which subscription runs out before its reset instead, so a config that
+/// sets it is refused as an unknown key.
 #[test]
-fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+fn quota_warn_pct_is_no_longer_a_console_key() {
     let text = testing::text("yard.db");
-    assert_eq!(
-        Config::parse(&text, Path::new(""))
-            .unwrap()
-            .quota_warn_pct(),
-        20
-    );
-    let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
-    assert_eq!(
-        Config::parse(&console(""), Path::new(""))
-            .unwrap()
-            .quota_warn_pct(),
-        20
-    );
-    for pct in [1, 35, 100] {
-        let set = console(&format!("quota_warn_pct = {pct}\n"));
-        assert_eq!(
-            Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
-            pct
-        );
-    }
-    for pct in [0, 101] {
-        let error = Config::parse(
-            &console(&format!("quota_warn_pct = {pct}\n")),
-            Path::new(""),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("[console] quota_warn_pct is"), "{error}");
-        assert!(error.contains("1 to 100"), "{error}");
-    }
+    let set = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\nquota_warn_pct = 20\n");
+    let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("quota_warn_pct"), "{error}");
 }
 
 #[test]
@@ -720,8 +739,8 @@ fn a_worker_token_is_read_against_the_file_and_needs_worker_listen() {
         "{error}"
     );
     let listen = token.replacen(
-        "backup_keep = 24\n",
-        "backup_keep = 24\nworker_listen = \"127.0.0.1:7879\"\n",
+        "backup_keep = 6\n",
+        "backup_keep = 6\nworker_listen = \"127.0.0.1:7879\"\n",
         1,
     );
     let config = Config::parse(&listen, Path::new("etc")).unwrap();

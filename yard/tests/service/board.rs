@@ -12,7 +12,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
     let waiter = {
         let path = path.clone();
         std::thread::spawn(move || {
-            cli::run(&cli(
+            run_cli(&cli(
                 &path,
                 &["wait", "--for", "owner", "--after", "0", "--timeout", "30"],
             ))
@@ -24,7 +24,7 @@ fn a_wait_through_the_socket_returns_a_post_written_after_it_began() {
 
     let body = world.dir.join("question.md");
     std::fs::write(&body, question("Which tier?")).unwrap();
-    let posted = cli::run(&cli(
+    let posted = run_cli(&cli(
         &path,
         &[
             "post",
@@ -71,7 +71,7 @@ fn a_card_posted_through_the_socket_goes_as_its_text_and_is_stored() {
             "values": {"ok": true}}"#,
     )
     .unwrap();
-    let posted = cli::run(&cli(
+    let posted = run_cli(&cli(
         &path,
         &[
             "post",
@@ -104,7 +104,7 @@ fn a_wait_with_a_timeout_too_long_to_count_gets_an_error_response_through_the_so
     let server = world.server();
     std::thread::spawn(move || server.serve(listener));
 
-    let refused = cli::run(&cli(
+    let refused = run_cli(&cli(
         &world.config_path,
         &[
             "wait",
@@ -162,7 +162,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     let ticket = world.ticket("one", TicketKind::Task);
     let t = ticket.to_string();
 
-    let made = cli::run(&cli(
+    let made = run_cli(&cli(
         path,
         &[
             "--direct",
@@ -181,7 +181,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     ))
     .unwrap();
     assert_eq!(made.text, "1");
-    let answer = cli::run(&cli(
+    let answer = run_cli(&cli(
         path,
         &[
             "--direct",
@@ -201,7 +201,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     .unwrap();
     assert_eq!(answer.value["reply_to"], 1);
 
-    let flywheel = cli::run(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
+    let flywheel = run_cli(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
     // `--direct` reads the system clock, so the time is not checked here.
     assert!(
         flywheel
@@ -215,13 +215,13 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         "{}",
         flywheel.text
     );
-    let open = cli::run(&cli(
+    let open = run_cli(&cli(
         path,
         &["--direct", "read", "--for", "all", "--open-questions"],
     ))
     .unwrap();
     assert_eq!(open.text, "", "the answer closed question 1");
-    let body = cli::run(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
+    let body = run_cli(&cli(path, &["--direct", "read", "--id", "2"])).unwrap();
     assert_eq!(body.text, "normal");
 
     // clap refuses these before anything is sent.
@@ -282,12 +282,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
         ],
         vec!["--direct", "read", "--id", "77"],
     ] {
-        assert!(
-            cli::run(&cli(path, &args)).is_err(),
-            "{args:?} was accepted"
-        );
+        assert!(run_cli(&cli(path, &args)).is_err(), "{args:?} was accepted");
     }
-    let everyone = cli::run(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
+    let everyone = run_cli(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
     // The question and its answer: the refused posts wrote nothing.
     assert_eq!(everyone.text.lines().count(), 2);
 }
@@ -300,7 +297,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
     let yard = |args: &[&str]| {
         let mut all = vec!["--direct"];
         all.extend(args);
-        cli::run(&cli(path, &all))
+        run_cli(&cli(path, &all))
     };
     let root = yard(&[
         "post",
@@ -339,7 +336,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         "why?",
     ])
     .unwrap();
-    assert_eq!(reply.value["addressee"], "surveyor");
+    assert_eq!(reply.value["addressee"], "all");
     assert!(
         yard(&[
             "post",
@@ -352,33 +349,36 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
             "--text",
             "x",
         ])
-        .is_err()
+        .is_ok(),
+        "any role posts in any thread"
     );
 
     let topic = yard(&["read", "--topic", "2"]).unwrap();
     let lines: Vec<&str> = topic.text.lines().collect();
-    // The owner owes the unanswered question through its own replies, and
-    // surveyor the reply to the owner's.
-    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor");
+    // Every poster is subscribed, whoever the thread was first for.
+    assert_eq!(lines[0], "topic\t1\topen\towner,surveyor,flywheel");
     assert!(lines[1].starts_with("1\t") && lines[2].starts_with("2\t"));
-    assert_eq!(lines[3], "seen: 2");
-    assert_eq!(lines.len(), 4);
+    assert!(lines[3].starts_with("3\t"));
+    assert_eq!(lines[4], "seen: 3");
+    assert_eq!(lines.len(), 5);
 
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
     assert_eq!(
         listed.text,
         format!(
-            "1\tquestion\t{t}\tsurveyor\towner,surveyor\t{}",
+            "1\tquestion\t{t}\tsurveyor,flywheel\tunread\t{}",
             question("Tier?")
         )
     );
 
     let closed = yard(&["close", "1", "--by", "owner", "--text", "settled"]).unwrap();
-    assert_eq!(closed.text, "3");
+    assert_eq!(closed.text, "4");
     assert_eq!(closed.value["kind"], "closed");
     let topic = yard(&["read", "--topic", "1"]).unwrap();
     assert!(
-        topic.text.starts_with("topic\t1\tclosed\t-\n"),
+        topic
+            .text
+            .starts_with("topic\t1\tclosed\towner,surveyor,flywheel\n"),
         "{}",
         topic.text
     );
@@ -409,4 +409,47 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
             "{args:?} parsed"
         );
     }
+}
+
+/// t-837, D-837-1: under `enforce = "on"`, `yard post --from <role> --file
+/// <png>` with the admin token stores the post with the file.
+#[test]
+fn an_admin_posts_a_file_as_a_role_through_the_socket_under_enforce_on() {
+    let world = enforcing_with("board-role-file-on", "");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+
+    let png = world.dir.join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    std::fs::write(&png, &bytes).unwrap();
+    let posted = run_cli(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file",
+            png.to_str().unwrap(),
+        ],
+    ))
+    .unwrap_or_else(|error| panic!("{error}"));
+    let post = posted.value["id"].as_i64().unwrap().to_string();
+    let read = run_cli(&cli(&path, &["read", "--id", &post])).unwrap();
+    assert_eq!(
+        read.value["files"].as_array().unwrap().len(),
+        1,
+        "{}",
+        read.value
+    );
+    assert_eq!(read.value["files"][0]["name"], json!("shot.png"));
 }

@@ -309,11 +309,11 @@ mod tests {
         store.place_topic(general, None, "surveyor").unwrap();
         assert!(store.is_placed(general).unwrap());
         store
-            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
+            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()])
             .unwrap();
         // A tag of the owner brings in no role.
         store
-            .new_post_tagged(&reply("surveyor", owner_tagged), &[OWNER.to_string()], &[])
+            .new_post_tagged(&reply("surveyor", owner_tagged), &[OWNER.to_string()])
             .unwrap();
         store.close_topic(closed, OWNER, None).unwrap();
         assert_eq!(untriaged(&store), [owner_tagged, waiting]);
@@ -350,14 +350,14 @@ mod tests {
         // `gone` finished over 30 days ago, `old` within them.
         clock.advance(Duration::from_secs(31 * 24 * 60 * 60));
         let old = store
-            .new_post_placed(&note("old work"), &[], &[], Some("old"), None)
+            .new_post_placed(&note("old work"), &[], Some("old"), None)
             .unwrap();
         store.close_topic(old.id, OWNER, None).unwrap();
         clock.advance(Duration::from_secs(8 * 24 * 60 * 60));
         let mut first = note("design thread");
         first.ticket = Some(ticket);
         let root = store
-            .new_post_placed(&first, &[], &[], Some("design"), None)
+            .new_post_placed(&first, &[], Some("design"), None)
             .unwrap()
             .id;
         for n in 1..=4 {
@@ -389,10 +389,10 @@ mod tests {
         let day = Duration::from_secs(24 * 60 * 60);
         clock.advance(day);
         let long = store
-            .new_post_placed(&note("a long thread"), &[], &[], Some("long"), None)
+            .new_post_placed(&note("a long thread"), &[], Some("long"), None)
             .unwrap();
         let stale = store
-            .new_post_placed(&note("another"), &[], &[], Some("stale"), None)
+            .new_post_placed(&note("another"), &[], Some("stale"), None)
             .unwrap();
         // `long` stays open for 60 days, `stale` closes after one.
         clock.advance(day);
@@ -418,7 +418,7 @@ mod tests {
         clock.advance(60 * MINUTE);
         store.new_post(&reply("surveyor", acknowledged)).unwrap();
         store
-            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
+            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()])
             .unwrap();
         assert_eq!(untriaged(&store), [acknowledged]);
     }
@@ -430,7 +430,7 @@ mod tests {
         work(&store, "other");
         let day = Duration::from_secs(24 * 60 * 60);
         let thread = store
-            .new_post_placed(&note("a long thread"), &[], &[], Some("long"), None)
+            .new_post_placed(&note("a long thread"), &[], Some("long"), None)
             .unwrap();
         clock.advance(60 * day);
         store

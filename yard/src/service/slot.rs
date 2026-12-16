@@ -10,8 +10,9 @@ use serde_json::json;
 
 use super::Shared;
 use super::gate::{CLAIM_WITHIN, Need};
-use crate::cli::{CliError, Output};
+use crate::cli::{CliError, Output, SlotCommand};
 use crate::config::Config;
+use crate::ports::job_runner::JobKind;
 use crate::ports::job_runner::slots::{self, SlotDirSize};
 use crate::store::Store;
 use crate::types::TicketId;
@@ -42,17 +43,21 @@ fn output(value: serde_json::Value, text: String) -> Output {
 }
 
 /// The repo of `lane`'s running job `job`; refused when `job` is not one.
-fn running_job_repo(store: &Store, lane: TicketId, job: &str) -> Result<String, CliError> {
+fn running_job_repo(
+    store: &Store,
+    lane: TicketId,
+    job: &str,
+) -> Result<(String, JobKind), CliError> {
     let running = store
         .jobs(lane)?
         .into_iter()
-        .any(|row| row.key == job && row.state.is_none());
-    if !running {
+        .find(|row| row.key == job && row.state.is_none());
+    let Some(running) = running else {
         return Err(CliError::Service(format!(
             "{job} is not a running job of {lane}: a slot is taken for the lane's own job"
         )));
-    }
-    Ok(store.ticket(lane)?.repo)
+    };
+    Ok((store.ticket(lane)?.repo, running.kind))
 }
 
 /// `yard slot take`: take a slot on `lane`'s host for its job `job`,
@@ -74,8 +79,14 @@ pub fn take(
     gone: &mut dyn FnMut() -> bool,
 ) -> Result<Output, CliError> {
     static NEXT: AtomicU64 = AtomicU64::new(1);
-    let repo = running_job_repo(store, lane, job)?;
-    let host = shared.host_of(lane, config);
+    let (repo, kind) = running_job_repo(store, lane, job)?;
+    // A reviewer's worktree is not written (repos.md section 3, slot_copy).
+    let copy_back = !matches!(kind, JobKind::Review | JobKind::Behaviour | JobKind::Verify);
+    // A job sent to the review worker runs there, so its build does too.
+    let host = match store.to_review_worker(job)? {
+        true => crate::store::REVIEW_WORKER.to_string(),
+        false => shared.host_of(lane, config),
+    };
     // Unique across restarts: a hold kept from before one keeps its key.
     let key = format!(
         "{job}{MARK}{}-{}",
@@ -112,6 +123,7 @@ pub fn take(
                 "check_env": settings.map(|settings| config.repo_check_env(settings)),
                 "job_build_dir": settings.map(|settings| settings.job_build_dir),
                 "cache_max_gb": settings.and_then(|settings| settings.cache_max_gb),
+                "copy_back": copy_back,
                 "timeout_secs": timeout.as_secs(),
             });
             Ok(output(value, format!("slot {slot} of {host}")))
@@ -120,6 +132,48 @@ pub fn take(
             json!({ "held": held.cause(), "why": held.to_string() }),
             format!("waiting for a build slot: {held}"),
         )),
+    }
+}
+
+/// The ticket whose job `command` is for, sent under the token of `name`
+/// whose scope is `scope`: a lane's, or a reviewer job's for the one job its
+/// token was minted for ([`own_job`]). Refused for any other caller.
+pub fn caller(
+    name: &str,
+    scope: Option<&serde_json::Value>,
+    command: &SlotCommand,
+) -> Result<TicketId, CliError> {
+    let ticket = |prefix: &str| name.strip_prefix(prefix).and_then(|t| t.parse().ok());
+    if let Some(lane) = ticket("lane:") {
+        return Ok(lane);
+    }
+    let Some(reviewer) = ticket("reviewer:") else {
+        return Err(CliError::Service(format!(
+            "{name} may not take a build slot: only a lane or a reviewer job does"
+        )));
+    };
+    let token_job = scope.and_then(|scope| scope.get("job")?.as_str());
+    own_job(name, token_job, command)?;
+    Ok(reviewer)
+}
+
+/// Whether `command`, sent under a reviewer job's token `name` minted for
+/// `token_job`, is for that job alone: a take names it, and a claim or free
+/// names a key held for it (`docs/design/pipeline.md`, section 2).
+pub fn own_job(name: &str, token_job: Option<&str>, command: &SlotCommand) -> Result<(), CliError> {
+    let job = match command {
+        SlotCommand::Take { job, .. } => Some(job.as_str()),
+        SlotCommand::Claim { key, .. } | SlotCommand::Free { key, .. } => {
+            key.split_once(MARK).map(|(job, _)| job)
+        }
+        SlotCommand::Run { job, .. } => Some(job.as_str()),
+    };
+    match (token_job, job) {
+        (Some(own), Some(job)) if own == job => Ok(()),
+        _ => Err(CliError::Service(format!(
+            "{name} may not take a build slot for another job: a reviewer job's token \
+             runs its own job's builds only"
+        ))),
     }
 }
 
@@ -137,12 +191,14 @@ fn owned(store: &Store, lane: TicketId, key: &str) -> Result<(), CliError> {
 }
 
 /// The hosts whose slots may hold a key: a lane's host can have changed
-/// since it took the slot.
-fn hosts(config: &Config) -> impl Iterator<Item = &String> {
+/// since it took the slot, and a reviewer job's build runs on the review
+/// worker when the job does.
+fn hosts(config: &Config) -> impl Iterator<Item = &str> {
     config
         .hosts
         .keys()
-        .chain(std::iter::once(&config.service.host))
+        .map(String::as_str)
+        .chain([config.service.host.as_str(), crate::store::REVIEW_WORKER])
 }
 
 /// `yard slot claim`: the guard of the slot `key`, running as `pid`, holds
@@ -495,6 +551,81 @@ mod tests {
         fn runs_here(&self, _host: &str) -> bool {
             !self.2.load(std::sync::atomic::Ordering::SeqCst)
         }
+    }
+
+    /// A reviewer job's token takes, claims and frees a slot for the job it
+    /// was minted for, and for no other (pipeline.md, section 2).
+    #[test]
+    fn a_reviewer_job_s_token_runs_builds_for_its_own_job_only() {
+        let name = "reviewer:t-530";
+        let own = Some("t-530-verify-1");
+        let take = |job: &str| SlotCommand::Take {
+            job: job.to_string(),
+            wait_ms: None,
+        };
+        let free = |key: &str| SlotCommand::Free {
+            key: key.to_string(),
+            peak_mem_mb: None,
+        };
+        let claim = |key: &str| SlotCommand::Claim {
+            key: key.to_string(),
+            pid: None,
+        };
+        let mine = format!("t-530-verify-1{MARK}1-1");
+        let theirs = format!("t-530-build-1{MARK}1-1");
+        assert!(own_job(name, own, &take("t-530-verify-1")).is_ok());
+        assert!(own_job(name, own, &claim(&mine)).is_ok());
+        assert!(own_job(name, own, &free(&mine)).is_ok());
+        assert!(own_job(name, own, &take("t-530-build-1")).is_err());
+        assert!(own_job(name, own, &claim(&theirs)).is_err());
+        assert!(own_job(name, own, &free(&theirs)).is_err());
+        assert!(own_job(name, own, &free("no-mark")).is_err());
+        // A token that names no job takes nothing.
+        assert!(own_job(name, None, &take("t-530-verify-1")).is_err());
+        // By the caller's token: a lane for any job of its own (yardd checks
+        // the job is the lane's), a reviewer for its token's job only.
+        let scope = serde_json::json!({ "job": "t-530-verify-1" });
+        let lane = caller("lane:t-530", None, &take("t-530-build-1"));
+        assert_eq!(lane.unwrap(), TicketId(530));
+        let verify = caller(name, Some(&scope), &take("t-530-verify-1"));
+        assert_eq!(verify.unwrap(), TicketId(530));
+        assert!(caller(name, Some(&scope), &take("t-530-build-1")).is_err());
+        assert!(caller(name, None, &take("t-530-verify-1")).is_err());
+        assert!(caller("worker:box", None, &take("t-530-build-1")).is_err());
+    }
+
+    /// A verify sent to the review worker takes its build slot there, where
+    /// it runs, and frees it there.
+    #[test]
+    fn a_job_sent_to_the_review_worker_takes_its_slot_there() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, &host).unwrap();
+        let job = store.new_job(run, id, JobKind::Verify).unwrap().key;
+        store
+            .order_review(&job, &crate::types::CommitSha("a".repeat(40)))
+            .unwrap();
+        let review = crate::store::REVIEW_WORKER;
+        shared.slots(review).set_cap(1);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        let key = taken.value["key"].as_str().unwrap().to_string();
+        assert!(taken.text.ends_with(review), "{}", taken.text);
+        assert_eq!(shared.slots(review).in_use(), 1);
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        free(&config, &store, &shared, id, &key, None).unwrap();
+        assert_eq!(shared.slots(review).in_use(), 0);
     }
 
     #[test]

@@ -46,7 +46,7 @@ fn refused(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> S
 }
 
 #[test]
-fn a_reply_goes_to_the_other_party_and_returns_its_post() {
+fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
     let (world, phone) = enrolled("w-reply");
     let note = root(&world, "owner", "surveyor", PostKind::Note, "look at t-3");
     let theirs = world
@@ -79,7 +79,7 @@ fn a_reply_goes_to_the_other_party_and_returns_its_post() {
         ),
         (
             "owner",
-            "surveyor",
+            "all",
             PostKind::Reply,
             "thanks",
             Some(note),
@@ -106,14 +106,14 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
-    // The owner replies in any open topic, and becomes a member by it.
+    // The owner replies in any open topic, and is subscribed by it.
     let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
     let path = format!("/api/topics/{between}/reply");
     let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
     assert_eq!(status, "200");
     assert!(
         topic(&world, between)
-            .members
+            .subscribers
             .contains(&"owner".to_string())
     );
     let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
@@ -341,7 +341,7 @@ fn a_close_writes_a_closed_post_from_the_owner_with_or_without_text() {
             last.kind,
             last.body.as_str()
         ),
-        ("owner", "surveyor", PostKind::Closed, "")
+        ("owner", "all", PostKind::Closed, "")
     );
 
     let worded = root(&world, "owner", "flywheel", PostKind::Note, "hi");
@@ -471,7 +471,7 @@ fn a_note_opens_a_topic_with_the_role_and_returns_its_id() {
         ),
         ("owner", "flywheel", PostKind::Note, "Check the Mac's disk.")
     );
-    assert_eq!(opened.owes.as_deref(), Some("flywheel"));
+    assert!(opened.waiting_on("flywheel").is_some());
 }
 
 #[test]
@@ -528,6 +528,46 @@ fn an_answer_without_a_session_gets_401_and_writes_nothing() {
 #[test]
 fn a_note_without_a_session_gets_401_and_writes_nothing() {
     sessionless_writes_nothing("w-note-unsigned", 3);
+}
+
+/// Posts sent as `sender` in the topics the owner is a party to, as a count.
+fn sent_by(world: &World, sender: &str) -> i64 {
+    let open = world.store.open_topics("owner").unwrap();
+    let closed = world.store.closed_topics("owner").unwrap();
+    open.iter()
+        .chain(&closed)
+        .flat_map(|t| std::iter::once(&t.root).chain(t.replies.iter()))
+        .filter(|post| post.sender == sender)
+        .count() as i64
+}
+
+#[test]
+fn only_a_request_in_the_owners_session_writes_a_post_sent_as_the_owner() {
+    let (world, phone) = enrolled("w-owner-only");
+    let paths = write_paths(&world);
+    let before = sent_by(&world, "owner");
+    // Not the owner's session: none, a forged token, a role's name.
+    for session in [None, Some("forged-token"), Some("surveyor"), Some("")] {
+        for (path, body) in &paths {
+            let answer = request(world.addr, session, "POST", path, body, None);
+            assert_eq!(status(&answer), "401", "{session:?} {path}: {answer}");
+        }
+    }
+    assert_eq!(
+        sent_by(&world, "owner"),
+        before,
+        "nothing sent as the owner"
+    );
+    // The owner's session: each write goes in, sent as the owner.
+    for (path, body) in &paths {
+        let (code, value) = post_json(world.addr, &phone, path, body);
+        assert_eq!(code, "200", "{path}: {value}");
+    }
+    assert_eq!(
+        sent_by(&world, "owner"),
+        before + 4,
+        "reply, close, answer, note"
+    );
 }
 
 #[test]

@@ -538,6 +538,9 @@ impl Store {
         };
         check_text(text)?;
         let tx = self.transaction()?;
+        if let Some(why) = self.removed_role(role)? {
+            return Err(StoreError::Board(why));
+        }
         if let Some(id) = trigger.ticket() {
             let ticket = self.ticket(id)?;
             if ticket.state == TicketState::Closed {
@@ -621,6 +624,9 @@ impl Store {
         };
         check_text(text)?;
         let tx = self.transaction()?;
+        if let Some(why) = self.removed_role(role)? {
+            return Err(StoreError::Board(why));
+        }
         let held: Vec<String> = self
             .commitments(Some(role), &[CommitmentState::Open])?
             .iter()
@@ -972,14 +978,12 @@ impl Store {
             ),
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
             headline: Some(super::posts::fit_headline(&format!(
                 "{} has owed a reply here for {}",
                 commitment.role,
                 age_words(at.0 - commitment.created_at.0)
             ))),
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,

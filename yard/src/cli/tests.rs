@@ -23,11 +23,14 @@ mod cards;
 mod charter;
 mod commands;
 mod decisions;
+mod environment_evidence;
 mod export;
+mod finding_cause;
 mod model_move;
 mod parks;
 mod red_main_verify;
 mod spec_gap_ruling;
+mod subscriptions;
 mod tickets;
 
 /// A quote of a line that still shows each of `open`, as a Verifier
@@ -319,6 +322,7 @@ fn parked_on_round_limit(name: &str, bodies: &[&str]) -> (World, Vec<i64>) {
             causes: Vec::new(),
             elsewhere: Vec::new(),
             titles: Default::default(),
+            failed: Vec::new(),
         };
         world
             .jobs
@@ -355,6 +359,7 @@ fn parked_on_surveyor(name: &str) -> World {
         causes: Vec::new(),
         elsewhere: Vec::new(),
         titles: Default::default(),
+        failed: Vec::new(),
     };
     world
         .jobs
@@ -977,7 +982,6 @@ fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, P
                 reply_to: Some(question.id),
                 body: "This doesn't tell me what the change is!".to_string(),
             },
-            &[],
             &[],
         )
         .unwrap();

@@ -1218,7 +1218,7 @@ fn block_and_unblock_edit_edges_and_refuse_a_cycle() {
 }
 
 #[test]
-fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
+fn close_closes_a_ticket_nothing_of_which_is_on_a_host_in_the_command() {
     let world = World::new("close");
     world.new_ticket("A", &[]);
     world.new_ticket("B", &["--blocked-by", "t-1"]);
@@ -1238,14 +1238,7 @@ fn close_requests_the_close_and_the_next_pass_closes_the_ticket() {
         requested.value["payload"],
         json!({"reason": "Won't do: superseded by t-2.", "by": "surveyor"})
     );
-    assert_eq!(
-        requested.text,
-        "t-1 close requested; the next `yard run t-1` closes it"
-    );
-    assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "open");
-
-    let done = world.yard(&["run", "t-1", "--host", "lane-host"]).unwrap();
-    assert_eq!(done.code, EXIT_DONE);
+    assert_eq!(requested.text, "t-1 closed");
     assert_eq!(world.value(&["ticket", "show", "t-1"])["state"], "closed");
     assert!(world.jobs.started().is_empty());
     let again = world.yard(&[&close[..], &["--by", "surveyor"]].concat());
@@ -2081,6 +2074,24 @@ fn ticket_new_refuses_a_repo_the_config_does_not_name_and_names_those_it_does() 
         "repo example/other is not in the config; the config has: example/widgets"
     );
     assert_eq!(world.value(&["ticket", "list"]), json!([]));
+}
+
+/// `ticket new --host` reads the workers yardd hears, so `--direct` refuses
+/// it and files nothing; `--help` lists the flag.
+#[test]
+fn ticket_new_with_a_host_needs_yardd_and_its_help_lists_the_flag() {
+    let world = World::new("new-host-direct");
+    let new = ["ticket", "new", "--repo", "example/widgets", "--title", "X"];
+    let error = world.yard(&[&new[..], &["--host", "lane-host"]].concat());
+    assert!(
+        matches!(error, Err(CliError::NeedsService("ticket new --host"))),
+        "{error:?}"
+    );
+    assert_eq!(world.value(&["ticket", "list"]), json!([]));
+    let help = Cli::try_parse_from(["yard", "ticket", "new", "--help"])
+        .unwrap_err()
+        .to_string();
+    assert!(help.contains("--host <HOST>"), "{help}");
 }
 
 #[test]

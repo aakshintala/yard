@@ -1164,7 +1164,7 @@ impl Runner {
     pub(crate) fn events(&self, key: &str, from: u64, max: u64) -> Result<Answer, PortError> {
         check_key(key)?;
         let dir = self.config.state.join(key);
-        let (lines, eof) = crate::ports::job_runner::builtin::read_events(&dir, from, max)
+        let (lines, eof) = crate::ports::job_runner::builtin::read_whole_events(&dir, from, max)
             .map_err(|error| failed(format!("events {key}: {error}")))?;
         let partial =
             fs::read(dir.join("events.jsonl")).is_ok_and(|b| b.last().is_some_and(|c| *c != b'\n'));
@@ -1356,6 +1356,9 @@ impl Runner {
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
+                GitCall::TakeMain { worktree, paths } => {
+                    json(serde_json::to_value(git.take_main(&worktree, &paths)?))
+                }
                 GitCall::RenumberMigrations {
                     worktree,
                     migrations,
@@ -1377,8 +1380,14 @@ impl Runner {
                 GitCall::DiscardStrays { worktree, to } => {
                     json(serde_json::to_value(git.discard_strays(&worktree, &to)?))
                 }
+                GitCall::MoveBranch { worktree, from, to } => json(serde_json::to_value(
+                    git.move_branch(&worktree, &from, &to)?,
+                )),
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
+                }
+                GitCall::MergeBase { worktree, commit } => {
+                    json(serde_json::to_value(git.merge_base(&worktree, &commit)?))
                 }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))
@@ -1474,10 +1483,27 @@ impl Runner {
                 GitCall::Bundle {
                     repo,
                     outgoing,
+                    kept: true,
+                    ..
+                } => json(serde_json::to_value(
+                    git.bundle_kept(&repo, ticket, outgoing)?,
+                )),
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
                     whole,
+                    kept: false,
                 } => json(serde_json::to_value(
                     git.bundle_with(&repo, ticket, outgoing, whole)?,
                 )),
+                GitCall::BundlePart { repo, offset } => {
+                    json(serde_json::to_value(git.bundle_part(
+                        &repo,
+                        ticket,
+                        offset,
+                        crate::ports::git::live::bundle::BUNDLE_PART_MAX,
+                    )?))
+                }
                 GitCall::ClosedWorkflows { repo } => {
                     json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }

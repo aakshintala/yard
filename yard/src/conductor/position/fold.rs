@@ -134,6 +134,9 @@ impl Facts {
         let mut facts = Facts::default();
         // The run is kept by reference and cloned once, at the end.
         let mut repeated: Option<(&Event, u32)> = None;
+        // The head the last check results ran on, and how many in a row, with
+        // nothing but wip saves and job bookkeeping between (t-762).
+        let mut same_head: Option<(&crate::types::CommitSha, u32)> = None;
         // The reason of the last park, until an unpark releases it.
         let mut last_park = None;
         // The step of that park.
@@ -152,6 +155,7 @@ impl Facts {
                 | Event::QuestionsAnswered { .. }
                 | Event::QuestionAnswered { .. }
                 | Event::FindingsSettled { .. }
+                | Event::FindingsCauseSet { .. }
                 | Event::CloseRequested { .. }
                 | Event::RoundsAcknowledged { .. }
                 | Event::SecondReviewApproved { .. }
@@ -212,6 +216,24 @@ impl Facts {
                     Some((last, count)) if no_progress(last, event) => *count += 1,
                     _ => repeated = Some((event, 1)),
                 },
+            }
+            match event {
+                Event::Checked { commit, .. } | Event::CheckFailed { commit, .. } => {
+                    match &mut same_head {
+                        Some((last, count)) if *last == commit => *count += 1,
+                        _ => same_head = Some((commit, 1)),
+                    }
+                }
+                Event::Other { name, .. }
+                    if crate::store::is_wip(name)
+                        || name == crate::store::BUILD_CLEARED
+                        || crate::store::is_review_note(name) => {}
+                Event::JobEnded { .. }
+                | Event::Parked(_)
+                | Event::JobModelPicked { .. }
+                | Event::JobStarted { .. }
+                | Event::CheckStarted { .. } => {}
+                _ => same_head = None,
             }
             // The node an answer sent the ticket back to is done again once
             // a job of it ends done.
@@ -501,6 +523,23 @@ impl Facts {
                     facts.pushed = Some(commit.clone());
                     facts.pushed_all.push(commit.clone());
                 }
+                // The same tree as the head it replaced: the check and a
+                // command's pass on that head hold for it (a receipt is for
+                // a tree), so neither runs again.
+                Event::PushRebuilt {
+                    replaced, commit, ..
+                } => {
+                    for held in [&mut facts.head, &mut facts.checked] {
+                        if held.as_ref() == Some(replaced) {
+                            *held = Some(commit.clone());
+                        }
+                    }
+                    for (_, passed) in &mut facts.commands {
+                        if passed == replaced {
+                            *passed = commit.clone();
+                        }
+                    }
+                }
                 // A head pushed by hand: pushed, not checked, made by no job,
                 // and not reviewed, so the first review runs on it again. A
                 // fix that waited on its verify waits no more: the reviews of
@@ -741,6 +780,8 @@ impl Facts {
                     causes,
                     reading,
                     unquoted,
+                    failed,
+                    refused,
                     node,
                     ..
                 } => {
@@ -750,6 +791,22 @@ impl Facts {
                     for (id, cause) in causes {
                         facts.set_cause(*id, *cause);
                     }
+                    // A verify that keeps a finding `environment` may omit
+                    // the cause and its evidence, as its cause stands
+                    // (review-rounds.md, section 1d): the command an
+                    // earlier verify named stays for it, and fresh evidence
+                    // replaces it. A finding no longer `environment` keeps
+                    // none.
+                    let mut kept = std::mem::take(&mut facts.verify_failed);
+                    kept.retain(|(id, _)| {
+                        !failed.iter().any(|(given, _)| given == id)
+                            && facts
+                                .causes
+                                .iter()
+                                .any(|(known, cause)| known == id && *cause == Cause::Environment)
+                    });
+                    kept.extend(failed.iter().cloned());
+                    facts.verify_failed = kept;
                     let live = |ids: &[FindingId]| -> Vec<FindingId> {
                         let settled = &facts.settled;
                         ids.iter()
@@ -775,6 +832,12 @@ impl Facts {
                         .into_iter()
                         .filter(|id| facts.open_findings.contains(id) && !retried.contains(id))
                         .collect();
+                    let counted: Vec<FindingId> = facts
+                        .open_findings
+                        .iter()
+                        .copied()
+                        .filter(|id| !unquoted.contains(id) && !refused.contains(id))
+                        .collect();
                     facts.left_open = facts
                         .open_findings
                         .iter()
@@ -784,9 +847,10 @@ impl Facts {
                                 .iter()
                                 .find(|(known, _)| known == id)
                                 .map_or(0, |(_, count)| *count);
-                            (*id, before + u32::from(!unquoted.contains(id)))
+                            (*id, before + u32::from(counted.contains(id)))
                         })
                         .collect();
+                    facts.verify_counted = counted;
                     facts.fix_unverified = !unquoted.is_empty();
                     facts.unquoted = unquoted;
                 }
@@ -803,6 +867,15 @@ impl Facts {
                     facts.open_findings.retain(|id| !findings.contains(id));
                     facts.surveyor.retain(|id| !findings.contains(id));
                     facts.left_open.retain(|(id, _)| !findings.contains(id));
+                }
+                // A role corrected the findings' cause: an `environment`
+                // one put right no longer parks the fix (t-757).
+                Event::FindingsCauseSet {
+                    findings, cause, ..
+                } => {
+                    for finding in findings {
+                        facts.set_cause(*finding, *cause);
+                    }
                 }
                 Event::MergeRefused {
                     commit, message, ..
@@ -902,8 +975,15 @@ impl Facts {
                         && !facts.fix_unverified
                     {
                         facts.fix_unverified = true;
-                        facts.left_open.retain_mut(|(_, count)| {
-                            *count -= 1;
+                        // Only the findings that verify counted lose the
+                        // count: one it did not (its cause was refused, or
+                        // its quote missing) keeps what an earlier verify
+                        // gave it.
+                        let counted = std::mem::take(&mut facts.verify_counted);
+                        facts.left_open.retain_mut(|(id, count)| {
+                            if counted.contains(id) {
+                                *count = count.saturating_sub(1);
+                            }
                             *count > 0
                         });
                     }
@@ -1101,6 +1181,7 @@ impl Facts {
             }
         }
         facts.repeated = repeated.map(|(event, count)| (event.clone(), count));
+        facts.same_head_checks = same_head.map(|(commit, count)| (commit.clone(), count));
         facts
     }
 }
