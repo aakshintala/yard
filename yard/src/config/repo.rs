@@ -275,6 +275,13 @@ pub struct Repo {
     pub ticket_template: Option<PathBuf>,
     #[serde(default)]
     pub pr_template: Option<PathBuf>,
+    /// The PR's title and the squash commit's subject (repos.md section
+    /// 2), templates over `{id}`, `{title}` and `{issue}`. Unset: the
+    /// ticket's title, and the PR's title.
+    #[serde(default)]
+    pub pr_title: Option<crate::subjects::Subject>,
+    #[serde(default)]
+    pub commit_message: Option<crate::subjects::Subject>,
     /// This repo's own briefs directory (repos.md, "A repo's own briefs"),
     /// resolved as `[jobs] briefs` is: a file in it wins over the same file
     /// in `[jobs] briefs` for jobs of this repo's tickets. Unset: none.

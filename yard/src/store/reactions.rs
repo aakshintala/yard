@@ -89,14 +89,14 @@ fn item_text(reactors: &[(String, Vec<String>)], post: &Post) -> String {
 
 impl Store {
     /// React to post `post` as `by` with `emoji`. The post must be in a
-    /// thread, `by` a member of it or the owner; a closed thread takes it
+    /// thread, `by` a configured role or the owner; a closed thread takes it
     /// and stays closed. Reacting twice with the same emoji does nothing.
     pub fn react(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
         check_emoji(emoji)?;
         let tx = self.join()?;
         let target = self.post(post)?;
         let root = self.topic_root(post)?;
-        if by != OWNER && !self.is_member(root.id, by)? {
+        if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::NotAParty {
                 name: by.to_string(),
                 topic: root.id,
@@ -131,7 +131,7 @@ impl Store {
     pub fn unreact(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
         check_emoji(emoji)?;
         let root = self.topic_root(post)?;
-        if by != OWNER && !self.is_member(root.id, by)? {
+        if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::NotAParty {
                 name: by.to_string(),
                 topic: root.id,

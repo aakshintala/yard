@@ -523,7 +523,7 @@ fn p(path: &Path) -> &str {
 
 /// Run `git -C dir args` with a fixed identity, returning trimmed stdout.
 fn run_git(dir: &Path, args: &[&str]) -> String {
-    let output = crate::testing::command("git")
+    let output = crate::testing::command(crate::testing::git())
         .arg("-C")
         .arg(dir)
         .args(args)
@@ -1460,7 +1460,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
     let _ = std::fs::remove_dir_all(&repo);
     std::fs::create_dir_all(&repo).unwrap();
     let git = |args: &[&str]| {
-        let out = crate::testing::command("git")
+        let out = crate::testing::command(crate::testing::git())
             .current_dir(&repo)
             .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
@@ -4685,7 +4685,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         setup.record("DONE", "Done.");
         fs::write(setup.bin("claude.hold"), "").unwrap();
         let mut config = setup.config();
-        config.job_timeout = Some(Duration::from_secs(10));
+        config.job_timeout = Some(Duration::from_secs(2));
         let runner = LiveJobRunner::new(config);
         let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
         wait_for_file(&setup.job_dir(key).join("exit"));
@@ -4706,7 +4706,7 @@ fn the_supervisor_cancels_a_model_job_past_its_limit_with_nobody_waiting() {
         Some(JobState::Failed)
     );
     let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("ran past its timeout of 10 s"), "{log}");
+    assert!(log.contains("ran past its timeout of 2 s"), "{log}");
 }
 
 /// H2: a resume continues the first job's harness session with the prompt

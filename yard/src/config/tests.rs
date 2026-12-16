@@ -6,6 +6,7 @@ mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod sections;
+mod subjects;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
@@ -1195,6 +1196,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         pipeline: None,
         ticket_template: None,
         pr_template: None,
+        pr_title: None,
+        commit_message: None,
         briefs: None,
         job_build_dir: JobBuildDir::Slot,
         cache_max_gb: None,

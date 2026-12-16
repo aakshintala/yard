@@ -1226,6 +1226,12 @@
 1715 yard/src/store/mod.rs
 # t-350: readiness work (the build commit in the worker protocol's VERSION, with its test) grew this file
 1527 yard/src/worker/protocol.rs
+# t-696: owes asserts became needs checks, and a titled record subscribes the owner
+1536 yard/src/store/owner_said.rs
+# t-696: subscribe and unsubscribe tests beside the other topic tests
+1973 yard/src/cli/tests/board.rs
+# t-696: the posts_to test helper follows a close, now addressed to all, through its thread
+1757 yard/src/store/conditions.rs
 # t-762: the fake's merge_main answers a refused merge (MergeBlocked), so the conductor's park on it is tested beside the other merge_main answers
 1551 yard/src/ports/git/fake.rs
 # t-762: the wire carries a refused merge of main as its own error kind, with its case in the round-trip test of every kind
@@ -1314,3 +1320,5 @@
 1829 yard/src/worker/runner.rs
 # t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
 1734 yard/src/store/mod.rs
+# t-655: its conductor Config literal names subjects
+2901 yard/tests/job_end.rs
