@@ -2,9 +2,10 @@
 # Yard's own `check_tests`: runs again the failed tests named in its
 # arguments, from the repo root, as the local check's rerun and base run do.
 #   - a name with no space is a libtest name: `cargo test -- --exact <names>`
-#     in yard/ and again in app/, the two workspaces whose check runs cargo
-#     test (a name of one matches nothing in the other, which exits 0 having
-#     run no test; t-864);
+#     in yard/, and then in app/ for each name yard/'s run printed no
+#     `test <name> ... ` line for (a name of one workspace matches nothing in
+#     the other, which exits 0 having run no test; t-864). A yard test is
+#     rerun without building app/, whose build may fail for another reason;
 #   - a name with a space is the console's (`app.test.js: FAIL <name>` or
 #     `FAIL headless Chrome:`): console/check.sh runs again whole, since its
 #     tests cannot be picked one by one.
@@ -24,9 +25,17 @@ done
 
 status=0
 if [ "${#libtest[@]}" -gt 0 ]; then
-  for workspace in yard app; do
-    (cd "$workspace" && cargo test -- --exact "${libtest[@]}") || status=$?
+  out="$(mktemp)"
+  (cd yard && cargo test -- --exact "${libtest[@]}") 2>&1 | tee "$out"
+  status="${PIPESTATUS[0]}"
+  rest=()
+  for name in "${libtest[@]}"; do
+    grep -qF "test $name ... " "$out" || rest+=("$name")
   done
+  rm -f "$out"
+  if [ "${#rest[@]}" -gt 0 ]; then
+    (cd app && cargo test -- --exact "${rest[@]}") || status=$?
+  fi
 fi
 if [ "$console" = 1 ]; then
   bash yard/console/check.sh || status=$?

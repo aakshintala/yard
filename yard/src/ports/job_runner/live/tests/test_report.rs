@@ -271,31 +271,42 @@ fn a_rerun_that_passes_makes_a_failure_of_another_runner_flaky() {
     assert_eq!(failed, ["widgets::a"]);
 }
 
-/// A rerun in libtest's `--quiet` mode prints dots, no `ok` line per test: it
-/// shows the first run's failures passed when its `test result: ok` lines
-/// count at least that many passed tests, and shows nothing when they count
-/// none (t-864).
+/// A rerun in libtest's `--quiet` mode prints dots, no `ok` line per test, so
+/// a count of passes cannot say which test passed: with one libtest failure, a
+/// `test result: ok. <n> passed` with n over 0 shows it passed; with none
+/// passed, or with several failures (two passes might be one test in two
+/// binaries), nothing is read (t-864).
 #[test]
-fn a_quiet_rerun_makes_a_failure_flaky_only_when_it_passed_tests() {
-    for (rerun, flaky, failed) in [
+fn a_quiet_rerun_makes_a_failure_flaky_only_when_it_passed_that_test() {
+    let two = ["widgets::a", "widgets::b"];
+    for (first, rerun, flaky, failed) in [
         (
-            "echo '..'; echo 'test result: ok. 2 passed; 0 failed'",
-            vec!["widgets::a", "widgets::b"],
+            vec!["widgets::a"],
+            "echo '.'; echo 'test result: ok. 1 passed; 0 failed'",
+            vec!["widgets::a"],
             vec![],
         ),
         (
+            vec!["widgets::a"],
             "echo 'running 0 tests'; echo 'test result: ok. 0 passed; 0 failed'",
             vec![],
-            vec!["widgets::a", "widgets::b"],
+            vec!["widgets::a"],
+        ),
+        (
+            two.to_vec(),
+            "echo '..'; echo 'test result: ok. 2 passed; 0 failed'",
+            vec![],
+            two.to_vec(),
         ),
     ] {
         let setup = Setup::new("check-rerun-quiet");
         let lane = setup.repo();
         let mut config = setup.config();
-        config.check = setup.script(
-            "check.sh",
-            "echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101\n",
-        );
+        let lines: String = first
+            .iter()
+            .map(|t| format!("echo 'test {t} ... FAILED'; "))
+            .collect();
+        config.check = setup.script("check.sh", &format!("{lines}exit 101\n"));
         config.check_tests = Some(setup.script("check_tests.sh", &format!("{rerun}\n")));
         let runner = LiveJobRunner::new(config);
         let spec = JobSpec {

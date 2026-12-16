@@ -757,11 +757,11 @@ impl LiveJobRunner {
             // rerun's exit says it passed.
             let first_log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
             let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-            // A rerun in libtest's `--quiet` mode prints no line per test: it
-            // shows the failures passed when it passed at least as many
-            // tests as the first run's libtest failures.
+            // A rerun in libtest's `--quiet` mode prints no line per test, so
+            // a count of passes cannot say which test passed: with one
+            // libtest failure, a pass is that test's; with more, none is read.
             let libtest = first.iter().filter(|t| libtest_failed_in(&first_log, t));
-            let quiet = quiet_passed(&log).is_some_and(|n| n >= libtest.count());
+            let quiet = libtest.count() == 1 && quiet_passed(&log).is_some_and(|n| n >= 1);
             let (flaky, still) = first.into_iter().partition(|test| {
                 !libtest_failed_in(&first_log, test) || quiet || passes_in(&log, test)
             });
