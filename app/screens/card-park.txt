@@ -1,9 +1,8 @@
 thread "" 0 28 390 1306 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "General" 134 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "General" 124 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
 thread-posts "" 0 76 390 1186 bg=#e0e0e0 ink=#202020
 thread-top "" 16 887 358 28 bg=#e0e0e0 ink=#606060
 thread-about "About t-38." 16 899 358 12 bg=#e0e0e0 ink=#606060
@@ -24,10 +23,8 @@ hand-60 "" 54 1118 110 24 bg=#e0e0e0 ink=#202020 label="Hand to a role"
 - "Flywheel" 54 1206 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 116 1210 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 54 1228 320 22 bg=#e0e0e0 ink=#202020
-- "Attach" 28 1291 41 20 bg=#e0e0e0 ink=#202020
-reply "" 89 1275 222 51 bg=#e0e0e0 ink=#808080
-send "" 318 1275 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 1277 32 20 bg=#e0e0e0 ink=#808080
+reply "" 68 1275 254 51 bg=#e0e0e0 ink=#808080
+send "" 330 1275 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0

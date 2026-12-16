@@ -334,3 +334,42 @@ fn a_ticket_placed_at_repair_and_unparked_runs_it_checks_once_and_pushes() {
     assert_eq!(jobs_of(&world, JobKind::Build).len(), builds + 1);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
 }
+
+/// t-898: a ticket placed at the fix and unparked runs the fix once, checks
+/// and pushes: once the fix has ended, the placement is not read again as
+/// a reason to run it, so no second fix and no `no_progress` park on
+/// identical `fix.done`.
+#[test]
+fn a_ticket_placed_at_fix_and_unparked_runs_it_once_checks_and_pushes() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .jobs
+        .script(JobKind::Check, JobState::Failed, JobOutput::None);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::JobFailed);
+
+    world.append(
+        ticket,
+        &Event::TicketPlaced {
+            node: "fix".to_string(),
+            by: "flywheel".to_string(),
+            decision: "D-1-1".to_string(),
+        },
+    );
+    job_retries::unpark(&world, ticket);
+    // The review raises a finding, which the fix's verify then judges.
+    verify_and_close::one_finding(&world);
+    let report = world.run(ticket);
+    let record = world.record(ticket);
+    assert_eq!(report, done(), "{record:?}");
+
+    let count = |name: &str| record.iter().filter(|n| *n == name).count();
+    assert_eq!(count("fix.done"), 1, "{record:?}");
+    assert_eq!(count("check.done"), 1, "{record:?}");
+    assert_eq!(count("push.done"), 1, "{record:?}");
+    assert_eq!(count("verify.done"), 1, "{record:?}");
+    assert_eq!(count("parked"), 1, "{record:?}");
+}

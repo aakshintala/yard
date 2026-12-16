@@ -87,6 +87,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             environment_hints: Vec::new(),
             docs: Default::default(),
             merge: Default::default(),
+            fix_cancel: Default::default(),
             receipt_days: 0,
             merge_lock_lease: std::time::Duration::from_secs(60),
             rerun_failed_checks: true,
