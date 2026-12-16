@@ -76,6 +76,8 @@ pub fn ask_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
+    #[cfg(test)]
+    refuse_live(&socket.display().to_string(), only_test_socket(socket))?;
     let Some(within) = within else {
         return ask_socket(socket, request);
     };
@@ -149,6 +151,8 @@ pub fn ask_url_within(
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
     crate::config::check_url(url).map_err(CliError::Usage)?;
+    #[cfg(test)]
+    refuse_live(url, only_test_url(url))?;
     let Some(token) = &request.token else {
         return Err(CliError::Usage(format!(
             "{url}: the network API needs a token: set YARD_TOKEN or [client] token_file"
@@ -226,5 +230,69 @@ pub fn ask_url_within(
         Err(_) => Err(CliError::Service(format!(
             "{url} answered {status} with no yard answer"
         ))),
+    }
+}
+
+/// A test client reaches only an address of the test's own: a socket in a
+/// temp dir or a loopback URL. Anything else, such as the live `yardd` a
+/// lane's environment names, is refused before a byte is sent (t-905).
+#[cfg(test)]
+fn refuse_live(target: &str, own: bool) -> Result<(), CliError> {
+    if own {
+        return Ok(());
+    }
+    Err(CliError::Usage(format!(
+        "a test reached for {target}, which is not its own socket or loopback URL: \
+         give the client an address from the test's temp dir"
+    )))
+}
+
+#[cfg(test)]
+fn only_test_socket(socket: &Path) -> bool {
+    let roots = [
+        crate::testing::temp_root().to_path_buf(),
+        crate::testing::shared_root().to_path_buf(),
+        std::env::temp_dir(),
+        Path::new("/tmp").to_path_buf(),
+    ];
+    roots.iter().any(|root| socket.starts_with(root))
+}
+
+#[cfg(test)]
+fn only_test_url(url: &str) -> bool {
+    let host = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['/', '?'])
+        .next()
+        .unwrap_or("");
+    ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|own| host == *own || host.strip_prefix(own).is_some_and(|r| r.starts_with(':')))
+}
+
+#[cfg(test)]
+mod guard {
+    use super::*;
+
+    #[test]
+    fn a_test_client_refuses_an_address_that_is_not_its_own() {
+        assert!(!only_test_socket(Path::new("/var/lib/yard/yardd.sock")));
+        assert!(only_test_socket(
+            &crate::testing::temp_root().join("a.sock")
+        ));
+        assert!(!only_test_url("https://yard.example.org/x"));
+        assert!(only_test_url("http://127.0.0.1:8080"));
+        let request = Request {
+            command: crate::cli::Command::Review {
+                command: crate::cli::ReviewCommand::AutoMerge,
+            },
+            stdin: String::new(),
+            token: Some("t".into()),
+        };
+        let live = ask(Path::new("/var/lib/yard/yardd.sock"), &request).unwrap_err();
+        assert!(live.to_string().contains("not its own"), "{live}");
+        let url = ask_url("https://yard.example.org", &request).unwrap_err();
+        assert!(url.to_string().contains("not its own"), "{url}");
     }
 }

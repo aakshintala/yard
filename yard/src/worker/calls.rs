@@ -320,6 +320,22 @@ impl Worker {
     /// writes, is never asked for, since the token goes to the runner where
     /// jobs run.
     pub(super) fn github_token(&self, repo: &str) -> Result<String, String> {
+        let output = self
+            .github_token_command(repo)
+            .output()
+            .map_err(|e| format!("{}: {e}", self.config.yard.display()))?;
+        let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        match (output.status.success(), token.is_empty()) {
+            (true, false) => Ok(token),
+            _ => Err(format!(
+                "yardd gave no GitHub token for {repo}: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            )),
+        }
+    }
+
+    /// The `yard gh-token` [`Worker::github_token`] runs, not yet run.
+    pub(super) fn github_token_command(&self, repo: &str) -> std::process::Command {
         use std::process::{Command, Stdio};
         let mut command = Command::new(&self.config.yard);
         command
@@ -343,17 +359,7 @@ impl Worker {
         if self.config.url.is_none() {
             command.env_remove("YARD_CONFIG");
         }
-        let output = command
-            .output()
-            .map_err(|e| format!("{}: {e}", self.config.yard.display()))?;
-        let token = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        match (output.status.success(), token.is_empty()) {
-            (true, false) => Ok(token),
-            _ => Err(format!(
-                "yardd gave no GitHub token for {repo}: {}",
-                String::from_utf8_lossy(&output.stderr).trim()
-            )),
-        }
+        command
     }
 
     /// Remove each version no pending or running job names, keeping
