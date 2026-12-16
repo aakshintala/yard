@@ -20,6 +20,7 @@ fn the_review_worker_s_kept_slot_run_hold_is_restored_when_it_registers() {
         yard: PathBuf::from("yard"),
         shared: shared.clone(),
         silence: SILENCE,
+        register_timeout: REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     let store = Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();

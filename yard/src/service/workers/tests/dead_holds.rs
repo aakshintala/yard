@@ -52,6 +52,7 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
         yard: PathBuf::from("yard"),
         shared: shared.clone(),
         silence: SILENCE,
+        register_timeout: REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     let keys = |store: &Store| -> Vec<String> {
@@ -138,6 +139,7 @@ impl Beating {
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
+            register_timeout: REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         Beating {

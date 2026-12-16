@@ -498,3 +498,6 @@ mod run_mark;
 
 #[path = "service/close_now.rs"]
 mod close_now;
+
+#[path = "service/lost_jobs.rs"]
+mod lost_jobs;

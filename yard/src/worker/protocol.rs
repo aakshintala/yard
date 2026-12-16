@@ -20,11 +20,11 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// The protocol both sides speak: a worker whose `register.protocol` differs
 /// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
 /// with any change to a message either side sends: a new message or call, a
-/// new required field, a changed meaning. `PROTOCOL` changes with the
-/// messages, which the crate version does not (t-719): the test in
-/// `protocol/fingerprint.rs` fails when this module's types change and it
-/// did not.
-pub const PROTOCOL: u32 = 15;
+/// new required field, a changed meaning (t-719): the test in
+/// `protocol/fingerprint.rs` fails until it is raised, and regenerates it in
+/// `protocol/version.rs`.
+pub use version::PROTOCOL;
+mod version;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -347,6 +347,16 @@ pub enum GitCall {
     Uncommitted {
         worktree: Worktree,
     },
+    /// [`crate::ports::git::Git::restore_saved`].
+    RestoreSaved {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::unused_save`].
+    UnusedSave {
+        repo: String,
+        #[serde(default)]
+        head: Option<CommitSha>,
+    },
     WorktreeDiff {
         worktree: Worktree,
     },
@@ -413,6 +423,11 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Leave nothing out, not even what the base branch held: yardd
+        /// keeps a `workflow_edit` park's head in a clone that may lack it
+        /// (parks.md section 3b, D-816-1).
+        #[serde(default)]
+        entire: bool,
         /// Keep the bundle (always whole) in a file and answer its size in
         /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
         /// reply passes the cap on a worker's line.
@@ -461,6 +476,7 @@ impl GitCall {
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::RestoreSaved { worktree }
             | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
@@ -475,6 +491,7 @@ impl GitCall {
             | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
+            | GitCall::UnusedSave { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
@@ -510,7 +527,8 @@ impl GitCall {
     }
 
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// removals, clearing its build output, reading its wip ref for an unused
+    /// save before the branch's delete removes it, deleting its saved ref 30 days
     /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
@@ -520,6 +538,7 @@ impl GitCall {
             self,
             GitCall::RemoveWorktree { .. }
                 | GitCall::ClearBuild { .. }
+                | GitCall::UnusedSave { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }

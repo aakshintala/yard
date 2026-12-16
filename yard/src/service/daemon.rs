@@ -606,6 +606,8 @@ pub(super) fn start_listeners(
             shared: shared.clone(),
 
             silence: workers::SILENCE,
+
+            register_timeout: workers::REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || workers.serve(tcp));
     }
