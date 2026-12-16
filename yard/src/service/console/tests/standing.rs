@@ -52,7 +52,7 @@ fn direct_names_the_standing_topic_and_the_composer_replies_in_it_even_when_a_ro
         1,
         "{sent}"
     );
-    // The role tags another role in: the topic has three members, and stays in Direct.
+    // The role tags another role in: the topic has three subscribers, and stays in Direct.
     world
         .store
         .new_post_placed(
@@ -61,29 +61,19 @@ fn direct_names_the_standing_topic_and_the_composer_replies_in_it_even_when_a_ro
                 ..post("flywheel", "all", PostKind::Reply, Some(standing), "Look.")
             },
             &["surveyor".to_string()],
-            &[],
             None,
             None,
         )
         .unwrap();
-    assert_eq!(world.store.topic(standing).unwrap().members.len(), 3);
+    assert_eq!(world.store.topic(standing).unwrap().subscribers.len(), 3);
     let direct = json_of(&world, "/api/direct/flywheel");
     assert!(listed(&direct).contains(&standing), "{direct}");
-    // The composer's next reply, with no tag, still leaves the role owing it.
+    // The composer's next reply, with no tag, still reaches the role.
     ok(
         &world,
         &phone,
         &format!("/api/topics/{standing}/reply"),
         json!({"text": "And now?"}),
     );
-    let owes = world
-        .store
-        .topic(standing)
-        .unwrap()
-        .owes
-        .unwrap_or_default();
-    assert!(
-        owes.split(',').any(|name| name == "flywheel"),
-        "owes: {owes}"
-    );
+    assert!(world.store.topic(standing).unwrap().unread_by("flywheel"));
 }

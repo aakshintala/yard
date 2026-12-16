@@ -17,10 +17,9 @@
   "last": "Create the 22 eval repos now?",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "eval",
   "headline": "Create the 22 eval repos now?",
-  "members": [
+  "subscribers": [
     "coordinator",
     "owner"
   ],
@@ -88,7 +87,6 @@
       "card_answer": null,
       "headline": "Create the 22 eval repos now?",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": {

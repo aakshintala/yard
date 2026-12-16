@@ -331,9 +331,9 @@ fn seeds() -> Vec<Seed> {
         seed(
             "briefs",
             "briefs/activation.md",
-            "Do not acknowledge.",
-            "Never acknowledge.",
-            Some("Never acknowledge."),
+            "Do not acknowledge,",
+            "Never acknowledge,",
+            Some("Never acknowledge,"),
         ),
         // every_fixture_is_replayed
         seed(

@@ -674,15 +674,15 @@ upto:## How to end;;words<;;150
 = yard/briefs/questions-task.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
-# The activation preamble's Replies: when to post `--quiet`, and that a reply
-# that is not quiet starts its role, so it asks one question.
+# The activation preamble's Replies: post only when you add something, and
+# a reply starts every subscribed role, so it asks one question
+# (console-api.md, the board).
 = yard/briefs/activation.md
-para:## Replies;;lines;;3
-para:## Replies;;starts;;1;;Do not acknowledge.
-para:## Replies;;contains;;1;;`--quiet`
-para:## Replies;;contains;;2;;starts the role it goes to
+para:## Replies;;lines;;2
+para:## Replies;;starts;;1;;Post only when you add something.
+para:## Replies;;contains;;1;;Do not acknowledge
+para:## Replies;;contains;;2;;starts every role subscribed to the thread
 para:## Replies;;contains;;2;;one question
-para:## Replies;;starts;;3;;A reply that gives what someone asked for is never quiet
 EOF
 }
 
