@@ -18,8 +18,8 @@ pub const CAPTURE_FILED: &str = "capture.filed";
 /// The event a sighting appends on a ticket closed [`QUIET`] that it opens.
 pub const TICKET_REOPENED: &str = "ticket.reopened";
 
-/// The event on a flake ticket whose quiet close is under way: a test of it
-/// was sighted since the close was asked for.
+/// The event on a flake ticket whose quiet close is under way, or on the open
+/// ticket a flake ticket closed into: a test of it was sighted since.
 pub const FLAKE_SIGHTED: &str = "flake.sighted";
 
 /// The event the poll appends once the issue of a reopened ticket is open
@@ -215,6 +215,83 @@ impl Store {
             self.append_event(ticket, FLAKE_SIGHTED, &json!({ "test": test }))?;
         }
         Ok(())
+    }
+
+    /// Note on `ticket`, open with no close asked for, a sighting of `test`
+    /// when `test` is tracked there because its flake ticket closed into it
+    /// (`yard ticket close --into`): the newest filing of `test` says so.
+    pub fn note_sighting_closed_into(
+        &self,
+        ticket: TicketId,
+        test: &str,
+    ) -> Result<(), StoreError> {
+        if self.ticket(ticket)?.state == TicketState::Closed
+            || self.close_requested()?.contains(&ticket)
+        {
+            return Ok(());
+        }
+        let into: Option<bool> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.from') IS NOT NULL FROM events
+                 WHERE name IN ('flake.filed', 'host.filed')
+                   AND json_extract(payload, '$.test') = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                [test],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if into == Some(true) {
+            self.append_event(ticket, FLAKE_SIGHTED, &json!({ "test": test }))?;
+        }
+        Ok(())
+    }
+
+    /// `id` closes into `into`: for each test whose flake ticket
+    /// ([`Store::flake_ticket`]) is `id`, a `flake.filed` on `id`'s record
+    /// names the test and `into`, with `from` = `id`, so the test is tracked
+    /// on `into` from now on. In the caller's transaction.
+    pub(super) fn close_into(&self, id: TicketId, into: TicketId) -> Result<(), StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT DISTINCT json_extract(payload, '$.test') FROM events
+             WHERE name = 'flake.filed' AND json_extract(payload, '$.ticket') = ?1
+             ORDER BY 1",
+        )?;
+        let mut tests = statement
+            .query_map([id.to_string()], |row| row.get::<_, String>(0))?
+            .collect::<Result<Vec<_>, _>>()?;
+        let title = self.ticket(id)?.title;
+        if let Some(test) = title.strip_prefix(super::FLAKY_TITLE)
+            && !tests.iter().any(|known| known == test)
+        {
+            tests.push(test.to_string());
+        }
+        for test in tests {
+            // The test is the source's while it is the current flake ticket,
+            // or while the source's own earlier `--into` handed it over (a
+            // close still under way, repeated with another target).
+            if self.flake_ticket(&test)? == Some(id) || self.handed_over_by(&test, id)? {
+                let filed = json!({ "test": test, "ticket": into, "from": id });
+                self.append_event(id, "flake.filed", &filed)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether the newest filing of `test` is a hand-over from `id`.
+    fn handed_over_by(&self, test: &str, id: TicketId) -> Result<bool, StoreError> {
+        let from: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT json_extract(payload, '$.from') FROM events
+                 WHERE name = 'flake.filed' AND json_extract(payload, '$.test') = ?1
+                 ORDER BY seq DESC LIMIT 1",
+                [test],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        Ok(from.is_some_and(|from| from == id.to_string()))
     }
 
     /// Open `ticket` again when it has just closed [`QUIET`] and a flake was
