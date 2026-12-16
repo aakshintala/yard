@@ -176,6 +176,7 @@ impl World {
                     false => Default::default(),
                 },
                 pr_template: Default::default(),
+                subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
                     .into(),

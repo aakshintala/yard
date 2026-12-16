@@ -242,6 +242,7 @@ fn each_reason_parks_to_its_default_taker() {
         ("workflow_edit", "switchyard"),
         // `[alerts] host`, whose default is switchyard (models.md M6).
         ("host_fit", "switchyard"),
+        ("no_issue", "flywheel"),
     ];
     for (reason, expected) in table {
         let id = ticket(&store, reason, &[]).id;

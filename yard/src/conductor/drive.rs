@@ -144,6 +144,8 @@ pub struct Config {
     pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
+    /// The repo's `pr_title` and `commit_message` (repos.md section 2).
+    pub subjects: crate::subjects::Subjects,
     /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
     /// for the job-facing text the conductor adds to a brief.
     pub briefs: crate::briefs::Briefs,
