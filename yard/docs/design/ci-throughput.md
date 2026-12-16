@@ -42,8 +42,6 @@ Already on main (c42ffd00): `--no-fail-fast` in the app's tests, the file-size c
 
 ## 1. yardd decides a PR's CI
 
-Waiting on the owner: this section lets a PR merge while a workflow test job on it is red, and replaces the workflow jobs in the ruleset with `yard/ci`. Both are keep-list items (merging past red CI, loosening a guard). Sections 2 to 6 do not depend on it: without it, yard reads CI as today and `main_red` waits as today.
-
 ### The verdict
 
 When every Actions run that a PR's head started has finished, yardd reads each run's jobs and their conclusions, and downloads the JUnit report each test job uploads. It posts the result on the head as the commit status `yard/ci`, through the reviewer App, which already posts `yard/review` and holds the statuses permission (identities.md section 5). No permission widens.
@@ -154,6 +152,36 @@ Source scans written as tests (the hermetic lint, `this_tree_passes`, the migrat
 
 The check's receipt is keyed by the head and the base it was diffed against, since the tests chosen depend on both.
 
+### As built (t-861)
+
+Yard's own repo runs `check = "bash yard/scripts/local-check.sh"`. It runs, in order: `repo-checks.sh`, the file-size check, the console's fixture contract when its paths changed, fmt, clippy on every target, and `cargo test --all-targets --no-run`. Then come the tests `yard/scripts/check-select.sh` chooses from the paths changed since `git merge-base HEAD origin/main`, committed or not, untracked included:
+
+- a file under `yard/src/<module>` selects the lib tests under `<module>::`, and `tests/<module>.rs` when it exists;
+- a file under `yard/tests/<name>` selects that test binary;
+- a script selects its `tests/<name>_script.rs`;
+- a crate root, `testing`, a Cargo file, a brief, or anything outside `yard/` and `app/`, selects every test of yard's crates;
+- `yard/build.rs` selects `build_script` and `build_version`;
+- `yard/src/service` or `types` selects the app's `live_tests`, and the console contract test;
+- `console/` and the two docs select `console/check.sh`;
+- `eval/` selects the eval unit tests;
+- `app/` selects the app's own fmt, clippy and tests.
+
+Docs and the quarantine and ceiling lists select nothing. `CHECK_SCOPE=all` selects every test. Every part runs even after one fails, so one run names every failure. The exception is the tests, which do not run when the test targets did not build. Each part prints `local-check: <part> ok|failed <N>s`, and the run ends `local-check: total ok|failed <N>s base <sha>`.
+
+Decisions made while building:
+
+- A change with no changed path selects no tests, only the fixed parts. A base run on main would otherwise run the whole suite.
+- The choice is per top-level module of `src/`, the unit the 26-PR count above used.
+- The check runs `cargo test`, not nextest, so `check_tests` and the libtest `failed_test_pattern` read it as before. Section 5's split moves it to nextest.
+- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration clashes, hermetic lint) and `file-size.sh`. The one source-scan test left, the migration-version test in `store/migration_checks.rs`, is removed: `migration_clashes` reads the same list and refuses the same clashes.
+- A `src/<module>` that does not exist, or has no `cfg(test)` and no `tests/<module>.rs`, selects every test, since a filter on it could run none.
+- The check's receipt keys on the head's commit and the base, as well as its tree (pipeline.md section 5). A `command` node and `merge_check` key on the tree.
+- The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it. It joins the receipt's command hash as `base=<sha>` for the `check` node only. A `command` node and `merge_check` diff nothing, so their keys are unchanged.
+
+`yard/eval/check_measures.py` gives measures 5 and 6 of section 7 from a copy of the store.
+
+The first whole check, on t-861's own change, ran on the box in a warm build slot. It chose every test, because the change touched `yard.example.toml`, which the tests read. It took 442 s: repo-checks 41, fmt 3, clippy 12, the test build 45, every test 297, eval 44. With the wait for the slot, it took 474 s end to end.
+
 ## 5. Builds and tests take separate slots
 
 A build slot today is held from the start of the build to the end of the tests. The tests use the slot's directory but not the compiler's memory and CPU in the same way, and on the slowest host most of a check is tests.
@@ -168,6 +196,8 @@ A build slot today is held from the start of the build to the end of the tests. 
 A repo that splits its check sets `check_build` and `check_test` in place of `check`; one that does not keeps `check` and holds a build slot throughout, as today. A host with `test_slots = 0` runs both commands in the build slot, so nothing changes until a host turns it on.
 
 A check takes a build slot and runs `check_build`, which writes the archive to `{archive}`. yard copies the archive out of the slot's directory, frees the build slot, takes a test slot and runs `check_test`. Running test binaries from a freed build slot would let the next build rewrite them under a running test.
+
+The hand-off is inside the gate: `check_build` and `check_test` are two ordinary supervised jobs, the second launched by the gate when the first ends in success, on the same host. The conductor, the worker protocol and the receipt still see one check with one outcome. A rerun runs `check_test` alone while the archive is kept, and both commands once it is gone.
 
 Tests read source files at run time (fixtures, scripts), by the path they were built at. The test slot therefore gets its own checkout of the same commit, `{source}`, and `check_test` unpacks the archive against it (`--workspace-remap`), so a test reads the tree its binary was built from.
 
@@ -219,8 +249,8 @@ From the store, weekly, against the four weeks before:
 2. CI runs per merged ticket, and runner-hours per merged ticket.
 3. Ticket-hours parked `ci_failed`, and `fix_ci` rounds per merged ticket.
 4. Forgiven failures, and masked ones: a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
-5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head.
-6. The whole local check's time, per host, and its parts.
+5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head. `eval/check_measures.py` reads the heads from `cache.suspect`, and whether a test was chosen from the passing check's log.
+6. The whole local check's time, per host, and its parts. `eval/check_measures.py` reads the check jobs' wall time and the `local-check:` lines of their logs.
 7. Wait for a build slot and for a test slot, per host; peak memory and disk of a test slot.
 8. Evictions and CI cancellations for a fix, with the time each saved the fix.
 
@@ -238,7 +268,7 @@ From the store, weekly, against the four weeks before:
 - Briefs: `fix-ci.md` new; `fix.md`, `build.md` and the yard deploy briefs lose the stale line.
 - `.github/workflows`: nextest, a JUnit report and the binary list from every test job (a prerequisite of section 1, useful without it).
 
-For section 1, waiting on the owner:
+For section 1:
 
 - order.md section 4: `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
 - repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.

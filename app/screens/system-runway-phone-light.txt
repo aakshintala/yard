@@ -79,26 +79,6 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "58% left" 116 836 64 12 under the bar
 - "lasts, 48% to spare" 16 862 100 12 empty
 - "resets Mon 09:00" 126 862 92 12 empty
-- "Answers recorded for you" 16 890 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 927 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 991 334 20 empty
-- "Yes, ship it without the flag." 28 1019 334 22 empty
-- "Covers" 28 1049 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1049 226 40 empty
-- "Lasts" 28 1097 96 20 empty
-- "Once" 136 1097 226 20 empty
-- "Recorded by" 28 1125 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1125 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1153 334 20 empty
-- "Which disk should nightly backups go to?" 28 1213 334 20 empty
-- "Use the second disk for backups." 28 1241 334 22 empty
-- "Covers" 28 1272 96 40 empty
-- "pointing nightly backups at the second disk." 136 1272 226 40 empty
-- "Lasts" 28 1320 96 20 empty
-- "Once" 136 1320 226 20 empty
-- "Recorded by" 28 1348 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1348 226 20 empty
-- "Not what I said" 28 1376 334 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
