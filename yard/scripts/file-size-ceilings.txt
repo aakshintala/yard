@@ -1224,8 +1224,8 @@
 # t-761: grew 1811 -> 1822 lines (the drawing lists the owner cards' and Dismiss keys)
 # t-769: the helpers that tell a covered stack page's hidden elements from the screen's own (covered_pages, covered, tap), grew 1822 -> 1947 lines, and the merge of main kept both sides' tests
 1947 app/src/ui_tests.rs
-# t-769: the merge of main passes the tx the openers now take to the rail's calls, grew 2950 -> 2953 lines
-2953 app/src/ui/thread.rs
+# t-769: the merge of main passes the tx the openers now take to the rail's calls and the thread's bar, grew 2948 -> 2955 lines
+2955 app/src/ui/thread.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
 1536 yard/src/ports/git/fake.rs
 # t-797 (DECISION-797-1): a reviewer job's token takes, claims and frees a build slot for its own job, on the review worker when the job runs there, with its tests
