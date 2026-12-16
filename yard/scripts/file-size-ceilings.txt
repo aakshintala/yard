@@ -1419,3 +1419,5 @@
 1534 yard/src/ports/git/live/plumbing.rs
 # t-911: compare writes each screen as a PNG when SCREENSHOTS names a directory (D-911-1), one line
 1890 app/src/ui_tests.rs
+# t-911: compare_with takes the screenshots directory, so a test drives the PNG path
+1898 app/src/ui_tests.rs
