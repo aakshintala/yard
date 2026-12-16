@@ -1388,3 +1388,5 @@
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
+# t-859: the review checkout reads an unpushed head from its wip ref; the merge of main grew runner.rs further
+1879 yard/src/worker/runner.rs
