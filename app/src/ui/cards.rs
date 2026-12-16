@@ -1331,7 +1331,8 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::thread::THREADS;
     use crate::ui_tests::{
-        KEPT, PHONE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, colours, compare, has, home_settled, kept, press, read, rect, runtime, texts,
+        until,
     };
 
     /// Tall enough that a thread's last posts and the reply box are all in sight.
@@ -1466,6 +1467,17 @@ mod tests {
         fn labels(rt: &Runtime<State>) -> Vec<String> {
             rt.elements().into_iter().filter_map(|e| e.label).collect()
         }
+        /// The colours rendered on the tick: `bg=… ink=…`, as the kept drawings write them.
+        fn tick_colours(rt: &mut Runtime<State>) -> String {
+            let screen = rect(rt, "kit-root");
+            let at = rect(rt, "tick-35");
+            let (w, h, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .expect("the screen renders with no window")
+                .to_rgba()
+                .expect("the render has pixels");
+            colours(w, h, &rgba, w as f32 / screen[2], at)
+        }
         // Stored, not yet picked up: grey, "Sent", and no plain Answered check beside it.
         let fake = Arc::new(Fake::console());
         serve(&fake, 30, |t| {
@@ -1474,7 +1486,7 @@ mod tests {
             p["picked_up"] = json!([]);
             p["picked_up_by_all"] = json!(false);
         });
-        let rt = opened(&fake, TALL, 30);
+        let mut rt = opened(&fake, TALL, 30);
         assert!(has(&rt, "chip-34"), "the question is folded");
         assert!(
             has(&rt, "tick-35"),
@@ -1486,6 +1498,7 @@ mod tests {
             !l.contains(&"Answered".to_owned()),
             "the tick replaces the check: {l:?}"
         );
+        let grey = tick_colours(&mut rt);
 
         // Picked up by every role: the tick says by whom and when.
         let fake = Arc::new(Fake::console());
@@ -1495,12 +1508,21 @@ mod tests {
             p["picked_up"] = json!([{"role": "surveyor", "at": 1_796_209_810_000u64}]);
             p["picked_up_by_all"] = json!(true);
         });
-        let rt = opened(&fake, TALL, 30);
+        let mut rt = opened(&fake, TALL, 30);
         let l = labels(&rt);
-        assert!(
-            l.iter()
-                .any(|x| x.starts_with("Picked up by ") && x.contains("Surveyor")),
-            "{l:?}"
+        // "Picked up by Surveyor, HH:MM": the role and the time, in the device's zone.
+        let time_ok = |x: &String| {
+            x.strip_prefix("Picked up by Surveyor, ").is_some_and(|t| {
+                let b = t.as_bytes();
+                b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
+            })
+        };
+        assert!(l.iter().any(time_ok), "{l:?}");
+        // Filled blue once every role has picked it up: not the grey of the stored tick.
+        let blue = tick_colours(&mut rt);
+        assert_ne!(
+            blue, grey,
+            "the picked-up tick is filled, the stored one is not"
         );
         assert!(
             !l.contains(&"Sent".to_owned()) && !l.contains(&"Answered".to_owned()),

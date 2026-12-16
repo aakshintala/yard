@@ -8,8 +8,8 @@
 # t-308: the form card's buttons, the folded question's chip and the permission buttons wrap at large text sizes
 # t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
 2253 app/src/ui/cards.rs
-# t-919: the folded question draws the owner's answer's receipt tick, and its test checks both receipt states
-2299 app/src/ui/cards.rs
+# t-919: the folded question draws the owner's answer's receipt tick, and its test checks both receipt states, the time and the filled fill
+2321 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
 # t-785: the channel lists strictly by start with no Done; the diagnosis's order test, the closed-thread test and the header count test stay with the channel's test helpers (the header itself moved to channel/head.rs)
