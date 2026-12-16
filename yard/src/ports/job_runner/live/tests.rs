@@ -6849,14 +6849,12 @@ fn wait_until_gone_outlasts_the_stop_wait() {
     );
 }
 
-/// What [`end_session_returns_when_only_the_leader_is_left`] sets in the
-/// process it starts as a session leader.
+/// Set by [`end_session_returns_when_only_the_leader_is_left`] in the process
+/// it starts as a session leader (`setsid`, not a fork of this harness).
 const LEADER_CHILD: &str = "YARD_TEST_RUNNER_LEADER_CHILD";
 
 /// A session leader that ends its session while every other member exits on
-/// TERM must return at once, not wait out `STOP_WAIT` because it counts itself.
-/// The leader is a fresh test process started with `setsid`, not a fork of this
-/// multithreaded harness.
+/// TERM returns at once, not after `STOP_WAIT`: it does not count itself.
 #[test]
 fn end_session_returns_when_only_the_leader_is_left() {
     use std::os::unix::process::CommandExt;
@@ -6864,22 +6862,16 @@ fn end_session_returns_when_only_the_leader_is_left() {
     let module = module_path!().split_once("::").unwrap().1;
     let child = format!("{module}::a_session_leader_ends_its_session");
     let mut command = crate::testing::command(&exe);
-    command
-        .args(["--exact", child.as_str(), "--test-threads=1"])
-        .env(LEADER_CHILD, "1");
+    command.args(["--exact", child.as_str(), "--test-threads=1"]);
+    command.env(LEADER_CHILD, "1");
     // SAFETY: setsid is async-signal-safe and touches no memory.
-    unsafe {
-        command.pre_exec(|| {
-            libc::setsid();
-            Ok(())
-        });
-    }
+    unsafe { command.pre_exec(|| Ok(drop(libc::setsid()))) };
     let out = command.output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
+    let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "end_session took about STOP_WAIT: it counted the leader\n{text}{}",
-        String::from_utf8_lossy(&out.stderr)
+        "the leader counted itself\n{text}{err}"
     );
     assert!(text.contains("1 passed"), "the child ran nothing: {text}");
 }
@@ -6891,10 +6883,9 @@ fn a_session_leader_ends_its_session() {
     if std::env::var_os(LEADER_CHILD).is_none() {
         return;
     }
-    let me = std::process::id() as i32;
     let mut sleeper = crate::testing::command("sleep").arg("30").spawn().unwrap();
     let start = Instant::now();
-    let _ = end_session(me, SIGTERM, false, STOP_WAIT);
+    let _ = end_session(std::process::id() as i32, SIGTERM, false, STOP_WAIT);
     let took = start.elapsed();
     let _ = sleeper.wait();
     assert!(took < Duration::from_millis(500), "took {took:?}");
@@ -6910,18 +6901,12 @@ fn a_timeout_kill_of_a_term_responsive_job_returns_at_once() {
     config.check_timeout = Duration::from_millis(200);
     let runner = LiveJobRunner::new(config);
     let start = Instant::now();
-    let job = runner
-        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
-        .unwrap();
-    assert_eq!(
-        runner.wait_for(&job, wait::bound()).unwrap(),
-        Some(JobState::Failed)
-    );
+    let spec = setup.spec(JobKind::Check);
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    let state = runner.wait_for(&job, wait::bound()).unwrap();
+    assert_eq!(state, Some(JobState::Failed));
     let took = start.elapsed();
-    assert!(
-        took < Duration::from_millis(200) + STOP_WAIT - Duration::from_millis(500),
-        "the kill took {took:?}"
-    );
+    assert!(took < Duration::from_millis(1700), "the kill took {took:?}");
 }
 
 /// A stand-in formatter for the format tests: every run of spaces in
