@@ -40,6 +40,7 @@ pub fn live_ports(
         merge_check: None,
         merge_method: Default::default(),
         migrations: None,
+        generated: Vec::new(),
         base_branch: "main".to_string(),
         check: "false".to_string(),
         check_tests: None,

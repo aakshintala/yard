@@ -1195,13 +1195,18 @@ mod tests {
         click(&mut rt, "channel-general");
         assert!(has(&rt, "channel"));
         assert_eq!(bar(&rt), [true; 5], "a channel");
-        // Inbox and Tickets leave the thread for the stub that stands for each.
-        for (tab, name) in [("bar-inbox", "Inbox"), ("bar-tickets", "Tickets")] {
+        // Inbox leaves the thread for the stub that stands for it, Tickets for its list.
+        for tab in ["bar-inbox", "bar-tickets"] {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             assert_eq!(bar(&rt), [true; 5], "a thread");
             click(&mut rt, tab);
-            assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == name), "{tab}");
+            let opened = match rt.state.top() {
+                Screen::Stub(s) => s.name == "Inbox",
+                Screen::Tickets(_) => tab == "bar-tickets",
+                _ => false,
+            };
+            assert!(opened, "{tab}");
             assert_eq!(read(&mut rt, State::depth), 2, "{tab}");
         }
         // The address field has none: there is no console yet to go to.
