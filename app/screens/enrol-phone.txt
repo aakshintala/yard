@@ -4,6 +4,7 @@ back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
 - "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
 thread-heading "Thread" 79 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "#identities" 134 14 64 20 bg=#c0c0c0 ink=#404040 label="#identities"
+thread-actions "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
 thread-top "" 16 -1815 358 16 empty
 - "Wed 2 Dec 2026" 151 -1787 88 12 empty

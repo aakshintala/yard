@@ -795,3 +795,99 @@ fn park_records_and_unknown_events_do_not_move_the_position() {
         }
     );
 }
+
+#[test]
+fn no_checks_and_conflicting_merges_main() {
+    let events = waiting_for_ci();
+    let pr = PrRead::Wait(PrWait::NoChecks {
+        mergeable: Mergeable::Conflicting,
+    });
+    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::MergeMain));
+}
+
+/// At the merge step too, a known conflict with no checks merges main; an
+/// unknown `mergeable` stays a wait, read again next pass.
+#[test]
+fn no_checks_and_conflicting_at_merge_merges_main() {
+    let events = up_to_review(&[]);
+    let conflicting = PrRead::Wait(PrWait::NoChecks {
+        mergeable: Mergeable::Conflicting,
+    });
+    assert_eq!(
+        at(&events, Some(&conflicting)),
+        Position::Run(Step::MergeMain)
+    );
+    let unknown = PrWait::NoChecks {
+        mergeable: Mergeable::Unknown,
+    };
+    assert_eq!(
+        at(&events, Some(&PrRead::Wait(unknown.clone()))),
+        Position::Wait {
+            step: Step::Merge,
+            on: Wait::Pr(unknown),
+        }
+    );
+}
+
+/// The read as the GitHub port makes it: a conflicting PR at the pushed head
+/// with no checks is `Ready` (judge), and both the CI wait and the merge step
+/// go to the merge of main on the first pass. It is no wait, so the
+/// `ci_missing` park (reached only from a `NoChecks` wait) cannot be written.
+#[test]
+fn a_judged_conflicting_pr_with_no_checks_merges_main_not_a_wait() {
+    let snapshot = PrSnapshot {
+        head: sha("c1"),
+        state: PrState::Open,
+        checks: Vec::new(),
+        mergeable: Mergeable::Conflicting,
+        merge_commit: None,
+        behind: false,
+        draft: false,
+    };
+    let read = PrRead::judge(snapshot.clone(), &sha("c1"));
+    assert!(matches!(read, PrRead::Ready(_)), "{read:?}");
+    for events in [waiting_for_ci(), up_to_review(&[])] {
+        assert_eq!(at(&events, Some(&read)), Position::Run(Step::MergeMain));
+    }
+    let unknown = PrSnapshot {
+        mergeable: Mergeable::Unknown,
+        ..snapshot
+    };
+    let read = PrRead::judge(unknown, &sha("c1"));
+    assert!(
+        matches!(read, PrRead::Wait(PrWait::NoChecks { .. })),
+        "{read:?}"
+    );
+    assert!(matches!(
+        at(&waiting_for_ci(), Some(&read)),
+        Position::Wait { .. }
+    ));
+}
+
+/// A close requested while a pass was at work, which then parks merge_conflict,
+/// is still pending: the unpark runs the close, not the walk's merge of main.
+#[test]
+fn a_close_requested_before_a_park_is_still_pending_after_the_unpark() {
+    let events = vec![
+        claimed(),
+        asked(&[]),
+        Event::Built {
+            job: JobId(1),
+            commit: sha("c1"),
+            node: None,
+        },
+        Event::CloseRequested {
+            reason: "abandon".to_string(),
+            by: "owner".to_string(),
+        },
+        Event::Parked(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::MergeConflict,
+            seen: String::new(),
+            logs: Vec::new(),
+        }),
+        unparked(None),
+    ];
+    let open = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&open)), Position::Run(Step::AfterMerge));
+}
