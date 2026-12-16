@@ -88,7 +88,7 @@ fn a_stop_by_admin_or_a_role_reports_to_flywheel_with_a_built_headline() {
             })
             .unwrap()
             .into_iter()
-            .filter(|post| post.ticket == Some(ticket))
+            .filter(|post| post.ticket == Some(ticket) && post.addressee == "flywheel")
             .collect();
         assert_eq!(reports.len(), 1, "{command} by {actor}: {reports:?}");
         assert_eq!(reports[0].sender, actor);
@@ -126,7 +126,7 @@ fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
     let db = rusqlite::Connection::open(&world.config().database).unwrap();
     db.execute_batch(
         "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
-         WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+         WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'post'
          BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
     )
     .unwrap();
@@ -187,7 +187,11 @@ fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
             kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // The presses to `all` are `post`s too.
+        .filter(|post| post.addressee == "flywheel")
+        .collect::<Vec<_>>();
     assert!(reports.is_empty(), "{reports:?}");
 }
 
@@ -391,8 +395,8 @@ fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let root = ok("surveyor", &args).value["id"].as_i64().unwrap();
     let root = root.to_string();
-    let error = refusal(as_lane(&["close", &root, "--by", "lane:t-1"]));
-    assert!(error.contains("close a thread"), "{error}");
+    let error = refusal(as_lane(&["resolve", &root, "--by", "lane:t-1"]));
+    assert!(error.contains("resolve a thread"), "{error}");
     match as_lane(&["read", "--for", "flywheel"]) {
         Response::Ok(read) => assert!(read.text.contains("hi"), "{}", read.text),
         Response::Error(error) => panic!("a lane reads: {error}"),

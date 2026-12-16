@@ -230,7 +230,7 @@ fn under_on_by_must_be_the_caller_and_an_absent_one_is_the_caller() {
             "{error}"
         );
     }
-    let error = refusal(ask(&["close", "1", "--by", "flywheel"]));
+    let error = refusal(ask(&["resolve", "1", "--by", "flywheel"]));
     assert!(error.contains("names flywheel"), "{error}");
     assert_eq!(world.store.events(a).unwrap().len(), before);
 
@@ -428,7 +428,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
         "--to",
         "all",
         "--kind",
-        "note",
+        "post",
         "--text",
         "Hello.",
     ]);
@@ -534,7 +534,11 @@ fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
             kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // The press to `all` is a `post` too: keep the one to flywheel.
+        .filter(|post| post.addressee == "flywheel")
+        .collect::<Vec<_>>();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert_eq!(reports[0].sender, "coordinator");
     assert!(
@@ -543,7 +547,8 @@ fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
         reports[0].body
     );
     let mut actions = world.store.posts_since(Timestamp(0)).unwrap();
-    actions.retain(|post| post.kind == PostKind::Post);
+    // A press is the `post` to `all`; the report to flywheel is one too.
+    actions.retain(|post| post.kind == PostKind::Post && post.addressee == "all");
     let last = actions.last().unwrap();
     assert_eq!(
         (last.sender.as_str(), last.body.as_str()),
@@ -562,7 +567,10 @@ fn a_role_resumes_another_names_pause_with_a_reason_but_not_the_owners() {
             kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        .filter(|post| post.addressee == "admin")
+        .collect::<Vec<_>>();
     assert!(reports.is_empty(), "{reports:?}");
 }
 

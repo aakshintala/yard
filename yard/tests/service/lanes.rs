@@ -386,7 +386,11 @@ fn a_lane_stop_records_the_stop_and_reports_it_to_flywheel() {
             kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // The press to `all` is a `post` too: keep the one to flywheel.
+        .filter(|post| post.addressee == "flywheel")
+        .collect::<Vec<_>>();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(reports[0].body.contains("wrong approach"));
 }

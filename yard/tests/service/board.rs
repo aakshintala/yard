@@ -168,9 +168,9 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             "--direct",
             "post",
             "--from",
-            "owner",
+            "surveyor",
             "--to",
-            "all",
+            "owner",
             "--kind",
             "question",
             "--ticket",
@@ -189,7 +189,7 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
             "--from",
             "owner",
             "--to",
-            "all",
+            "surveyor",
             "--kind",
             "answer",
             "--reply-to",
@@ -201,23 +201,24 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     .unwrap();
     assert_eq!(answer.value["reply_to"], 1);
 
-    let flywheel = run_cli(&cli(path, &["--direct", "read", "--for", "flywheel"])).unwrap();
+    // A question is a root to the owner only (t-695).
+    let owner = run_cli(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
     // `--direct` reads the system clock, so the time is not checked here.
     assert!(
-        flywheel
+        owner
             .text
             .lines()
             .next()
             .is_some_and(|line| line.ends_with(&format!(
-                "\towner\tall\tquestion\t{t}\t-\t{}",
+                "\tsurveyor\towner\tquestion\t{t}\t-\t{}",
                 question("Tier?")
             ))),
         "{}",
-        flywheel.text
+        owner.text
     );
     let open = run_cli(&cli(
         path,
-        &["--direct", "read", "--for", "all", "--open-questions"],
+        &["--direct", "read", "--for", "owner", "--open-questions"],
     ))
     .unwrap();
     assert_eq!(open.text, "", "the answer closed question 1");
@@ -284,13 +285,17 @@ fn the_board_commands_work_direct_and_refuse_what_the_contract_refuses() {
     ] {
         assert!(run_cli(&cli(path, &args)).is_err(), "{args:?} was accepted");
     }
-    let everyone = run_cli(&cli(path, &["--direct", "read", "--for", "all"])).unwrap();
-    // The question and its answer: the refused posts wrote nothing.
-    assert_eq!(everyone.text.lines().count(), 2);
+    // The question and its answer, each read by the one it went to: the
+    // refused posts wrote nothing.
+    let count = |name: &str| {
+        let read = run_cli(&cli(path, &["--direct", "read", "--for", name])).unwrap();
+        read.text.lines().count()
+    };
+    assert_eq!(count("owner") + count("surveyor") + count("all"), 2);
 }
 
 #[test]
-fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
+fn a_topic_is_replied_to_read_listed_and_settled_through_the_cli() {
     let world = World::new("board-topics");
     let path = &world.config_path;
     let t = world.ticket("one", TicketKind::Task).to_string();
@@ -371,9 +376,23 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         )
     );
 
-    let closed = yard(&["close", "1", "--by", "owner", "--text", "settled"]).unwrap();
-    assert_eq!(closed.text, "4");
-    assert_eq!(closed.value["kind"], "closed");
+    // A thread never closes: the owner's answer settles it, and `read
+    // --topic` says `closed` for settled (t-695).
+    let answered = yard(&[
+        "post",
+        "--from",
+        "owner",
+        "--to",
+        "surveyor",
+        "--kind",
+        "answer",
+        "--reply-to",
+        "1",
+        "--text",
+        "normal",
+    ])
+    .unwrap();
+    assert_eq!(answered.text, "4");
     let topic = yard(&["read", "--topic", "1"]).unwrap();
     assert!(
         topic
@@ -382,8 +401,24 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         "{}",
         topic.text
     );
-    let again = yard(&["close", "1", "--by", "surveyor"]).unwrap_err();
-    assert_eq!(again.to_string(), "topic 1 is closed");
+    let again = yard(&["resolve", "1", "--by", "surveyor"]).unwrap_err();
+    assert!(
+        again.to_string().starts_with("thread 1 is settled already"),
+        "{again}"
+    );
+    // A settled thread still takes posts.
+    let after = yard(&[
+        "post",
+        "--from",
+        "surveyor",
+        "--kind",
+        "post",
+        "--reply-to",
+        "1",
+        "--text",
+        "thanks",
+    ]);
+    assert!(after.is_ok(), "{after:?}");
     assert_eq!(
         yard(&["read", "--for", "owner", "--open-topics"])
             .unwrap()
@@ -402,6 +437,7 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
             "--open-topics",
             "--open-questions",
         ],
+        // `yard close` is gone (t-695).
         vec!["--direct", "close", "1"],
     ] {
         assert!(
