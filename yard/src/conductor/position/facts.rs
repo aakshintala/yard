@@ -298,6 +298,9 @@ pub struct Facts {
     /// The node a role last put the ticket at (`yard ticket place`): the
     /// walk starts there.
     pub placed: Option<String>,
+    /// A repair (or a repair that changed nothing) ended since the last
+    /// placement: a walk placed at a repair node finds it done.
+    pub placed_repaired: bool,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:
