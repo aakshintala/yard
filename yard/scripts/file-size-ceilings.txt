@@ -984,7 +984,8 @@
 # t-530: a job result's event literal gains its `node` field
 2315 yard/src/cli/tests/parks.rs
 # t-530: the --against-open test of a job node renamed with its brief kept
-2156 yard/src/cli/tests/tickets.rs
+# t-890: the close tests name the new --into field of ticket close
+2227 yard/src/cli/tests/tickets.rs
 # t-530: job result literals gain `node`, and the test of a renamed job node being gone
 5718 yard/src/conductor/position.rs
 # t-530: job result event literals gain their `node` field
@@ -1325,6 +1326,8 @@
 1556 yard/src/worker/protocol.rs
 # t-861: the worker runs the MergeBase call
 1812 yard/src/worker/runner.rs
+# t-883: yardd makes a lost job's dir before writing the exit it was sent, lets a lost job with no files through, and reads its copy of `exit` for recorded_lost (D-883-1)
+1542 yard/src/ports/job_runner/remote.rs
 # t-880: the bundle_part call that reads a kept park bundle in parts
 1570 yard/src/worker/protocol.rs
 # t-880: the runner keeps a park bundle and answers bundle_part
