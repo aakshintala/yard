@@ -1079,6 +1079,7 @@ fn rerun_key(key: &str) -> String {
     format!("{key}{RERUN_SUFFIX}")
 }
 
+mod cgroup;
 mod job_runner;
 mod launch;
 mod pick;
@@ -1087,6 +1088,7 @@ mod record;
 mod runner;
 mod worktree_build;
 
+pub(in crate::ports::job_runner) use self::cgroup::CheckCgroup;
 pub use self::pick::*;
 pub use self::process::*;
 pub use self::record::*;
