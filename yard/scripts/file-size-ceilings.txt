@@ -507,8 +507,8 @@
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-# t-879: the open ticket PR count sits beside started(), the other per-ticket event read of the order; it also leaves out a PR seen closed by a pr_closed park
-2780 yard/src/store/tickets.rs
+# t-879: open-PR count for the lane cap
+2783 yard/src/store/tickets.rs
 # t-863: a red main's fix sorts first in ready order, urgent tickets included
 2753 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
