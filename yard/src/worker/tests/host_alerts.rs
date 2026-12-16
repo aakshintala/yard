@@ -260,6 +260,7 @@ fn a_host_alert_goes_to_the_role_when_its_only_waiter_is_on_that_host_and_it_can
         yard: yard_binary(),
         shared: shared.clone(),
         silence: crate::service::workers::SILENCE,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     let store = Store::open(&config.database, Arc::new(SystemClock))
