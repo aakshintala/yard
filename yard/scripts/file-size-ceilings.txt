@@ -1376,3 +1376,5 @@
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
+# t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
+1523 yard/src/ports/git/live/plumbing.rs
