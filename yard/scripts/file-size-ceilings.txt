@@ -1356,12 +1356,6 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
-# t-896: the fake's clamp of the ceilings after a merge of main
-1697 yard/src/ports/git/fake.rs
-# t-896: the ClampCeilings call
-1581 yard/src/worker/protocol.rs
-# t-896: the ClampCeilings call
-1832 yard/src/worker/runner.rs
 # t-747: the fake git keeps and restores a save, can fail the unused-save look and stop after a delete
 1730 yard/src/ports/git/fake.rs
 # t-747: the worker protocol carries the restore of a kept save and the unused-save look
@@ -1376,3 +1370,11 @@
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
+# t-896: the fake's clamp of the ceilings after a merge of main
+1815 yard/src/ports/git/fake.rs
+# t-896: the ClampCeilings call
+1600 yard/src/worker/protocol.rs
+# t-896: the ClampCeilings call
+1841 yard/src/worker/runner.rs
+# t-896: the live port's clamp of the ceilings after a merge of main
+1504 yard/src/ports/git/live/port.rs
