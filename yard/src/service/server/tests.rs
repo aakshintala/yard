@@ -619,6 +619,25 @@ fn an_unresolved_caller_is_logged() {
     );
 }
 
+/// Connect to `path`, retrying a refused connect for up to ten seconds. On
+/// macOS a connect to a unix socket whose listen backlog is full is refused
+/// rather than queued, and the accept loop drains the backlog one connection
+/// at a time; under load the test's 128 connects can outrun it.
+fn connect_retrying(path: &std::path::Path) -> UnixStream {
+    let until = std::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        match UnixStream::connect(path) {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionRefused
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            connected => return connected.unwrap(),
+        }
+    }
+}
+
 /// t-825: a connection past the cap on the socket is answered busy and
 /// logged, once a window.
 #[test]
@@ -634,12 +653,13 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     std::thread::spawn(move || server.serve(listener));
     let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
-        .map(|_| UnixStream::connect(&path).unwrap())
+        .map(|_| connect_retrying(&path))
         .collect();
-    // The accept loop counts a connection before it takes the next, so by
-    // the time one past the cap is answered, the others are open.
+    // The accept loop counts a connection before it takes the next, and
+    // takes them in the order they connected, so by the time one past the
+    // cap is answered, the others are open.
     for _ in 0..2 {
-        let mut over = UnixStream::connect(&path).unwrap();
+        let mut over = connect_retrying(&path);
         over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut answer = String::new();
         over.read_to_string(&mut answer).unwrap();
@@ -652,7 +672,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
         "{lines:?}"
     );
     shared.drops.skip(crate::service::drops::WINDOW);
-    let mut over = UnixStream::connect(&path).unwrap();
+    let mut over = connect_retrying(&path);
     over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut answer = String::new();
     over.read_to_string(&mut answer).unwrap();
