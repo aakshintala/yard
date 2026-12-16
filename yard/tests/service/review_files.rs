@@ -361,3 +361,26 @@ fn a_post_with_an_eleventh_unknown_or_used_file_is_refused_whole() {
         .unwrap();
     assert_eq!(posts.len(), 1, "{posts:?}");
 }
+
+/// t-837: under `enforce = "on"`, admin's `file begin/chunk/end --by <role>`
+/// is admitted (the upload is the role's, as the post `--from` it will be);
+/// a role's `--by` naming another is still refused.
+#[test]
+fn admin_uploads_a_file_as_a_role_under_enforce_on_and_a_role_may_not() {
+    let world = files_world("files-admin-as-role");
+    let surveyor = role_token(&world, "surveyor");
+    let admin = |args: &[&str]| ask_as(&world, args, own(), None);
+    let begun = answered(admin(&[
+        "file", "begin", "--name", "a.png", "--size", "3", "--by", "surveyor",
+    ]));
+    assert!(begun.value["upload"].as_i64().is_some(), "{}", begun.value);
+    let error = refusal(ask_role(
+        &world,
+        &surveyor,
+        &[
+            "file", "begin", "--name", "a.png", "--size", "3", "--by", "flywheel",
+        ],
+        "",
+    ));
+    assert!(error.contains("names flywheel"), "{error}");
+}

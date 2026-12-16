@@ -530,10 +530,13 @@ fn default_lane_wait_move_secs() -> u64 {
     1800
 }
 
+/// The bound on `[service] lane_wait_move_secs`, besides 0.
+pub const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
+
 fn off_or_lane_wait<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     use serde::de::Error;
     match u64::deserialize(deserializer)? {
-        secs if secs == 0 || (300..=86_400).contains(&secs) => Ok(secs),
+        secs if secs == 0 || LANE_WAIT_MOVE_SECS.contains(&secs) => Ok(secs),
         secs => Err(D::Error::custom(format!(
             "lane_wait_move_secs is 0 (off) or 300 to 86400; it is {secs}"
         ))),

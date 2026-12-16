@@ -33,7 +33,11 @@ pub(super) fn one_way(
             "{name}: {by} may only lower it from the file's {from_file}; {n} would loosen \
              the guard, which is admin's to do (settings.md)"
         )),
-        OneWay::Lower => Ok(()),
+        OneWay::Raise if n < from_file => Err(format!(
+            "{name}: {by} may only raise it from the file's {from_file}; {n} would loosen \
+             the guard, which is admin's to do (settings.md)"
+        )),
+        OneWay::Lower | OneWay::Raise => Ok(()),
     }
 }
 
@@ -109,6 +113,9 @@ mod tests {
             ("limits.no_progress", "3"),
             ("limits.merge_refusals", "5"),
             ("limits.spend_factor", "8"),
+            ("limits.saved_work_days", "30"),
+            ("limits.git_timeout_secs", "600"),
+            ("limits.github_timeout_secs", "30"),
         ] {
             assert_eq!(value(&rows, key), (default.into(), default.into()));
         }
@@ -138,7 +145,10 @@ mod tests {
             "\n[limits]\npass_errors = 4\nno_progress = 4\nmerge_refusals = 4\n\
              spend_factor = 4\n",
         );
-        for (name, _) in Limits::ONE_WAY {
+        for (name, _) in Limits::ONE_WAY
+            .iter()
+            .filter(|(_, way)| *way == crate::config::limits::OneWay::Lower)
+        {
             let (refused, _) = store();
             let why = refusal(set(&file, &refused, name, Some("5"), "flywheel", "w"));
             assert!(why.contains(name), "{name}: {why}");
@@ -164,6 +174,36 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{name} = {value}: {error}"));
             }
         }
+    }
+
+    /// `limits.saved_work_days` is raise-only: a lower value deletes saved
+    /// work sooner, so a role may not go under the file's value, and admin
+    /// and the owner may. It is at least 1.
+    #[test]
+    fn a_role_may_only_raise_saved_work_days_and_admin_may_lower_it() {
+        let file = file("\n[limits]\nsaved_work_days = 10\n");
+        let name = "limits.saved_work_days";
+        let (refused, _) = store();
+        let why = refusal(set(&file, &refused, name, Some("5"), "flywheel", "w"));
+        assert!(why.contains("flywheel may only raise it"), "{why}");
+        assert!(why.contains("file's 10"), "{why}");
+        assert!(refused.settings().unwrap().is_empty());
+        for by in [ADMIN, crate::store::OWNER] {
+            let (store, _) = store();
+            set(&file, &store, name, Some("5"), by, "w").unwrap();
+            assert_eq!(in_force(&file, &store).unwrap().limits.saved_work_days, 5);
+        }
+        for value in ["10", "60"] {
+            let (store, _) = store();
+            set(&file, &store, name, Some(value), "flywheel", "w").unwrap();
+        }
+        let (store, _) = store();
+        let why = refusal(set(&file, &store, name, Some("0"), ADMIN, "w"));
+        assert!(why.contains("at least 1"), "{why}");
+        // The file's own 0 is refused at load.
+        let text = crate::config::testing::text("yard.db") + "\n[limits]\nsaved_work_days = 0\n";
+        let error = Config::parse(&text, Path::new("/srv/yard")).unwrap_err();
+        assert!(error.to_string().contains("saved_work_days"), "{error}");
     }
 
     /// A role's value that a later lowering of the file's puts past it is

@@ -1,5 +1,7 @@
 //! Credentials, yard's global git config and the host's identity.
 
+use std::sync::Arc;
+
 use super::*;
 
 #[test]
@@ -483,4 +485,59 @@ fn on_a_host_reached_by_socket_git_carries_the_lanes_token_too() {
     sandbox.git.token = None;
     let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
     assert!(!env.contains_key("YARD_TOKEN"));
+}
+
+/// A lane job's git may read the worktree's config while yard sets its
+/// helper again after a deploy. The file must go from the old helper to the
+/// new in one step: never with no helper, nor the empty reset alone.
+#[test]
+fn setting_the_worktree_helper_again_never_shows_a_file_with_no_helper() {
+    let mut sandbox = Sandbox::new();
+    sandbox.git.yard = Some(PathBuf::from("/old/yard"));
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let file = sandbox.run(
+        &worktree.path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config.worktree",
+        ],
+    );
+    let file = PathBuf::from(file);
+    sandbox.git.yard = Some(PathBuf::from("/new/yard"));
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (done, file) = (done.clone(), file.clone());
+        std::thread::spawn(move || {
+            let mut states = std::collections::BTreeSet::new();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(text) = fs::read_to_string(&file) {
+                    let helper = if text.contains("/new/yard") {
+                        "new"
+                    } else if text.contains("/old/yard") {
+                        "old"
+                    } else {
+                        "none"
+                    };
+                    states.insert(helper);
+                }
+            }
+            states
+        })
+    };
+    sandbox
+        .git
+        .set_worktree_credentials(&worktree.path)
+        .unwrap();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let states = reader.join().unwrap();
+    assert!(!states.contains("none"), "seen: {states:?}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("/new/yard") && !text.contains("/old/yard"),
+        "{text}"
+    );
+    assert!(!file.with_file_name("config.worktree.lock").exists());
 }

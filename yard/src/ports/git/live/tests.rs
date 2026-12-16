@@ -121,6 +121,7 @@ fn dirty(sandbox: &Sandbox) -> (Worktree, CommitSha) {
 
 mod branches;
 mod credentials;
+mod deploy;
 mod files;
 mod follow_up;
 mod merge;
