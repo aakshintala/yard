@@ -6865,7 +6865,7 @@ fn end_session_returns_when_only_the_leader_is_left() {
     command.args(["--exact", child.as_str(), "--test-threads=1"]);
     command.env(LEADER_CHILD, "1");
     // SAFETY: setsid is async-signal-safe and touches no memory.
-    unsafe { command.pre_exec(|| Ok(drop(libc::setsid()))) };
+    unsafe { command.pre_exec(|| Ok(()).inspect(|_| _ = libc::setsid())) };
     let out = command.output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
     let err = String::from_utf8_lossy(&out.stderr);
