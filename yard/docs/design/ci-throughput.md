@@ -117,6 +117,8 @@ questions → diagnose (bugs) → build → check → review → publish → wai
 
 `review` is still two nodes in a row, `code` then `behaviour`. A fix leads to `check` and then to `review`, whose scoped verify reads the fix. A fix-CI job (section 3) does the same. After the verify approves, `publish` pushes and `wait_ci` waits.
 
+The reviewer reads a head nobody has pushed to a branch from its wip ref (D-859-2). The job that made the head (build, fix or fix-CI) has saved it to `refs/yard/wip/<branch>`, as every job does (parks.md section 3), and the review order names that ref. The review worker fetches it, and reviews only when the fetched commit is the head yardd recorded for the job; a ref at any other commit, or none, fails the job as a host error, not a finding. A head already pushed is fetched by its sha. `publish` then pushes the same commit to `refs/heads/<branch>` and opens the PR. A push to a ref outside `refs/heads` and `refs/tags` starts no workflow, so CI still runs once, on the reviewed head.
+
 Most reviews ask for changes. Today each costs a CI run on a head that will change; after this, CI runs once on a head the reviewers approved, and again only for a CI failure.
 
 The merge rule does not change: the merge node merges only a head whose CI is green and on which every review node is approved. What changes is how config load proves the order. pipeline.md section 1's two rules on edges into `merge` and into `review` are replaced by:

@@ -129,7 +129,7 @@ Together these fix the order and not only the presence: on every path to a merge
 
 The rules before ci-throughput.md section 2 took a merge edge only from a review's `approved`, and refused a review a path reached before a `wait_ci` `pass`. A pipeline written in that order (`check → publish → wait_ci → review → merge`) still loads under the new rules.
 
-OPEN: the review worker fetches the head it reviews from the remote, and before the first push there is none to fetch. Until the reviewer reads an unpushed head, its trust check has to be given the head another way. The route the design leans on is the one `park bundle` and the worker's push already use: the runner on the lane's host bundles the head under `refs/yard/bundle/<ticket>`, the order carries it, and the review worker checks the bundle holds only that ref at the commit before it fetches from it. Not built: a worker whose remote has no such head cannot review a first build, so the default order waits on it.
+The review worker reads a head not yet pushed to its branch from `refs/yard/wip/<branch>`, which the job that made it saved; the review order names the ref, and a fetched commit that is not the job's recorded head fails the job as a host error (ci-throughput.md section 2).
 
 - `session = "continue"` on anything but a `job` node.
 - A `command` whose `run` is empty.
