@@ -356,3 +356,37 @@ fn a_ticket_placed_on_a_host_of_unknown_kind_waits_instead_of_running() {
     assert!(detail.contains("whose kind is not known"), "{detail}");
     assert!(rig.store.jobs(labelled.id).unwrap().is_empty());
 }
+
+#[test]
+fn a_ticket_holding_a_claim_on_the_wrong_kind_waits_instead_of_running() {
+    let rig = mac_and_rh2("kind-claimed");
+    let labelled = rig.ticket(&[LABEL]);
+    rig.store
+        .append_event(labelled.id, PLACED, &serde_json::json!({ "host": "rh2" }))
+        .unwrap();
+    rig.store
+        .claim(
+            labelled.id,
+            &crate::dispatcher::holder("rh2"),
+            Duration::from_secs(3600),
+        )
+        .unwrap();
+    let mut dispatcher = Dispatcher::new(
+        rig.config.clone(),
+        rig.clock.clone(),
+        Arc::new(Idle),
+        rig.shared.clone(),
+    )
+    .unwrap();
+    dispatcher.tick().unwrap();
+    dispatcher.settle();
+    let open = rig.store.open_wait(labelled.id).unwrap().expect("a wait");
+    assert_eq!(open.reason, "host", "{open:?}");
+    assert_eq!(open.host.as_deref(), Some("rh2"), "{open:?}");
+    let detail = open.detail.unwrap_or_default();
+    assert!(
+        detail.contains("labelled area:app for a mac host"),
+        "{detail}"
+    );
+    assert!(rig.store.jobs(labelled.id).unwrap().is_empty());
+}

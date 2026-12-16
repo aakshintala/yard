@@ -136,29 +136,32 @@ impl Dispatcher {
                     Some(_) => None,
                     None => pinned(&self.store.events(id)?, &self.config),
                 };
+                // The repo's `host_for_label` now keeps it off the host it is
+                // placed on or holds a claim on (set, or changed, since): it
+                // waits there, and its worktree is not moved from under it. A
+                // pass already running is not interrupted, and a close runs.
+                if !closing.contains(&id)
+                    && !busy.contains(&id)
+                    && let Some(on) = host.clone().or_else(|| pinned.clone())
+                    && self.config.hosts.contains_key(&on)
+                    && let Some(why) = kind_rule(&self.config, &ticket)
+                        .bars_placed(&on, host_kind(&self.config, &self.shared, &on))
+                {
+                    if !backing_off {
+                        let row = match state.paused {
+                            true => paused_row(id)?,
+                            false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
+                        };
+                        rows.push((id, row));
+                    }
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                    continue;
+                }
                 match pinned {
                     // Its host left the config: it waits, as on a host that is
                     // down, and is never run here instead.
                     Some(on) if !self.config.hosts.contains_key(&on) => {
                         let why = not_in_hosts(id, &on);
-                        if !backing_off {
-                            let row = match state.paused {
-                                true => paused_row(id)?,
-                                false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
-                            };
-                            rows.push((id, row));
-                        }
-                        unplaced.insert(id, (ticket.repo.clone(), why));
-                        continue;
-                    }
-                    // The repo's `host_for_label` now keeps it off the host it
-                    // is placed on (set, or changed, since): it waits there,
-                    // and its worktree is not moved from under it.
-                    Some(on)
-                        if !closing.contains(&id)
-                            && let Some(why) = kind_rule(&self.config, &ticket)
-                                .bars_placed(&on, host_kind(&self.config, &self.shared, &on)) =>
-                    {
                         if !backing_off {
                             let row = match state.paused {
                                 true => paused_row(id)?,
