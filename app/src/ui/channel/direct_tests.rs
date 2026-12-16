@@ -152,6 +152,10 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     assert_eq!((&sent[0]["text"], &sent[0]["to"]), (&json!("Good."), &json!("coordinator")));
     assert!(top(&rt, "message-93") < top(&rt, "message-94"));
     assert!(!has(&rt, "entry-90"));
+    // Send does not end focus (app.md, Leaving the card): the card stays for the next message, so
+    // the tab bar stays hidden and the channel runs to the foot of the window.
+    assert!(read(&mut rt, |st| st.boxed.is_some()), "the box stays focused after the send");
+    assert!(!has(&rt, "home-bar"), "the tab bar stays hidden");
     compare(&mut rt, "direct-sent-phone");
 }
 

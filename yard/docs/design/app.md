@@ -335,7 +335,7 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 |---|---|
 | Not focused | One capsule the width of the screen, with a hairline border and a soft shadow, floating above the tab bar. At its left, + in a filled grey circle; then the text field with the placeholder "Message <name>"; at its right end Send as an arrow icon once it holds text or a file, and nothing while it is empty. A draft longer than one line shows its first line, cut with an ellipsis |
 | Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the box is focused, and only then: another field's keyboard, such as Search's, leaves it shown |
-| Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
+| Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays. Send does not end focus: the card stays, empty, with the keyboard up for the next message |
 | The + menu | Rune's menu, anchored to +: "Photo" (the photo library) and "File" (the Files picker). A later attach source joins this menu, not the row |
 | Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
 
