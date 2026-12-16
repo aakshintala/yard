@@ -18,6 +18,15 @@ fn git(root: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {output:?}");
 }
 
+fn head(root: &Path) -> String {
+    let output = hermetic::command("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim()[..12].to_string()
+}
+
 fn write(root: &Path, text: &str) {
     let full = root.join("yard/scripts/quarantine.txt");
     std::fs::create_dir_all(full.parent().unwrap()).unwrap();
@@ -39,6 +48,7 @@ fn a_branch_that_brings_back_a_line_main_removed_fails() {
     git(&root, &["checkout", "-q", "main"]);
     write(&root, "c::d t-2\n");
     git(&root, &["commit", "-qam", "main removes a::b"]);
+    let removed_by = head(&root);
     git(&root, &["checkout", "-q", "branch"]);
     git(
         &root,
@@ -63,6 +73,10 @@ fn a_branch_that_brings_back_a_line_main_removed_fails() {
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "should fail: {text}");
     assert!(text.contains("a::b t-1"), "names the line: {text}");
+    assert!(
+        text.contains(&removed_by),
+        "names the removing commit {removed_by}: {text}"
+    );
 }
 
 #[test]
@@ -102,6 +116,7 @@ fn on_main_a_brought_back_line_only_warns() {
     git(&root, &["commit", "-qm", "base"]);
     write(&root, "c::d t-2\n");
     git(&root, &["commit", "-qam", "main removes a::b"]);
+    let removed_by = head(&root);
     write(&root, "a::b t-1\nc::d t-2\n");
     git(&root, &["commit", "-qam", "a squash brings a::b back"]);
 
@@ -115,7 +130,7 @@ fn on_main_a_brought_back_line_only_warns() {
         String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "should only warn: {text}");
     assert!(
-        text.contains("warning") && text.contains("a::b t-1"),
+        text.contains("warning") && text.contains("a::b t-1") && text.contains(&removed_by),
         "{text}"
     );
 }
