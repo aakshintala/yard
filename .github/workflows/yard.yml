@@ -58,6 +58,10 @@ jobs:
       # header). Markdown counts too, so it runs on a docs-only PR as well.
       # Blocking again now that the file splits have landed (owner, 12-13).
       - run: bash scripts/file-size.sh
+      # A quarantine.txt line main's history removed fails the PR (t-897; its
+      # rule is in the script's header). It reads main's whole history of the
+      # file, so the shallow checkout is deepened first.
+      - run: git fetch --quiet --no-tags --unshallow origin && bash scripts/quarantine-check.sh
       # The console's fixture contract (its rule is in console/contract.sh's
       # header), python3 alone: on every PR that changes console-api.md,
       # app.md or console/fixtures/, docs-only ones included (t-709). HEAD^1

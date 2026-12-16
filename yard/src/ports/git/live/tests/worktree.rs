@@ -998,3 +998,18 @@ fn a_failed_push_of_a_rebuilt_head_leaves_the_branch_where_the_job_left_it() {
     assert!(sandbox.git.push(&worktree, Some(&pushed)).is_err());
     assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), amended);
 }
+
+#[test]
+fn an_amended_sibling_head_is_pushed_as_a_merge_of_the_remote_tip_and_the_head() {
+    let sandbox = Sandbox::new();
+    let (worktree, _pushed, amended) = amended_tracked(&sandbox);
+    let tip = sandbox.remote_head("fix/thing");
+    // Same first parent as the remote tip, not a descendant of it.
+    let sent = sandbox.git.push(&worktree, None).unwrap();
+    let parents = sandbox.run(&worktree.path, &["rev-list", "--parents", "-n1", &sent.0]);
+    let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+    assert_eq!(parents, [tip.as_str(), amended.as_str()]);
+    assert_eq!(sandbox.remote_head("fix/thing"), sent.0);
+    let tree = |c: &str| sandbox.run(&worktree.path, &["rev-parse", &format!("{c}^{{tree}}")]);
+    assert_eq!(tree(&sent.0), tree(&amended));
+}

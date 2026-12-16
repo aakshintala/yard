@@ -97,6 +97,8 @@ mod session_log;
 mod session_read;
 mod severity;
 mod supersede;
+#[cfg(test)]
+mod template;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
@@ -641,6 +643,8 @@ impl Store {
     /// Open, or create, the database file in WAL mode and bring its schema up
     /// to date.
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        template::seed(path, clock.now());
         Store::prepare(Store::connect(path)?, clock)
     }
 
@@ -656,6 +660,8 @@ impl Store {
         clock: Arc<dyn Clock>,
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        template::seed(path, clock.now());
         let conn = Store::connect(path)?;
         if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
             return Store::prepare(conn, clock);
@@ -732,6 +738,9 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
+        // A test store never outlives an OS crash (template.rs).
+        #[cfg(test)]
+        conn.pragma_update(None, "synchronous", "OFF")?;
         Ok(conn)
     }
 
