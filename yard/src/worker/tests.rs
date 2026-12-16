@@ -494,7 +494,11 @@ fn seed_bare(dir: &Path) {
     let root = dir.join("worker/bare");
     let bare = root.join("example/widgets");
     fs::create_dir_all(bare.parent().unwrap()).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    // The worker's dir too, whatever the umask: bare_root checks every
+    // directory above its root.
+    for private in [root.parent().unwrap(), &root] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     git(dir, &["init", "--quiet", "--bare", bare.to_str().unwrap()]);
     let remote = dir.join("remote.git");
     git(

@@ -110,6 +110,16 @@ mod tests {
     }
 
     #[test]
+    fn a_seeded_dir_stays_private_and_its_bare_root_is_accepted_by_the_worker() {
+        let dir = TempDir::new("seed", "private");
+        fs::set_permissions(&*dir, fs::Permissions::from_mode(0o700)).unwrap();
+        seed_repo(&dir);
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700);
+        crate::worker::config::bare_root(&dir.join("worker/bare")).unwrap();
+    }
+
+    #[test]
     fn a_seeded_repo_from_the_template_reads_as_one_made_with_git() {
         let copied = TempDir::new("seed", "copied");
         seed_repo(&copied);
