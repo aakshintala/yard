@@ -1433,6 +1433,10 @@
 1504 yard/src/ports/git/live/port.rs
 # t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
 1523 yard/src/ports/git/live/plumbing.rs
+# t-909: grew 1678 -> 1696 lines: the fake refuses a merge as GitHub does a workflow-editing PR's
+1696 yard/src/ports/github/fake.rs
+# t-909: grew 1595 -> 1609 lines: the `workflow_refused` error kind crosses the worker protocol, on top of main's own growth
+1609 yard/src/worker/protocol.rs
 # t-847: the wait_ci.rerun literals in the fold fixtures name the new checks field
 1976 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
@@ -1443,3 +1447,5 @@
 1892 yard/src/worker/runner.rs
 # t-859: the review order names whether its head is published (D-859-9)
 1549 yard/src/ports/job_runner/remote.rs
+# t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
+1766 yard/src/ports/github/fake.rs
