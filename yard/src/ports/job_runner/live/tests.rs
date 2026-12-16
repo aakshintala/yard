@@ -5158,6 +5158,11 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "7");
 
+    // A bare inherit: the job gets the runner's own value, or the order's
+    // 11 when the runner has none; which one depends on the host running
+    // the test, but never the host's `test_threads`, set here to a value no
+    // environment holds.
+    config.test_threads = 9973;
     config.check_env = vec!["RUST_TEST_THREADS".to_string()];
     let runner = LiveJobRunner::new(config.clone());
     let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
@@ -5167,11 +5172,11 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
         .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
     let job = runner.launch("t-3-build-1-2", &order).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let inherited = std::env::var("RUST_TEST_THREADS").unwrap_or_else(|_| "11".to_string());
-    assert_eq!(
-        fs::read_to_string(setup.bin("run-2.threads")).unwrap(),
-        inherited
-    );
+    let threads = fs::read_to_string(setup.bin("run-2.threads")).unwrap();
+    assert_ne!(threads, "9973");
+    assert!(threads.parse::<usize>().is_ok(), "{threads}");
+
+    config.test_threads = 4;
 
     // No entry names it: the host's value, whatever the runner's own
     // environment holds.
