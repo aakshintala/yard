@@ -1010,7 +1010,11 @@ impl LiveGit {
             }
             prefix.push_str(part);
             for tree in at {
-                if self.blob_named(dir, &format!("{tree}:{prefix}"))?.is_some() {
+                let kind = self.run(dir, &["cat-file", "-t", &format!("{tree}:{prefix}")])?;
+                // The path itself is taken by anything; a directory above it
+                // is no collision, a file there is.
+                let last = prefix.len() == path.len();
+                if kind.success && (last || kind.stdout.trim() == "blob") {
                     return Ok(true);
                 }
             }

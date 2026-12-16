@@ -416,3 +416,28 @@ fn a_binary_conflict_with_a_marker_line_in_main_still_keeps_the_save() {
         b"\0save"
     );
 }
+
+#[test]
+fn a_binary_conflict_in_a_directory_keeps_the_save_beside_main() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "dir/bin", "\0base");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "committed", "one\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    sandbox.git.push(&worktree, None).unwrap();
+    sandbox.write(&worktree.path, "dir/bin", "\0save");
+    sandbox.git.save_wip(&worktree).unwrap();
+    let clone = sandbox.git.clones.join(REPO);
+    let path = worktree.path.to_str().unwrap().to_string();
+    sandbox.run(&clone, &["worktree", "remove", "--force", &path]);
+    sandbox.run(&clone, &["branch", "-D", "yard/t-7"]);
+    sandbox.push_to_main("second", "dir/bin", "\0main");
+    let worktree = locate_wip(&sandbox);
+    sandbox.git.merge_main(&worktree).unwrap();
+    assert!(sandbox.git.restore_saved(&worktree).unwrap().is_some());
+    assert_eq!(fs::read(worktree.path.join("dir/bin")).unwrap(), b"\0main");
+    assert_eq!(
+        fs::read(worktree.path.join("dir/bin.yard-saved")).unwrap(),
+        b"\0save"
+    );
+}
