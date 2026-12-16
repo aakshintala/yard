@@ -318,6 +318,16 @@ impl Facts {
                         _ => (false, None),
                     };
                     facts.host_refused = host_refused.clone();
+                    // The proof is the local check on that host, so the
+                    // host is kept: a check run elsewhere proves nothing.
+                    facts.proof_host = match verdict {
+                        Some(Diagnosis::Confirmed {
+                            local: false,
+                            host: Some(host),
+                            ..
+                        }) if host_refused.is_none() => Some(host.clone()),
+                        _ => None,
+                    };
                 }
                 // The diagnosis runs again: the one before it stands no more.
                 Event::DiagnoseAgain { .. } => {
@@ -329,6 +339,7 @@ impl Facts {
                     facts.proof_needed = false;
                     facts.ci_job = None;
                     facts.host_refused = None;
+                    facts.proof_host = None;
                 }
                 // A capture is a ruling that more evidence is needed: the
                 // diagnosis runs again, on the ordinary list, once the next
@@ -341,6 +352,7 @@ impl Facts {
                     facts.proof_needed = false;
                     facts.ci_job = None;
                     facts.host_refused = None;
+                    facts.proof_host = None;
                     facts.captures.push(*capture);
                 }
                 // A quiet close undone: the ticket starts again at its claim
@@ -979,9 +991,11 @@ impl Facts {
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {
                         facts.ci_job = Some(job.clone());
+                        facts.proof_host = None;
                     }
                     if *waive_proof {
                         facts.proof_needed = false;
+                        facts.proof_host = None;
                     }
                     // The repair of the host is done: the verify runs again
                     // on the same fix, in place of the one that ran on the

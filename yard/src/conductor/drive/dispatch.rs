@@ -644,11 +644,16 @@ impl Conductor<'_> {
     /// which its `reproduce.host` names (review-rounds.md, section 2c).
     pub(super) fn with_hosts(&self, brief: String) -> String {
         let config = self.config();
-        let hosts: Vec<&str> = config
+        let hosts: Vec<String> = config
             .host_marks
             .iter()
             .filter(|(_, refused)| refused.is_none())
-            .map(|(host, _)| host.as_str())
+            .map(
+                |(host, _)| match config.host_kinds.get(host).copied().flatten() {
+                    Some(kind) => format!("{host} ({kind})"),
+                    None => format!("{host} (OS not known)"),
+                },
+            )
             .collect();
         let list = if hosts.is_empty() {
             "No host can take this ticket: leave `reproduce.host` out.".to_string()

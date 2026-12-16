@@ -237,6 +237,7 @@ pub(super) fn conductor_config(
         close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
         limits: config.limits,
         host_marks: Default::default(),
+        host_kinds: Default::default(),
         flake: settings.map(|repo| repo.flake).unwrap_or_default(),
         file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),
         ci_verdict: settings.and_then(|repo| repo.ci_verdict_gate()),

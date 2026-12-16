@@ -105,6 +105,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
             close_issue: Default::default(),
             limits: Default::default(),
             host_marks: Default::default(),
+            host_kinds: Default::default(),
             flake: Default::default(),
             file_flake_tickets: true,
             ci_verdict: None,

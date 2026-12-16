@@ -627,6 +627,7 @@ pub(super) fn run_pass(
                 None,
                 &env.store.ticket(ticket)?,
             ),
+            host_kinds: crate::dispatcher::host_kinds(env.config, None),
             flake: env
                 .config
                 .repos

@@ -27,6 +27,7 @@ impl Settings<'_> {
     fn of(&self, config: &Config) -> conductor::Config {
         conductor::Config {
             host_marks: dispatcher::mark_refusals(config, Some(self.shared), self.row),
+            host_kinds: dispatcher::host_kinds(config, Some(self.shared)),
             ..conductor_config(config, self.repo, self.host, self.held_by)
         }
     }
@@ -51,11 +52,13 @@ impl Settings<'_> {
             }
         };
         let marks = dispatcher::mark_refusals(&now, Some(self.shared), self.row);
-        if held.host_marks == marks {
+        let kinds = dispatcher::host_kinds(&now, Some(self.shared));
+        if held.host_marks == marks && held.host_kinds == kinds {
             return held;
         }
         Rc::new(conductor::Config {
             host_marks: marks,
+            host_kinds: kinds,
             ..(*held).clone()
         })
     }

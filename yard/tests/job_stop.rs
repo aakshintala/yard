@@ -197,6 +197,7 @@ impl World {
                 close_issue: Default::default(),
                 limits: Default::default(),
                 host_marks: Default::default(),
+                host_kinds: Default::default(),
             },
         };
         conductor.run(ticket).unwrap().outcome

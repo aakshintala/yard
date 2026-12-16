@@ -58,6 +58,11 @@ pub struct Facts {
     /// and the ticket could not be marked for it: why, as the `no_ci_job`
     /// park at `diagnose` says it (review-rounds.md, section 2c).
     pub host_refused: Option<String>,
+    /// The host the last diagnosis named and the ticket was marked for: its
+    /// local check is the proof, so the check runs only while the ticket is
+    /// still marked for it (review-rounds.md, section 2c). A role's
+    /// `--ci-job` or `--waive-proof` ends it.
+    pub proof_host: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's or
     /// main merge's.
     pub head: Option<CommitSha>,

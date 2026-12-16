@@ -172,6 +172,11 @@ pub struct Config {
     /// diagnose step reads when a diagnosis names a host (review-rounds.md,
     /// section 2c). A host not here is not in `[hosts]`.
     pub host_marks: std::collections::BTreeMap<String, Option<String>>,
+    /// Each host in `[hosts]` and the OS its worker reports, `None` for a
+    /// host not heard from yet or too old to say: the diagnose brief's
+    /// Hosts section names it, so a diagnosis can pick the host that runs
+    /// where the bug shows (review-rounds.md, section 2c).
+    pub host_kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
     /// The repo's `flake`: whether a check or CI that failed and passed its
     /// rerun passes or fails (repos.md section 2).
     pub flake: crate::config::FlakePolicy,

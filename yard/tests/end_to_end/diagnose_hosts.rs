@@ -232,3 +232,56 @@ fn a_move_that_would_give_up_unsaved_work_parks_instead() {
     let events = world.store.events(ticket).unwrap();
     assert!(!events.iter().any(|event| event.name == "placement.moved"));
 }
+
+/// F-4060: the diagnose brief's Hosts section gives each host's OS, or says
+/// it is not known, so a diagnosis can pick the host where the bug shows.
+#[test]
+fn the_diagnose_brief_names_each_hosts_os() {
+    use yard::config::HostKind;
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, None);
+    let mut conductor = world.conductor("run@test-host");
+    conductor.config.host_marks =
+        BTreeMap::from([("mac".to_string(), None), ("box".to_string(), None)]);
+    conductor.config.host_kinds = BTreeMap::from([
+        ("mac".to_string(), Some(HostKind::Mac)),
+        ("box".to_string(), None),
+    ]);
+    conductor.run(ticket).unwrap();
+
+    let brief = world
+        .jobs
+        .started()
+        .into_iter()
+        .find(|spec| spec.kind == JobKind::Diagnose)
+        .expect("a diagnose job")
+        .brief;
+    assert!(brief.contains("box (OS not known), mac (mac)"), "{brief}");
+}
+
+/// F-4059: the local check on the diagnosed host is the proof, so a mark a
+/// role cleared after the diagnosis parks the ticket before a check runs
+/// anywhere else.
+#[test]
+fn a_mark_cleared_after_the_diagnosis_parks_before_the_check() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+    run_on(&world, ticket, "test-host", &[("mac", None)]);
+    world.store.set_host_mark(ticket, None, "role").unwrap();
+
+    let report = run_on(&world, ticket, "mac", &[("mac", None)]);
+
+    let Outcome::Park(report) = report.outcome else {
+        panic!("expected a park, got {:?}", report.outcome);
+    };
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::NoCiJob);
+    assert!(
+        report.seen.contains("local check on host mac"),
+        "{}",
+        report.seen
+    );
+    assert!(!world.job_kinds().contains(&JobKind::Check));
+}

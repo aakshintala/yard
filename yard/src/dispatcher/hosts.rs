@@ -250,6 +250,27 @@ pub fn mark_refusals(
         .collect()
 }
 
+/// Each host in `[hosts]` and its kind ([`host_kind`]): `None` for one
+/// whose worker is not connected, too old to say, or of neither kind.
+pub fn host_kinds(
+    config: &Config,
+    shared: Option<&Shared>,
+) -> std::collections::BTreeMap<String, Option<crate::config::HostKind>> {
+    config
+        .hosts
+        .keys()
+        .map(|host| {
+            let kind = match shared {
+                Some(shared) => super::kinds::host_kind(config, shared, host),
+                None => (!config.remote(host))
+                    .then(|| crate::config::HostKind::of(crate::config::own_os()))
+                    .flatten(),
+            };
+            (host.clone(), kind)
+        })
+        .collect()
+}
+
 /// Why `ticket` may not be claimed on `host` under the host marks
 /// (identities.md section 3), or `None` when it may: a ticket marked for a
 /// host runs on no other, and a host that takes only marked tickets takes
