@@ -501,6 +501,8 @@ fn seed_bare(dir: &Path) {
 /// yardd's side of one ticket on `example/widgets` whose jobs and git run in
 /// a worker on the same host, with a fake GitHub.
 struct Lane {
+    /// Whether the thread moving the build slots' fake clock still runs.
+    ticking: Arc<std::sync::atomic::AtomicBool>,
     /// The worker serving the lane, until a test replaces it.
     worker: Arc<Worker>,
     /// The relay the worker reaches yardd through, when the lane has one.
@@ -544,10 +546,18 @@ impl Lane {
         let shared = Arc::new(Shared::new(1));
         shared.lock().awaiting.insert("lane-host".to_string());
         // The 30 seconds between build starts on a host that reads its CPU
-        // pressure pass in 30 ms.
-        shared
-            .slots("lane-host")
-            .set_clock(Arc::new(crate::ports::clock::fake::HurriedClock::new(1000)));
+        // pressure are on a fake clock the lane moves on by one spacing
+        // each 5 ms, so no test waits them out.
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(0)));
+        shared.slots("lane-host").set_clock(clock.clone());
+        let ticking = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let ticks = ticking.clone();
+        std::thread::spawn(move || {
+            while ticks.load(Ordering::SeqCst) {
+                clock.advance(crate::gauges::START_SPACING);
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let mut config = yard_config(&dir, &addr);
@@ -627,6 +637,7 @@ impl Lane {
             send_mid_run: true,
         };
         Lane {
+            ticking,
             worker,
             relay,
             dir,
@@ -770,6 +781,7 @@ impl JobRunner for EndsItself<'_> {
 
 impl Drop for Lane {
     fn drop(&mut self) {
+        self.ticking.store(false, Ordering::SeqCst);
         let _ = fs::remove_dir_all(&self.dir);
     }
 }
