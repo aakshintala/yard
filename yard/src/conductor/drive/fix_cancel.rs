@@ -151,13 +151,15 @@ impl Conductor<'_> {
             if cancelled != chosen.run {
                 // Rerun since it was listed: the attempt GitHub cancelled is
                 // the one that gives no verdict.
-                // The listed attempt is settled, so only the moved one is owed.
-                self.store
-                    .append_event(chosen.ticket, CI_REQUEUED, &payload)?;
-                let mut moved = payload;
+                // The moved attempt is recorded first: a stop between the
+                // two writes leaves both owed, one extra rerun and no
+                // verdict taken from a cancelled run.
+                let mut moved = payload.clone();
                 moved["attempt"] = json!(cancelled.attempt);
                 self.store
                     .append_event(chosen.ticket, CI_CANCELLED_FOR_FIX, &moved)?;
+                self.store
+                    .append_event(chosen.ticket, CI_REQUEUED, &payload)?;
             }
         }
         Ok(())

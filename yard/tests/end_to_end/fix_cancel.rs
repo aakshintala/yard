@@ -192,3 +192,19 @@ fn a_fix_parked_while_queued_no_longer_holds_back_the_requeue() {
         Some(&("rerun", RunAttempt { run: 7, attempt: 1 }))
     );
 }
+
+#[test]
+fn the_cancel_is_recorded_before_github_is_asked() {
+    let (world, victim, fix) = waiting_fix();
+    // The call takes five seconds, and fails: what is stamped before it is
+    // older than what is written after it.
+    let clock = world.clock.clone();
+    world
+        .github
+        .before_cancel(move || clock.advance(Duration::from_secs(5)));
+    world.github.fail_cancel(true);
+    world.run(fix);
+    let events = world.store.events(victim).unwrap();
+    let at = |name: &str| events.iter().find(|event| event.name == name).unwrap().at;
+    assert!(at("ci.cancelled_for_fix").0 < at("ci.requeued").0);
+}

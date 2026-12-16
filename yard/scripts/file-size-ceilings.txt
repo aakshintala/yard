@@ -1386,3 +1386,5 @@
 1585 yard/src/ports/github/mod.rs
 # t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
 1523 yard/src/ports/git/live/plumbing.rs
+# t-863: the fake runs a hook as a cancel is asked, for the record-first test
+1748 yard/src/ports/github/fake.rs

@@ -114,6 +114,7 @@ pub struct FakeGitHub {
     fail_workflow_reads: Cell<bool>,
     fail_cancel: Cell<bool>,
     cancels_attempt: Cell<Option<u32>>,
+    before_cancel: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// How many times either read was asked.
     workflow_reads: Cell<u32>,
     /// The PRs [`GitHub::mark_ready`] marked ready, in order.
@@ -212,6 +213,7 @@ impl FakeGitHub {
             fail_workflow_reads: Cell::new(false),
             fail_cancel: Cell::new(false),
             cancels_attempt: Cell::new(None),
+            before_cancel: RefCell::new(None),
             workflow_reads: Cell::new(0),
             marked_ready: RefCell::new(Vec::new()),
             ready_failures: RefCell::new(Default::default()),
@@ -316,6 +318,11 @@ impl FakeGitHub {
 
     /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
     /// answer again.
+    /// Run `hook` as [`GitHub::cancel_run`] is called, before it acts.
+    pub fn before_cancel(&self, hook: impl Fn() + Send + 'static) {
+        *self.before_cancel.borrow_mut() = Some(Box::new(hook));
+    }
+
     /// Make [`GitHub::cancel_run`] cancel attempt `attempt` of the run it is
     /// asked for: the run was rerun after it was listed.
     pub fn cancel_attempt(&self, attempt: u32) {
@@ -1260,6 +1267,9 @@ impl GitHub for FakeGitHub {
     }
 
     fn cancel_run(&self, _repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        if let Some(hook) = self.before_cancel.borrow().as_ref() {
+            hook();
+        }
         if self.fail_cancel.get() {
             return Err(failed("GitHub did not answer".to_string()));
         }

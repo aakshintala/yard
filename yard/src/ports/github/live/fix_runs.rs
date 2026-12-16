@@ -116,16 +116,18 @@ impl LiveGitHub {
     }
 
     /// Cancel `run` by its id, which GitHub does for whichever attempt is
-    /// current: read the attempt first and answer it, so a run rerun since it
-    /// was listed is recorded as the attempt that was cancelled.
+    /// current and cannot be pinned to one: post the cancel, then read the
+    /// run back and answer the attempt it reports now. A read that fails
+    /// answers the listed attempt: the cancel is done either way.
     pub(super) fn cancel_current_attempt(
         &self,
         repo: &str,
         run: RunAttempt,
     ) -> Result<RunAttempt, PortError> {
+        self.act_on_run(repo, run, "cancel")?;
         let id = run.run;
         let what = format!("read CI run {id}");
-        let current: Listed = self
+        let current = self
             .call(
                 App::Agents,
                 repo,
@@ -133,13 +135,15 @@ impl LiveGitHub {
                 "/repos/{owner}/{repo}/actions/runs/{run_id}",
                 &format!("/repos/{repo}/actions/runs/{id}"),
                 None,
-            )?
-            .expect_ok(&what)?
-            .json(&what)?;
-        self.act_on_run(repo, run, "cancel")?;
+            )
+            .and_then(|answer| answer.expect_ok(&what))
+            .and_then(|answer| answer.json::<Listed>(&what));
         Ok(RunAttempt {
             run: id,
-            attempt: current.run_attempt.unwrap_or(run.attempt),
+            attempt: current
+                .ok()
+                .and_then(|current| current.run_attempt)
+                .unwrap_or(run.attempt),
         })
     }
 
