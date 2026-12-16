@@ -20,7 +20,7 @@ pub mod hosts;
 mod lines;
 mod live_lanes;
 pub mod owner;
-mod pass;
+pub(crate) mod pass;
 pub mod quick_check;
 pub mod reload;
 pub mod roles_d;
