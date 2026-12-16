@@ -6849,27 +6849,78 @@ fn wait_until_gone_outlasts_the_stop_wait() {
     );
 }
 
+/// What [`end_session_returns_when_only_the_leader_is_left`] sets in the
+/// process it starts as a session leader.
+const LEADER_CHILD: &str = "YARD_TEST_RUNNER_LEADER_CHILD";
+
 /// A session leader that ends its session while every other member exits on
 /// TERM must return at once, not wait out `STOP_WAIT` because it counts itself.
+/// The leader is a fresh test process started with `setsid`, not a fork of this
+/// multithreaded harness.
 #[test]
 fn end_session_returns_when_only_the_leader_is_left() {
-    // SAFETY: the child only calls async-signal-safe-ish std/libc and _exits.
-    let pid = unsafe { libc::fork() };
-    if pid == 0 {
-        unsafe { libc::setsid() };
-        let me = std::process::id() as i32;
-        let mut sleeper = crate::testing::command("sleep").arg("30").spawn().unwrap();
-        let start = Instant::now();
-        let _ = end_session(me, SIGTERM, false, STOP_WAIT);
-        let _ = sleeper.wait();
-        let fast = start.elapsed() < Duration::from_millis(500);
-        unsafe { libc::_exit(if fast { 0 } else { 1 }) };
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().unwrap();
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::a_session_leader_ends_its_session");
+    let mut command = crate::testing::command(&exe);
+    command
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(LEADER_CHILD, "1");
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe {
+        command.pre_exec(|| {
+            libc::setsid();
+            Ok(())
+        });
     }
-    let mut status = 0;
-    unsafe { libc::waitpid(pid, &mut status, 0) };
+    let out = command.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        out.status.success(),
+        "end_session took about STOP_WAIT: it counted the leader\n{text}{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+}
+
+/// The child of the test above. Without [`LEADER_CHILD`] it passes at once.
+#[test]
+fn a_session_leader_ends_its_session() {
+    // hermetic: the test above sets it for this child.
+    if std::env::var_os(LEADER_CHILD).is_none() {
+        return;
+    }
+    let me = std::process::id() as i32;
+    let mut sleeper = crate::testing::command("sleep").arg("30").spawn().unwrap();
+    let start = Instant::now();
+    let _ = end_session(me, SIGTERM, false, STOP_WAIT);
+    let took = start.elapsed();
+    let _ = sleeper.wait();
+    assert!(took < Duration::from_millis(500), "took {took:?}");
+}
+
+/// A check killed at its timeout, whose processes exit on TERM, ends well
+/// before `STOP_WAIT`: the supervisor does not wait on itself.
+#[test]
+fn a_timeout_kill_of_a_term_responsive_job_returns_at_once() {
+    let setup = Setup::new("check-timeout-fast");
+    let mut config = setup.config();
+    config.check = "sleep 30 & wait".to_string();
+    config.check_timeout = Duration::from_millis(200);
+    let runner = LiveJobRunner::new(config);
+    let start = Instant::now();
+    let job = runner
+        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
+        .unwrap();
     assert_eq!(
-        status, 0,
-        "end_session took about STOP_WAIT: it counted the leader"
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let took = start.elapsed();
+    assert!(
+        took < Duration::from_millis(200) + STOP_WAIT - Duration::from_millis(500),
+        "the kill took {took:?}"
     );
 }
 
