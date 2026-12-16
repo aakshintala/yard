@@ -1390,3 +1390,5 @@
 1523 yard/src/ports/git/live/plumbing.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-905: grew 1534 -> 1548 lines: git's helper with neither a URL nor a config drops an inherited YARD_URL (and YARD_CONFIG under test), so no test reaches the live yardd
+1548 yard/src/ports/git/live/plumbing.rs
