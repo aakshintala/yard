@@ -17,12 +17,10 @@
   "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
   "closed_at": null,
   "closed_by": null,
-  "muted": true,
   "work": null,
   "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
-  "members": [
+  "subscribers": [
     "yardd",
-    "owner",
     "surveyor",
     "flywheel"
   ],
@@ -46,7 +44,6 @@
       "card_answer": null,
       "headline": "Fiber's main has been red for 25 minutes, so nothing more merges into fiber.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -70,7 +67,6 @@
       "card_answer": null,
       "headline": "Surveyor added flywheel.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
@@ -94,7 +90,6 @@
       "card_answer": null,
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
       "quote": null,
       "question": null,
