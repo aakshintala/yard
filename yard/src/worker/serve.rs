@@ -532,9 +532,9 @@ impl Worker {
 
     /// The pause before the next rotate after one that failed, `last` the
     /// failure before it: [`backoff`]'s, from [`Worker::rotate_pause`].
-    fn rotate_pause(&self, last: Option<(Instant, Duration)>) -> Duration {
+    pub(super) fn rotate_pause(&self, last: Option<(Instant, Duration)>) -> Duration {
         last.map_or(self.rotate_pause, |(_, pause)| {
-            (pause * 2).min(BACKOFF_MAX.max(self.rotate_pause))
+            (pause * 2).min(self.backoff_max.max(self.rotate_pause))
         })
     }
 

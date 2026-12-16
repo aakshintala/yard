@@ -737,3 +737,23 @@ fn a_rotate_leaves_a_running_job_and_a_waiting_push_whole() {
             .is_some_and(|connection| connection.has_finished(key))
     });
 }
+
+/// Failed rotates pause `rotate_pause`, doubling, and never past the
+/// worker's own `backoff_max`, not the production 30 s.
+#[test]
+fn failed_rotates_double_their_pause_up_to_the_workers_backoff_max() {
+    let rig = Rig::with_backoff(
+        "rotate-cap",
+        30,
+        Duration::from_millis(10),
+        Duration::from_millis(50),
+    );
+    let mut failed = None;
+    let mut pauses = Vec::new();
+    for _ in 0..5 {
+        let pause = rig.worker.rotate_pause(failed);
+        pauses.push(pause.as_millis());
+        failed = Some((Instant::now(), pause));
+    }
+    assert_eq!(pauses, [10, 20, 40, 50, 50]);
+}
