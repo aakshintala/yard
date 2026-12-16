@@ -13,7 +13,7 @@ use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{Page, Row};
 use crate::client::{Fetch, ReadError};
-use crate::ui::{Fit as _, State};
+use crate::ui::{Fit as _, State, links};
 
 /// What a read of the standing topic found: its posts after the root.
 pub(super) struct Standing {
@@ -133,7 +133,7 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
         .min_w(0.0)
         .gap(4.0)
         .child(head)
-        .child(markdown(p, k));
+        .child(markdown(p, nav, k));
     if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
         body = body.child(files);
     }
@@ -156,9 +156,9 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
     out
 }
 
-/// A post's text as the thread draws it: Markdown, with each `t-<n>` a link to its ticket.
-fn markdown(p: &Post, k: &Kit) -> El {
-    let shown = crate::ui::ticket_link::link(&p.text);
+/// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
+fn markdown(p: &Post, nav: Option<&Nav>, k: &Kit) -> El {
+    let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
     el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(
         Markdown::new(&shown)
             .scroll_wide(true)
@@ -166,7 +166,7 @@ fn markdown(p: &Post, k: &Kit) -> El {
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
             .selectable(true)
-            .on_link_tx(crate::ui::ticket_link::press)
+            .on_link_tx(links::press)
             .build(k),
     )
 }
