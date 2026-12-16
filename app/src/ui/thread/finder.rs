@@ -4,7 +4,8 @@
 //! opened from search opens it with the search's words in the field.
 
 use rune::{El, LiveRegion, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, TextInput};
+use crate::ui::icons::{CLOSE, DOWN, UP, glyph};
+use rune_kit::{Kit, TextInput};
 
 use super::{Read, Thread, find, refresh, show, title_hit};
 use crate::client::search::LONGEST;
@@ -128,9 +129,8 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
         n => format!("{} of {n}", f.at + 1),
     };
     let none = f.matches.is_empty();
-    let button = |label: &str, key: &str, by: isize| {
-        Button::new(label)
-            .variant(ButtonVariant::Ghost)
+    let button = |svg: &'static rune::Icon, label: &str, key: &str, by: isize| {
+        glyph(svg, label)
             .disabled(none)
             .on_press(move |st: &mut State, tx: &mut Tx| step(st, id, by, tx))
             .build(k)
@@ -167,11 +167,10 @@ pub(super) fn bar(t: &Thread, k: &Kit) -> Option<El> {
                             .live_region(LiveRegion::Polite)
                             .key("find-count"),
                     )
-                    .child(button("Previous", "find-previous", -1))
-                    .child(button("Next", "find-next", 1))
+                    .child(button(&UP, "Previous", "find-previous", -1))
+                    .child(button(&DOWN, "Next", "find-next", 1))
                     .child(
-                        Button::new("Close")
-                            .variant(ButtonVariant::Ghost)
+                        glyph(&CLOSE, "Close")
                             .on_press(move |st: &mut State| close(st, id))
                             .build(k)
                             .key("find-close"),
@@ -245,6 +244,9 @@ mod tests {
         for key in ["find-field", "find-close"] {
             let [x, _, w, _] = rect(&rt, key);
             assert!(w > 40.0 && x + w <= PHONE.0, "{key} is on screen");
+        }
+        for (key, name) in [("find-previous", "Previous"), ("find-next", "Next"), ("find-close", "Close")] {
+            crate::ui::icons::assert_glyph(&rt, key, name);
         }
         assert!(focused_in(&rt, "find-field"));
         assert_eq!(count(&rt), "", "no words, no count");

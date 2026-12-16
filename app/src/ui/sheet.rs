@@ -218,11 +218,7 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar

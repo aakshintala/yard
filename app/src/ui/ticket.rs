@@ -356,11 +356,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar.child(
@@ -386,8 +382,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
                     .key("ticket-page"),
             )
             .child(
-                Button::new("Close")
-                    .variant(ButtonVariant::Ghost)
+                super::icons::glyph(&super::icons::CLOSE, "Close")
                     .on_press(super::back)
                     .build(k)
                     .key("ticket-close"),
@@ -501,11 +496,9 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                             .key("ticket-answer"),
                     )
                     .child(
-                        Button::new("⋯")
-                            .variant(ButtonVariant::Ghost)
+                        super::icons::glyph(&super::icons::MORE, "More")
                             .on_press(toggle_more(at))
                             .build(k)
-                            .label("More")
                             .key("ticket-more"),
                     ),
             );
@@ -1013,7 +1006,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden()),
+                .child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint)),
         );
     }
     s

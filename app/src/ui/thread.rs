@@ -1126,19 +1126,11 @@ fn tick_mark(p: &Post, k: &Kit) -> El {
             .collect::<Vec<_>>()
             .join("\n")
     };
-    let mark = if p.picked_up_by_all {
-        el().w(14.0)
-            .h(14.0)
-            .radius(7.0)
-            .fill(k.c.info.icon)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.white))
-    } else {
-        el().w(14.0)
-            .h(14.0)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.text_faint))
-    };
+    let all = p.picked_up_by_all;
+    let ink = if all { k.c.white } else { k.c.text_faint };
+    let mark = el().w(22.0).h(22.0).center();
+    let mark = if all { mark.radius(11.0).fill(k.c.info.icon) } else { mark }
+        .child(super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, ink));
     mark.key(format!("tick-{}", p.id)).role("image").label(label)
 }
 
@@ -1372,11 +1364,19 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         return out.child(super::phone_box::reply(t, field, chips, (ready, label), device, k));
     }
     out = out.children(chips);
-    let send = Button::new(label)
-        .disabled(!ready)
-        .on_press(move |st: &mut State| send(st, id))
-        .build(k)
-        .key("send");
+    let send = if t.cards.pick.is_some() {
+        Button::new(label)
+            .disabled(!ready)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send")
+    } else {
+        super::icons::send("Send")
+            .disabled(!ready)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send")
+    };
     out.child(super::compose::line(attach::button(to, t.sending, k), field, send, k))
 }
 
@@ -1778,6 +1778,7 @@ pub(crate) mod tests {
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Yes");
+        assert!(has(&rt, "send"));
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         let written = fake.written();
@@ -2893,6 +2894,7 @@ pub(crate) mod tests {
         until(&mut rt, |_| image::full_failed(KEPT, 12));
         assert!(has(&rt, "image-failed"), "the screen says so");
         assert!(!has(&rt, "image-loading"));
+        crate::ui::icons::assert_glyph(&rt, "image-retry", "Retry");
         fake.file(12, &png(100, 100));
         rt.click("image-retry");
         until(&mut rt, |_| image::full_loaded(KEPT, 12));

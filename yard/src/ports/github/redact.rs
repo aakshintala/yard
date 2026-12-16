@@ -646,6 +646,26 @@ impl GitHub for Redacting<'_> {
         self.github.merged_pr(repo, commit, pr)
     }
 
+    fn active_runs(&self, repo: &str) -> Result<Vec<crate::ports::github::ActiveRun>, PortError> {
+        self.github.active_runs(repo)
+    }
+
+    fn cancel_run(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<crate::ports::github::RunAttempt, PortError> {
+        self.github.cancel_run(repo, run)
+    }
+
+    fn rerun_run(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<(), PortError> {
+        self.github.rerun_run(repo, run)
+    }
+
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.github.pending_runs(repo, reference)
     }

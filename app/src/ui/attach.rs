@@ -4,13 +4,14 @@
 //! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
 //! the error and Retry.
 
+use super::icons::{CLOSE, PLUS, RETRY, glyph};
 use crate::ui::Fit as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{AppHandle, ClipboardContent, El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::Kit;
 use serde::{Deserialize, Serialize};
 
 use super::{State, channel, thread};
@@ -69,6 +70,20 @@ pub struct Attached {
 const FRESH_MS: i64 = 30 * 60 * 1000;
 
 impl Attached {
+    /// Tests only: a file of three bytes held in memory.
+    #[cfg(test)]
+    pub(crate) fn held(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            size: 3,
+            kept: name.into(),
+            id: None,
+            at: 0,
+            bytes: Some(Arc::new(b"abc".to_vec())),
+            up: Arc::default(),
+        }
+    }
+
     /// Whether its id, if it has one, is still one Yard holds, `now` being the time of the send.
     fn fresh(&self, now: i64) -> Option<u64> {
         self.id.filter(|_| (0..FRESH_MS).contains(&(now - self.at)))
@@ -547,8 +562,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
             );
         if failed && !sending {
             chip = chip.child(
-                Button::new("Retry")
-                    .variant(ButtonVariant::Ghost)
+                glyph(&RETRY, "Retry")
                     .on_press(move |st: &mut State| send(st, to))
                     .build(k)
                     .key(format!("chip-retry-{i}")),
@@ -557,11 +571,9 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
         if !sending {
             let kept = a.kept.clone();
             chip = chip.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                glyph(&CLOSE, format!("Remove {}", a.name))
                     .on_press(move |st: &mut State| remove(st, to, &kept))
                     .build(k)
-                    .label(format!("Remove {}", a.name))
                     .key(format!("chip-remove-{i}")),
             );
         }
@@ -579,8 +591,7 @@ pub(super) fn send(st: &mut State, to: Target) {
 
 /// The Mac's button that attaches. iPhone's box has + and its menu instead (`phone_box`).
 pub fn button(to: Target, sending: bool, k: &Kit) -> El {
-    let button = Button::new("Attach")
-        .variant(ButtonVariant::Ghost)
+    let button = glyph(&PLUS, "Attach")
         .disabled(sending)
         .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, From::Files, tx))
         .build(k)

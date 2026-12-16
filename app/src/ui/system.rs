@@ -3,7 +3,7 @@
 //! the owner are not on System: their confirm cards are in Settings (`answers.rs`).
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, Kit};
 
 use super::{Device, Screen, State, system_page};
 use crate::client::picture::WriteError;
@@ -199,11 +199,7 @@ fn head(s: &System, k: &Kit, back: bool) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y().flex_wrap();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar.child(text("System").font(k.ty.body_medium).color(k.c.text_base));

@@ -779,8 +779,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
             .gap(8.0)
             .center_y()
             .child(
-                text("✓")
-                    .font(k.ty.ui_medium)
+                rune::icon(&super::icons::CHECK, super::icons::GLYPH)
                     .color(k.c.success.fg)
                     .role("image")
                     .label("Answered"),

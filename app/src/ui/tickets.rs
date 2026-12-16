@@ -12,7 +12,7 @@
 //! Tickets in the app).
 
 use rune::{El, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, TextField};
+use rune_kit::{Button, Dialog, IconButtonVariant, Kit, Menu, MenuItem, TextField};
 
 use super::ticket::{self, Kind};
 use super::{Device, Fit as _, Screen, State, WIDE};
@@ -583,20 +583,14 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
     let uid = t.uid;
     let mut top = row().w_full().min_h(48.0).px(16.0).gap(10.0).center_y().flex_wrap();
     if back {
-        top = top.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
-        );
+        top = top.child(super::icons::back(k));
     }
     top = top.child(text("Tickets").font(k.ty.body_medium).color(k.c.text_base).key("tickets-title"));
     if card < 760.0 {
         top = top.child(pill(t, Pick::Tab, k)).child(el().grow(1.0));
         top = top.child(
-            Button::new("⌕")
-                .variant(if t.finding { ButtonVariant::Neutral } else { ButtonVariant::Ghost })
+            super::icons::glyph(&super::icons::SEARCH, "Filter tickets")
+                .variant(if t.finding { IconButtonVariant::Neutral } else { IconButtonVariant::Ghost })
                 .on_press(move |st: &mut State| {
                     if let Some(t) = find(st, uid) {
                         t.finding = !t.finding;
@@ -604,7 +598,6 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
                     }
                 })
                 .build(k)
-                .label("Filter tickets")
                 .key("tickets-find"),
         );
     } else {
@@ -938,7 +931,9 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .children(mark.map(|m| m.mark(k).a11y_hidden()))
                 .child(text(label).font(k.ty.ui).color(k.c.text_base).wrap().grow(1.0).min_w(0.0))
                 .children(count.map(|c| text(c).font(k.ty.small).color(k.c.text_muted)))
-                .children(on.then(|| text("✓").font(k.ty.ui).color(k.c.text_base))),
+                .children(on.then(|| {
+                    super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)
+                })),
         });
     }
     Dialog::new(format!("picker-tickets-{name}"), pick.title())
