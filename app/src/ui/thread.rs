@@ -1112,7 +1112,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
 
 /// The tick on the owner's post: grey once stored, filled blue once every role that owes has
 /// picked it up, and named in words either way.
-fn tick_mark(p: &Post, k: &Kit) -> El {
+pub(super) fn tick_mark(p: &Post, k: &Kit) -> El {
     let label = if p.picked_up.is_empty() {
         "Sent".to_owned()
     } else {
