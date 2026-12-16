@@ -87,6 +87,10 @@ pub struct Facts {
     pub rerun_tests: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
     pub rerun_runs: Vec<RunAttempt>,
+    /// The Actions runs cancelled for a red main's fix, each at the attempt
+    /// cancelled: a failure at that attempt or before is no verdict, and the
+    /// requeue makes the next (ci-throughput.md, section 6).
+    pub cancelled_runs: Vec<RunAttempt>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     /// The kinds of review recorded: the first review is done once both the

@@ -175,6 +175,8 @@ UNVERIFIED, each to be measured on the large repo (#175):
 | When is main red | A check named in `main_checks` failed on main's head, once every push workflow run on that commit has finished (order.md section 4, Which run decides main). A check that is still running is not red (#164), and nor is anything read while a push run on the head is queued, waiting or running. A failed check outside the list is not red. With `main_checks` empty, which needs `required_checks` empty too, any failed check on main's head is red |
 | A red check outside a `main_checks` that names at least one | One `alert` to flywheel per check name per day, naming the run. Main is not held |
 | What a red main holds | Every merge but a `fixes_main` ticket's (order.md section 4), while `red_main_holds_merges` is `true`, the default. With `red_main_holds_merges = false` a red main holds no merge; it is red still, so its alert, the `main_red` wait and its fix's place first in the order stay (order.md section 4 (Whether a red main holds merges)). The key changes with `yard config reload` |
+| How long a red main's fix waits for a runner | `fix_cancel_after_secs`, default 60: once one of a `fixes_main` ticket's required checks has been queued that long on its head while main is red, yard cancels other tickets' runs to free runners (ci-throughput.md section 6; order.md section 4) |
+| Which runs it may cancel | `fix_cancel_max_fraction`, default 0.5: none that has run past that fraction of its workflow's median duration (the median of the workflow's last successful runs), none whose workflow has no median, none of another `fixes_main` ticket and none that is not a ticket's. Both keys change with `yard config reload` |
 
 A repo that runs only some jobs on the pull request and the rest after merge lists the pull-request jobs in both keys. Its after-merge jobs then alert a role and do not stop the factory; a role that judges one serious pauses launching itself.
 
@@ -267,6 +269,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `[[disks]]`, `min_avail_mem_pct`, `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`; the same guard keys in `[hosts.<name>]` for a host that runs in process |
 | contracts.md Conductor (t-838) | A merge of main takes main's copy of conflicted generated files and regenerates them; `Git::take_main` |
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again |
+| contracts.md Config, Conductor (t-863) | `fix_cancel_after_secs`, `fix_cancel_max_fraction`; the fix's pass cancels other tickets' runs and theirs requeue them |
 | contracts.md Conductor (t-656) | With `rerun_failed_checks = false`, a failed check parks `ci_failed` once main is in the branch, with no rerun |
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
 | contracts.md Events, `check.started` | Adds `slot` |

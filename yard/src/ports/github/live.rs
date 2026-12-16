@@ -6,6 +6,7 @@
 //! limited" is retried after the wait it gives, a bounded number of times.
 
 mod auth;
+mod fix_runs;
 mod main_read;
 mod port;
 mod reads;

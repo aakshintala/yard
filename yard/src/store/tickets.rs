@@ -1423,9 +1423,10 @@ impl Store {
 
     /// The ready list with each ticket's [`Effective`] priority, in the
     /// order the dispatcher starts them (`docs/design/order.md`, section
-    /// 3): effectively `urgent` tickets first, those whose `fixes_main`
-    /// mark is in effect leading, by the time each was marked (section 4),
-    /// then by the time `urgent` was set, earliest first; then a
+    /// 3): those whose `fixes_main` mark is in effect first, urgent tickets
+    /// included, by the time each was marked (section 4, DECISION-t-863-1);
+    /// then effectively `urgent` tickets, by the time `urgent` was set,
+    /// earliest first; then a
     /// [started](Store::started) `normal` ticket before an unstarted one (the
     /// amendment of 2026-12-10 (2); a started `low` one is not first, so
     /// `normal` still goes before `low` in a milestone); then the effective milestone's rank (a
@@ -1455,10 +1456,12 @@ impl Store {
             // `normal` goes before `low`, started or not (order.md,
             // Amendment 2026-12-10 (2), as read with D-451-1).
             let leads = started.contains(&ticket.id) && effective.level != Priority::Low;
+            // A red main's fix goes first, before every urgent ticket
+            // (order.md section 3, DECISION-t-863-1).
             (
-                !urgent,
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
+                !urgent,
                 effective.urgent_at,
                 !leads,
                 match urgent {

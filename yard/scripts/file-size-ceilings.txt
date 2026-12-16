@@ -504,8 +504,8 @@
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
-2750 yard/src/store/tickets.rs
+# t-863: a red main's fix sorts first in ready order, urgent tickets included
+2753 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
 # t-830: grew 1896 -> 1923 lines
 1923 yard/src/sync/tests.rs
@@ -1238,8 +1238,8 @@
 1533 yard/src/service/slot.rs
 # t-552: the store names the fix records of a red main
 1717 yard/src/store/mod.rs
-# t-552: the fake reads main's state at a commit and a red run's attempt
-1515 yard/src/ports/github/fake.rs
+# t-863: the fake lists runs in progress and records a cancel or rerun for a red main's fix
+1579 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
 1835 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
@@ -1282,7 +1282,7 @@
 1551 yard/src/worker/protocol.rs
 # t-838: the worker runs the TakeMain call
 1809 yard/src/worker/runner.rs
-# t-838: its conductor Config literal names generated
-2899 yard/tests/job_end.rs
+# t-863: its conductor Config literal names fix_cancel
+2900 yard/tests/job_end.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs

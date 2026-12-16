@@ -190,7 +190,8 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name) => {}
+                        || crate::store::is_review_note(name)
+                        || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -227,7 +228,8 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name) => {}
+                        || crate::store::is_review_note(name)
+                        || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -1139,9 +1141,16 @@ impl Facts {
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
                 // A smell is for a reader: no step reads it.
-                | Event::PipelineSmell { .. }
-                | Event::Other { .. }
-                | Event::Unknown => {}
+                | Event::PipelineSmell { .. } => {}
+                // A run cancelled for a red main's fix gives no verdict: its
+                // requeue makes the next attempt (ci-throughput.md, section 6).
+                Event::Other { name, payload } if name == super::super::CI_CANCELLED_FOR_FIX => {
+                    if let Ok(run) = serde_json::from_value::<crate::ports::github::RunAttempt>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| known.run != run.run);
+                        facts.cancelled_runs.push(run);
+                    }
+                }
+                Event::Other { .. } | Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check
             // that ran to a result of its own, ends the streak.

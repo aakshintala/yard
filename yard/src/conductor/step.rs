@@ -218,12 +218,17 @@ pub enum ParkReason {
     /// repo's tools role mends the App's access (move.md, "Draft pull
     /// requests").
     ReadyFailed,
+    /// The dispatcher took the ticket's lane for the fix of its repo's red
+    /// main while it waited on CI with no job running (ci-throughput.md,
+    /// section 6). It keeps its claim, and the dispatcher unparks it when a
+    /// lane frees on its host or the fix merges or closes.
+    Evicted,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 28] = [
+    pub const ALL: [ParkReason; 29] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -252,6 +257,7 @@ impl ParkReason {
         ParkReason::PipelineChanged,
         ParkReason::HostFit,
         ParkReason::ReadyFailed,
+        ParkReason::Evicted,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

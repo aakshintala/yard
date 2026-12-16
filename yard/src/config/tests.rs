@@ -1165,6 +1165,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        fix_cancel_after_secs: 60,
+        fix_cancel_max_fraction: crate::config::Fraction(0.5),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

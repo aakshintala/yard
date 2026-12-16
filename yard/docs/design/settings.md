@@ -70,6 +70,8 @@ Operating settings, the whole list:
 | `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md (Files on a post)) |
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
+| `repos.<name>.fix_cancel_after_secs` | 60 | At least 1. Seconds a red main's fix's required check waits for a runner before yard cancels other tickets' runs (ci-throughput.md section 6; repos.md section 4) |
+| `repos.<name>.fix_cancel_max_fraction` | 0.5 | 0 to 1. The share of its workflow's median past which a run is never cancelled for a fix. A role may only lower it |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 

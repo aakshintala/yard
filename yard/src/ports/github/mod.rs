@@ -167,6 +167,19 @@ pub struct WorkflowRun {
     pub url: String,
 }
 
+/// A run of the repo's PRs in progress, as [`GitHub::active_runs`] lists it:
+/// what a red main's fix may cancel (ci-throughput.md, section 6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActiveRun {
+    pub run: RunAttempt,
+    /// The branch it runs on: a ticket's, `yard/t-<n>`, for a lane's PR.
+    pub branch: String,
+    pub started_at: Timestamp,
+    /// The median time its workflow's last completed runs took; `None` when
+    /// none is known, and a run with none is never cancelled.
+    pub median_secs: Option<u64>,
+}
+
 /// One job of one attempt of a run, as [`GitHub::run_jobs`] lists it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunJob {
@@ -809,6 +822,28 @@ pub trait GitHub {
         })
     }
 
+    /// The runs of pull requests in progress on runners, with their
+    /// workflows' median times. An adapter that cannot say lists none.
+    fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
+        Ok(Vec::new())
+    }
+
+    /// Cancel `run`, to free its runners for a red main's fix.
+    fn cancel_run(&self, _repo: &str, _run: RunAttempt) -> Result<(), PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "cancel_run",
+        })
+    }
+
+    /// Run `run` again in full: its next attempt.
+    fn rerun_run(&self, _repo: &str, _run: RunAttempt) -> Result<(), PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "rerun_run",
+        })
+    }
+
     /// The newest `n` commits of the base branch, newest first, `n` at most
     /// 100. An adapter that cannot read them fails.
     fn base_commits(&self, _repo: &str, _n: usize) -> Result<Vec<CommitSha>, PortError> {
@@ -1099,6 +1134,18 @@ impl GitHub for ForTicket<'_> {
         pr: Option<PrNumber>,
     ) -> Result<Option<PrText>, PortError> {
         self.scoped(|github| github.merged_pr(repo, commit, pr))
+    }
+
+    fn active_runs(&self, repo: &str) -> Result<Vec<ActiveRun>, PortError> {
+        self.scoped(|github| github.active_runs(repo))
+    }
+
+    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.scoped(|github| github.cancel_run(repo, run))
+    }
+
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.scoped(|github| github.rerun_run(repo, run))
     }
 
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {

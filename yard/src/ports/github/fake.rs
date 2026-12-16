@@ -1,15 +1,18 @@
 use std::cell::{Cell, RefCell};
 
 use super::{
-    BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose, IssueComment,
-    IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun,
-    Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
+    ActiveRun, BaseCi, Check, CheckState, CommentWrite, FailedLog, GitHub, Issue, IssueClose,
+    IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue, PrSnapshot,
+    PrState, Rerun, Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
 
 /// The login the fake's own issues carry.
 pub const OWN_LOGIN: &str = "yard-agents[bot]";
+
+/// Each run [`FakeGitHub`] cancelled or reran, oldest first.
+type RunActs = Vec<(&'static str, RunAttempt)>;
 
 /// GitHub held in memory. A PR opens with one check, `ci`, passing unless a
 /// test says otherwise with [`FakeGitHub::open_with`], unless the
@@ -63,6 +66,8 @@ pub struct FakeGitHub {
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
+    /// What [`GitHub::active_runs`] lists, and each run cancelled or rerun.
+    fix_runs: RefCell<(Vec<ActiveRun>, RunActs)>,
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
@@ -162,6 +167,7 @@ impl FakeGitHub {
             failed_logs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
+            fix_runs: RefCell::new((Vec::new(), Vec::new())),
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
@@ -218,6 +224,16 @@ impl FakeGitHub {
         let mut runs = self.workflow_runs.borrow_mut();
         runs.retain(|(_, listed)| listed.id != run.id);
         runs.push((workflow.to_string(), run));
+    }
+
+    /// The runs in progress [`GitHub::active_runs`] lists.
+    pub fn set_active_runs(&self, runs: Vec<ActiveRun>) {
+        self.fix_runs.borrow_mut().0 = runs;
+    }
+
+    /// Each run cancelled (`"cancel"`) or rerun (`"rerun"`), in order.
+    pub fn run_acts(&self) -> RunActs {
+        self.fix_runs.borrow().1.clone()
     }
 
     /// What [`GitHub::run_jobs`] answers for `run`.
@@ -1148,6 +1164,22 @@ impl GitHub for FakeGitHub {
         runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
         runs.truncate(super::WORKFLOW_RUNS);
         Ok(runs)
+    }
+
+    fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
+        Ok(self.fix_runs.borrow().0.clone())
+    }
+
+    fn cancel_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        let mut fix_runs = self.fix_runs.borrow_mut();
+        fix_runs.0.retain(|active| active.run.run != run.run);
+        fix_runs.1.push(("cancel", run));
+        Ok(())
+    }
+
+    fn rerun_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.fix_runs.borrow_mut().1.push(("rerun", run));
+        Ok(())
     }
 
     fn run_jobs(&self, _repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {

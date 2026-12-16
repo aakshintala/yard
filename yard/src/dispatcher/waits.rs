@@ -344,8 +344,10 @@ pub fn placed_word(placed: bool) -> &'static str {
 }
 
 /// Where a ticket that needs a lane stands for one (worker.md section 6a):
-/// the order is `(tier, not_fix, fixes_main_at, !lead, milestone, level,
-/// unplaced, resumed, at)`, where `tier` puts `urgent` first, `lead` puts a
+/// the order is `(not_fix, fixes_main_at, tier, !lead, milestone, level,
+/// unplaced, resumed, at)`, where a red main's fix goes before every other
+/// ticket, urgent ones included (DECISION-t-863-1), `tier` puts `urgent`
+/// first, `lead` puts a
 /// started or resumed `normal` ticket before the milestone, and `milestone`
 /// counts for the tickets that are neither `urgent` nor leading (order.md
 /// section 3);
@@ -369,9 +371,9 @@ pub struct LaneKey {
 }
 
 type LaneOrder = (
-    u8,
     bool,
     Option<Timestamp>,
+    u8,
     bool,
     usize,
     Option<Priority>,
@@ -403,9 +405,9 @@ impl LaneKey {
 
     pub fn order(&self) -> LaneOrder {
         (
-            self.tier(),
             self.not_fix,
             self.fixes_main_at,
+            self.tier(),
             !self.lead,
             self.ranked(),
             self.level,
@@ -418,10 +420,10 @@ impl LaneKey {
     /// The first key on which `self`, given a lane first, went before
     /// `behind`.
     pub fn ahead_on(&self, behind: &LaneKey) -> &'static str {
-        if self.tier() != behind.tier() {
-            "priority"
-        } else if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
+        if (self.not_fix, self.fixes_main_at) != (behind.not_fix, behind.fixes_main_at) {
             "main_fix"
+        } else if self.tier() != behind.tier() {
+            "priority"
         } else if self.lead != behind.lead {
             match self.resumed.is_some() {
                 true => "placed",
