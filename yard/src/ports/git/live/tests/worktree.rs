@@ -268,7 +268,7 @@ fn commit_takes_new_changed_and_deleted_files() {
 }
 
 /// A worktree recorded on another host, outside this one's roots.
-fn elsewhere() -> Worktree {
+pub(super) fn elsewhere() -> Worktree {
     Worktree {
         path: PathBuf::from("/nowhere/yard/worktrees/example/widgets/t-7"),
         branch: "yard/t-7".to_string(),
@@ -555,8 +555,13 @@ fn a_rerooted_worktree_gets_saved_uncommitted_work_back_as_changes() {
     else {
         panic!("{located:?}")
     };
-    // The real head, not the save commit, with the files as changes.
+    // The real head, not the save commit, clean until a job's start
+    // lays the save over it.
     assert_eq!(head, commit);
+    assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
+    assert!(!sandbox.git.changed(&worktree).unwrap());
+    let save = sandbox.git.restore_saved(&worktree).unwrap();
+    assert!(save.is_some());
     assert_eq!(sandbox.git.head(&worktree.path).unwrap(), commit);
     let mut paths = sandbox.git.uncommitted(&worktree.path).unwrap();
     paths.sort();
@@ -992,4 +997,19 @@ fn a_failed_push_of_a_rebuilt_head_leaves_the_branch_where_the_job_left_it() {
     );
     assert!(sandbox.git.push(&worktree, Some(&pushed)).is_err());
     assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), amended);
+}
+
+#[test]
+fn an_amended_sibling_head_is_pushed_as_a_merge_of_the_remote_tip_and_the_head() {
+    let sandbox = Sandbox::new();
+    let (worktree, _pushed, amended) = amended_tracked(&sandbox);
+    let tip = sandbox.remote_head("fix/thing");
+    // Same first parent as the remote tip, not a descendant of it.
+    let sent = sandbox.git.push(&worktree, None).unwrap();
+    let parents = sandbox.run(&worktree.path, &["rev-list", "--parents", "-n1", &sent.0]);
+    let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+    assert_eq!(parents, [tip.as_str(), amended.as_str()]);
+    assert_eq!(sandbox.remote_head("fix/thing"), sent.0);
+    let tree = |c: &str| sandbox.run(&worktree.path, &["rev-parse", &format!("{c}^{{tree}}")]);
+    assert_eq!(tree(&sent.0), tree(&amended));
 }
