@@ -1463,14 +1463,39 @@ mod tests {
 
     #[test]
     fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
+        fn labels(rt: &Runtime<State>) -> Vec<String> {
+            rt.elements().into_iter().filter_map(|e| e.label).collect()
+        }
+        // Stored, not yet picked up: grey, "Sent", and no plain Answered check beside it.
         let fake = Arc::new(Fake::console());
-        serve(&fake, 30, |t| post(t, 35)["sender"] = json!("owner"));
+        serve(&fake, 30, |t| {
+            let p = post(t, 35);
+            p["sender"] = json!("owner");
+            p["picked_up"] = json!([]);
+            p["picked_up_by_all"] = json!(false);
+        });
         let rt = opened(&fake, TALL, 30);
         assert!(has(&rt, "chip-34"), "the question is folded");
+        assert!(has(&rt, "tick-35"), "the folded row carries the answer's receipt tick");
+        let l = labels(&rt);
+        assert!(l.contains(&"Sent".to_owned()), "{l:?}");
+        assert!(!l.contains(&"Answered".to_owned()), "the tick replaces the check: {l:?}");
+
+        // Picked up by every role: the tick says by whom and when.
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 30, |t| {
+            let p = post(t, 35);
+            p["sender"] = json!("owner");
+            p["picked_up"] = json!([{"role": "surveyor", "at": 1_796_209_810_000u64}]);
+            p["picked_up_by_all"] = json!(true);
+        });
+        let rt = opened(&fake, TALL, 30);
+        let l = labels(&rt);
         assert!(
-            has(&rt, "tick-35"),
-            "the folded row carries the answer's receipt tick"
+            l.iter().any(|x| x.starts_with("Picked up by ") && x.contains("Surveyor")),
+            "{l:?}"
         );
+        assert!(!l.contains(&"Sent".to_owned()) && !l.contains(&"Answered".to_owned()), "{l:?}");
     }
 
     #[test]
