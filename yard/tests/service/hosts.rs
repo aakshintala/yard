@@ -755,3 +755,39 @@ fn a_close_requested_on_an_unmarked_ticket_closes_when_every_host_takes_only_mar
     world.tick();
     assert_eq!(world.last_event(unmarked), "after_merge.done");
 }
+
+/// D-857-1, at the command: `yard job stop` on a job of a host whose worker
+/// is gone reaches the lease check although the host's worktree cannot be
+/// read. Within the lease it is refused naming when the lease ends; past it
+/// the job ends in the store as lost.
+#[test]
+fn a_job_stop_on_a_disconnected_host_follows_its_lease() {
+    let world = two_hosts("stop-down-host", |text| text);
+    let _far = fake_worker(&world.shared, "far-host", &["example/widgets"]);
+    let connection = world.shared.workers.get("far-host").unwrap();
+    world.shared.workers.remove(&connection);
+    world.shared.workers.note_capacity("far-host", None, false);
+    *world.lanes.host_down.lock().unwrap() = Some("far-host".to_string());
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "far-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let args = ["job", "stop", "t-1", "--why", "stuck"];
+    let state = || {
+        let rows = world.store.jobs(a).unwrap();
+        rows.into_iter().find(|row| row.id == job.id).unwrap()
+    };
+
+    let refused = refusal(ask_as(&world, &args, own(), None));
+    assert!(refused.contains("its lease ends at"), "{refused}");
+    assert_eq!(state().state, None);
+
+    let end = yard::service::hosts::lease_end(world.config(), &world.shared, "far-host");
+    world.clock.step(Timestamp(end));
+    let stopped = world.ask(&args);
+    assert!(
+        stopped.text.contains("its lease ended at"),
+        "{}",
+        stopped.text
+    );
+    assert_eq!(state().state, Some(JobState::Failed));
+}

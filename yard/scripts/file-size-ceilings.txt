@@ -1286,5 +1286,13 @@
 1809 yard/src/worker/runner.rs
 # t-838: its conductor Config literal names generated
 2899 yard/tests/job_end.rs
+# t-857: Workers keeps a worker's only_marked after it drops, for a stop while it is down
+1504 yard/src/ports/job_runner/remote.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
+# t-861: the fake's merge base for the check receipt's base
+1660 yard/src/ports/git/fake.rs
+# t-861: the MergeBase call
+1556 yard/src/worker/protocol.rs
+# t-861: the worker runs the MergeBase call
+1812 yard/src/worker/runner.rs
