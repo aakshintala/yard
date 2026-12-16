@@ -129,7 +129,7 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     // yardd stores the send as a reply in the standing topic: its page reads so only after.
     let mut after = THREE.to_vec();
     after.push((94, 8, "owner", "Good."));
-    fake.after_write("/api/topics/90", standing(&after));
+    fake.after_write("/api/topics", "/api/topics/90", standing(&after));
     assert!(!has(&rt, "message-94"));
     rt.click("compose-text");
     rt.frame(1.0 / 60.0);
@@ -153,6 +153,41 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     assert!(top(&rt, "message-93") < top(&rt, "message-94"));
     assert!(!has(&rt, "entry-90"));
     compare(&mut rt, "direct-sent-phone");
+}
+
+/// The race the send test once lost (t-915): the page's `/seen` tell reaching the console after
+/// the send's after-page is registered does not put the send's post in the standing topic.
+#[test]
+fn the_seen_tell_reaching_yardd_before_a_send_does_not_show_the_send() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut after = THREE.to_vec();
+    after.push((94, 8, "owner", "Good."));
+    fake.after_write("/api/topics", "/api/topics/90", standing(&after));
+    let mut rt = opened(&fake, PHONE);
+    until(&mut rt, |_| seen_writes(&fake).contains(&93));
+    // The page reads again on its schedule, after the tell was stored and before any send.
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "message-94"), "the tell is not the send");
+    rt.click("compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "Good.");
+    press(&mut rt, Key::Enter);
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 94)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(top(&rt, "message-93") < top(&rt, "message-94"));
 }
 
 /// The page's channel, whatever the screen.
@@ -190,7 +225,7 @@ fn lost_send(fake: &Arc<Fake>, stored_page: String) -> Runtime<State> {
     serve(fake, THREE);
     let mut rt = opened(fake, PHONE);
     fake.lose_writes(true);
-    fake.after_write("/api/topics/90", stored_page);
+    fake.after_write("/api/topics", "/api/topics/90", stored_page);
     rt.click("compose-text");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);

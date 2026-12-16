@@ -1185,10 +1185,16 @@ fn a_watch_mark_is_a_triangle_holding_an_exclamation_mark() {
 }
 
 /// A pause or resume whose reply is lost, then the read that follows it.
-fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake>, Runtime<State>) {
+fn lost_write(
+    body: &str,
+    write: &str,
+    then: &str,
+    stored: bool,
+    press: &[&str],
+) -> (Arc<Fake>, Runtime<State>) {
     let (fake, mut rt) = system(body, WIDE);
     fake.lose_writes(stored);
-    fake.after_write("/api/system", then);
+    fake.after_write(write, "/api/system", then);
     for key in press {
         click(&mut rt, key);
     }
@@ -1203,6 +1209,7 @@ fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake
 fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet() {
     let (_, mut rt) = lost_write(
         SYSTEM,
+        "/api/actions/pause",
         PAUSED,
         true,
         &["system-more", "system-menu-pause", "pause-go"],
@@ -1219,7 +1226,13 @@ fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet(
 
 #[test]
 fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
-    let (_, mut rt) = lost_write(PAUSED, SYSTEM, true, &["system-resume"]);
+    let (_, mut rt) = lost_write(
+        PAUSED,
+        "/api/actions/resume",
+        SYSTEM,
+        true,
+        &["system-resume"],
+    );
     assert!(!has(&rt, "system-resume"), "{:?}", texts(&rt));
     assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
     assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
@@ -1229,6 +1242,7 @@ fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
 fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
     let (_, rt) = lost_write(
         SYSTEM,
+        "/api/actions/pause",
         SYSTEM,
         false,
         &["system-more", "system-menu-pause", "pause-go"],

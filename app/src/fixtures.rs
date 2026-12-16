@@ -77,8 +77,9 @@ pub struct Fake {
     /// A write that is lost: `Some(true)` is stored and never answered, `Some(false)` never
     /// reaches the console.
     lost: Mutex<Option<bool>>,
-    /// What a stored write changes: each body is served at its path from then on.
-    after: Mutex<Vec<(String, String)>>,
+    /// What a stored write changes, as `(write, path, body)`: once a write to `write` is
+    /// stored, `body` is served at `path` from then on. Any other write changes nothing.
+    after: Mutex<Vec<(String, String, String)>>,
     /// The challenges given and not yet used, by id: the path and body each was asked for.
     issued: Mutex<HashMap<String, (String, String)>>,
     /// Every challenge asked for, as `(path, body)`.
@@ -292,13 +293,14 @@ impl Fake {
         self.writes_held.1.notify_all();
     }
 
-    /// From now on, when a write is stored serve `body` at `path`, as the console's list would
-    /// then read.
-    pub fn after_write(&self, path: &str, body: impl Into<String>) {
+    /// From now on, when a write to `write` (a path, as `/api/topics`) is stored, serve `body` at
+    /// `path`, as the console's read would then answer. Writes to other paths, such as a page's
+    /// own `/seen`, change nothing.
+    pub fn after_write(&self, write: &str, path: &str, body: impl Into<String>) {
         self.after
             .lock()
             .unwrap()
-            .push((path.to_owned(), body.into()));
+            .push((write.to_owned(), path.to_owned(), body.into()));
     }
 
     /// From now on, a write to a URL holding `path` is refused as needing a challenge unless it
@@ -704,8 +706,10 @@ impl Fake {
                 body: r#"{"ok":false,"error":"challenge_required","detail":"this needs a one-use challenge from /auth/challenge"}"#.into(),
             });
         }
-        for (path, body) in self.after.lock().unwrap().clone() {
-            self.serve(&path, body);
+        for (write, read, body) in self.after.lock().unwrap().clone() {
+            if write == path {
+                self.serve(&read, body);
+            }
         }
         let mut held = self.writes_held.0.lock().unwrap();
         while *held {
