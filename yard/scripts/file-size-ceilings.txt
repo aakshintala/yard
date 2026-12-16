@@ -1217,6 +1217,8 @@
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
 2181 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
+# t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
+1829 app/src/ui_tests.rs
 # t-761: grew 1811 -> 1822 lines (the drawing lists the owner cards' and Dismiss keys)
 1822 app/src/ui_tests.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit
@@ -1279,6 +1281,10 @@
 1719 yard/src/store/mod.rs
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
+# t-763: the merge of main (base 1822 lines), this branch's runtime_args, which starts the app from its arguments for the --data-dir tests, and until_within, which the measure tests wait with
+1889 app/src/ui_tests.rs
+# t-763: the channel's list reports where it is and how far it scrolls (reach), and whether older threads remain, so --measure-state scrolling can try each channel and page up to the real top before turning
+2188 app/src/ui/channel.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (fake)
 1572 yard/src/ports/git/fake.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (the Push call carries it)
@@ -1372,7 +1378,17 @@
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
+# t-896: the fake clamps on top of a job's commits too
+1823 yard/src/ports/git/fake.rs
+# t-896: the ClampCeilings call
+1600 yard/src/worker/protocol.rs
+# t-896: the ClampCeilings call
+1841 yard/src/worker/runner.rs
+# t-896: the live port's clamp of the ceilings after a merge of main
+1504 yard/src/ports/git/live/port.rs
 # t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
 1523 yard/src/ports/git/live/plumbing.rs
 # t-864: drawing() names a text cut by the window's foot (its glyph tips differ between the Mac and Linux rasterisers), which took the file past 1865 lines
 1872 app/src/ui_tests.rs
+# t-896: the live plumbing runs the clamp script after a merge of main
+1534 yard/src/ports/git/live/plumbing.rs
