@@ -92,6 +92,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -377,6 +378,7 @@ impl ScriptedWorker {
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,
+            os: None,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
