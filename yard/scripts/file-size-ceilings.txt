@@ -507,8 +507,8 @@
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
 5783 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
-# t-327: the ticket read's blocked_by/blocks edges (D-327-4) are read beside the store's other dependency reads
-2750 yard/src/store/tickets.rs
+# t-863: a red main's fix sorts first in ready order, urgent tickets included
+2753 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
 # t-830: grew 1896 -> 1923 lines
 1923 yard/src/sync/tests.rs
@@ -1215,7 +1215,9 @@
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 1699 yard/src/store/mod.rs
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
-2181 app/src/ui/channel.rs
+# t-844: grew 2181 -> 2245 lines
+# t-844: grew 2245 -> 2267 lines
+2267 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 # t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
 1829 app/src/ui_tests.rs
@@ -1253,6 +1255,8 @@
 1533 yard/src/service/slot.rs
 # t-552: the store names the fix records of a red main
 1717 yard/src/store/mod.rs
+# t-863: the fake lists runs in progress and records a cancel or rerun for a red main's fix
+1711 yard/src/ports/github/fake.rs
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
 # t-816: re-exports the parked_save.failed event name
@@ -1300,12 +1304,14 @@
 1732 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
-# t-798: the fake's push fails on demand and move_branch moves its head
-1596 yard/src/ports/git/fake.rs
+# t-847: the fake answers commit_on_base and adds branch commits, for the CI fix round's related-head test
+1611 yard/src/ports/git/fake.rs
 # t-798: the MoveBranch call, and the Push call's own_last_push
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-847: the fix form takes not_this_change, which parks yardd's own CI fix round ci_failed
+1774 yard/src/store/handoffs.rs
 # t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
 # t-816: grew 1642 -> 1690 lines
 # t-816: grew 1690 -> 1708 lines
@@ -1317,6 +1323,10 @@
 # t-816: grew 1809 -> 1810 lines
 1810 yard/src/worker/runner.rs
 1809 yard/src/worker/runner.rs
+# t-863: its conductor Config literal names fix_cancel
+2902 yard/tests/job_end.rs
+# t-863: the port gains active_runs, cancel_run and rerun_run with ActiveRun for a red main's fix
+1583 yard/src/ports/github/mod.rs
 # t-858: its conductor Config literal names ci_verdict
 2900 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
@@ -1356,6 +1366,9 @@
 # t-816: grew 1829 -> 1830 lines
 1830 yard/src/worker/runner.rs
 # t-453: the merge of main left the store's module list two lines longer (the fuel module's `mod` and `pub use`)
+1734 yard/src/store/mod.rs
+# t-847: the fake answers commit_on_base and adds branch commits, after main's merge-base growth
+1675 yard/src/ports/git/fake.rs
 # t-816: grew 1734 -> 1735 lines
 1733 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
@@ -1374,10 +1387,22 @@
 1581 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
 1778 yard/src/ports/git/fake.rs
+# t-847: the fake git file after main's growth plus the commit_on_base and branch-commit fakes
+1793 yard/src/ports/git/fake.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the protocol file at its merged size
 1595 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
 1838 yard/src/worker/runner.rs
+# t-863: the settings read lists repos.<name>.fix_cancel_after_secs, with its bound and test
+2935 yard/src/settings.rs
+# t-863: the fake can fail or move a cancel, for the cancel record's tests
+1738 yard/src/ports/github/fake.rs
+# t-863: cancel_run answers the attempt it cancelled
+1585 yard/src/ports/github/mod.rs
+# t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
+1523 yard/src/ports/git/live/plumbing.rs
+# t-863: the fake runs a hook as a cancel is asked, for the record-first test
+1748 yard/src/ports/github/fake.rs
 # t-896: the fake clamps on top of a job's commits too
 1823 yard/src/ports/git/fake.rs
 # t-896: the ClampCeilings call
@@ -1388,6 +1413,8 @@
 1504 yard/src/ports/git/live/port.rs
 # t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
 1523 yard/src/ports/git/live/plumbing.rs
+# t-847: the wait_ci.rerun literals in the fold fixtures name the new checks field
+1976 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
 # t-911: compare writes each screen as a PNG when SCREENSHOTS names a directory (D-911-1), one line

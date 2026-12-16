@@ -196,7 +196,20 @@ pub fn admission(
             }));
         }
     }
-    if brake(store, id, medians, config.limits.spend_factor)? {
+    let about = Facts::fold(
+        &events
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect::<Vec<_>>(),
+    )
+    .ci_fix_note(&[]);
+    if brake_noting(
+        store,
+        id,
+        medians,
+        config.limits.spend_factor,
+        about.as_deref(),
+    )? {
         // A pass that errored mid-job left the job running: stop it so its
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.

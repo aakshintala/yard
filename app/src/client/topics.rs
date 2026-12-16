@@ -58,6 +58,10 @@ pub struct Page {
     /// Pass as `before` for the page of older threads; none on the last.
     #[serde(default)]
     pub next_before: Option<i64>,
+    /// On a role's Direct page, the standing topic with the owner (console-api.md, `GET
+    /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
+    #[serde(default)]
+    pub standing: Option<u64>,
 }
 
 /// One thread as an entry draws it.
