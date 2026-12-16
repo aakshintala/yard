@@ -102,6 +102,9 @@ pub struct Capacity {
     /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
     /// 0 for none; `None` from an older worker.
     pub test_threads: Option<u32>,
+    /// The host's OS as the worker reports it (`mac`, `linux`); `None`
+    /// from an older worker.
+    pub os: Option<String>,
 }
 
 impl Connection {
@@ -377,6 +380,7 @@ impl Connection {
                 refuse_harness,
                 check_env,
                 test_threads,
+                os,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -387,6 +391,7 @@ impl Connection {
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                     test_threads: *test_threads,
+                    os: os.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -1048,6 +1053,10 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).recorded_lost(job)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.by_key(&job.0).same_harness(job, model)
     }
@@ -1264,6 +1273,12 @@ impl JobRunner for RemoteJobRunner {
         key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
     }
 
+    /// The copy of the job's `exit` says `lost`: `result` writes it last.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        let exit = self.policy.state().join(&job.0).join("exit");
+        fs::read_to_string(exit).is_ok_and(|exit| exit.trim() == super::supervise::LOST)
+    }
+
     fn resume(
         &self,
         key: &str,
@@ -1421,7 +1436,10 @@ impl JobRunner for RemoteJobRunner {
         // no local copy to mark: say so as the worker's, naming its host, not
         // as a missing path on this side (t-849).
         // One whose dir exists from an earlier partial copy is marked as before.
-        if ended.files.is_empty() && !self.policy.state().join(key).is_dir() {
+        // One that ended `lost` is let through: it has no files for the same
+        // reason, and its copy of `exit` is what says it was lost (D-883-1).
+        let lost = ended.exit.trim() == super::supervise::LOST;
+        if ended.files.is_empty() && !lost && !self.policy.state().join(key).is_dir() {
             return Err(failed(format!(
                 "worker {}: job {key} ended ({}) with no files to copy",
                 self.host,
@@ -1435,14 +1453,17 @@ impl JobRunner for RemoteJobRunner {
         // Last, so a copy made in part is not taken as whole: the mark that
         // the job ended, as its own dir has one, which the tick's removal of
         // a closed ticket's job dirs reads (D21).
+        // A job that left no files has no dir here yet.
         let exit = dir.join("exit");
-        fs::write(&exit, &ended.exit).map_err(|e| {
-            failed(format!(
-                "copy of job {key} from worker {}: {}: {e}",
-                self.host,
-                exit.display()
-            ))
-        })?;
+        fs::create_dir_all(&dir)
+            .and_then(|()| fs::write(&exit, &ended.exit))
+            .map_err(|e| {
+                failed(format!(
+                    "copy of job {key} from worker {}: {}: {e}",
+                    self.host,
+                    exit.display()
+                ))
+            })?;
         // A worker that predates the check's `exit` still sends it here.
         let mut output = ended.output;
         if let JobOutput::Check { exit, .. } = &mut output

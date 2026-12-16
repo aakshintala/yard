@@ -1035,7 +1035,7 @@ fn a_close_that_parked_and_was_unparked_is_asked_again_by_a_close_on_github() {
         )
         .unwrap();
     store
-        .append_event(id, "parked", &json!({"step": "close", "reason": "unsaved"}))
+        .append_event(id, "parked", &json!({"step": "after_merge", "reason": "x"}))
         .unwrap();
     store
         .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
