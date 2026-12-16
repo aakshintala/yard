@@ -301,8 +301,7 @@ impl Store {
     /// no thread, a root too, the configured roles and the owner. Run again
     /// once a write's own subscriptions are made, so a post that brings a
     /// name in is for it; a name that subscribes or unsubscribes later
-    /// changes nothing, except that a name subscribed to a thread now also
-    /// gets its root (see `read_posts`). A post in no thread to a name
+    /// changes nothing. A post in no thread to a name
     /// records nothing: it is that name's.
     pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
         let mut insert = self
@@ -376,9 +375,6 @@ impl Store {
                     WHEN EXISTS (SELECT 1 FROM post_recipients r WHERE r.post = p.id)
                     THEN EXISTS (SELECT 1 FROM post_recipients r
                                  WHERE r.post = p.id AND r.name = ?1)
-                         OR (p.topic IS NULL
-                             AND EXISTS (SELECT 1 FROM subscriptions s
-                                         WHERE s.topic = p.id AND s.name = ?1))
                          OR (p.topic IS NULL AND p.addressee = 'all'
                              AND ?1 <> ?6
                              AND NOT EXISTS (SELECT 1 FROM json_each(?5) WHERE value = ?1))

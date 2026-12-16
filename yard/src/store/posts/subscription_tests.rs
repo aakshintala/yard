@@ -525,8 +525,8 @@ fn a_name_subscribed_later_does_not_get_the_replies_written_before() {
     store.subscribe_topic(root, "design").unwrap();
     clock.advance(Duration::from_secs(10));
     let late = store.new_post(&reply("surveyor", root)).unwrap().id;
-    // The root stays: it is the thread a name subscribes to.
-    assert_eq!(gets(&store, "design"), [root, late]);
+    // The root was written before it subscribed: not its post either (D-891-2).
+    assert_eq!(gets(&store, "design"), [late]);
     assert!(!gets(&store, "design").contains(&early));
 }
 
@@ -694,15 +694,28 @@ fn the_migration_records_a_threads_posts_for_its_subscribers_tags_and_copies() {
 }
 
 #[test]
-fn a_root_to_a_name_stays_with_who_it_was_for_and_goes_to_a_later_subscriber() {
+fn a_root_to_a_name_stays_with_who_it_was_for_and_not_a_later_subscriber() {
     let (store, _) = store();
     let store = store.with_routing(routing());
     let root = store.new_post(&note("surveyor", "switchyard")).unwrap().id;
     // Recorded when written, so leaving does not take it back.
     store.unsubscribe_topic(root, "switchyard").unwrap();
     assert_eq!(gets(&store, "switchyard"), [root]);
-    // A name that subscribes later gets the post that started the thread.
-    assert!(gets(&store, "design").is_empty());
+    // A name that subscribes later does not get the post that started it.
     store.subscribe_topic(root, "design").unwrap();
-    assert_eq!(gets(&store, "design"), [root]);
+    assert!(gets(&store, "design").is_empty());
+}
+
+#[test]
+fn a_role_tagged_in_a_root_gets_it_and_one_configured_after_a_root_to_all_does_not() {
+    let (store, _) = store();
+    let store = store.with_routing(routing());
+    let to_all = store.new_post(&note("surveyor", "all")).unwrap().id;
+    let tagged = store
+        .new_post_tagged(&note("surveyor", "switchyard"), &names(&["design"]))
+        .unwrap()
+        .id;
+    assert_eq!(gets(&store, "design"), [to_all, tagged]);
+    let store = store.with_routing(routing_with("newcomer"));
+    assert!(gets(&store, "newcomer").is_empty());
 }
