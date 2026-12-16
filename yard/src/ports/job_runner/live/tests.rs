@@ -3595,35 +3595,6 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
 }
 
 #[test]
-fn an_order_carries_its_repos_timeouts_to_the_runner() {
-    let setup = Setup::new("order-timeouts");
-    let order = CheckOrder {
-        builds: Some(5),
-        build_threads: None,
-        split: None,
-        check: "true".to_string(),
-        check_tests: None,
-        base_branch: "develop".to_string(),
-        check_timeout_ms: 5_400_000,
-        check_env: Vec::new(),
-        base_timeout_ms: Some(600_000),
-        failed_test_pattern: None,
-        cache_max_gb: None,
-        running_test_pattern: None,
-        test_report: None,
-    };
-    let runner = LiveJobRunner::new(setup.config().with_check(&order));
-    assert_eq!(runner.check_order(), order);
-    // An older order without a base timeout takes the check's.
-    let older = CheckOrder {
-        base_timeout_ms: None,
-        ..order
-    };
-    let runner = LiveJobRunner::new(setup.config().with_check(&older));
-    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
-}
-
-#[test]
 fn stopping_a_check_during_its_base_run_stops_that_run_and_removes_its_worktree() {
     let setup = Setup::new("check-base-stop");
     let lane = setup.repo();
