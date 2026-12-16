@@ -38,6 +38,7 @@ pub fn live_ports(
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
     let repo = repo.unwrap_or_else(|| crate::config::Repo {
         merge_check: None,
+        host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
         generated: Vec::new(),

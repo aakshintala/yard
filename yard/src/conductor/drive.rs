@@ -61,6 +61,7 @@ mod filing;
 mod fix_cancel;
 mod forms;
 mod generated;
+mod host_checks;
 mod merging;
 mod pick;
 mod pr;
@@ -74,6 +75,7 @@ pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
+pub use host_checks::OtherHosts;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Config {
@@ -120,6 +122,10 @@ pub struct Config {
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
+    /// The repo's `host_checks`: checks that run on a named host before the
+    /// merge, for a head whose diff touches their paths (repos.md section
+    /// 2, t-917). Empty: none.
+    pub host_checks: Vec<crate::config::HostCheck>,
     /// The repo's `merge_method`: how the merge step merges the PR.
     pub merge_method: crate::ports::github::MergeMethod,
     /// The repo's `migrations`: set, a merge of main renumbers the
@@ -194,6 +200,10 @@ pub struct Conductor<'a> {
     /// change them during the pass; `None` where `config` is all there is.
     #[allow(clippy::type_complexity)]
     pub fresh: Option<&'a dyn Fn() -> std::rc::Rc<Config>>,
+    /// The other hosts a host check runs on; `None` where the pass reaches
+    /// no host but its own, and a ticket a host check is due on waits there
+    /// for `yardd`.
+    pub others: Option<&'a dyn OtherHosts>,
 }
 
 impl Conductor<'_> {
@@ -777,6 +787,28 @@ impl Conductor<'_> {
             };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
+                // A host check runs while CI does, so the merge waits for the
+                // slower of the two only (repos.md section 2, t-917).
+                Position::Wait {
+                    step: Step::WaitCi,
+                    on: Wait::ChecksPending,
+                } if self.others.is_some() => {
+                    match self.host_checks(ticket, run, &facts, Step::WaitCi) {
+                        Ok(()) => Outcome::Wait {
+                            step: Step::WaitCi,
+                            on: Wait::ChecksPending,
+                        },
+                        Err(Halt::Park(report)) => Outcome::Park(report),
+                        Err(Halt::Parked(report)) => {
+                            return Ok(Report {
+                                outcome: Outcome::Park(report),
+                                alerts,
+                            });
+                        }
+                        Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
+                        Err(Halt::Error(error)) => return Err(error),
+                    }
+                }
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) if report.reason == ParkReason::FindingStuck => {
                     Outcome::Park(ParkReport {

@@ -638,7 +638,35 @@ impl LiveLanes {
             jobs,
             git,
         };
-        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
+        // A host check runs on its own host, through that host's worker,
+        // and only while the worker answers (repos.md section 2).
+        let other = |other: &str| -> Result<pass::OnHost, PortError> {
+            let now = self.config.get();
+            if !dispatcher::connected(&now, shared, other) {
+                return Err(PortError::HostDown {
+                    host: other.to_string(),
+                });
+            }
+            let live = self
+                .pass_ports(&now, repo, other)
+                .map_err(|error| match error {
+                    ConductorError::Port(port) => port,
+                    error => PortError::Failed {
+                        port: "yardd",
+                        message: error.to_string(),
+                    },
+                })?;
+            Ok((self.git(other, live.git)?, self.jobs(other, live.jobs)?))
+        };
+        run_pass_reaching(
+            ports,
+            config,
+            Some(&self.config),
+            shared,
+            host,
+            ticket,
+            Some(&other),
+        )
     }
 
     /// The ports a pass of a `repo` ticket on `host` runs with, under

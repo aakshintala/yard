@@ -110,6 +110,7 @@ impl World {
     fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
         Conductor {
             fresh: None,
+            others: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -136,6 +137,7 @@ impl World {
                 fix_cancel: Default::default(),
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                host_checks: Vec::new(),
                 rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
@@ -377,6 +379,8 @@ use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_o
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
 
+#[path = "end_to_end/host_checks.rs"]
+mod host_checks;
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;
 use merge_lock::{

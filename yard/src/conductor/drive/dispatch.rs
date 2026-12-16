@@ -358,6 +358,9 @@ impl Conductor<'_> {
                 if self.check_second_review(ticket.id, facts)? {
                     return Ok(());
                 }
+                // A host check the head's diff calls for has passed on its
+                // host before the merge (repos.md section 2, t-917).
+                self.host_checks(ticket, run, facts, Step::Merge)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);

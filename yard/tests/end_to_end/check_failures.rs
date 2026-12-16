@@ -903,6 +903,7 @@ fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1145,6 +1146,7 @@ pub(super) fn drive_receipts(
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1205,6 +1207,7 @@ fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

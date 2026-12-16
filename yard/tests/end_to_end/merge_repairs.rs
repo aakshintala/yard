@@ -25,6 +25,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -175,6 +176,7 @@ fn repaired_to_done(
     };
     let mut conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -948,6 +950,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1091,6 +1094,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1139,6 +1143,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1189,6 +1194,7 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1244,6 +1250,7 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1327,6 +1334,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         queue: LEASE / 2,
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+        host_check: None,
         need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);

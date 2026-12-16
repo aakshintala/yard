@@ -134,6 +134,7 @@ impl World {
     fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Outcome, ConductorError> {
         let conductor = Conductor {
             fresh: None,
+            others: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -161,6 +162,7 @@ impl World {
                 receipt_days: 0,
                 pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
+                host_checks: Vec::new(),
                 rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),

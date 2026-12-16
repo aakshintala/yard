@@ -487,6 +487,14 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")
             .detail(why.clone()),
+        Wait::HostCheck {
+            check,
+            host,
+            detail,
+        } => Waiting::new(Reason::Merge)
+            .on(host.clone())
+            .cause("host_check")
+            .detail(format!("{check}: {detail}")),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
         Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),
         Wait::Held(_, held_by) => match held_by {

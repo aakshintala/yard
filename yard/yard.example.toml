@@ -71,6 +71,14 @@ check_tests = "cargo test -- --exact"
 # runs its repo-wide file checks, merge-check.sh among them:
 #   merge_check = "sh yard/scripts/repo-checks.sh"
 # merge_check = "scripts/merge-check.sh"
+# Optional: checks run before the merge on a named host, each a name, a
+# host, globs matched against the PR's diff with main, and a command run in a
+# scratch checkout of the pushed head under that host's build slot. One runs
+# for a ticket built on another host whose diff a glob matches, beside the
+# CI wait; the merge waits for it. A failure parks ci_failed. Default none.
+# Yard's own repo checks app changes on the Mac:
+#   host_checks = [{ name = "macos", host = "mac", paths = ["app/**", "Cargo.lock"], command = "cd app && cargo check --target aarch64-apple-ios && cargo test" }]
+# host_checks = []
 # Optional: GitHub logins whose comment on a ticket's issue is a sighting:
 # it ends the ticket's `sighting` hold. Default none.
 # sighting_logins = ["tester"]

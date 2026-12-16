@@ -536,6 +536,7 @@ pub(super) fn run_pass(
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         store: env.store,
         github: &github,
         jobs: env.jobs,
@@ -590,6 +591,12 @@ pub(super) fn run_pass(
                 .map(|repo| repo.generated.clone())
                 .unwrap_or_default(),
             merge_lock_lease: env.config.merge_lock_lease(),
+            host_checks: env
+                .config
+                .repos
+                .get(&repo)
+                .map(|repo| repo.host_checks.clone())
+                .unwrap_or_default(),
             rerun_failed_checks: env
                 .config
                 .repos
@@ -690,6 +697,11 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::SecondReview(why) => format!("a second review, {why}"),
+        Wait::HostCheck {
+            check,
+            host,
+            detail,
+        } => format!("the host check {check} on {host}: {detail}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {

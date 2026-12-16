@@ -63,6 +63,11 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// Checks run before the merge on a named host, for a ticket built
+    /// elsewhere whose diff with main touches their paths (repos.md section
+    /// 2). Empty: none.
+    #[serde(default)]
+    pub host_checks: Vec<crate::config::HostCheck>,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]

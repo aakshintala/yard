@@ -494,6 +494,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -541,6 +542,7 @@ fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -594,6 +596,7 @@ fn parked_after_a_check_failed(world: &World, state: JobState, output: JobOutput
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -865,6 +868,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -931,6 +935,7 @@ fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
     };
     let conductor = Conductor {
         fresh: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

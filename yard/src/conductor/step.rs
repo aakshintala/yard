@@ -110,6 +110,14 @@ pub enum Wait {
     /// not recorded: holds what it waits for. A merge wait, not a park
     /// (`docs/design/move.md`, "A second review for named paths").
     SecondReview(String),
+    /// A host check the head's diff calls for has not passed on it yet:
+    /// it waits for a build slot on its host (repos.md section 2,
+    /// `host_checks`). A merge wait with no limit: a queue, not a fault.
+    HostCheck {
+        check: String,
+        host: String,
+        detail: String,
+    },
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.
