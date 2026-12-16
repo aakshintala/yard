@@ -319,6 +319,11 @@ impl Store {
             )?;
             for name in &post.tags {
                 insert.execute(params![post.id, name])?;
+                // A reply that tags a name brings it into the thread: the
+                // root is the context it needs, so the root is its too.
+                if post.topic.is_some() {
+                    insert.execute(params![thread, name])?;
+                }
             }
         }
         if post.topic.is_none() && post.addressee == "all" {
