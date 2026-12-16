@@ -268,7 +268,7 @@ fn a_slow_probe_still_starts_the_job_under_the_products_limit() {
     let setup = Setup::new("sccache-slow-probe");
     stub_with(
         &setup,
-        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\nsleep 0.7\n",
+        "[ \"$1\" = --start-server ] && exit 1\n[ \"$1\" = --show-stats ] || exit 0\nsleep 3.3\n",
     );
     let server = Server(setup.root.join("server.pid"));
     let runner = LiveJobRunner::new(setup.config());
@@ -277,9 +277,9 @@ fn a_slow_probe_still_starts_the_job_under_the_products_limit() {
         crate::ports::job_runner::live::sccache::START_WAIT
     );
     assert!(runner.sccache_wait > Duration::from_secs(3));
-    // The limit reaches the probe: one over a probe's 0.7 s lets it finish,
-    // where the 0.5 s limit of the hang test below kills a longer one.
-    let runner = runner.with_sccache_wait(Duration::from_millis(1500));
+    // The limit reaches the probe: a 4 s limit lets a 3.3 s probe finish,
+    // which any cap at the old 3 s would kill.
+    let runner = runner.with_sccache_wait(Duration::from_secs(4));
     let job = runner
         .start("t-3-check-1-1", &setup.spec(JobKind::Check))
         .unwrap();
