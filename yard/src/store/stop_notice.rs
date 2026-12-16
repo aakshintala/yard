@@ -284,6 +284,12 @@ fn other_cause(
     let first = seen.lines().map(str::trim).find(|line| !line.is_empty())?;
     let first = first.trim_end_matches('.');
     let cause = match reason {
+        "ci_failed" if seen.starts_with("shared failure: ") => {
+            // "shared failure: <tests> also on <tickets>" (t-847).
+            let rest = first.strip_prefix("shared failure: ")?;
+            let (tests, tickets) = rest.split_once(" also on ")?;
+            format!("{tests} also fail on {tickets}")
+        }
         "ci_failed" => {
             let names = match seen.strip_prefix("CI failed on ") {
                 Some(rest) => rest.split(';').next(),
