@@ -25,7 +25,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
-mod tick;
+pub(crate) mod tick;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;

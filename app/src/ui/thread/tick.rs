@@ -98,6 +98,12 @@ pub fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
     })
 }
 
+/// Whether a key is a tick the drawings keep: the posts the thread-tick screens and tests draw.
+#[cfg(test)]
+pub(crate) fn is_tick(key: &str) -> bool {
+    ["tick-10", "tick-13", "tick-801", "tick-802", "tick-803", "tick-804", "tick-805"].contains(&key)
+}
+
 /// Grey while stored, blue once picked up by all: the same mark, so nothing moves.
 fn ink(p: &Post, k: &Kit) -> rune::Color {
     if p.picked_up_by_all {

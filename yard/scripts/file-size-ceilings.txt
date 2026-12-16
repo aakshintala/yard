@@ -1276,8 +1276,6 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
-# t-845: the tick keys of the thread drawings join KEYS one line each, and tick.rs reads the drawing
-1837 app/src/ui_tests.rs
 # t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
 1642 yard/src/ports/git/fake.rs
 # t-838: the TakeMain call

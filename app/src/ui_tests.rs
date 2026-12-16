@@ -18,7 +18,7 @@ use crate::fixtures::Fake;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::thread::Read as ThreadRead;
+use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -320,13 +320,6 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-posts",
         "thread-loading",
         "thread-error",
-        "tick-10",
-        "tick-13",
-        "tick-801",
-        "tick-802",
-        "tick-803",
-        "tick-804",
-        "tick-805",
         "thread-try-again",
         "reply",
         "send",
@@ -453,7 +446,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k));
+        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
