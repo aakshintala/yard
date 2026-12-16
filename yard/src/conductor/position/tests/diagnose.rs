@@ -595,6 +595,9 @@ fn a_hand_mark_for_the_refused_host_makes_it_the_proof() {
     assert_eq!(facts.host_refused, None);
     assert!(!facts.proof_needed);
     // The check on mac is the proof; the guard parks a check on any host
-    // the mark does not name.
+    // the mark does not name. The guard is `check_step`, in drive, so the
+    // checks themselves run in tests/end_to_end/diagnose_hosts.rs,
+    // `a_hand_mark_mending_a_refusal_makes_the_check_on_that_host_the_proof`:
+    // the check on the other host parks with no Check job, the one on mac runs.
     assert_eq!(facts.proof_host.as_deref(), Some("mac"));
 }
