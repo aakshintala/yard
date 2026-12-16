@@ -35,11 +35,7 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar.child(
@@ -261,7 +257,7 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
         .py(8.0)
 }
 
-/// A row that opens its screen: its label, what it holds now, and "›".
+/// A row that opens its screen: its label, what it holds now, and a chevron pointing right.
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
     line_inked(key, label, detail, red, false, k)
 }
@@ -288,7 +284,7 @@ fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: 
     if let Some(d) = detail {
         out = out.child(text(d).font(k.ty.small).color(if bad { k.c.danger.fg } else { k.c.text_muted }));
     }
-    out.child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden())
+    out.child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint))
 }
 
 fn devices(system: Option<&System>, k: &Kit) -> El {
@@ -1443,9 +1439,9 @@ pub(super) mod tests {
         let title = crate::ui_tests::rect(&rt, "home-title");
         assert!(gear[0] > PHONE.0 / 2.0 && gear[1] < 60.0, "top right: {gear:?}");
         assert!(gear[0] > title[0], "{gear:?} {title:?}");
-        // The control is the gear glyph, not the word, and the bar holds none.
-        let glyphs = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "⚙").count();
-        assert_eq!(glyphs, 1, "the header's gear alone");
+        // The control is the gear icon, not the word or a ⚙ character.
+        crate::ui::icons::assert_glyph(&rt, "home-settings", "Settings");
+        assert!(!crate::ui_tests::texts(&rt).iter().any(|t| t == "⚙"));
         click(&mut rt, "home-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));

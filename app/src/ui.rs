@@ -76,6 +76,7 @@ pub mod cards;
 pub mod compose;
 pub mod enrol;
 mod hide;
+pub mod icons;
 pub mod links;
 pub mod mac;
 pub mod mark;

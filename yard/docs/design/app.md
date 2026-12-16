@@ -293,6 +293,15 @@ A device that holds both the installed page and the app would be sent each notif
 | `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 
+## Direct
+
+A role's page is one conversation (console-api.md, Direct). How the app draws it (t-844):
+
+- The posts of the standing topic that `GET /api/direct/{role}` names in `standing` are the conversation's own messages, read from `GET /api/topics/{id}` and drawn in time order: the sender's mark and name, the time, the text and its files. They have no reply fold and open no thread screen. The standing topic's root, `yardd`'s opening note, is not drawn, and the standing topic is not drawn as an entry.
+- A thread split out of the standing topic is an entry, with its root, its fold and its own thread screen, as on a channel. Its entry sits at its root's start time (`at`), the order the read gives, and does not move when the thread gets replies; a new reply shows as the fold's unread count, and Needs you or the role's own post in the conversation brings it to the owner's attention (D-844-1). A conversation whose old parts jumped about would be harder to read than a chat list.
+- The page reads the standing topic with each read of its newest page, so a reply that lands there, and a message sent from the box (stored as a reply in the standing topic), shows at the foot of the conversation. A read that shows a post newer than the last one marked sends `POST /api/topics/{id}/seen` for it, since the conversation on screen shows it.
+- The header's count is of the split threads; the standing topic is not counted.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).

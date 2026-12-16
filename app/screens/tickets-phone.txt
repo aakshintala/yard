@@ -1,11 +1,9 @@
 tickets "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-tickets-title "Tickets" 81 14 49 21 bg=#e0e0e0 ink=#202020
-tickets-tab "" 139 10 71 28 bg=#e0e0e0 ink=#202020 label="Open 11 ▾"
-- "Open 11 ▾" 149 18 51 12 bg=#e0e0e0 ink=#202020
-tickets-find "" 341 12 33 24 bg=#e0e0e0 ink=#202020 label="Filter tickets"
-- "⌕" 353 14 9 20 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+tickets-title "Tickets" 70 14 49 21 bg=#e0e0e0 ink=#202020
+tickets-tab "" 129 10 71 28 bg=#e0e0e0 ink=#202020 label="Open 11 ▾"
+- "Open 11 ▾" 139 18 51 12 bg=#e0e0e0 ink=#202020
+tickets-find "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Filter tickets"
 tickets-state "" 16 48 57 28 bg=#e0e0e0 ink=#202020 label="State ▾"
 - "State ▾" 26 56 37 12 bg=#e0e0e0 ink=#202020
 tickets-filters "" 81 48 63 28 bg=#e0e0e0 ink=#202020 label="Filters ▾"

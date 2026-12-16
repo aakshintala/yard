@@ -133,6 +133,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                fix_cancel: Default::default(),
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 rerun_failed_checks: true,
@@ -314,10 +315,14 @@ mod close_issue;
 
 #[path = "end_to_end/close_and_reruns.rs"]
 mod close_and_reruns;
-use close_and_reruns::{ci_failed_after_main_moved, from_ci_merge, rerun_then};
+use close_and_reruns::{
+    ci_failed_after_main_moved, failed_not_actions, from_ci_merge, owner_alerts, rerun_then,
+};
 
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
+#[path = "end_to_end/ci_fix.rs"]
+mod ci_fix;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
 
@@ -363,6 +368,8 @@ mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
 mod merge_generated;
 
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
