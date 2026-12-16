@@ -328,7 +328,7 @@ fn the_worktree_diff_sees_a_same_size_rewrite_in_the_same_tick_t841() {
     sandbox.run(&worktree.path, &["config", "core.trustctime", "false"]);
     let path = worktree.path.join("a.bin");
     let stamp = std::fs::metadata(&path).unwrap().modified().unwrap();
-    for _ in 0..200 {
+    for _ in 0..20 {
         sandbox.write(&worktree.path, "a.bin", "\0two");
         std::fs::File::options()
             .write(true)

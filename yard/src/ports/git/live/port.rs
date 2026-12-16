@@ -346,7 +346,13 @@ impl Git for LiveGit {
             self.git(path, &with(&["checkout", "MERGE_HEAD", "--"], &present))?;
         }
         if !gone.is_empty() {
-            self.git(path, &with(&["rm", "--quiet", "--force", "--"], &gone))?;
+            self.git(
+                path,
+                &with(
+                    &["rm", "--quiet", "--force", "--ignore-unmatch", "--"],
+                    &gone,
+                ),
+            )?;
         }
         Ok(())
     }
