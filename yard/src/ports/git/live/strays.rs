@@ -53,13 +53,18 @@ impl LiveGit {
             let spec = format!("{}:{path}", commit.0);
             let there = self.run(dir, &["rev-parse", "--verify", "--quiet", spec.as_str()])?;
             let there = there.success.then(|| there.stdout.trim().to_string());
-            let file = std::fs::symlink_metadata(dir.join(&path)).is_ok_and(|meta| meta.is_file());
-            let here = if file {
-                Some(self.git(dir, &["hash-object", "--", path.as_str()])?)
-            } else {
-                None
+            let meta = std::fs::symlink_metadata(dir.join(&path)).ok();
+            let same = match meta {
+                // Gone here: the same as main's copy only when main has none.
+                None => there.is_none(),
+                Some(meta) if meta.is_file() => {
+                    let here = self.git(dir, &["hash-object", "--", path.as_str()])?;
+                    there.as_deref() == Some(here.as_str())
+                }
+                // A link or a directory is never a regular file's copy.
+                Some(_) => false,
             };
-            if here.is_none() || here != there {
+            if !same {
                 differ.push(path);
             }
         }
@@ -152,7 +157,7 @@ mod tests {
 
     /// Only the changes whose file is not the commit's copy are named: an
     /// edit, a new file and a deleted one, not a file written back to the
-    /// commit's text.
+    /// commit's text nor one deleted that the commit does not have either.
     #[test]
     fn differ_from_names_the_changes_that_are_not_the_commits_copy() {
         let root = crate::testing::temp_path("live-git-differ-from");
@@ -176,6 +181,9 @@ mod tests {
         let main = CommitSha(git(&live, &dir, &["rev-parse", "HEAD"]));
         // The head the branch is on holds an older drawing of `thread`.
         fs::write(dir.join("screens/thread.txt"), "old\n").unwrap();
+        // A drawing only the branch has; regenerating removes it.
+        fs::write(dir.join("screens/gone.txt"), "branch only\n").unwrap();
+        git(&live, &dir, &["add", "screens"]);
         git(&live, &dir, &["commit", "--quiet", "-am", "branch"]);
         let worktree = Worktree {
             path: dir.clone(),
@@ -186,6 +194,7 @@ mod tests {
         fs::write(dir.join("screens/home.txt"), "branch\n").unwrap();
         fs::write(dir.join("screens/thread.txt"), "main\n").unwrap();
         fs::remove_file(dir.join("screens/about.txt")).unwrap();
+        fs::remove_file(dir.join("screens/gone.txt")).unwrap();
         fs::write(dir.join("screens/new.txt"), "new\n").unwrap();
 
         let mut differ = live.differ_from(&worktree, &main).unwrap();
