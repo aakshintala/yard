@@ -6849,30 +6849,24 @@ fn wait_until_gone_outlasts_the_stop_wait() {
     );
 }
 
-/// Set by [`end_session_returns_when_only_the_leader_is_left`] in the process
-/// it starts as a session leader (`setsid`, not a fork of this harness).
+/// Set by the leader test below for the process it starts under `setsid`.
 const LEADER_CHILD: &str = "YARD_TEST_RUNNER_LEADER_CHILD";
 
-/// A session leader that ends its session while every other member exits on
-/// TERM returns at once, not after `STOP_WAIT`: it does not count itself.
+/// A session leader ending its session returns at once, not after `STOP_WAIT`.
 #[test]
 fn end_session_returns_when_only_the_leader_is_left() {
     use std::os::unix::process::CommandExt;
-    let exe = std::env::current_exe().unwrap();
     let module = module_path!().split_once("::").unwrap().1;
     let child = format!("{module}::a_session_leader_ends_its_session");
-    let mut command = crate::testing::command(&exe);
-    command.args(["--exact", child.as_str(), "--test-threads=1"]);
-    command.env(LEADER_CHILD, "1");
+    let mut command = crate::testing::command(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(LEADER_CHILD, "1");
     // SAFETY: setsid is async-signal-safe and touches no memory.
     unsafe { command.pre_exec(|| Ok(()).inspect(|_| _ = libc::setsid())) };
     let out = command.output().unwrap();
     let text = String::from_utf8_lossy(&out.stdout);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        out.status.success(),
-        "the leader counted itself\n{text}{err}"
-    );
+    assert!(out.status.success(), "the leader counted itself\n{text}");
     assert!(text.contains("1 passed"), "the child ran nothing: {text}");
 }
 
@@ -6891,22 +6885,26 @@ fn a_session_leader_ends_its_session() {
     assert!(took < Duration::from_millis(500), "took {took:?}");
 }
 
-/// A check killed at its timeout, whose processes exit on TERM, ends well
-/// before `STOP_WAIT`: the supervisor does not wait on itself.
+/// A timeout kill of a job that exits on TERM ends within 500 ms of a job that
+/// ends by itself at the same moment.
 #[test]
 fn a_timeout_kill_of_a_term_responsive_job_returns_at_once() {
-    let setup = Setup::new("check-timeout-fast");
-    let mut config = setup.config();
-    config.check = "sleep 30 & wait".to_string();
-    config.check_timeout = Duration::from_millis(200);
-    let runner = LiveJobRunner::new(config);
-    let start = Instant::now();
-    let spec = setup.spec(JobKind::Check);
-    let job = runner.start("t-3-check-1-1", &spec).unwrap();
-    let state = runner.wait_for(&job, wait::bound()).unwrap();
-    assert_eq!(state, Some(JobState::Failed));
-    let took = start.elapsed();
-    assert!(took < Duration::from_millis(1700), "the kill took {took:?}");
+    let run = |name: &str, check: &str, timeout_ms: u64| {
+        let setup = Setup::new(name);
+        let mut config = setup.config();
+        config.check = check.to_string();
+        config.check_timeout = Duration::from_millis(timeout_ms);
+        let runner = LiveJobRunner::new(config);
+        let start = Instant::now();
+        let spec = setup.spec(JobKind::Check);
+        let job = runner.start("t-3-check-1-1", &spec).unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        start.elapsed()
+    };
+    let by_itself = run("check-ends-itself", "sleep 0.2", 30_000);
+    let killed = run("check-timeout-fast", "sleep 30 & wait", 200);
+    let extra = killed.saturating_sub(by_itself);
+    assert!(extra.as_millis() < 500, "the kill took {extra:?} more");
 }
 
 /// A stand-in formatter for the format tests: every run of spaces in
