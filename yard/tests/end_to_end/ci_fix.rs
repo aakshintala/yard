@@ -48,6 +48,7 @@ fn failed_elsewhere(world: &World, commit: &str) -> TicketId {
     world.append(
         other,
         &Event::RerunRequested {
+            checks: Vec::new(),
             commit: sha(commit),
             tests: vec![TEST.to_string()],
             runs: Vec::new(),

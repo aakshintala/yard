@@ -107,6 +107,7 @@ fn the_test_that_failed_the_rerun_decides_not_the_first_attempts() {
             world.append(
                 ticket,
                 &Event::RerunRequested {
+                    checks: Vec::new(),
                     commit: sha("c1"),
                     tests: vec!["cache::a".to_string()],
                     runs: Vec::new(),

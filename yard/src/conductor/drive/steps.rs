@@ -320,6 +320,7 @@ impl Conductor<'_> {
                 let event = Event::RerunRequested {
                     commit,
                     tests,
+                    checks: failed_names(pr).into_iter().map(String::from).collect(),
                     runs,
                 };
                 self.append(ticket.id, &event)?;

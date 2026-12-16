@@ -291,11 +291,15 @@ pub enum Event {
     CiPassed { commit: CommitSha },
     /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are
     /// the Actions runs rerun and the attempt each is to show; `tests` are
-    /// the failed tests the first attempt's logs named.
+    /// the failed tests the first attempt's logs named; `checks` are the
+    /// failed checks it was asked for, so a brake that stops the ticket
+    /// before the next read of CI can name them (t-847).
     #[serde(rename = "wait_ci.rerun")]
     RerunRequested {
         commit: CommitSha,
         tests: Vec<String>,
+        #[serde(default)]
+        checks: Vec<String>,
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },

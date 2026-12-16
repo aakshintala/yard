@@ -759,7 +759,7 @@ fn the_admission_brake_notes_the_ci_fix_round_a_failed_rerun_would_get() {
         ("push.done", json!({"commit": "c1"})),
         (
             "wait_ci.rerun",
-            json!({"commit": "c1", "tests": [], "runs": []}),
+            json!({"commit": "c1", "tests": [], "checks": ["ci", "lint"], "runs": []}),
         ),
     ] {
         world.store.append_event(waiting, name, &payload).unwrap();
@@ -780,7 +780,7 @@ fn the_admission_brake_notes_the_ci_fix_round_a_failed_rerun_would_get() {
     assert_eq!(stop.name, "spend.stopped");
     assert_eq!(
         stop.payload["note"],
-        "(was about to read CI after the rerun; a failure there gets a CI fix round)"
+        "(was about to send a CI fix round for ci, lint)"
     );
     let events = world.store.events(plain).unwrap();
     assert_eq!(events.last().unwrap().name, "spend.stopped");

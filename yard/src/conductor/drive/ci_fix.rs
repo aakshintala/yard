@@ -128,7 +128,7 @@ impl Conductor<'_> {
         // The brakes count this round as any other: the user sees the
         // brake's park, and nothing records the round (D-847-1).
         let all: Vec<&str> = checks.iter().chain(&no_log).map(String::as_str).collect();
-        let about = format!("(was about to send a CI fix round for {})", all.join(", "));
+        let about = facts.ci_fix_note(&all).unwrap_or_default();
         let shape = self.shape(ticket);
         let mut rounds = shape.starting(facts);
         rounds.stop &= facts.fix_owed.is_none();

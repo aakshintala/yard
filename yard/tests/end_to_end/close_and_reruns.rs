@@ -556,6 +556,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
     world.append(
         ticket,
         &Event::RerunRequested {
+            checks: Vec::new(),
             commit: sha("c1"),
             tests: Vec::new(),
             runs: vec![RunAttempt { run: 7, attempt: 2 }],
@@ -811,6 +812,7 @@ fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
     world.append(
         ticket,
         &Event::RerunRequested {
+            checks: Vec::new(),
             commit: sha("c1"),
             tests: Vec::new(),
             runs: Vec::new(),

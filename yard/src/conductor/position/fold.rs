@@ -686,6 +686,7 @@ impl Facts {
                 Event::RerunRequested {
                     commit,
                     tests,
+                    checks,
                     runs,
                 } => {
                     // A later rerun on the same commit adds the runs that
@@ -698,11 +699,17 @@ impl Facts {
                     if facts.rerun.as_ref() != Some(commit) {
                         facts.rerun = Some(commit.clone());
                         facts.rerun_tests.clear();
+                        facts.rerun_checks.clear();
                         facts.rerun_runs.clear();
                     }
                     for test in tests {
                         if !facts.rerun_tests.contains(test) {
                             facts.rerun_tests.push(test.clone());
+                        }
+                    }
+                    for check in checks {
+                        if !facts.rerun_checks.contains(check) {
+                            facts.rerun_checks.push(check.clone());
                         }
                     }
                     for run in runs {

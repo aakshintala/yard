@@ -196,7 +196,13 @@ pub fn admission(
             }));
         }
     }
-    let about = ci_fix_context(&events);
+    let about = Facts::fold(
+        &events
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect::<Vec<_>>(),
+    )
+    .ci_fix_note(&[]);
     if brake_noting(
         store,
         id,
@@ -223,28 +229,6 @@ pub fn admission(
     state.running.insert(id);
     state.on_host.insert(id, host.clone());
     Ok(Ok(host))
-}
-
-/// What the spend brake says yardd was about to do when it stops a ticket at
-/// admission with a rerun of its failed checks on the head and nothing
-/// since: the pass would read that rerun's CI, and a second failure there
-/// gets yardd's one CI fix round (repos.md, `rerun_failed_checks`). The
-/// conductor's own brake names the checks; admission reads no CI, so it names
-/// none.
-fn ci_fix_context(events: &[EventRow]) -> Option<String> {
-    let events: Vec<Event> = events
-        .iter()
-        .filter_map(|row| Event::from_row(row).ok())
-        .collect();
-    let facts = Facts::fold(&events);
-    let head = facts.pushed.as_ref()?;
-    (facts.rerun.as_ref() == Some(head)
-        && facts.ci_passed.as_ref() != Some(head)
-        && !facts.ci_fix_sent)
-        .then(|| {
-            "(was about to read CI after the rerun; a failure there gets a CI fix round)"
-                .to_string()
-        })
 }
 
 /// Whether `ticket` may take a lane on `host` over the cap a role set, while
