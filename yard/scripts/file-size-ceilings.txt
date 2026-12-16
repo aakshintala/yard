@@ -1344,3 +1344,5 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
+# t-859: the review order names the wip ref; a later merge of main grew remote.rs again
+1532 yard/src/ports/job_runner/remote.rs
