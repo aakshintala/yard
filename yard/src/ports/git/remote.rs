@@ -35,6 +35,18 @@ pub struct RemoteGit {
     pub lane_token: LaneToken,
 }
 
+/// The lock that serializes whole park-bundle transfers of one ticket on one host.
+fn transfer_lock(host: &str, ticket: TicketId) -> Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
+    let mut locks = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    locks.entry(format!("{host}/{ticket}")).or_default().clone()
+}
+
 impl RemoteGit {
     /// Send `call` about `ticket` and read the method's return value.
     fn call<T: DeserializeOwned>(&self, ticket: TicketId, call: GitCall) -> Result<T, PortError> {
@@ -479,6 +491,11 @@ impl Git for RemoteGit {
     ) -> Result<Option<super::live::bundle::Bundled>, PortError> {
         use base64::Engine;
         use base64::engine::general_purpose::STANDARD;
+        // The runner keeps one file per ticket, so one transfer at a time
+        // per ticket: a second would replace the file or delete it under the
+        // first.
+        let transfer = transfer_lock(&self.host, ticket);
+        let _transfer = transfer.lock().unwrap_or_else(|e| e.into_inner());
         let call = GitCall::Bundle {
             repo: repo.to_string(),
             outgoing,

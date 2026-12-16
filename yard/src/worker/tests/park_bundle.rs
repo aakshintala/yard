@@ -453,6 +453,36 @@ fn a_bundle_over_the_message_cap_still_reaches_the_taker() {
     let output =
         crate::service::server::park_bundle(&store, &lanes, lane.ticket, &switchyard()).unwrap();
     assert_eq!(output.value["commit"], commit.0);
+    // The bundle itself holds the commit and its large file.
+    let bytes = base64::Engine::decode(
+        &base64::engine::general_purpose::STANDARD,
+        output.value["bundle"].as_str().expect("a bundle"),
+    )
+    .unwrap();
+    let out = lane.dir.join("over-cap.bundle");
+    fs::write(&out, bytes).unwrap();
+    let fresh = lane.dir.join("fresh-over-cap");
+    // The bundle leaves out what the base branch holds: fetch it into a clone
+    // of the base.
+    let worktree = lane.git.worktree(REPO, lane.ticket).unwrap();
+    let origin = git_out(&worktree.path, &["remote", "get-url", "origin"]);
+    git(
+        &lane.dir,
+        &["clone", "--quiet", &origin, fresh.to_str().unwrap()],
+    );
+    let one = format!("refs/yard/bundle/{}", lane.ticket);
+    git(
+        &fresh,
+        &[
+            "fetch",
+            "--quiet",
+            out.to_str().unwrap(),
+            &format!("{one}:refs/heads/got"),
+        ],
+    );
+    assert_eq!(git_out(&fresh, &["rev-parse", "refs/heads/got"]), commit.0);
+    let size = git_out(&fresh, &["cat-file", "-s", "refs/heads/got:big.bin"]);
+    assert_eq!(size, (13usize << 20).to_string());
 }
 
 /// `len` bytes that do not compress.
@@ -515,4 +545,39 @@ fn a_whole_history_over_one_part_comes_back_in_parts() {
         ],
     );
     assert_eq!(git_out(&fresh, &["rev-parse", "refs/heads/got"]), commit.0);
+}
+
+/// Two transfers of one ticket at once each get a whole, valid bundle: the
+/// runner's one kept file is not read or removed under the other.
+#[test]
+fn overlapping_transfers_of_one_ticket_both_succeed() {
+    use crate::ports::git::live::bundle::Outgoing;
+    let (lane, _, _, _) = parked("bundle-overlap", "push");
+    let ticket = lane.ticket;
+    let worktree = lane.git.worktree(REPO, ticket).unwrap();
+    fs::write(worktree.path.join("big.bin"), noise(9 << 20)).unwrap();
+    let commit = lane.git.commit(&worktree, "Add a big file").unwrap();
+    git(
+        &worktree.path,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/main"],
+    );
+    git(&worktree.path, &["fetch", "--quiet", "origin"]);
+    let results: Vec<_> = std::thread::scope(|scope| {
+        let handles: Vec<_> = (0..3)
+            .map(|_| {
+                scope.spawn(|| {
+                    lane.git
+                        .park_bundle(REPO, ticket, Outgoing::Commit(commit.clone()))
+                })
+            })
+            .collect();
+        handles.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    let mut sizes = Vec::new();
+    for result in results {
+        let bundled = result.unwrap().unwrap();
+        assert_eq!(bundled.commit, commit);
+        sizes.push(bundled.bundle.unwrap().len());
+    }
+    assert!(sizes.iter().all(|s| *s > 9 << 20), "{sizes:?}");
 }
