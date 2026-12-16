@@ -287,6 +287,10 @@ A local check whose named failure is the file-size ratchet alone (D-702-1) does 
 
 Some cases take the normal repair above instead. A file over 3,000 lines is not raised, and `file-size.sh`'s failure for it tells the author to split it or ask. So does an entry failure, a grown file with no ceiling that was already over 1,500 lines before the PR, a check with any other named failure, a timed-out check, and a raise that changes any file but the ceilings file. This applies only to the local check. A CI failure that is only file-size takes the normal path, and its repair runs the local check again, which then gets the raise.
 
+### A merge of main changed the ceilings file
+
+The ceilings file merges by union (t-684), so a merge of main that brings a smaller copy of a file, after a split on main, keeps the branch's larger entry above it, which D-663-1 fails as headroom. After every merge of main, clean or repaired, that is the head and changed the ceilings file, yard runs `yard/scripts/file-size-clamp.sh` with main and amends the merge with the result, with no model job (t-896): each entry above its file's size is lowered to the size, and nothing else changes. Entries the file has at main are left alone, since a lane never lowers another file's entry. A repaired merge with the job's commits after it is not clamped, nor is one where the script fails or writes another file; the check then fails as before.
+
 ### A check that could not run
 
 A `check` or `command` that exits 75 did not run: the build slot's wait ran out (`yard slot run`'s cap, `CARGO_SLOT_MAX_WAIT` among its sources: repos.md section 3, the command row). One that a signal killed, other than yard's own timeout, did not finish: the host ran out of memory or something stopped it. Either is recorded as `check.lost`, the node runs again, and no repair starts. Three in a row on one head park the ticket `environment`.

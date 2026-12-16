@@ -335,18 +335,29 @@ impl LiveGit {
         args: &[S],
         env: &[(&str, &OsStr)],
     ) -> Result<Output, PortError> {
-        let shown = describe(args);
+        let mut command = Command::new("git");
+        command.arg("-C").arg(dir).args(args);
+        self.run_command(command, &describe(args), env)
+    }
+
+    /// Run `command`, shown in errors as `shown`, as [`LiveGit::run_env`]
+    /// runs git: no inherited `GIT_` name, this yard's git settings, `env`,
+    /// and the adapter's timeout. The clamp of the file-size ceilings runs
+    /// its script this way, so the git the script calls is set as ours.
+    pub(super) fn run_command(
+        &self,
+        mut command: Command,
+        shown: &str,
+        env: &[(&str, &OsStr)],
+    ) -> Result<Output, PortError> {
+        let program = command.get_program().to_string_lossy().into_owned();
         // Output goes to unlinked temp files, not pipes: a hook's background
         // child can inherit them, but nothing here waits for it to let go.
-        let (stdout, stderr) = (capture_file(&shown)?, capture_file(&shown)?);
-        let mut command = Command::new("git");
+        let (stdout, stderr) = (capture_file(shown)?, capture_file(shown)?);
         command
-            .arg("-C")
-            .arg(dir)
-            .args(args)
             .stdin(Stdio::null())
-            .stdout(duplicate(&stdout, &shown)?)
-            .stderr(duplicate(&stderr, &shown)?)
+            .stdout(duplicate(&stdout, shown)?)
+            .stderr(duplicate(&stderr, shown)?)
             // Stable messages, and never wait on a credential prompt.
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0");
@@ -364,7 +375,7 @@ impl LiveGit {
         command.envs(env.iter().copied());
         let mut child = command
             .spawn()
-            .map_err(|error| failed(format!("{shown}: cannot start git: {error}")))?;
+            .map_err(|error| failed(format!("{shown}: cannot start {program}: {error}")))?;
         let status = match wait_within(&mut child, self.timeout) {
             Ok(Some(status)) => status,
             Ok(None) => {

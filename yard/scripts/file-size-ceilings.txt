@@ -1330,3 +1330,9 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
+# t-896: the fake's clamp of the ceilings after a merge of main
+1697 yard/src/ports/git/fake.rs
+# t-896: the ClampCeilings call
+1581 yard/src/worker/protocol.rs
+# t-896: the ClampCeilings call
+1832 yard/src/worker/runner.rs

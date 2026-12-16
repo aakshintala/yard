@@ -197,6 +197,18 @@ impl Git for RemoteGit {
         })
     }
 
+    fn clamp_ceilings(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError> {
+        let merge = merge.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ClampCeilings {
+            worktree,
+            merge,
+        })
+    }
+
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError> {
         self.in_worktree(worktree, |worktree| GitCall::AbortMerge { worktree })
     }

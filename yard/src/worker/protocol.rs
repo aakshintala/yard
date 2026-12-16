@@ -24,7 +24,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// messages, which the crate version does not (t-719): the test in
 /// `protocol/fingerprint.rs` fails when this module's types change and it
 /// did not.
-pub const PROTOCOL: u32 = 13;
+pub const PROTOCOL: u32 = 14;
 
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
@@ -240,6 +240,10 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
+    ClampCeilings {
+        worktree: Worktree,
+        merge: CommitSha,
+    },
     TakeMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -427,6 +431,7 @@ impl GitCall {
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::ClampCeilings { worktree, .. }
             | GitCall::TakeMain { worktree, .. }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
