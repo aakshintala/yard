@@ -254,3 +254,30 @@ fn an_alert_still_owed_through_a_question_counts_once() {
     assert_eq!(value["dismissed"], 0, "{value}");
     assert_eq!(all_posts(&world), posts);
 }
+
+#[test]
+fn a_reply_in_a_resolved_alerts_thread_is_unread_and_its_history_is_not() {
+    let (world, _) = enrolled_with("resolved-unread", false);
+    let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    world.store.resolve_card("stale:1", "Ended.").unwrap();
+    assert!(!world.store.topic(one).unwrap().open);
+    // Settled and never opened: nothing in it is news.
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+    // The owner looks; a role then replies in the settled thread: unread.
+    let last = world.store.topic(one).unwrap().replies.last().unwrap().id;
+    world.store.mark_read(one, last).unwrap();
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(one),
+            body: "The park came back\n\nIt waited again.".to_string(),
+        })
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(true), "{read}");
+}

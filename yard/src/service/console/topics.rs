@@ -562,21 +562,28 @@ impl Thread {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// Unread: open, the owner subscribed, and a post newer than the
+    /// Unread: the owner subscribed, and a post newer than the
     /// owner's last look (none when there is no `reads` row) that the owner
-    /// did not write. `event` posts are not in `topic.replies`. A new thread
+    /// did not write. A settled thread takes replies still, so it is unread
+    /// by what came after its settling, not by its history. `event` posts are not in `topic.replies`. A new thread
     /// holding only the owner's own post is read (D-214-4). It is unread
     /// too when anyone but the owner reacted to the owner's post after the
     /// owner's last look, or ever when there is no `reads` row (D-448-1).
     fn unread(&self) -> bool {
         let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
+        // Nothing before a settling counts: only what came after it.
+        let (after, settled_at) = self
+            .topic
+            .settled_by
+            .as_ref()
+            .map_or((0, 0), |event| (event.id, event.at.0));
         let new_post = std::iter::once(&self.topic.root)
             .chain(&self.topic.replies)
-            .any(|post| post.sender != OWNER && post.id > read);
-        let new_reaction = self
-            .reacted
-            .is_some_and(|at| looked.is_none_or(|looked| at > looked));
-        self.topic.open && self.subscribed(OWNER) && (new_post || new_reaction)
+            .any(|post| post.sender != OWNER && post.id > read && post.id > after);
+        let new_reaction = self.reacted.is_some_and(|at| {
+            looked.is_none_or(|looked| at > looked) && at > settled_at
+        });
+        self.subscribed(OWNER) && (new_post || new_reaction)
     }
 }
 

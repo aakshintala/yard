@@ -54,11 +54,15 @@ SELECT id, at, sender, addressee,
 FROM posts_aside;
 
 -- The resolving event of each thread closed and not reopened since its
--- last close, at the time of that close (`resolve_topic`'s event).
+-- last close, at the time of that close (`resolve_topic`'s event). Only a
+-- thread whose root has a cause to end or a question to answer (an alert,
+-- a question, a permission request) reads settled: a plain thread was
+-- closed by someone and is not resolved by any cause, so it reads open.
 INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic, detail)
 SELECT c.at, 'yardd', 'all', 'event', c.topic, 'Resolved', c.topic, 'card resolved'
 FROM posts c
 WHERE c.kind = 'closed'
+  AND (SELECT kind FROM posts root WHERE root.id = c.topic) IN ('alert', 'question', 'permission')
   AND c.id = (SELECT max(id) FROM posts l WHERE l.kind = 'closed' AND l.topic = c.topic)
   AND NOT EXISTS (
       SELECT 1 FROM posts r
@@ -98,6 +102,10 @@ END;
 CREATE TRIGGER search_post_gone AFTER DELETE ON posts BEGIN
     DELETE FROM search_text WHERE rowid = old.id * 8 + 1;
 END;
+
+-- An old closed post stays in history and is left out of reads, search
+-- included: DROP TABLE ran no delete trigger, so its entry goes here.
+DELETE FROM search_text WHERE rowid IN (SELECT id * 8 + 1 FROM posts WHERE kind = 'closed');
 
 -- After the triggers, so the search index reads the folded bodies.
 UPDATE posts

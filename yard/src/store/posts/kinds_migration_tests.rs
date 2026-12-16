@@ -19,7 +19,10 @@ fn old_rows(store: &Store) {
                (5, 9, 'flywheel', 'all', 'report', NULL, NULL, 'Stopped t-1\nby admin', 'Stopped t-1'),
                (6, 10, 'surveyor', 'design', 'note', NULL, NULL, 'A mock?', NULL),
                (7, 11, 'design', 'all', 'closed', 6, 6, 'Done', NULL),
-               (8, 12, 'owner', 'all', 'event', 7, 6, 'The owner reopened this thread', NULL);
+               (8, 12, 'owner', 'all', 'event', 7, 6, 'The owner reopened this thread', NULL),
+               (9, 13, 'yardd', 'owner', 'alert', NULL, NULL, 'Main is red zebrafish', NULL),
+               (10, 14, 'yardd', 'all', 'closed', 9, 9, 'Gone vanishedword', NULL);
+             INSERT INTO topic_roots (root) VALUES (9);
              PRAGMA ignore_check_constraints = OFF;",
         )
         .unwrap();
@@ -82,6 +85,7 @@ fn old_closed_rows_stay_in_history_left_out_of_reads_and_their_threads_read_sett
     // The `closed` rows are kept, as history.
     assert_eq!(kind(&store, 3), "closed");
     assert_eq!(kind(&store, 7), "closed");
+    assert_eq!(kind(&store, 10), "closed");
     // No read returns them.
     assert!(store.post(3).is_err());
     let ids: Vec<i64> = store
@@ -99,14 +103,34 @@ fn old_closed_rows_stay_in_history_left_out_of_reads_and_their_threads_read_sett
         .map(|post| post.id)
         .collect();
     assert!(!replies.contains(&3), "{replies:?}");
-    // A thread closed and not reopened reads settled, by `yardd`'s event at
-    // the time of the close; one reopened since reads open.
-    let settled = store.topic(1).unwrap();
+    // A thread whose root is an alert, closed and not reopened, reads
+    // settled, by `yardd`'s event at the time of the close; one reopened
+    // since reads open, and a plain thread closed by someone reads open: no
+    // cause resolved it.
+    assert!(store.topic(1).unwrap().open);
+    let settled = store.topic(9).unwrap();
     assert!(!settled.open);
     let by = settled.settled_by.unwrap();
     assert_eq!(
         (by.sender.as_str(), by.kind, by.at),
-        ("yardd", PostKind::Event, Timestamp(7))
+        ("yardd", PostKind::Event, Timestamp(14))
     );
     assert!(store.topic(6).unwrap().open);
+}
+
+#[test]
+fn an_old_closed_post_is_not_found_by_search() {
+    let (store, _) = store();
+    old_rows(&store);
+    migrate(&store);
+    let found: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM search_text WHERE search_text MATCH 'vanishedword'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(found, 0);
+    assert_eq!(kind(&store, 10), "closed");
 }
