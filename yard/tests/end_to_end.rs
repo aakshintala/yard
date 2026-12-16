@@ -344,6 +344,9 @@ use receipts::{
 #[path = "end_to_end/split_receipts.rs"]
 mod split_receipts;
 
+#[path = "end_to_end/ruled_parks.rs"]
+mod ruled_parks;
+
 #[path = "end_to_end/models_and_titles.rs"]
 mod models_and_titles;
 use models_and_titles::{
