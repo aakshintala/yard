@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "note",
   "keep_list": false,
   "title": "Nothing merged for three hours",
@@ -47,6 +48,7 @@
         "flywheel"
       ],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -75,6 +77,7 @@
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
       "tags": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
