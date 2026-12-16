@@ -1433,3 +1433,5 @@
 2903 yard/tests/job_end.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
+# t-862: grew 1609 -> 1610 lines: the split field of the order, on top of main's own growth
+1610 yard/src/worker/protocol.rs
