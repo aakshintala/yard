@@ -262,7 +262,7 @@ fn the_migration_subscribes_each_member_but_a_muted_one_and_drops_topic_members(
     }
     let (_, sql) = crate::store::MIGRATIONS
         .iter()
-        .find(|(name, _)| *name == "202612151200_subscriptions")
+        .find(|(name, _)| *name == "202612160641_subscriptions")
         .unwrap();
     store.conn.execute_batch(sql).unwrap();
     assert_eq!(subscribed(&store, root), names(&["surveyor", "switchyard"]));

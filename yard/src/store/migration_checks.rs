@@ -14,31 +14,31 @@ use super::MIGRATIONS;
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
     (
-        "202612151200_subscriptions",
+        "202612160641_subscriptions",
         "topic_members",
         "topic",
         MEMBERS,
     ),
     (
-        "202612151200_subscriptions",
+        "202612160641_subscriptions",
         "topic_members",
         "name",
         MEMBERS,
     ),
     (
-        "202612151200_subscriptions",
+        "202612160641_subscriptions",
         "topic_members",
         "since",
         MEMBERS,
     ),
     (
-        "202612151200_subscriptions",
+        "202612160641_subscriptions",
         "topic_members",
         "added_by",
         MEMBERS,
     ),
     (
-        "202612151200_subscriptions",
+        "202612160641_subscriptions",
         "topic_members",
         "muted",
         MEMBERS,
