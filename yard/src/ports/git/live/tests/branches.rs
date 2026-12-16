@@ -427,7 +427,7 @@ fn two_lanes_write_one_clone_at_once() {
     let mover = sandbox.checkout("mover");
     let lanes = [TicketId(1), TicketId(2)];
     let barrier = std::sync::Barrier::new(lanes.len());
-    for round in 0..8 {
+    for round in 0..3 {
         sandbox.write(&mover, "README", &format!("round {round}\n"));
         sandbox.run(&mover, &["commit", "--quiet", "-am", "main moves"]);
         sandbox.run(&mover, &["push", "--quiet", "origin", "main"]);

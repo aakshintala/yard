@@ -13,7 +13,7 @@ fn note(sender: &str, to: &str, body: &str) -> NewPost {
 }
 
 fn headed(store: &Store, new: &NewPost, headline: Option<&str>) -> Result<Post, StoreError> {
-    store.new_post_headed(new, &[], &[], headline)
+    store.new_post_headed(new, &[], headline)
 }
 
 fn refused(result: Result<Post, StoreError>, words: &str) {
@@ -159,27 +159,11 @@ fn a_template_is_fitted_not_refused() {
 }
 
 #[test]
-fn closes_and_events_carry_template_headlines() {
+fn closes_carry_template_headlines() {
     let (store, _clock) = store();
     let root = headed(&store, &note("owner", "surveyor", "look"), None)
         .unwrap()
         .id;
-    let reply = NewPost {
-        addressee: None,
-        kind: PostKind::Reply,
-        reply_to: Some(root),
-        ..note("owner", "all", "and you")
-    };
-    store
-        .new_post_headed(&reply, &["flywheel".to_string()], &[], None)
-        .unwrap();
-    let topic = store.topic(root).unwrap();
-    let event = topic
-        .replies
-        .iter()
-        .find(|post| post.kind == PostKind::Event)
-        .unwrap();
-    assert_eq!(event.headline.as_deref(), Some("flywheel added by owner"));
     let closed = store.close_topic(root, "owner", None).unwrap();
     assert_eq!(closed.headline.as_deref(), Some("You closed this"));
 
