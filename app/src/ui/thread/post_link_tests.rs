@@ -124,7 +124,7 @@ fn a_post_the_console_does_not_hold_opens_no_post() {
     wait(&mut rt, |st| matches!(st.top(), Screen::NoPost(_)));
     until(&mut rt, |_| true);
     assert!(texts(&rt).iter().any(|t| t == "No post #9999"), "{:?}", texts(&rt));
-    assert!(has(&rt, "back"));
+    crate::ui::icons::assert_glyph(&rt, "back", "Back");
 }
 
 #[test]

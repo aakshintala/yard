@@ -2,7 +2,7 @@
 //! and one quiet line of "<n> threads, <m> need you".
 
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::Kit;
 
 use super::{Channel, Place, Read};
 use crate::client::topics;
@@ -57,13 +57,7 @@ fn counts(c: &Channel) -> String {
 pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
-        bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(crate::ui::back)
-                .build(k)
-                .key("back"),
-        );
+        bar = bar.child(crate::ui::icons::back(k));
     }
     let mut words = col().grow(1.0).min_w(0.0).child(
         text(c.place.title())

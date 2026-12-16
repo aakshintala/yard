@@ -555,6 +555,12 @@ pub(super) fn run_pass(
             environment_hints,
             docs,
             merge,
+            fix_cancel: env
+                .config
+                .repos
+                .get(&repo)
+                .map(crate::config::Repo::fix_cancel)
+                .unwrap_or_default(),
             receipt_days: env
                 .config
                 .repos

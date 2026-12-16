@@ -133,6 +133,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                fix_cancel: Default::default(),
                 receipt_days: 3,
                 merge_lock_lease: std::time::Duration::from_secs(60),
                 rerun_failed_checks: true,
@@ -368,6 +369,8 @@ mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
 mod merge_generated;
 
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};

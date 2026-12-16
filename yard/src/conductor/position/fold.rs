@@ -191,7 +191,8 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name) => {}
+                        || crate::store::is_review_note(name)
+                        || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -228,7 +229,8 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name) => {}
+                        || crate::store::is_review_note(name)
+                        || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -479,6 +481,7 @@ impl Facts {
                 Event::TicketPlaced { node, .. } => {
                     facts.placed = Some(node.clone());
                     facts.placed_repaired = false;
+                    facts.placed_fixed = false;
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
@@ -764,6 +767,7 @@ impl Facts {
                     unclaimed,
                     evidence_notes,
                     claims,
+                    node,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -793,6 +797,14 @@ impl Facts {
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.fix_unverified = true;
+                    // Only a fix of the placed node counts: a fix of
+                    // another node still running at the placement says
+                    // nothing of this one. A record naming no node is the
+                    // default `fix`.
+                    let fixed = node.as_deref().unwrap_or("fix");
+                    if facts.placed.as_deref() == Some(fixed) {
+                        facts.placed_fixed = true;
+                    }
                     facts.unquoted.clear();
                     facts.commands_before_fix = facts.commands.len();
                 }
@@ -1178,8 +1190,15 @@ impl Facts {
                 | Event::FindingFiled { .. }
                 | Event::SightingFiled { .. }
                 // A smell is for a reader: no step reads it.
-                | Event::PipelineSmell { .. }
-                | Event::Unknown => {}
+                | Event::PipelineSmell { .. } => {}
+                // A run cancelled for a red main's fix gives no verdict: its
+                // requeue makes the next attempt (ci-throughput.md, section 6).
+                Event::Other { name, payload } if name == super::super::CI_CANCELLED_FOR_FIX => {
+                    if let Ok(run) = serde_json::from_value::<crate::ports::github::RunAttempt>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| known.run != run.run);
+                        facts.cancelled_runs.push(run);
+                    }
+                }
                 // A role's hand mark naming the host the diagnosis chose and
                 // the mark was refused for: the refusal is mended, and the
                 // check on that host is the proof (D-823-11). A mark naming
@@ -1202,6 +1221,7 @@ impl Facts {
                         }
                     }
                 }
+                Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check
             // that ran to a result of its own, ends the streak.

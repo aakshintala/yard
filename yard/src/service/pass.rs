@@ -210,6 +210,9 @@ pub(super) fn conductor_config(
         environment_hints,
         docs,
         merge,
+        fix_cancel: settings
+            .map(crate::config::Repo::fix_cancel)
+            .unwrap_or_default(),
         receipt_days: settings.map_or(0, |repo| repo.receipt_days),
         pipelines: config.repo_pipelines(repo),
         merge_check: settings.and_then(|repo| repo.merge_check.clone()),
