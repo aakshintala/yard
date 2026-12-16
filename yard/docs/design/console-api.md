@@ -1073,6 +1073,7 @@ Parks no job wrote:
 | `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
 | `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
 | `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
+| `merge_workflow` | The reason's headline in the Headlines table: `Merge this PR by hand: it changes a workflow file` | `Next: merge the PR by hand with --match-head-commit, as the detail says, then unpark (yard unpark <id>).` |
 | `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling <text>).` |
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |

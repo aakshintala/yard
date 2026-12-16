@@ -208,3 +208,27 @@ fn the_cancel_is_recorded_before_github_is_asked() {
     let at = |name: &str| events.iter().find(|event| event.name == name).unwrap().at;
     assert!(at("ci.cancelled_for_fix").0 < at("ci.requeued").0);
 }
+
+#[test]
+fn an_event_written_without_an_attempt_is_still_requeued() {
+    let (world, victim, fix) = waiting_fix();
+    // The record from before `attempt` was written; the fix no longer
+    // fixes a red main, so nothing holds the requeue back.
+    world
+        .store
+        .append_event(
+            victim,
+            "ci.cancelled_for_fix",
+            &serde_json::json!({"run": 7, "for": fix.to_string()}),
+        )
+        .unwrap();
+    world
+        .store
+        .set_fixes_main(fix, false, "surveyor", None)
+        .unwrap();
+    world.run(victim);
+    assert!(world.record(victim).contains(&"ci.requeued".to_string()));
+    assert_eq!(world.github.run_acts().len(), 1);
+    assert_eq!(world.github.run_acts()[0].0, "rerun");
+    assert_eq!(world.github.run_acts()[0].1.run, 7);
+}

@@ -275,6 +275,8 @@ impl ParkRouting {
             // role's to cure.
             "host_fit" => self.alerts.host.first(),
             "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
+            // Merges are the coordinator's area (t-909, D-909-1).
+            "merge_workflow" => "coordinator",
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
             // spend.stopped, stopped, pipeline_changed (pipeline.md), and a
@@ -1380,6 +1382,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "host_fit" => "Its host can run no model entry of the next step",
         "no_issue" => "The repo's PR title or commit format needs an issue this ticket lacks",
         "workflow_edit" => "The change edits a workflow file",
+        "merge_workflow" => "Merge this PR by hand: it changes a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
