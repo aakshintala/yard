@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#202020 ink=#e0e0e0
-back "" 16 12 55 24 bg=#202020 ink=#e0e0e0 label="Back"
-- "Back" 28 14 31 20 bg=#202020 ink=#e0e0e0
-- "System" 79 14 50 21 bg=#202020 ink=#e0e0e0
-- "paused" 137 14 45 20 bg=#202020 ink=#a0a0a0
-- "⋯" 353 14 9 20 bg=#202020 ink=#e0e0e0
+back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
+- "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
+- "paused" 126 14 45 20 bg=#202020 ink=#a0a0a0
 system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "‖" 20 74 6 12 bg=#808080 ink=#202020
 - "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 38 48 254 63 bg=#202020 ink=#e0e0e0
