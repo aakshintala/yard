@@ -773,6 +773,18 @@ mod tests {
             .unwrap()
     }
 
+    /// [`spawn_group`] with its stdin a pipe the caller closes to release it.
+    fn spawn_group_on_pipe(script: &str) -> std::process::Child {
+        use std::os::unix::process::CommandExt;
+        crate::testing::command("sh")
+            .arg("-c")
+            .arg(script)
+            .stdin(std::process::Stdio::piped())
+            .process_group(0)
+            .spawn()
+            .unwrap()
+    }
+
     /// Wait for `child` as its guard would, so a killed command leaves no
     /// zombie to count as a survivor.
     fn reaper(mut child: std::process::Child) -> std::thread::JoinHandle<std::process::ExitStatus> {
@@ -811,7 +823,10 @@ mod tests {
         paths.make(None).unwrap();
         let first = paths.slot_dir.clone();
         fs::write(first.join("old"), "built").unwrap();
-        let survivor = spawn_group("sleep 30");
+        // The survivor is one process (`cat` replaces the shell) held on a
+        // pipe the test owns: it lives until the pipe closes, then exits, and
+        // the test waits on it, so no process is left in its group.
+        let mut survivor = spawn_group_on_pipe("exec cat > /dev/null");
         let group = survivor.id();
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
 
@@ -825,7 +840,8 @@ mod tests {
             "removed while its group ran"
         );
 
-        stop(survivor);
+        drop(survivor.stdin.take());
+        survivor.wait().unwrap();
         assert_eq!(sweep_set_aside(&root), vec![aside.clone()]);
         assert!(!aside.exists());
         assert!(paths.slot_dir.is_dir());
