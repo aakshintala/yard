@@ -476,3 +476,55 @@ fn a_screen_only_conflict_ends_on_the_drawings_a_fresh_run_makes() {
     assert!(!git.changed(&worktree).unwrap());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// t-912: a ruling on the park of a failed regenerate command reaches a fix
+/// job, with the ruling, the generated paths and the park naming the
+/// command's failure, not the regenerate command run again.
+#[test]
+fn a_ruling_on_a_failed_regenerate_starts_a_fix_job_with_the_ruling() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in(&world, &["app/screens/home.txt"]);
+    world.jobs.script(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&["ui_tests::home"], &[]),
+    );
+    let Outcome::Park(report) = run_generated(&world, ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::MergeConflict);
+    let regenerated = |world: &World| {
+        jobs_of(world, JobKind::Check)
+            .iter()
+            .filter(|spec| {
+                spec.command
+                    .as_ref()
+                    .is_some_and(|run| run.run == REGENERATE)
+            })
+            .count()
+    };
+    assert_eq!(regenerated(&world), 1);
+    unpark_ruling(&world, ticket, "t912 regenerate ruling");
+
+    run_generated(&world, ticket);
+
+    assert_eq!(regenerated(&world), 1, "the command did not run again");
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{:?}", world.record(ticket));
+    let fix = &fixes[0];
+    assert!(
+        fix.brief.contains("t912 regenerate ruling"),
+        "{}",
+        fix.brief
+    );
+    assert!(
+        fix.brief
+            .contains(&format!("the regenerate command `{REGENERATE}` failed")),
+        "{}",
+        fix.brief
+    );
+    let conflict = fix.conflict.as_ref().expect("the fix repairs the merge");
+    assert!(conflict.files.is_empty());
+    assert_eq!(conflict.generated[0].command, REGENERATE);
+}
