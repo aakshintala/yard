@@ -179,11 +179,13 @@ impl Conductor<'_> {
                 // does not find a head the record lacks. Idempotent, so a
                 // pass that dies before the event sets it again.
                 // A remote head the head does not hold is rebuilt on by the
-                // push only when it is this ticket's own last push; anyone
-                // else's parks (parks.md, "A rewritten pushed head").
+                // push only when it is this ticket's own last push, or merged
+                // with the head when the two have the same first parent;
+                // anyone else's parks (parks.md, "A rewritten pushed head").
                 if let Some(remote) = remote
                     && facts.pushed.as_ref() != Some(remote)
                     && !self.git.is_ancestor(worktree, remote, head)?
+                    && !self.siblings(worktree, remote, head)
                 {
                     return Err(Halt::Park(ParkReport {
                         step,

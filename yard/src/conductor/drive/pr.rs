@@ -516,6 +516,25 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether `remote` and `head` have the same first parent: `head`
+    /// amends `remote`, and the push sends a merge of the two (parks.md, "A
+    /// rewritten pushed head", D-894-1). A commit this clone does not hold
+    /// is no sibling.
+    pub(super) fn siblings(
+        &self,
+        worktree: &Worktree,
+        remote: &CommitSha,
+        head: &CommitSha,
+    ) -> bool {
+        let first = |commit| {
+            self.git
+                .parents(worktree, commit)
+                .ok()
+                .and_then(|parents| parents.first().cloned())
+        };
+        matches!((first(remote), first(head)), (Some(a), Some(b)) if a == b)
+    }
+
     /// Whether a push that rebuilt `head` on `pushed`, the ticket's last
     /// push, stopped before it was recorded or before the branch moved. The
     /// push goes first, then `push.rebuilt`, then the branch moves, so a stop
@@ -541,9 +560,13 @@ impl Conductor<'_> {
         };
         let current = self.git.current_head(worktree)?;
         let tree = self.git.tree(worktree, head)?;
+        let merged = [pushed.clone(), head.clone()];
         let on_pushed = |commit: &CommitSha| -> bool {
             // A commit this clone does not hold is nobody's rebuild of ours.
-            self.git.parents(worktree, commit).ok().as_deref() == Some(std::slice::from_ref(pushed))
+            // A rebuild has the last push as its only parent; a merge of a
+            // sibling head has it and the head.
+            let parents = self.git.parents(worktree, commit).ok();
+            matches!(parents.as_deref(), Some(p) if p == std::slice::from_ref(pushed) || p == merged)
                 && self.git.tree(worktree, commit).ok().as_ref() == Some(&tree)
         };
         if &current != head && on_pushed(head) && self.git.tree(worktree, &current)? == tree {

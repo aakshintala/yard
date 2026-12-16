@@ -193,6 +193,21 @@ fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothi
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+#[test]
+fn an_amended_head_beside_a_remote_head_with_the_same_parent_is_pushed_not_parked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // t-894: x1, not this ticket's last push, and the amended a1 share p0:
+    // the push sends b1, a merge of the two, not a park.
+    world.git.set_parents("x1", &["p0"]);
+    world.git.set_parents("a1", &["p0"]);
+    let (rows, outcome) = amended(&world, ticket, "x1");
+
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("b1")]);
+}
+
 /// t-798: the ticket is checked and parked at the push on `a1`, an amended
 /// `c1`, with the remote branch at `remote`.
 fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
