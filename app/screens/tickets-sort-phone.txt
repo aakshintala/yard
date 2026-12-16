@@ -50,14 +50,14 @@ tickets-row-t-41 "" 0 761 390 74 under the bar label="t-41 Fade the abandoned-ex
 - "#5302" 133 796 34 12 under the bar
 - "no milestone" 173 796 66 12 under the bar
 - "waiting on CI on box" 44 811 330 12 under the bar
-- "●" 16 848 12 56 empty label="Parked"
-- "Ready list skips tickets whose claim lease expired" 44 848 330 20 empty
-- "t-38" 44 874 22 12 empty
-- "5 days ago" 72 874 57 12 empty
-- "#45" 135 874 21 12 empty
-- "Lanes" 162 874 31 12 empty
-- "bug" 199 871 34 18 empty
-- "for flywheel: merge conflict, just now" 44 892 330 12 empty
+- "●" 16 848 12 56 cut by the foot label="Parked"
+- "Ready list skips tickets whose claim lease expired" 44 848 330 20 cut by the foot
+- "t-38" 44 874 22 12 cut by the foot
+- "5 days ago" 72 874 57 12 cut by the foot
+- "#45" 135 874 21 12 cut by the foot
+- "Lanes" 162 874 31 12 cut by the foot
+- "bug" 199 871 34 18 cut by the foot
+- "for flywheel: merge conflict, just now" 44 892 330 12 cut by the foot
 home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
 bar-home "" 16 786 90 44 bg=#c0c0c0 ink=#404040 label="Home"
 - "Home" 45 813 31 12 bg=#c0c0c0 ink=#404040

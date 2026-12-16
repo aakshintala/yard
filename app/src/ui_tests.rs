@@ -480,6 +480,9 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             Some((at, ly)) if i > at => below(e.rect, ly),
             _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
+        // A text that reaches past the window's foot shows a sliver of its glyphs, whose tips
+        // differ with the host's rasteriser (macOS and Linux sample different inks there).
+        let past_the_foot = text.is_some() && end > screen[1] + screen[3] + 0.5;
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -487,6 +490,8 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if past_the_foot && seen.is_some() {
+                "cut by the foot".to_owned()
             } else if let Some(seen) = seen {
                 colours(w, h, &rgba, scale, seen)
             } else {

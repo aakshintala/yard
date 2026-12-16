@@ -81,9 +81,9 @@ ticket-block "" 324 130 512 92 bg=#e0e0e0 ink=#202020
 - "1" 397 631 439 12 bg=#e0e0e0 ink=#606060
 - "D-38-1: An expired lease frees the ticket; the old lane's worktree is kept until the next claim." 324 655 512 40 bg=#e0e0e0 ink=#202020
 - "Decided by Flywheel, ratified by Surveyor" 324 697 512 12 bg=#e0e0e0 ink=#606060
-- "Sessions" 324 737 60 21 empty
-- "0" 392 742 444 12 empty
-- "No sessions yet." 324 766 512 20 empty
+- "Sessions" 324 737 60 21 cut by the foot
+- "0" 392 742 444 12 cut by the foot
+- "No sessions yet." 324 766 512 20 cut by the foot
 ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "State" 876 84 208 12 bg=#e0e0e0 ink=#606060
 - "●" 876 98 12 20 bg=#e0e0e0 ink=#806000 label="Parked"

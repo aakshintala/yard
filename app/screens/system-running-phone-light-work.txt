@@ -89,15 +89,15 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "Codex" 16 823 90 20 under the bar
 - "31% left" 116 827 64 12 under the bar
 - "resets Fri 00:00" 190 827 82 12 under the bar
-- "Claude" 16 851 90 20 empty
-- "58% left" 116 855 64 12 empty
-- "resets Mon 09:00" 190 855 92 12 empty
-- "OpenCode" 16 879 90 20 empty
-- "74% left" 116 883 64 12 empty
-- "resets in 3 h" 190 883 64 12 empty
-- "Muse" 16 907 90 20 empty
-- "88% left" 116 911 64 12 empty
-- "resets Dec 14" 190 911 70 12 empty
+- "Claude" 16 851 90 20 cut by the foot
+- "58% left" 116 855 64 12 cut by the foot
+- "resets Mon 09:00" 190 855 92 12 cut by the foot
+- "OpenCode" 16 879 90 20 cut by the foot
+- "74% left" 116 883 64 12 cut by the foot
+- "resets in 3 h" 190 883 64 12 cut by the foot
+- "Muse" 16 907 90 20 cut by the foot
+- "88% left" 116 911 64 12 cut by the foot
+- "resets Dec 14" 190 911 70 12 cut by the foot
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

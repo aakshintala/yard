@@ -76,12 +76,12 @@ confirm-state-D-118-2 "Holds" 328 342 46 16 bg=#e0e0e0 ink=#008020
 - "Recorded by" 328 711 96 20 bg=#e0e0e0 ink=#606060
 - "Flywheel, said 28 Nov 21:06" 436 711 736 20 bg=#e0e0e0 ink=#202020
 - "Holds" 328 771 46 16 bg=#e0e0e0 ink=#008020
-- "Do docs-only tickets need your look before merging?" 328 795 844 20 bg=#e0e0e0 ink=#202020
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 328 823 844 22 empty
-- "Covers" 328 854 96 20 empty
-- "merging docs-only tickets once their checks are green." 436 854 736 20 empty
-- "Lasts" 328 882 96 20 empty
-- "Standing, until the docs move to their own repo" 436 882 736 20 empty
-- "Recorded by" 328 910 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 436 910 736 20 empty
-- "Not what I said" 340 940 92 20 empty
+- "Do docs-only tickets need your look before merging?" 328 795 844 20 cut by the foot
+- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 328 823 844 22 cut by the foot
+- "Covers" 328 854 96 20 cut by the foot
+- "merging docs-only tickets once their checks are green." 436 854 736 20 cut by the foot
+- "Lasts" 328 882 96 20 cut by the foot
+- "Standing, until the docs move to their own repo" 436 882 736 20 cut by the foot
+- "Recorded by" 328 910 96 20 cut by the foot
+- "Surveyor, said 10 Sep 00:26" 436 910 736 20 cut by the foot
+- "Not what I said" 340 940 92 20 cut by the foot

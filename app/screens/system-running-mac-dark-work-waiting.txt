@@ -112,6 +112,6 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "OpenCode" 336 766 90 20 bg=#202020 ink=#e0e0e0
 - "74% left" 436 770 64 12 bg=#202020 ink=#e0e0e0
 - "resets in 3 h" 510 770 64 12 bg=#202020 ink=#a0a0a0
-- "Muse" 336 794 90 20 bg=#202020 ink=#e0e0e0
-- "88% left" 436 798 64 12 bg=#202020 ink=#e0e0e0
-- "resets Dec 14" 510 798 70 12 bg=#202020 ink=#404060
+- "Muse" 336 794 90 20 cut by the foot
+- "88% left" 436 798 64 12 cut by the foot
+- "resets Dec 14" 510 798 70 12 cut by the foot

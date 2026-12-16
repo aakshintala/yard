@@ -14,6 +14,10 @@ mod access_walk;
 /// largest the system offers.
 const SIZES: [f32; 3] = [1.0, 23.0 / 17.0, 3.0];
 const WIDTH: f64 = 390.0;
+/// The app's own step on the Mac (`ui::text_size::first`), applied on top of the flag.
+const APP_STEP: f64 = 1.15;
+/// The largest scale the kit draws: Rune clamps `with_text_scale` to this.
+const KIT_TOP: f64 = 3.0;
 
 fn scratch(tag: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("yard-text-scale-{tag}-{}", std::process::id()));
@@ -85,11 +89,16 @@ fn the_flag_sets_the_size_each_control_is_named_and_none_runs_past_the_window() 
         }
         heights.push(height_of(&tree, "Yard"));
     }
+    // The binary multiplies the flag by the app's own step (115%, the Mac's first), and the kit
+    // holds the product to its top of 3.0 (`TEXT_SCALES`), so the heading's total scale is
+    // `min(flag × 1.15, 3.0)` and its growth over the first size is that over `1.15`.
     for (scale, h) in SIZES.iter().zip(&heights) {
         let grown = h / heights[0];
+        let total = |s: f64| (s * APP_STEP).min(KIT_TOP);
+        let want = total(f64::from(*scale)) / total(f64::from(SIZES[0]));
         assert!(
-            (grown - f64::from(*scale)).abs() < 0.1,
-            "at {scale} the heading is {grown}× as tall: {heights:?}"
+            (grown - want).abs() < 0.1,
+            "at {scale} the heading is {grown}× as tall, not {want}×: {heights:?}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);
