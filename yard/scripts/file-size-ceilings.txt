@@ -1215,7 +1215,9 @@
 # t-208 (roles.md R17): as merged with main again, the standing topic's share of this file
 1699 yard/src/store/mod.rs
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
-2181 app/src/ui/channel.rs
+# t-844: grew 2181 -> 2245 lines
+# t-844: grew 2245 -> 2267 lines
+2267 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 # t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
 1829 app/src/ui_tests.rs
