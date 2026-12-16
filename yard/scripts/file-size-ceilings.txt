@@ -1299,7 +1299,7 @@
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
 # t-853: test stores seed from a migrated template: the template module line, its seed call in two opens and synchronous=OFF for test connections; main merged since added a few more lines
-1743 yard/src/store/mod.rs
+1741 yard/src/store/mod.rs
 # t-810: the thread read carries its ticket's repo and each post's, and the tests for them
 1908 yard/src/service/console/topics.rs
 # t-453: the system read serves quota from the fuel module (one line in the read, one `mod fuel;`)
