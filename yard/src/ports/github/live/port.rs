@@ -958,6 +958,18 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
+    fn active_runs(&self, repo: &str) -> Result<Vec<super::super::ActiveRun>, PortError> {
+        self.in_progress_runs(repo)
+    }
+
+    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        self.cancel_current_attempt(repo, run)
+    }
+
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.act_on_run(repo, run, "rerun")
+    }
+
     fn workflow_runs(
         &self,
         repo: &str,

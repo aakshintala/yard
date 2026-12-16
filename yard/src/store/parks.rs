@@ -268,6 +268,9 @@ impl ParkRouting {
             }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
             | "ready_failed" => "switchyard",
+            // ci-throughput.md section 6: yardd unparks it itself; the
+            // switchyard looks only when one stays.
+            "evicted" => "switchyard",
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
             "host_fit" => self.alerts.host.first(),
@@ -1382,6 +1385,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "merge_workflow" => "Merge this PR by hand: it changes a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
+        "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
         _ => "Work stopped and needs a decision",
     }
 }

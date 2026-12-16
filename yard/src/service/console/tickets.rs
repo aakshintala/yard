@@ -844,6 +844,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",
         ParkReason::Question => "waiting on the answer to a job's question",
         ParkReason::PipelineChanged => "its pipeline changed: a role places it at a node",
+        ParkReason::Evicted => "its lane went to the fix of a red main",
     }
 }
 
