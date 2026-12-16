@@ -1446,3 +1446,30 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
     let sent: Vec<FindingId> = fixes[1].findings.iter().map(|f| f.id).collect();
     assert_eq!(sent, [FindingId(2)]);
 }
+
+/// t-912: a check that fails again after its repair parks with no failure
+/// recorded; a ruling on that park must start a fix/build job with it.
+#[test]
+fn a_ruling_on_a_check_that_failed_after_its_repair_starts_a_job_with_the_ruling() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
+    let Outcome::Park(report) = world.conductor("lane-a").run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    eprintln!("{}", report.seen);
+    let started = world.jobs.started().len();
+    unpark_ruling(&world, ticket, "t912 ruling text");
+    world.run(ticket);
+    let first = &world.jobs.started()[started];
+    assert!(
+        matches!(first.kind, JobKind::Build | JobKind::Fix)
+            && first.brief.contains("t912 ruling text"),
+        "the first job after the unpark was {:?}: {:?}",
+        first.kind,
+        world.record(ticket)
+    );
+}
