@@ -354,7 +354,7 @@ pub fn reserve_unfinished(
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, ended, spent)?;
-                shared.lock().unstopped.remove(&job.key);
+                shared.stopped(&job.key);
             }
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
@@ -364,7 +364,7 @@ pub fn reserve_unfinished(
                 if gate::takes_a_job(job.kind) {
                     slots.reserve_job(&job.key, None, ask(&job)?);
                 }
-                shared.lock().unstopped.insert(job.key, job.ticket);
+                shared.stop_failed(job.key, job.ticket, host, &error, store.now());
             }
         }
     }
@@ -420,7 +420,7 @@ fn end_lost_jobs(
         }
         shared.slots(host).free_key(&job.key);
         store.end_job_unfenced(&job.key, LOST_ON_REGISTER, (None, Usage::default()))?;
-        shared.lock().unstopped.remove(&job.key);
+        shared.stopped(&job.key);
         ended.push(job.key);
     }
     Ok(ended)
@@ -607,7 +607,9 @@ pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark
 /// slot; the others are still stopped. The dispatcher calls this again with
 /// that job's key alone, so a job of an active ticket that stopped is not
 /// stopped twice. A key whose job is no longer unfinished is dropped from
-/// `unstopped` and its slot freed.
+/// `unstopped` and its slot freed. A job a `job.stopped` already names was
+/// stopped by `yard job stop`: one whose stop fails now ends lost at once
+/// and leaves `unstopped`, and is never tried again (t-888).
 /// The line logged when a job's stop fails.
 pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
     format!("yardd: stopping {ticket}'s job {key}: {error}")
@@ -625,6 +627,7 @@ pub fn stop_jobs(
     let slots = shared.slots(host);
     let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
+    let recorded = recorded_stopped(store, ticket)?;
     for job in store.unfinished_jobs_on(host)? {
         if job.ticket != ticket || !wanted(&job.key) {
             continue;
@@ -638,11 +641,26 @@ pub fn stop_jobs(
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
                 // A job sent to the review worker counts under its slots.
                 review_slots.free_key(&job.key);
-                shared.lock().unstopped.remove(&job.key);
+                shared.stopped(&job.key);
+            }
+            // A job `yard job stop` already recorded stopped was stopped
+            // then: a stop that fails now (its dir or `exit` is gone on the
+            // host) can never get through, so it ends lost and is not
+            // tried again (t-888).
+            Err(error) if recorded.contains(&job.key) => {
+                eprintln!(
+                    "{}; it is recorded stopped, so it ends lost",
+                    stop_failure_line(ticket, &job.key, &error)
+                );
+                let none = (None, crate::ports::job_runner::Usage::default());
+                store.end_job_unfenced(&job.key, &format!("lost: {error}"), none)?;
+                slots.free_key(&job.key);
+                review_slots.free_key(&job.key);
+                shared.stopped(&job.key);
             }
             Err(error) => {
                 eprintln!("{}", stop_failure_line(ticket, &job.key, &error));
-                shared.lock().unstopped.insert(job.key, ticket);
+                shared.stop_failed(job.key, ticket, host, &error, store.now());
             }
         }
     }
@@ -653,9 +671,20 @@ pub fn stop_jobs(
     {
         slots.free_key(key);
         review_slots.free_key(key);
-        shared.lock().unstopped.remove(key);
+        shared.stopped(key);
     }
     Ok(())
+}
+
+/// The keys of `ticket`'s jobs that a `job.stopped` names.
+fn recorded_stopped(store: &Store, ticket: TicketId) -> Result<Vec<String>, ServiceError> {
+    let stopped = store.stopped_job_ids(ticket)?;
+    Ok(store
+        .jobs(ticket)?
+        .into_iter()
+        .filter(|job| stopped.contains(&job.id))
+        .map(|job| job.key)
+        .collect())
 }
 
 pub(super) fn failed(message: String) -> PortError {

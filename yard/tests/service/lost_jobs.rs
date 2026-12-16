@@ -226,3 +226,101 @@ fn a_build_the_runner_recorded_lost_has_its_work_saved() {
     };
     assert_eq!(events.iter().filter(after).count(), 1, "{events:?}");
 }
+
+/// t-888: a job `yard job stop` recorded stopped that the store never ended,
+/// whose stop on its host can no longer finish (its dir is gone), is ended
+/// lost by the next tick's stop, not retried; the ticket's pass then runs
+/// and `yard status` shows no stuck stop.
+#[test]
+fn a_failed_stop_of_a_job_recorded_stopped_is_dropped_and_the_pass_runs() {
+    let mut world = World::new("t888-stuck-stop");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    world.ask(&["job", "stop", "t-1", "--why", "lost in the restart"]);
+    assert_eq!(world.store.unfinished_jobs(a).unwrap().len(), 1);
+    // The stop yardd retries fails on the host, as it did for a job whose
+    // dir was gone.
+    world.shared.lock().unstopped.insert(job.key.clone(), a);
+    world.lanes.jobs.lock().unwrap().fail_next_stop();
+
+    world.tick();
+    assert!(world.shared.lock().unstopped.is_empty());
+    // The pass parks `stopped` for the recorded stop; the role unparks it, as
+    // the coordinator did on 12-16, and the next tick runs the pass.
+    assert!(parked(&world, a));
+    world.ask(&["unpark", "t-1"]);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+
+    assert!(world.shared.lock().unstopped.is_empty());
+    let jobs = world.store.jobs(a).unwrap();
+    let ended = jobs.iter().find(|row| row.id == job.id).unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed), "{jobs:?}");
+    assert!(
+        ended.log.as_deref().unwrap().starts_with("lost"),
+        "{ended:?}"
+    );
+    assert!(jobs.len() > 1, "the ticket's pass did not run: {jobs:?}");
+    let status = world.ask(&["status"]).text;
+    assert!(!status.contains("\nstopping:"), "{status}");
+}
+
+/// t-888: `yard status` lists each job yardd is still trying to stop, with
+/// its ticket, host, since when and the last error.
+#[test]
+fn status_lists_a_job_whose_stop_keeps_failing() {
+    let world = World::new("t888-status");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let jobs = world.lanes.jobs.lock().unwrap();
+    jobs.fail_next_stop();
+    yard::service::stop_jobs(&world.store, "lane-host", &world.shared, &*jobs, a, None).unwrap();
+    drop(jobs);
+    assert!(world.shared.lock().unstopped.contains_key(&job.key));
+
+    let status = world.ask(&["status"]).text;
+    let line = status
+        .lines()
+        .find(|line| line.starts_with("stopping:"))
+        .unwrap_or_else(|| panic!("no stuck stop listed: {status}"));
+    assert_eq!(
+        line,
+        format!(
+            "stopping: job {}\tt-1\tlane-host\t0m\tjob_runner: job {} still runs",
+            job.id, job.key
+        )
+    );
+}
+
+/// t-888: a second `yard job stop` of a job the store never ended ends it
+/// lost and records no second `job.stopped`; a third has nothing to stop
+/// and succeeds with a note.
+#[test]
+fn a_repeated_job_stop_ends_the_job_lost_once_then_is_a_no_op() {
+    let world = World::new("t888-repeat-stop");
+    let a = world.ticket("a", TicketKind::Task);
+    let run = world.store.start_run(a, "lane-host").unwrap();
+    let job = world.store.new_job(run, a, JobKind::Build).unwrap();
+    let stops = |world: &World| {
+        let events = world.store.events(a).unwrap();
+        events.iter().filter(|e| e.name == "job.stopped").count()
+    };
+
+    world.ask(&["job", "stop", "t-1", "--why", "lost in the restart"]);
+    assert_eq!(stops(&world), 1);
+    let again = world.ask(&["job", "stop", "t-1", "--why", "still stuck"]);
+    assert!(again.text.contains("already stopped"), "{}", again.text);
+    assert_eq!(stops(&world), 1);
+    let ended = world.store.jobs(a).unwrap();
+    let ended = ended.iter().find(|row| row.id == job.id).unwrap();
+    assert_eq!(ended.log.as_deref(), Some(yard::store::LOST_UNREAD));
+    assert_eq!(world.store.unfinished_jobs(a).unwrap(), []);
+
+    let third = world.ask(&["job", "stop", "t-1", "--why", "once more"]);
+    assert!(third.text.contains("nothing to stop"), "{}", third.text);
+    assert_eq!(stops(&world), 1);
+}
