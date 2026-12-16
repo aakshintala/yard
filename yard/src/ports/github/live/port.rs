@@ -1031,6 +1031,33 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<super::super::CommitRun>, PortError> {
+        self.list_commit_runs(repo, commit)
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: i64,
+        name: &str,
+    ) -> Result<Option<super::super::ArtifactFiles>, PortError> {
+        self.read_artifact(repo, run, name)
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.post_verdict(repo, commit, state, description)
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.ticket.set(ticket);
     }

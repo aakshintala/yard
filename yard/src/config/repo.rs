@@ -204,6 +204,18 @@ pub struct Repo {
     /// Default `true`.
     #[serde(default = "default_file_flake_tickets")]
     pub file_flake_tickets: bool,
+    /// Whether yardd decides the repo's CI and posts it as `yard/ci`
+    /// (ci-throughput.md section 1): unset, the checks decide as before;
+    /// `known_failing`, failures main has now are forgiven; `strict`, any
+    /// failed test fails it.
+    #[serde(default)]
+    pub ci_verdict: Option<CiVerdict>,
+    /// The repo's test jobs, each with the artifact it uploads its JUnit
+    /// report and binary list in (D-858-1). A job named here that ran and
+    /// has no such artifact fails the verdict; a job not named is judged
+    /// by its conclusion alone.
+    #[serde(default)]
+    pub ci_test_jobs: Vec<TestJob>,
     /// Whether a failed Actions check is rerun once, after main is merged
     /// in, before its ticket parks `ci_failed` (repos.md section 2).
     /// `false`: the failed check parks with no rerun. Default `true`.
@@ -334,6 +346,34 @@ pub enum FlakePolicy {
     PassOnRerun,
     /// It fails, as a check whose rerun failed too would.
     Fail,
+}
+
+/// `[repos.<name>] ci_verdict` (ci-throughput.md section 1, Settings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CiVerdict {
+    /// A failed test main fails now, by its full identity, is forgiven.
+    KnownFailing,
+    /// Any failed test fails the verdict.
+    Strict,
+}
+
+/// One entry of `[repos.<name>] ci_test_jobs`: a test job, by its name as
+/// the Actions API gives it, and the artifact it uploads, named
+/// `<suite>-junit-<os>` (D-858-1).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestJob {
+    pub job: String,
+    pub artifact: String,
+}
+
+/// What the conductor reads of a repo's verdict settings: `None` when
+/// `ci_verdict` is unset.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiVerdictGate {
+    pub mode: CiVerdict,
+    pub test_jobs: Vec<TestJob>,
 }
 
 fn default_rerun_failed_checks() -> bool {
@@ -481,6 +521,11 @@ impl SecondReview {
 
 /// The prefix every repo's check-change gate holds: GitHub Actions workflows.
 pub const WORKFLOW_PATH: &str = ".github/workflows";
+
+/// The files besides the workflows that decide a repo's CI verdict: a
+/// head that changes one is held as a workflow change is, for a repo that
+/// sets `ci_verdict`.
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine.txt"];
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
@@ -921,6 +966,15 @@ impl Repo {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
     }
 
+    /// The repo's verdict settings as the conductor reads them, or `None`
+    /// when `ci_verdict` is unset.
+    pub fn ci_verdict_gate(&self) -> Option<CiVerdictGate> {
+        Some(CiVerdictGate {
+            mode: self.ci_verdict?,
+            test_jobs: self.ci_test_jobs.clone(),
+        })
+    }
+
     /// The repo's second review as the merge step reads it, or `None` when
     /// it sets none. A command names a file when its first word holds a
     /// `/`: `scripts/check --all` names `scripts/check`. Yard reads no
@@ -930,6 +984,12 @@ impl Repo {
         // A workflow file defines the required checks: a change under it is
         // always a check change, listed or not (D-630-1, item 2 (a)).
         let mut check_paths = vec![WORKFLOW_PATH.to_string()];
+        // The files that decide which tests run and how they are retried
+        // are the verdict's inputs (ci-throughput.md section 1, "What a
+        // lane cannot change").
+        if self.ci_verdict.is_some() {
+            check_paths.extend(VERDICT_PATHS.iter().map(|p| p.to_string()));
+        }
         for path in &second.check_paths {
             if !check_paths.contains(path) {
                 check_paths.push(path.clone());

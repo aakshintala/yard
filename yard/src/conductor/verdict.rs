@@ -1,0 +1,502 @@
+//! The CI verdict yardd posts as `yard/ci` (ci-throughput.md section 1).
+//! Pure: the conductor reads the runs, jobs and reports on a head and on
+//! main's decided head, and this decides. It fails closed: an input it
+//! cannot read fails the verdict or leaves it pending, never passes it.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+
+use crate::config::{CiVerdict, FlakePolicy, TestJob};
+use crate::ports::github::RunJob;
+
+/// The commit status context the verdict is posted under.
+pub const CI_CONTEXT: &str = "yard/ci";
+
+/// The two files in a test job's artifact (D-858-1).
+pub const JUNIT_FILE: &str = "junit.xml";
+pub const BINARIES_FILE: &str = "binaries.json";
+
+/// A test's full identity: workflow, job, nextest binary-id and test name.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct TestId {
+    pub workflow: String,
+    pub job: String,
+    pub binary: String,
+    pub test: String,
+}
+
+impl std::fmt::Display for TestId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}/{}: {} {}",
+            self.workflow, self.job, self.binary, self.test
+        )
+    }
+}
+
+/// How one test case ended in a JUnit report.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Passed,
+    /// Failed, then passed on a nextest retry.
+    Flaky,
+    Failed,
+    Skipped,
+}
+
+/// One test job's artifact, read: the binaries it built and each case's
+/// outcome, by binary.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    pub binaries: Vec<String>,
+    /// Each case as (binary, test, outcome).
+    pub cases: Vec<(String, String, Outcome)>,
+    /// The testsuites the JUnit has, by binary-id, a suite with no case
+    /// included.
+    pub suites: BTreeSet<String>,
+}
+
+/// One Actions run on a head, with its jobs and what each test job's
+/// artifact held: `None` when the run has no artifact of the job's name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunRead {
+    pub workflow: String,
+    pub status: String,
+    pub conclusion: Option<String>,
+    pub jobs: Vec<RunJob>,
+    /// By artifact name: its files, by file name. An artifact the run did
+    /// not upload is absent.
+    pub artifacts: BTreeMap<String, BTreeMap<String, String>>,
+}
+
+/// What a head's runs failed, before main's list is laid over it. Stored in
+/// `verdict.posted` so the merge's recompute reads no report again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failures {
+    /// Failed tests, by full identity.
+    #[serde(default)]
+    pub tests: Vec<TestId>,
+    /// Tests that failed and passed a nextest retry.
+    #[serde(default)]
+    pub flaky: Vec<TestId>,
+    /// Failures no main list forgives: a non-test job that failed, a test
+    /// job with no report, an unrun binary, a failed job whose report names
+    /// no failed test.
+    #[serde(default)]
+    pub other: Vec<String>,
+}
+
+/// The verdict on a head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Verdict {
+    /// No verdict yet: a run is not finished, or was cancelled.
+    Pending(String),
+    /// Every condition holds; `forgiven` are the failures main has now.
+    Success { forgiven: Vec<TestId> },
+    /// `new` names each failure that is not forgiven, first the one the
+    /// status describes.
+    Failure {
+        new: Vec<String>,
+        forgiven: Vec<TestId>,
+    },
+}
+
+impl Verdict {
+    /// The commit status state: `pending`, `success` or `failure`.
+    pub fn state(&self) -> &'static str {
+        match self {
+            Verdict::Pending(_) => "pending",
+            Verdict::Success { .. } => "success",
+            Verdict::Failure { .. } => "failure",
+        }
+    }
+
+    /// The status's description, at most 140 characters as GitHub allows.
+    pub fn description(&self, main_commit: Option<&str>) -> String {
+        let text = match self {
+            Verdict::Pending(why) => format!("no verdict: {why}"),
+            Verdict::Success { forgiven } if forgiven.is_empty() => "passed".to_string(),
+            Verdict::Success { forgiven } => {
+                let at = main_commit.map(|c| &c[..c.len().min(8)]).unwrap_or("?");
+                let tests = if forgiven.len() == 1 { "test" } else { "tests" };
+                format!(
+                    "passed; {} {tests} known failing on main at {at}",
+                    forgiven.len()
+                )
+            }
+            Verdict::Failure { new, .. } => {
+                let first = new.first().map(String::as_str).unwrap_or("failed");
+                if new.len() > 1 {
+                    format!("{first} (+{} more)", new.len() - 1)
+                } else {
+                    first.to_string()
+                }
+            }
+        };
+        if text.chars().count() <= 140 {
+            return text;
+        }
+        let mut cut: String = text.chars().take(139).collect();
+        cut.push('…');
+        cut
+    }
+}
+
+/// Condition 1 to 3: read every run on a head. `Err` is the pending
+/// reason: no runs, or one not finished or cancelled.
+pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures, String> {
+    if runs.is_empty() {
+        return Err("no Actions run on the head".to_string());
+    }
+    for run in runs {
+        if run.status != "completed" {
+            return Err(format!("{} is {}", run.workflow, run.status));
+        }
+        match run.conclusion.as_deref() {
+            Some("cancelled") => return Err(format!("{} was cancelled", run.workflow)),
+            None => return Err(format!("{} has no conclusion", run.workflow)),
+            _ => {}
+        }
+    }
+    let mut failures = Failures::default();
+    for run in runs {
+        for job in &run.jobs {
+            let conclusion = job.conclusion.as_deref();
+            let test_job = test_jobs.iter().find(|t| t.job == job.name);
+            let Some(test_job) = test_job else {
+                if !matches!(conclusion, Some("success" | "skipped")) {
+                    failures.other.push(format!(
+                        "{}/{} ended {}",
+                        run.workflow,
+                        job.name,
+                        conclusion.unwrap_or("unfinished")
+                    ));
+                }
+                continue;
+            };
+            match conclusion {
+                Some("skipped") => continue,
+                Some("success" | "failure") => {}
+                other => {
+                    failures.other.push(format!(
+                        "{}/{} ended {}",
+                        run.workflow,
+                        job.name,
+                        other.unwrap_or("unfinished")
+                    ));
+                    continue;
+                }
+            }
+            let named = format!("{}/{}", run.workflow, job.name);
+            let Some(files) = run.artifacts.get(&test_job.artifact) else {
+                failures
+                    .other
+                    .push(format!("{named} uploaded no {}", test_job.artifact));
+                continue;
+            };
+            let report = match read_report(files) {
+                Ok(report) => report,
+                Err(why) => {
+                    failures.other.push(format!("{named}: {why}"));
+                    continue;
+                }
+            };
+            let id = |binary: &str, test: &str| TestId {
+                workflow: run.workflow.clone(),
+                job: job.name.clone(),
+                binary: binary.to_string(),
+                test: test.to_string(),
+            };
+            for binary in &report.binaries {
+                if !report.suites.contains(binary) {
+                    failures
+                        .other
+                        .push(format!("{named}: binary {binary} has no result"));
+                }
+            }
+            let mut failed_any = false;
+            for (binary, test, outcome) in &report.cases {
+                match outcome {
+                    Outcome::Failed => {
+                        failed_any = true;
+                        failures.tests.push(id(binary, test));
+                    }
+                    Outcome::Flaky => failures.flaky.push(id(binary, test)),
+                    Outcome::Passed | Outcome::Skipped => {}
+                }
+            }
+            if conclusion == Some("failure") && !failed_any {
+                failures
+                    .other
+                    .push(format!("{named} failed with no failed test in its report"));
+            }
+        }
+    }
+    failures.tests.sort();
+    failures.tests.dedup();
+    failures.flaky.sort();
+    failures.flaky.dedup();
+    Ok(failures)
+}
+
+/// Conditions 4 and 5: lay main's failing tests over a head's failures.
+/// `targets` are the test names a `fixes_main` ticket was filed for.
+pub fn judge(
+    failures: &Failures,
+    main: &BTreeSet<TestId>,
+    targets: &[String],
+    mode: CiVerdict,
+    flake: FlakePolicy,
+) -> Verdict {
+    let mut new = failures.other.clone();
+    let mut forgiven = Vec::new();
+    let mut failed: Vec<&TestId> = failures.tests.iter().collect();
+    if flake == FlakePolicy::Fail {
+        failed.extend(failures.flaky.iter());
+    }
+    for test in failed {
+        if is_target(targets, &test.test) {
+            new.push(format!("{test} (fixes_main target)"));
+        } else if mode == CiVerdict::KnownFailing && main.contains(test) {
+            forgiven.push(test.clone());
+        } else {
+            new.push(test.to_string());
+        }
+    }
+    if new.is_empty() {
+        Verdict::Success { forgiven }
+    } else {
+        Verdict::Failure { new, forgiven }
+    }
+}
+
+/// Whether `test` is one of a `fixes_main` ticket's `targets`: the name
+/// itself, or its last path parts after `::`.
+pub fn is_target(targets: &[String], test: &str) -> bool {
+    targets
+        .iter()
+        .any(|t| t == test || test.ends_with(&format!("::{t}")))
+}
+
+/// Main's failing tests from its decided head's runs: every failed test of
+/// every test job. `Err` when a run cannot be read, so main's list is
+/// unknown and nothing is forgiven.
+pub fn main_failing(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<BTreeSet<TestId>, String> {
+    let failures = read_failures(runs, test_jobs)?;
+    Ok(failures.tests.into_iter().collect())
+}
+
+/// Read a test job's artifact: `junit.xml` and `binaries.json`. Either
+/// missing or unreadable is an error naming it.
+pub fn read_report(files: &BTreeMap<String, String>) -> Result<Report, String> {
+    let junit = files
+        .get(JUNIT_FILE)
+        .ok_or_else(|| format!("no {JUNIT_FILE} in the artifact"))?;
+    let binaries = files
+        .get(BINARIES_FILE)
+        .ok_or_else(|| format!("no {BINARIES_FILE} in the artifact"))?;
+    let mut report = parse_junit(junit)?;
+    report.binaries = parse_binaries(binaries)?;
+    Ok(report)
+}
+
+/// The binary-ids `cargo nextest list --list-type binaries-only
+/// --message-format json` lists.
+pub fn parse_binaries(text: &str) -> Result<Vec<String>, String> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).map_err(|e| format!("{BINARIES_FILE} is not JSON: {e}"))?;
+    let Some(binaries) = value.get("rust-binaries").and_then(|b| b.as_object()) else {
+        return Err(format!("{BINARIES_FILE} has no rust-binaries"));
+    };
+    let mut ids = Vec::new();
+    for (key, binary) in binaries {
+        let id = binary
+            .get("binary-id")
+            .and_then(|id| id.as_str())
+            .unwrap_or(key);
+        ids.push(id.to_string());
+    }
+    ids.sort();
+    Ok(ids)
+}
+
+/// Nextest's JUnit: one `<testsuite name="<binary-id>">` per binary, one
+/// `<testcase name="<test>">` per test. A case with `<failure>` or
+/// `<error>` failed; one with only `<flakyFailure>` passed on retry; one
+/// with `<skipped>` did not run by choice.
+pub fn parse_junit(text: &str) -> Result<Report, String> {
+    let mut report = Report::default();
+    let mut suite: Option<String> = None;
+    let mut case: Option<(String, Outcome)> = None;
+    let mut rest = text;
+    let mut seen_root = false;
+    while let Some(open) = rest.find('<') {
+        rest = &rest[open..];
+        if let Some(after) = rest.strip_prefix("<!--") {
+            let end = after.find("-->").ok_or("junit.xml: unclosed comment")?;
+            rest = &after[end + 3..];
+            continue;
+        }
+        if let Some(after) = rest.strip_prefix("<![CDATA[") {
+            let end = after.find("]]>").ok_or("junit.xml: unclosed CDATA")?;
+            rest = &after[end + 3..];
+            continue;
+        }
+        let end = tag_end(rest).ok_or("junit.xml: unclosed tag")?;
+        let tag = &rest[1..end];
+        rest = &rest[end + 1..];
+        if tag.starts_with('?') || tag.starts_with('!') {
+            continue;
+        }
+        if let Some(name) = tag.strip_prefix('/') {
+            match name.trim() {
+                "testsuite" => suite = None,
+                "testcase" => {
+                    let (test, outcome) = case.take().ok_or("junit.xml: stray </testcase>")?;
+                    let binary = suite
+                        .clone()
+                        .ok_or("junit.xml: testcase outside testsuite")?;
+                    report.cases.push((binary, test, outcome));
+                }
+                _ => {}
+            }
+            continue;
+        }
+        let closed = tag.ends_with('/');
+        let tag = tag.trim_end_matches('/');
+        let element = tag.split_whitespace().next().unwrap_or("");
+        match element {
+            "testsuites" => seen_root = true,
+            "testsuite" => {
+                seen_root = true;
+                let name = attribute(tag, "name").ok_or("junit.xml: testsuite with no name")?;
+                report.suites.insert(name.clone());
+                if !closed {
+                    suite = Some(name);
+                }
+            }
+            "testcase" => {
+                let name = attribute(tag, "name").ok_or("junit.xml: testcase with no name")?;
+                let binary = suite
+                    .clone()
+                    .ok_or("junit.xml: testcase outside testsuite")?;
+                if closed {
+                    report.cases.push((binary, name, Outcome::Passed));
+                } else {
+                    case = Some((name, Outcome::Passed));
+                }
+            }
+            "failure" | "error" => {
+                if let Some((_, outcome)) = case.as_mut() {
+                    *outcome = Outcome::Failed;
+                }
+            }
+            "flakyFailure" | "flakyError" => {
+                if let Some((_, outcome)) = case.as_mut()
+                    && *outcome == Outcome::Passed
+                {
+                    *outcome = Outcome::Flaky;
+                }
+            }
+            "skipped" => {
+                if let Some((_, outcome)) = case.as_mut()
+                    && *outcome == Outcome::Passed
+                {
+                    *outcome = Outcome::Skipped;
+                }
+            }
+            _ => {}
+        }
+    }
+    if !seen_root {
+        return Err("junit.xml has no testsuites".to_string());
+    }
+    if case.is_some() || suite.is_some() {
+        return Err("junit.xml ends inside a testsuite".to_string());
+    }
+    Ok(report)
+}
+
+/// The index of the `>` that closes the tag `text` starts with, quotes
+/// skipped.
+fn tag_end(text: &str) -> Option<usize> {
+    let mut quote: Option<char> = None;
+    for (at, c) in text.char_indices() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') => quote = Some(c),
+            (None, '>') => return Some(at),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// The value of `name="..."` in a tag, entities decoded.
+fn attribute(tag: &str, name: &str) -> Option<String> {
+    let mut rest = tag;
+    while let Some(at) = rest.find(name) {
+        let before = rest[..at].chars().last();
+        let after = rest[at + name.len()..].trim_start();
+        rest = &rest[at + name.len()..];
+        if !before.is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let Some(after) = after.strip_prefix('=') else {
+            continue;
+        };
+        let after = after.trim_start();
+        let quote = after.chars().next()?;
+        if quote != '"' && quote != '\'' {
+            return None;
+        }
+        let value = &after[1..];
+        let end = value.find(quote)?;
+        return Some(decode(&value[..end]));
+    }
+    None
+}
+
+fn decode(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(end) = rest.find(';') else {
+            break;
+        };
+        let entity = &rest[1..end];
+        let decoded = match entity {
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "amp" => Some('&'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => entity
+                .strip_prefix("#x")
+                .and_then(|hex| u32::from_str_radix(hex, 16).ok())
+                .or_else(|| entity.strip_prefix('#').and_then(|d| d.parse().ok()))
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[cfg(test)]
+#[path = "verdict/tests.rs"]
+mod tests;

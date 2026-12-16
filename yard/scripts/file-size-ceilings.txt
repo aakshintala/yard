@@ -1238,8 +1238,8 @@
 1533 yard/src/service/slot.rs
 # t-552: the store names the fix records of a red main
 1717 yard/src/store/mod.rs
-# t-552: the fake reads main's state at a commit and a red run's attempt
-1515 yard/src/ports/github/fake.rs
+# t-858: the fake holds runs, artifacts and posted yard/ci statuses for the CI verdict
+1646 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
 1835 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
@@ -1266,8 +1266,8 @@
 2896 yard/tests/job_end.rs
 # t-789: the break-glass /pause page's route; its page and script live in console/actions.rs
 1786 yard/src/service/console.rs
-# t-830: declares the close_now module and re-exports CloseDone
-1728 yard/src/store/mod.rs
+# t-858: declares the verdicts module and re-exports its records
+1732 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
 2894 yard/tests/job_end.rs
 # t-798: the fake's push fails on demand and move_branch moves its head
@@ -1282,7 +1282,9 @@
 1551 yard/src/worker/protocol.rs
 # t-838: the worker runs the TakeMain call
 1809 yard/src/worker/runner.rs
-# t-838: its conductor Config literal names generated
-2899 yard/tests/job_end.rs
+# t-858: its conductor Config literal names ci_verdict
+2900 yard/tests/job_end.rs
 # t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
 1842 yard/src/service/console.rs
+# t-858: the port gains commit_runs, run_artifact and post_ci_status with their types
+1533 yard/src/ports/github/mod.rs

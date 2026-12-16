@@ -91,6 +91,21 @@ The ruleset requires `yard/ci` and `yard/review`, in place of the workflow jobs.
 
 The verdict is not turned on until both workflows run their tests with nextest, upload a JUnit report and the binary list from every test job whether it passed or failed, and the file-size step blocks in both.
 
+What each test job uploads, and how yardd finds it (D-858-1):
+
+- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` and `yard-junit-macos` from yard.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --list-type binaries-only --message-format json` run with the same profile, filter and features as the run.
+- A test's identity is (workflow, job, nextest binary-id, test name). The JUnit testsuite's name is the binary-id.
+- Which artifact is which job's is declared per repo next to `main_checks`: `ci_test_jobs`, a list of `{ job, artifact }`. yardd does not guess from names. A test job on that list that ran with no such artifact fails the verdict (rule 3); a job not on the list is held to rule 2.
+
+The verdict's code is built and tested against fixture artifacts of that shape. Its run against real artifacts waits on the workflows uploading `binaries.json`.
+
+How yardd holds it (as built):
+
+- yardd decides on every pass that reads an open, mergeable PR of a `ci_verdict` repo, lays the verdict over the checks it read (a success passes the failed Actions jobs, no verdict while a run goes on holds them pending, a failure keeps them failed and adds a failed `yard/ci` when none failed), and posts `yard/ci` once the pass holds the claim, only when the state, its description or the head's runs changed. Each post records `verdict.posted`, with the failures it read and main's list, so a later pass on the same runs reads no artifact again.
+- Because every read decides again, the pass that would merge judges against main's list at that moment; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
+- main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled.
+- The two held files join the second review's paths (`check_paths`) for a repo with `ci_verdict`, so a push that changes either is held as the workflow files are.
+
 ## 2. Review before the first push
 
 The default pipeline becomes:
@@ -248,5 +263,5 @@ For section 1, waiting on the owner:
 
 ## Open
 
-- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start, or the binary list must be checked separately. The verdict's rule 3 needs one of the two.
+- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start, or the binary list must be checked separately. The verdict's rule 3 needs one of the two. As built, yardd does not rely on the report: it checks every binary in `binaries.json` against the report's testsuites, so a binary with no suite fails the verdict either way. UNVERIFIED: nextest was not run to see what its report holds for a binary that failed to start; settle it with a test against a real run before the binary list is dropped.
 - The size of a nextest archive for yard with 26 integration binaries, and how long copying it takes; t-856's merge into one binary shrinks it.
