@@ -1305,7 +1305,7 @@
 # t-848 (review fixes): the guard-file and deadline checks, worker expiry, and their tests
 1964 yard/src/service/slot.rs
 # t-848 (review fixes): the heartbeat's guard names carry when they were heard (Heard)
-3364 yard/src/service/workers.rs
+3362 yard/src/service/workers.rs
 # t-848 (review fixes): CacheCall::Expire and its round-trip test
 1573 yard/src/worker/protocol.rs
 # t-848 (review fixes): the runner answers CacheCall::Expire
@@ -1340,3 +1340,7 @@
 1734 yard/src/store/mod.rs
 # t-655: its conductor Config literal names subjects
 2901 yard/tests/job_end.rs
+# t-848: merged with main's park-bundle parts (bundle_part, kept) on top of CacheCall::Expire
+1592 yard/src/worker/protocol.rs
+# t-848: merged with main's park-bundle parts: the runner keeps a bundle and answers bundle_part beside Expire
+1844 yard/src/worker/runner.rs

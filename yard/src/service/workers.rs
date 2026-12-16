@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use super::dead_holds::Heard;
 use super::drops::tcp_peer;
 use super::lines::{Deadline, read_line_max};
 use super::{ServiceError, Shared, reserve_unfinished};
@@ -250,6 +251,9 @@ pub struct Listener {
     pub silence: Duration,
 }
 
+/// A connection's log store, receipt store and the guards its worker last named.
+type Stores = (Option<Store>, Option<Store>, Option<Heard>);
+
 impl Listener {
     /// Accept workers until the listener fails, one thread each. A
     /// connection over [`MAX_UNREGISTERED`] is closed unanswered.
@@ -458,7 +462,7 @@ impl Listener {
         self.shared.workers.ack(&host);
         // The guards the register named, then those of each heartbeat the
         // cleanup takes: what the next heartbeat's guards are judged against.
-        let mut named = guards.clone().map(|keys| super::dead_holds::Heard {
+        let mut named = guards.clone().map(|keys| Heard {
             keys,
             at_ms: crate::ports::job_runner::remote::now_ms(),
         });
@@ -542,11 +546,7 @@ impl Listener {
         // kept for the connection. Opened at the review worker's first answer,
         // and kept for the connection: what its receipts are written to. Then
         // the guards the worker last named on this connection.
-        let mut stores: (
-            Option<Store>,
-            Option<Store>,
-            Option<super::dead_holds::Heard>,
-        ) = (None, None, named);
+        let mut stores: Stores = (None, None, named);
         // Each way out says why in yardd's log (t-719): a line it cannot
         // read, silence, the worker's own close, or its token.
         loop {
@@ -621,11 +621,7 @@ impl Listener {
         review: bool,
         expires_at: Option<i64>,
         message: Message,
-        stores: &mut (
-            Option<Store>,
-            Option<Store>,
-            Option<super::dead_holds::Heard>,
-        ),
+        stores: &mut Stores,
     ) {
         let (log_store, receipt_store, named) = stores;
         match message {
@@ -890,7 +886,7 @@ impl Listener {
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
         proof: &Proof,
-        named: &mut Option<super::dead_holds::Heard>,
+        named: &mut Option<Heard>,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
