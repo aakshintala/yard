@@ -60,6 +60,7 @@ use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
 
+pub use crate::store::LOST_ON_REGISTER;
 pub use pass::{Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on, stop_jobs};
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
@@ -505,8 +506,9 @@ pub trait Lanes: Send + Sync {
     }
 
     /// Stop the ticket's job started under `key` on this host, through the
-    /// runner its passes use, and return once it no longer runs.
-    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+    /// runner its passes use, and return once it no longer runs:
+    /// [`crate::cli::JobStop::Gone`] when the host had no such job.
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let _ = ticket;
         Err(ConductorError::Port(PortError::Failed {
             port: "job_runner",

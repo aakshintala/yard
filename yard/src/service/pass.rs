@@ -13,7 +13,7 @@ use crate::ports::github::redact::{Redacting, Redactor};
 use crate::ports::job_runner::{
     JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState, Pick, Usage,
 };
-use crate::store::{NOT_STARTED, Store, StoreError, UnfinishedJob};
+use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
 use std::rc::Rc;
@@ -223,6 +223,9 @@ pub(super) fn conductor_config(
             |repo| config.repo_check_timeout(repo),
         ),
         migrations: settings.and_then(|repo| repo.migrations.clone()),
+        generated: settings
+            .map(|repo| repo.generated.clone())
+            .unwrap_or_default(),
         pr_template: config.templates.pr(repo).clone(),
         briefs: config.briefs_for(repo),
         title_max: config.tickets.title_max,
@@ -233,6 +236,7 @@ pub(super) fn conductor_config(
         limits: config.limits,
         flake: settings.map(|repo| repo.flake).unwrap_or_default(),
         file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),
+        ci_verdict: settings.and_then(|repo| repo.ci_verdict_gate()),
     }
 }
 
@@ -371,6 +375,54 @@ pub fn reserve_unfinished(
         }
     }
     Ok(())
+}
+
+/// `end_lost_jobs` on a registration of `host` after its first, telling
+/// each job it ended. A failure is returned, so the registration is
+/// refused and the worker registers again: a job left running would loop its
+/// ticket for as long as the worker stays connected.
+pub(super) fn end_lost(
+    config: &Config,
+    host: &str,
+    shared: &Shared,
+    listed: &[JobEntry],
+) -> Result<(), StoreError> {
+    if shared.lock().awaiting.contains(host) {
+        return Ok(());
+    }
+    let clock = Arc::new(crate::ports::clock::SystemClock);
+    let store = Store::open_configured(config, clock)?;
+    for key in end_lost_jobs(&store, host, shared, listed)? {
+        eprintln!("yardd: {host} registered without job {key}: ended as lost");
+    }
+    Ok(())
+}
+
+/// On a worker host's registration after its first since yardd started,
+/// listing `listed`: end as lost each job the store has unfinished there
+/// that the worker no longer has, so the ticket's next pass starts a new
+/// one with no park and no fix round (worker.md section 5). One with no
+/// handle on a claimed ticket is left: a pass may be launching it now.
+fn end_lost_jobs(
+    store: &Store,
+    host: &str,
+    shared: &Shared,
+    listed: &[JobEntry],
+) -> Result<Vec<String>, StoreError> {
+    let mut ended = Vec::new();
+    for job in store.unfinished_jobs_on(host)? {
+        if job.to_review_worker || listed.iter().any(|entry| entry.key == job.key) {
+            continue;
+        }
+        if job.handle.is_none() && store.is_claimed(job.ticket)? {
+            continue;
+        }
+        shared.slots(host).free_key(&job.key);
+        store.end_job_unfenced(&job.key, LOST_ON_REGISTER, (None, Usage::default()))?;
+        shared.lock().unstopped.remove(&job.key);
+        ended.push(job.key);
+    }
+    Ok(ended)
 }
 
 /// Take up again the slot holds the store kept for `host`, as `slots`' pool
