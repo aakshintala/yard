@@ -453,3 +453,29 @@ fn pending_runs_names_the_run_and_platform_of_each_unfinished_actions_check() {
         ["test (macos-14) (run 8 on self-hosted/macOS)", "docs"]
     );
 }
+
+/// A head with more than a page of runs: the run on page 2 is read too, as
+/// a verdict decided without it could pass over a failed run.
+#[test]
+fn commit_runs_reads_every_page() {
+    let first: Vec<(i64, u32, &str, &str)> =
+        (1..=100).map(|id| (id, 1, "completed", SUCCESS)).collect();
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &first),
+        runs_on_c1(2, &[(101, 1, "completed", FAILURE)]),
+    ]);
+    let h = harness(&stub, "commit-runs-pages");
+    let runs = h.github.commit_runs(REPO, "c1").unwrap();
+    assert_eq!(runs.len(), 101);
+    let last = runs.last().unwrap();
+    assert_eq!(
+        last.run,
+        RunAttempt {
+            run: 101,
+            attempt: 1
+        }
+    );
+    assert_eq!(last.conclusion.as_deref(), Some("failure"));
+}

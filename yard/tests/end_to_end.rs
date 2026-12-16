@@ -149,6 +149,7 @@ impl World {
                 second_review: None,
                 flake: Default::default(),
                 file_flake_tickets: true,
+                ci_verdict: None,
                 close_issue: Default::default(),
                 limits: Default::default(),
             },
@@ -323,9 +324,9 @@ use check_failures::{
 #[path = "end_to_end/receipts.rs"]
 mod receipts;
 use receipts::{
-    append, drive, drive_with, earlier_receipt, empty_report, failed_check_awaiting_repair,
-    from_failure, jobs_of, last_park_seq, main_moves_after_the_claim, unpark_ruling,
-    unparked_after_a_repair_that_changed_nothing,
+    append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
+    failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
+    unpark_ruling, unparked_after_a_repair_that_changed_nothing,
 };
 
 #[path = "end_to_end/models_and_titles.rs"]
@@ -358,6 +359,9 @@ mod merge_generated;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
+
+#[path = "end_to_end/ci_verdict.rs"]
+mod ci_verdict;
 
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;

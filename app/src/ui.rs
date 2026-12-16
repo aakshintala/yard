@@ -66,6 +66,7 @@ screens! {
     Tickets: tickets,
 }
 
+pub mod answers;
 pub mod attach;
 pub mod bar;
 pub mod cards;
@@ -479,6 +480,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
     changed |= system::reveal(st, tx);
+    changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
@@ -494,6 +496,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= home::tick(st);
             changed |= channel::tick(st);
             changed |= system::tick(st);
+            changed |= answers::tick(st);
             changed |= ticket::tick(st);
             changed |= tickets::tick(st);
         }
