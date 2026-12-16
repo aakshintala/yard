@@ -652,6 +652,14 @@ impl Git for LiveGit {
         self.stray_paths_in(worktree)
     }
 
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        self.differ_from_in(worktree, commit)
+    }
+
     fn discard_strays(
         &self,
         worktree: &Worktree,

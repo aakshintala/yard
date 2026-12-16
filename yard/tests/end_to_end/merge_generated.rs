@@ -87,9 +87,8 @@ fn a_merge_conflicting_only_in_generated_files_regenerates_them_with_no_repair_j
     assert!(regenerate.conflict.is_none());
     let messages = world.git.commit_messages();
     assert!(
-        messages
-            .iter()
-            .any(|message| message == "regenerate app/screens/*.txt after merging main"),
+        messages.iter().any(|message| message.lines().next()
+            == Some("regenerate app/screens/*.txt after merging main")),
         "{messages:?}"
     );
     assert_eq!(
@@ -102,6 +101,29 @@ fn a_merge_conflicting_only_in_generated_files_regenerates_them_with_no_repair_j
     assert_eq!(repaired.payload["files"], serde_json::json!(drawings));
     // The head pushed is the regenerate commit on top of the merge.
     assert_eq!(world.git.pushed().last(), Some(&repaired_commit(&events)));
+}
+
+/// t-910 (D-910-1): the regenerate commit names each drawing it writes that
+/// is not main's copy, as compared with main, so review sees what the
+/// branch's code changed; one main's copy matches goes unnamed.
+#[test]
+fn the_regenerate_commit_names_the_drawings_that_differ_from_main() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in(&world, &["app/screens/home.txt", "app/screens/thread.txt"]);
+    world.git.set_differ_from(&["app/screens/home.txt"]);
+
+    run_regenerating(&world, ticket);
+
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    let messages = world.git.commit_messages();
+    assert!(
+        messages.iter().any(|message| message
+            == "regenerate app/screens/*.txt after merging main\n\n\
+                These differ from main's copy: the branch's code draws them.\n\
+                - app/screens/home.txt"),
+        "{messages:?}"
+    );
 }
 
 fn repaired_commit(events: &[yard::store::EventRow]) -> CommitSha {
@@ -289,11 +311,8 @@ fn two_entries_run_as_one_job_in_order_and_commit_once() {
         .collect();
     assert_eq!(commands, ["first && second"]);
     assert!(
-        world
-            .git
-            .commit_messages()
-            .iter()
-            .any(|m| m == "regenerate app/screens/*.txt, docs/*.md after merging main"),
+        world.git.commit_messages().iter().any(|m| m.lines().next()
+            == Some("regenerate app/screens/*.txt, docs/*.md after merging main")),
         "{:?}",
         world.git.commit_messages()
     );
@@ -354,6 +373,6 @@ fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
             .git
             .commit_messages()
             .iter()
-            .any(|m| m == "regenerate app/screens/*.txt after merging main")
+            .any(|m| m.lines().next() == Some("regenerate app/screens/*.txt after merging main"))
     );
 }

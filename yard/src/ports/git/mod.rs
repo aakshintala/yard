@@ -563,6 +563,18 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths the worktree changes against its head, as `git status`
+    /// names them (untracked files too, ignored ones not), whose file differs
+    /// from the one at `commit`: changed, or there on one side only. What a
+    /// regenerate after a merge of main wrote that is not main's copy, a
+    /// drawing the branch's code changed (repos.md section 2, `generated`).
+    /// A commit the worktree cannot read is an error. No fetch.
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError>;
+
     /// The paths each commit a push of `source` would send changes: those
     /// of `source` that `origin/<main>` (as last fetched) lacks, each
     /// against every parent, so an edit a later commit reverts is seen. An
