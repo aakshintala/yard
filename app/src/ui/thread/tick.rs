@@ -10,12 +10,21 @@ use super::{Thread, hm, toggle};
 use crate::client::thread::Post;
 use crate::ui::{State, home};
 
-/// Stands in the source for the tick until the Markdown's text hook draws it there: a
-/// private-use character [`after_last_word`] refuses a post that carries.
-const MARK: char = '\u{E000}';
+/// What stands in the source for the tick until the Markdown's text hook draws it there: the
+/// first private-use character the post does not carry, so the post's own text is never taken
+/// for it.
+fn stand_in(src: &str) -> Option<char> {
+    ('\u{E000}'..='\u{F8FF}').find(|c| !src.contains(*c))
+}
 
 /// The tick's height against the text's size: Inter's x-height.
 const X_HEIGHT: f32 = 0.55;
+
+/// Holds the tick to the word before it: the line does not break between them.
+const NBSP: char = '\u{00A0}';
+
+/// The space before the tick against the text's size: a no-break space in Inter.
+const GAP: f32 = 0.28;
 
 /// What the tick says: "Sent" while it is grey, and once every role has it (blue), who picked
 /// the post up and when, one line per role: the state that chooses the colour chooses the words.
@@ -36,25 +45,21 @@ pub fn carries(p: &Post) -> bool {
 }
 
 /// `src` with the tick's stand-in after its last word, held to that word by a no-break space,
-/// or `None` when the text ends in a block that is not text (a code block, an image, a table
-/// or a rule), or already holds the stand-in character: then the tick goes on its own line
-/// after it ([`own_line`]).
-pub fn after_last_word(src: &str) -> Option<String> {
+/// and the stand-in; or `None` when the text ends in a block that is not text (a code block, an
+/// image, a table or a rule): then the tick goes on its own line after it ([`own_line`]).
+pub fn after_last_word(src: &str) -> Option<(String, char)> {
     let src = src.trim_end();
-    // The hook draws the last stand-in of each block: a post's own copy would get a tick too.
-    if src.contains(MARK) {
-        return None;
-    }
+    let mark = stand_in(src)?;
     // A Setext heading's underline is not text: the stand-in goes at the end of the line above.
     let at = setext_line_end(src).unwrap_or(src.len());
-    let shown = format!("{}\u{00A0}{MARK}{}", &src[..at], &src[at..]);
+    let shown = format!("{}{NBSP}{mark}{}", &src[..at], &src[at..]);
     let parse = |s: &str| parse_with(s, Dialect::new().html_as_text(true));
     let (before, after) = (parse(src), parse(&shown));
     // The stand-in must not change what the text is, as it would turn a `---` heading's line
     // into text.
     let same = before.len() == after.len()
         && std::iter::zip(&before, &after).all(|(a, b)| std::mem::discriminant(a) == std::mem::discriminant(b));
-    (same && ends_in_mark(&after)).then_some(shown)
+    (same && ends_in_mark(&after, mark)).then_some((shown, mark))
 }
 
 /// Where the line above a Setext heading's underline (`===` or `---` under a text line) ends.
@@ -67,27 +72,31 @@ fn setext_line_end(src: &str) -> Option<usize> {
 }
 
 /// Whether the last text the blocks draw is a paragraph or heading ending in the stand-in.
-fn ends_in_mark(blocks: &[Block]) -> bool {
+fn ends_in_mark(blocks: &[Block], mark: char) -> bool {
     match blocks.last() {
-        Some(Block::Para(i) | Block::Heading(_, i)) => i.text.trim_end().ends_with(MARK),
-        Some(Block::List { items, .. }) => items.last().is_some_and(|item| ends_in_mark(item)),
-        Some(Block::Quote(inner)) => ends_in_mark(inner),
+        Some(Block::Para(i) | Block::Heading(_, i)) => i.text.trim_end().ends_with(mark),
+        Some(Block::List { items, .. }) => items.last().is_some_and(|item| ends_in_mark(item, mark)),
+        Some(Block::Quote(inner)) => ends_in_mark(inner, mark),
         _ => false,
     }
 }
 
-/// The Markdown with its stand-in drawn as the tick, sized to the text it ends.
-pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit) -> Markdown {
+/// The Markdown with its stand-in drawn as the tick, sized to the text it ends. The tick takes
+/// the no-break space before it too, so neither is read out or copied, and brings the space's
+/// width along as its own padding.
+pub fn hook(md: Markdown, t: &Thread, p: &Post, k: &Kit, mark: char) -> Markdown {
     let (thread, post, glyph, ink, said) = (t.id, p.id, k.glyph.check, ink(p, k), label(p));
-    let key = (post, p.picked_up_by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
+    let key = (post, mark, p.picked_up_by_all, said.clone(), [ink.r, ink.g, ink.b, ink.a].map(f32::to_bits));
     md.on_inline_text(move |ctx, content| {
-        let Some(at) = content.rfind(MARK) else {
+        let Some(at) = content.rfind(mark) else {
             return InlineDecorations::new();
         };
+        let start = at - NBSP.len_utf8();
         let size = ctx.font().size * X_HEIGHT;
-        let tick = mark(thread, post, &said, icon(glyph, size).color(ink));
+        let gap = ctx.font().size * GAP;
+        let tick = row().pl(gap).child(self::mark(thread, post, &said, icon(glyph, size).color(ink)));
         InlineDecorations::new().with_inline_box(
-            InlineBoxItem::replace(at..at + MARK.len_utf8(), InlineBox::new(size, size), tick)
+            InlineBoxItem::replace(start..at + mark.len_utf8(), InlineBox::new(size + gap, size), tick)
                 .copy_replaced(false)
                 .a11y_exclude_replaced(true),
         )
@@ -237,7 +246,7 @@ mod tests {
             assert!(!has(&rt, "tick-806"), "a role's post carries none");
             assert_eq!(label_of(&rt, "tick-801").as_deref(), Some("Sent"));
             let tree = rt.accessibility_json().to_string();
-            assert!(!tree.contains(MARK) && !tree.contains("\\ue000"), "{name}: the stand-in is read out");
+            assert!(!tree.contains('\u{E000}') && !tree.contains("\\ue000") && !tree.contains('\u{A0}'), "{name}: the stand-in is read out");
             assert!(label_of(&rt, "tick-802").is_some_and(|l| l.starts_with("Picked up by Design, ")));
             let (grey, blue) = (drawn(&mut rt, "tick-801"), drawn(&mut rt, "tick-802"));
             assert_ne!(ink_of(&grey), ink_of(&blue), "grey, then blue");
@@ -372,17 +381,36 @@ mod tests {
         let [tx, ty, tw, th] = rect(&rt, "tick-823");
         let [bx, by, bw, bh] = rect(&rt, "body-823");
         assert!(tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh, "tick-823 at {tx},{ty}");
-        // The post's own stand-in character does not make a second tick.
+        // The post's own stand-in character does not make a second tick, nor move the first.
         let count = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("tick-824")).count();
         assert_eq!(count, 1, "one tick");
-        let [tx, ty, ..] = rect(&rt, "tick-824");
-        let [bx, by, _, bh] = rect(&rt, "body-824");
-        assert!((tx - bx).abs() < 0.5 && ty >= by + bh, "tick-824 on a line of its own");
+        let [tx, ty, tw, th] = rect(&rt, "tick-824");
+        let [bx, by, bw, bh] = rect(&rt, "body-824");
+        assert!(tx > bx && tx + tw < bx + bw && ty >= by + bh - 22.4 && ty + th <= by + bh, "tick-824 at {tx},{ty}");
+    }
+
+    #[test]
+    fn copying_a_post_copies_its_words_and_neither_the_tick_nor_the_space_before_it() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/800", endings());
+        let mut rt = opened(&fake, PHONE, 800);
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        for (id, words) in [(822, "Yes, drop the touch."), (824, "A \u{E000} first.\n\nThen the last.")] {
+            rt.update(|_, tx| tx.select_all_text(format!("body-{id}")));
+            rt.frame(1.0 / 60.0);
+            rt.key(rune::KeyEvent {
+                key: rune::Key::Command('c'),
+                mods: rune::Mods { cmd: true, ..rune::Mods::default() },
+            });
+            rt.frame(1.0 / 60.0);
+            assert_eq!(clip.text().as_deref().map(String::as_str), Some(words), "post {id}");
+        }
     }
 
     #[test]
     fn the_tick_follows_the_last_word_of_text_and_not_a_block() {
-        let at_end = |src: &str| after_last_word(src).map(|s| s.ends_with(MARK));
+        let at_end = |src: &str| after_last_word(src).map(|(s, mark)| s.ends_with(mark));
         assert_eq!(at_end("Ship it.\n"), Some(true));
         assert_eq!(at_end("# Done"), Some(true));
         assert_eq!(at_end("- one\n- two"), Some(true));
@@ -392,8 +420,9 @@ mod tests {
         assert_eq!(at_end("![a](b.png)"), None);
         assert_eq!(at_end("| a |\n|---|\n| b |"), None);
         assert_eq!(at_end("Done.\n\n---"), None);
-        assert_eq!(after_last_word("Title\n---").as_deref(), Some("Title\u{A0}\u{E000}\n---"));
-        assert_eq!(after_last_word("a\nb\n===").as_deref(), Some("a\nb\u{A0}\u{E000}\n==="));
-        assert_eq!(at_end("A \u{E000} here"), None);
+        assert_eq!(after_last_word("Title\n---"), Some(("Title\u{A0}\u{E000}\n---".to_owned(), '\u{E000}')));
+        assert_eq!(after_last_word("a\nb\n===").map(|(s, _)| s), Some("a\nb\u{A0}\u{E000}\n===".to_owned()));
+        // A post that carries the first stand-in gets the next one, and keeps its own character.
+        assert_eq!(after_last_word("A \u{E000} here"), Some(("A \u{E000} here\u{A0}\u{E001}".to_owned(), '\u{E001}')));
     }
 }

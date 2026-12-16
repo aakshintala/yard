@@ -1062,8 +1062,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         shown,
         &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
     );
-    let ticked = (tick::carries(p) && !image::has_tile(&p.files)).then(|| tick::after_last_word(&shown)).flatten();
-    let shown = ticked.clone().unwrap_or(shown);
+    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
+        .then(|| tick::after_last_word(&shown))
+        .flatten();
+    let (shown, ticked) = match ticked {
+        Some((s, mark)) => (s, Some(mark)),
+        None => (shown, None),
+    };
     let mut markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
@@ -1072,8 +1077,8 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(links::press);
-    if ticked.is_some() {
-        markdown = tick::hook(markdown, t, p, k);
+    if let Some(mark) = ticked {
+        markdown = tick::hook(markdown, t, p, k, mark);
     }
     let markdown = markdown.build(k);
     let mut out = col()
