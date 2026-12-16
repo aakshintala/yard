@@ -108,9 +108,6 @@ impl Unsure {
         r.from.as_deref().is_none_or(|f| f == "owner") && r.at >= self.since
     }
 
-    /// `r` is the thread this send started: the owner's, at or after the send, with its text. A
-    /// row whose text was cut holds only the first 600 bytes, so it counts once `full` has read
-    /// its thread and found the whole text equal.
     /// The standing topic holds this send: a post of the owner's, at or after it, with its text.
     fn said(&self, posts: &Result<Vec<Post>, ReadError>) -> bool {
         posts.as_ref().is_ok_and(|posts| {
@@ -120,6 +117,9 @@ impl Unsure {
         })
     }
 
+    /// `r` is the thread this send started: the owner's, at or after the send, with its text. A
+    /// row whose text was cut holds only the first 600 bytes, so it counts once `full` has read
+    /// its thread and found the whole text equal.
     fn sent(&self, r: &Row, full: &[u64]) -> bool {
         self.mine(r)
             && if r.root_more {
@@ -209,6 +209,10 @@ pub struct Channel {
     pub messages: Vec<Post>,
     /// The newest standing post `yardd` was told the owner has seen.
     marked: u64,
+    /// A tell of the newest standing post is out.
+    marking: bool,
+    /// The newest message as last laid out: its id and place in window points.
+    foot: Option<(u64, [f32; 4])>,
 }
 
 impl Channel {
@@ -243,6 +247,8 @@ impl Channel {
             standing: None,
             messages: Vec::new(),
             marked: 0,
+            marking: false,
+            foot: None,
         }
     }
 
@@ -391,7 +397,6 @@ fn load(st: &mut State, before: Option<i64>) {
         .unsure
         .clone()
         .filter(|u| before.is_none() && u.check != Check::Missing);
-    let marked = c.marked;
     let fetch = Arc::clone(&st.fetch);
     let asked = place.clone();
     let spawned = rune::task::spawn("channel", move || {
@@ -404,7 +409,7 @@ fn load(st: &mut State, before: Option<i64>) {
             _ => Proof::default(),
         };
         if let (Ok(page), None) = (&answer, before) {
-            proof.standing = direct::read(&*fetch, &origin, page, marked);
+            proof.standing = direct::read(&*fetch, &origin, page);
         }
         handle.update(move |st, _| landed(st, &asked, before, round, answer, proof));
     });
@@ -442,8 +447,11 @@ fn landed(
                 Ok(page) if page.topics.iter().any(|r| u.sent(r, &proof.full)) => sent = true,
                 // On a role's page the send is a reply in the standing topic.
                 Ok(_) if proof.standing.as_ref().is_some_and(|s| u.said(&s.posts)) => sent = true,
-                // A thread that may be it could not be read: the answer is not known.
-                Ok(_) if proof.failed => u.check = Check::Failed,
+                // A thread that may be it, or the standing topic, could not be read: the answer
+                // is not known, so the send is not offered again.
+                Ok(_) if proof.failed || proof.standing.as_ref().is_some_and(|s| s.posts.is_err()) => {
+                    u.check = Check::Failed
+                }
                 Ok(_) => u.check = Check::Missing,
             }
         }
@@ -470,13 +478,20 @@ fn landed(
             page.topics.retain(|r| Some(r.id) != page.standing);
             let mut moved = false;
             if let Some(s) = standing {
-                c.marked = c.marked.max(s.marked.unwrap_or(0));
-                // A standing topic that failed to read keeps the messages drawn.
-                if let Ok(posts) = s.posts
-                    && posts != c.messages
-                {
-                    c.messages = posts;
-                    moved = true;
+                match s.posts {
+                    Ok(posts) if posts != c.messages => {
+                        c.messages = posts;
+                        moved = true;
+                    }
+                    Ok(_) => {}
+                    // The conversation cannot be shown, and a page without it would read as
+                    // an empty one: the page fails and offers to try again. A read again that
+                    // fails keeps the messages drawn.
+                    Err(_) if !matches!(c.read, Read::Ready) => {
+                        c.read = Read::Failed;
+                        return;
+                    }
+                    Err(_) => {}
                 }
             } else if !c.messages.is_empty() {
                 c.messages.clear();
@@ -968,7 +983,10 @@ fn list(c: &Channel, k: &Kit) -> El {
                 }
                 rows = rows.child(match item {
                     direct::Item::Thread(r) => entry(r, &c.origin, nav, k),
-                    direct::Item::Message(p) => direct::message(p, &c.origin, nav, k),
+                    direct::Item::Message(p) => {
+                        let newest = c.messages.last().is_some_and(|n| n.id == p.id);
+                        direct::message(p, newest, &c.origin, nav, k)
+                    }
                 });
             }
         }
@@ -985,6 +1003,7 @@ fn list(c: &Channel, k: &Kit) -> El {
                 c.view = Some(rect);
                 c.laid = c.laid.saturating_add(1);
             }
+            direct::check(st);
         })
         .child(rows)
 }

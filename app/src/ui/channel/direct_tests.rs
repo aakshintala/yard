@@ -4,10 +4,11 @@
 
 use std::sync::Arc;
 
+use rune::accesskit::Action;
 use rune::{Key, Runtime};
 use serde_json::{Value, json};
 
-use super::super::{Read, Screen, State, home, tick};
+use super::super::{Check, Read, Screen, State, home, now_ms, tick};
 use crate::fixtures::Fake;
 use crate::ui_tests::{
     KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, until,
@@ -115,13 +116,7 @@ fn the_standing_topic_is_the_conversation_and_a_split_thread_keeps_its_fold() {
         assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{name}");
         assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{name}");
         // The page tells yardd the owner has seen the conversation's newest post.
-        assert!(
-            fake.written().iter().any(|(_, url, body)| {
-                url == &format!("{KEPT}/api/topics/90/seen")
-                    && serde_json::from_slice::<Value>(body).unwrap()["post"] == 93
-            }),
-            "{name}: seen"
-        );
+        until(&mut rt, |_| seen_writes(&fake).contains(&93));
         compare(&mut rt, name);
     }
 }
@@ -131,10 +126,11 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     let fake = Arc::new(Fake::console());
     serve(&fake, THREE);
     let mut rt = opened(&fake, PHONE);
-    // yardd stores the send as a reply in the standing topic.
+    // yardd stores the send as a reply in the standing topic: its page reads so only after.
     let mut after = THREE.to_vec();
     after.push((94, 8, "owner", "Good."));
-    fake.serve("/api/topics/90", standing(&after));
+    fake.after_write("/api/topics/90", standing(&after));
+    assert!(!has(&rt, "message-94"));
     rt.click("compose-text");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);
@@ -146,9 +142,162 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 94)))
     });
     rt.frame(1.0 / 60.0);
+    let sent: Vec<Value> = fake
+        .written()
+        .into_iter()
+        .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics"))
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((&sent[0]["text"], &sent[0]["to"]), (&json!("Good."), &json!("coordinator")));
     assert!(top(&rt, "message-93") < top(&rt, "message-94"));
     assert!(!has(&rt, "entry-90"));
     compare(&mut rt, "direct-sent-phone");
+}
+
+/// The page's channel, whatever the screen.
+fn channel<T: 'static>(
+    rt: &mut Runtime<State>,
+    f: impl FnOnce(&super::super::Channel) -> T + 'static,
+) -> T {
+    read(rt, |st| {
+        let c = st
+            .screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        f(c)
+    })
+}
+
+fn size_of(size: (f32, f32)) -> f32 {
+    size.1
+}
+
+fn seen_writes(fake: &Fake) -> Vec<u64> {
+    fake.written()
+        .iter()
+        .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics/90/seen"))
+        .map(|(_, _, body)| serde_json::from_slice::<Value>(body).unwrap()["post"].as_u64().unwrap())
+        .collect()
+}
+
+/// A send of "Good." that got no answer after yardd stored it as a reply in the standing topic.
+fn lost_send(fake: &Arc<Fake>, stored_page: String) -> Runtime<State> {
+    serve(fake, THREE);
+    let mut rt = opened(fake, PHONE);
+    fake.lose_writes(true);
+    fake.after_write("/api/topics/90", stored_page);
+    rt.click("compose-text");
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::End);
+    typed(&mut rt, "Good.");
+    press(&mut rt, Key::Enter);
+    rt
+}
+
+#[test]
+fn a_send_with_no_answer_that_is_in_the_standing_topic_counts_as_sent() {
+    let fake = Arc::new(Fake::console());
+    // The post is after the send, as the console stored it.
+    let at = (now_ms() + 2 * MINUTE - T0) / MINUTE;
+    let mut after = THREE.to_vec();
+    after.push((94, at, "owner", "Good."));
+    let mut rt = lost_send(&fake, standing(&after));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if !c.sending && !c.checking() && c.messages.iter().any(|p| p.id == 94))
+        })
+    });
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
+    assert!(channel(&mut rt, |c| c.unsure.is_none()), "the send is settled");
+}
+
+#[test]
+fn a_send_with_no_answer_is_not_missing_when_the_standing_topic_cannot_be_read() {
+    let fake = Arc::new(Fake::console());
+    // The read after the send fails: whether it went through is not known, so Send stays off.
+    let mut rt = lost_send(&fake, "not json".into());
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if c.unsure.as_ref().is_some_and(|u| u.check == Check::Failed))
+        })
+    });
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "Good.");
+    assert!(channel(&mut rt, |c| c.checking()), "the uncertainty is kept");
+}
+
+#[test]
+fn a_standing_topic_that_cannot_be_read_on_the_first_visit_fails_the_page() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    fake.serve("/api/topics/90", "not json");
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.click("role-coordinator");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(c.read, Read::Failed)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "channel-error") && has(&rt, "channel-try-again"));
+    assert!(!has(&rt, "channel-empty"));
+}
+
+#[test]
+fn a_message_is_markdown_and_its_ticket_reference_opens_the_ticket() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, &[(91, 1, "coordinator", "**urgent**: see t-844")]);
+    let rt = opened(&fake, PHONE);
+    assert!(has(&rt, "body-91"));
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(texts.iter().all(|t| !t.contains("**urgent**")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("urgent")), "{texts:?}");
+    let mut rt = rt;
+    let start = std::time::Instant::now();
+    while rt.accessibility_action_by_role("link", "t-844", Action::Click, None) != Ok(true) {
+        assert!(start.elapsed().as_secs() < 10, "no link t-844: {:?}", crate::ui_tests::texts(&rt));
+        rt.frame(1.0 / 60.0);
+    }
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+}
+
+#[test]
+fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
+    let fake = Arc::new(Fake::console());
+    // Enough messages that the list scrolls.
+    let many: Vec<(u64, i64, &str, &str)> = (91..=140)
+        .map(|i| (i, i as i64 - 90, "coordinator", "A line of the conversation, long enough to wrap over more than one line on a phone."))
+        .collect();
+    serve(&fake, &many);
+    let mut rt = opened(&fake, PHONE);
+    until(&mut rt, |_| !seen_writes(&fake).is_empty());
+    assert_eq!(seen_writes(&fake).last(), Some(&140), "at the foot, the newest is seen");
+    // The owner reads further up.
+    for _ in 0..6 {
+        rt.wheel(195.0, 400.0, 400.0);
+        rt.frame(1.0 / 60.0);
+    }
+    let mut more = many.clone();
+    more.push((141, 60, "coordinator", "New."));
+    fake.serve("/api/topics/90", standing(&more));
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 141)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(top(&rt, "message-141") > size_of(PHONE), "message 141 is below the screen");
+    assert_eq!(seen_writes(&fake).last(), Some(&140), "the new post is not marked seen");
 }
 
 #[test]

@@ -4,41 +4,86 @@
 //! note, is not drawn. A thread split out of it stays an entry with its fold, at its root's `at`
 //! (D-844-1).
 
-use rune::{El, col, row, text};
-use rune_kit::Kit;
+use rune::{El, col, el, row, text};
+use rune_kit::{Kit, Markdown};
+use rune_kit::markdown::MissingImage;
 
-use super::{hm, home, mark_of};
+use super::{find, hm, home, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{Page, Row};
 use crate::client::{Fetch, ReadError};
-use crate::ui::Fit as _;
+use crate::ui::{Fit as _, State};
 
-/// What a read of the standing topic found: its posts after the root, and the newest post the
-/// owner was then told of as seen.
+/// What a read of the standing topic found: its posts after the root.
 pub(super) struct Standing {
     pub posts: Result<Vec<Post>, ReadError>,
-    pub marked: Option<u64>,
 }
 
-/// Reads the standing topic `page` names, when it names one, and tells `yardd` the owner has
-/// seen its newest post when that is past `marked`: the conversation on screen shows it.
-pub(super) fn read(
-    fetch: &dyn Fetch,
-    origin: &str,
-    page: &Page,
-    marked: u64,
-) -> Option<Standing> {
+/// Reads the standing topic `page` names, when it names one. It tells `yardd` nothing: the owner
+/// has seen a post once it is on screen ([`shown`]).
+pub(super) fn read(fetch: &dyn Fetch, origin: &str, page: &Page) -> Option<Standing> {
     let id = page.standing?;
     let posts = thread::get(fetch, origin, id).map(|t| t.posts.into_iter().skip(1).collect());
-    let newest = posts
-        .as_ref()
-        .ok()
-        .and_then(|p: &Vec<Post>| p.last())
-        .map_or(0, |p| p.id);
-    let marked = (newest > marked && thread::seen(fetch, origin, id, newest).is_ok())
-        .then_some(newest);
-    Some(Standing { posts, marked })
+    Some(Standing { posts })
+}
+
+/// The message `id` was laid out at `rect`.
+fn laid(st: &mut State, id: u64, rect: [f32; 4]) {
+    if let Some(c) = find(st) {
+        c.foot = Some((id, rect));
+    }
+    check(st);
+}
+
+/// Whether the conversation's newest message, as last laid out, has its foot within the list's
+/// viewport: then the owner can see it, and `yardd` is told so (console-api.md, Direct). A post
+/// off screen, or one that arrived while the owner read further up, stays unread. Checked when
+/// the message or the viewport is laid out, whichever comes second.
+pub(super) fn check(st: &mut State) {
+    let Some(c) = find(st) else {
+        return;
+    };
+    let newest = c.messages.last().map(|p| p.id);
+    let (Some([_, top, _, vh]), Some((id, [_, y, _, h]))) = (c.view, c.foot)
+    else {
+        return;
+    };
+    let foot = y + h;
+    if newest == Some(id) && foot >= top && foot <= top + vh + 1.0 {
+        mark(st);
+    }
+}
+
+/// Tells `yardd` the newest standing post is seen, when it has not been told. One tell is out at
+/// a time; a failed one is made again the next time the post is laid out.
+fn mark(st: &mut State) {
+    let Some(c) = find(st) else {
+        return;
+    };
+    let (Some(id), Some(post)) = (c.standing, c.messages.last().map(|p| p.id)) else {
+        return;
+    };
+    if c.marking || post <= c.marked {
+        return;
+    }
+    c.marking = true;
+    let (place, origin) = (c.place.clone(), c.origin.clone());
+    let started = crate::ui::run(
+        st,
+        move |fetch| thread::seen(fetch, &origin, id, post),
+        move |st, answer, _| {
+            if let Some(c) = find(st).filter(|c| c.place == place) {
+                c.marking = false;
+                if answer.is_ok() {
+                    c.marked = c.marked.max(post);
+                }
+            }
+        },
+    );
+    if !started && let Some(c) = find(st) {
+        c.marking = false;
+    }
 }
 
 /// A thread row, or a message of the standing topic, in the order they are drawn.
@@ -72,7 +117,7 @@ pub(super) fn merged<'a>(rows: &'a [Row], messages: &'a [Post]) -> Vec<Item<'a>>
 }
 
 /// One message: who wrote it, the time, its text and its files. It opens nothing.
-pub(super) fn message(p: &Post, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     let head = row()
         .gap(8.0)
         .center_y()
@@ -88,18 +133,42 @@ pub(super) fn message(p: &Post, origin: &str, nav: Option<&Nav>, k: &Kit) -> El 
         .min_w(0.0)
         .gap(4.0)
         .child(head)
-        .child(text(p.text.clone()).font(k.ty.ui).color(k.c.text_base).wrap());
+        .child(markdown(p, k));
     if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
         body = body.child(files);
     }
-    row()
+    let mut out = row()
         .key(format!("message-{}", p.id))
         .w_full()
         .px(16.0)
         .py(8.0)
         .gap(10.0)
         .child(mark_of(nav, &p.sender, 28.0, k))
-        .child(body)
+        .child(body);
+    if newest {
+        // Nothing drawn depends on the tell, so a scroll commits no new view for it.
+        let id = p.id;
+        out = out.on_layout_tx(move |st: &mut State, rect, tx| {
+            laid(st, id, rect);
+            tx.live_only();
+        });
+    }
+    out
+}
+
+/// A post's text as the thread draws it: Markdown, with each `t-<n>` a link to its ticket.
+fn markdown(p: &Post, k: &Kit) -> El {
+    let shown = crate::ui::ticket_link::link(&p.text);
+    el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(
+        Markdown::new(&shown)
+            .scroll_wide(true)
+            .html_as_text(true)
+            .wrap_anywhere(true)
+            .missing_image(MissingImage::AltText)
+            .selectable(true)
+            .on_link_tx(crate::ui::ticket_link::press)
+            .build(k),
+    )
 }
 
 #[cfg(test)]
