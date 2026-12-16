@@ -548,7 +548,9 @@ impl Lane {
         // The 30 seconds between build starts on a host that reads its CPU
         // pressure are on a fake clock the lane moves on by one spacing
         // each 5 ms, so no test waits them out.
-        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(0)));
+        let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(0),
+        ));
         shared.slots("lane-host").set_clock(clock.clone());
         let ticking = Arc::new(std::sync::atomic::AtomicBool::new(true));
         let ticks = ticking.clone();
