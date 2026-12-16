@@ -407,3 +407,46 @@ fn a_topic_is_replied_to_read_listed_and_closed_through_the_cli() {
         );
     }
 }
+
+/// t-837, D-837-1: under `enforce = "on"`, `yard post --from <role> --file
+/// <png>` with the admin token stores the post with the file.
+#[test]
+fn an_admin_posts_a_file_as_a_role_through_the_socket_under_enforce_on() {
+    let world = enforcing_with("board-role-file-on", "");
+    let socket = world.config().service.socket.clone();
+    let listener = yard::service::bind(&socket, None).unwrap();
+    let server = world.server();
+    std::thread::spawn(move || server.serve(listener));
+    let path = world.config_path.clone();
+
+    let png = world.dir.join("shot.png");
+    let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+    bytes.extend_from_slice(&[0, 0, 0, 13, b'I', b'H', b'D', b'R']);
+    std::fs::write(&png, &bytes).unwrap();
+    let posted = run_cli(&cli(
+        &path,
+        &[
+            "post",
+            "--from",
+            "surveyor",
+            "--to",
+            "owner",
+            "--kind",
+            "note",
+            "--text",
+            "x",
+            "--file",
+            png.to_str().unwrap(),
+        ],
+    ))
+    .unwrap_or_else(|error| panic!("{error}"));
+    let post = posted.value["id"].as_i64().unwrap().to_string();
+    let read = run_cli(&cli(&path, &["read", "--id", &post])).unwrap();
+    assert_eq!(
+        read.value["files"].as_array().unwrap().len(),
+        1,
+        "{}",
+        read.value
+    );
+    assert_eq!(read.value["files"][0]["name"], json!("shot.png"));
+}

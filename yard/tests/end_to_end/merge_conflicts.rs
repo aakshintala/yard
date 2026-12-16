@@ -236,6 +236,7 @@ fn a_ruling_on_a_repaired_merge_that_fails_the_check_repairs_a_merge_of_current_
         Some(MergeConflict {
             main: sha("main2"),
             files: vec!["src/widget.rs".to_string()],
+            generated: Vec::new(),
         })
     );
     assert!(
@@ -1211,6 +1212,7 @@ fn try_run_with_deep_paths(
             merge_check: None,
             merge_method: Default::default(),
             migrations: None,
+            generated: Vec::new(),
             quota: Default::default(),
             models: Default::default(),
             holder: "lane-a".to_string(),
@@ -1241,6 +1243,7 @@ fn try_run_with_deep_paths(
             second_review: None,
             flake: Default::default(),
             file_flake_tickets: true,
+            ci_verdict: None,
             close_issue: Default::default(),
             limits: Default::default(),
         },
