@@ -231,6 +231,7 @@ pub(in crate::ports::job_runner) fn kill_group(pid: u32, child: Option<&mut std:
         let _ = end_session(me, SIGKILL, true, STOP_WAIT);
     }
     wait_until_gone(|| {
+        reap_adopted(pid as i32);
         let alive = group_alive(pid as i32);
         if alive {
             // SAFETY: kill takes plain integers and touches no memory.
@@ -306,6 +307,7 @@ pub(super) fn end_session(
     let me = std::process::id() as i32;
     let mut sent = false;
     loop {
+        // A supervisor ending its own session is a member that stays.
         let mut members = session_members(sid)?;
         members.retain(|pid| *pid != me);
         if members.is_empty() {
@@ -351,4 +353,388 @@ pub(super) fn stop_session(lock: &str) -> Result<(), PortError> {
         return Ok(());
     }
     Err(failed(format!("session {sid} outlived SIGKILL")))
+}
+
+/// The variable that marks every process a check started (t-755): the
+/// supervisor sets it on the check's command to the check's job dir, and
+/// every process the check starts inherits it, one that left the check's
+/// group and session by `setsid` included.
+pub(crate) const CHECK_ID: &str = "YARD_CHECK_ID";
+
+/// What the end of a check could not settle.
+#[derive(Debug, Default)]
+pub(in crate::ports::job_runner) struct Left {
+    /// Processes the check started that still ran after the kills.
+    pub running: Vec<i32>,
+    /// Orphans of this user that began while the check ran and whose
+    /// environment the host would not show, so they could not be told from
+    /// the check's own.
+    pub unread: Vec<i32>,
+}
+
+impl Left {
+    /// The line the check's log carries for what is left, if any.
+    pub fn note(&self) -> Option<String> {
+        let mut parts = Vec::new();
+        if !self.running.is_empty() {
+            parts.push(format!(
+                "processes {:?} the check started still run",
+                self.running
+            ));
+        }
+        if !self.unread.is_empty() {
+            parts.push(format!(
+                "could not tell whether processes {:?} belong to the check: \
+                 they began while it ran and their environment is hidden",
+                self.unread
+            ));
+        }
+        (!parts.is_empty()).then(|| parts.join("; "))
+    }
+}
+
+/// Kill every process of this user, this one aside, whose environment holds
+/// [`CHECK_ID`]`=<id>`, again until none is left or `wait` has passed. With
+/// `since`, the length of the check's run, it also lists the orphans it could
+/// not read. Best effort: it returns what is left, or why it could not look.
+pub(in crate::ports::job_runner) fn kill_marked(
+    id: &std::ffi::OsStr,
+    wait: Duration,
+    since: Option<Duration>,
+) -> Result<Left, PortError> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut mark = format!("{CHECK_ID}=").into_bytes();
+    mark.extend_from_slice(id.as_bytes());
+    let deadline = Instant::now() + wait;
+    loop {
+        let (marked, unread) = marked(&mark, since)?;
+        if marked.is_empty() || Instant::now() >= deadline {
+            return Ok(Left {
+                running: marked,
+                unread,
+            });
+        }
+        for pid in marked {
+            // SAFETY: kill takes plain integers and touches no memory.
+            unsafe { kill(pid, SIGKILL) };
+        }
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// From now on, a process of this one's descendants whose parent ends is
+/// handed to this process, not to init (Linux). A check's supervisor sets it
+/// before it starts the check, so everything the check started stays in this
+/// process's tree, whatever it did to its group, its session or its
+/// environment (t-755). No other host has the call.
+pub(in crate::ports::job_runner) fn adopt_orphans() {
+    #[cfg(target_os = "linux")]
+    // SAFETY: prctl with this option takes plain integers.
+    unsafe {
+        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+    }
+    ADOPTING.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Whether this process called [`adopt_orphans`]: only then are the ended
+/// children found in a group orphans it adopted, and not its own to wait for.
+static ADOPTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Reap the ended members of process group `pgid` that this process adopted
+/// (Linux, after [`adopt_orphans`]). A group counts as alive while a zombie
+/// is in it, and the adopted zombie of an orphan the check left in its group
+/// waits for this process to reap it: without this, [`kill_group`] waits for
+/// the group to empty for ever (t-755). Only members of the group are reaped,
+/// by pid, so no other child's status is taken.
+fn reap_adopted(pgid: i32) {
+    #[cfg(target_os = "linux")]
+    if !ADOPTING.load(std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(table) = process_table() {
+        let me = std::process::id() as i32;
+        for (pid, _, _) in table
+            .iter()
+            .filter(|(_, ppid, zombie)| *zombie && *ppid == me)
+        {
+            // SAFETY: getpgid and waitpid take plain integers; the status
+            // pointer is null.
+            unsafe {
+                if libc::getpgid(*pid) == pgid {
+                    libc::waitpid(*pid, std::ptr::null_mut(), libc::WNOHANG);
+                }
+            }
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = pgid;
+}
+
+/// Kill every live descendant of this process, again until none is left or
+/// `wait` has passed, and return those still running (Linux; elsewhere there
+/// is no tree to read, so none).
+pub(in crate::ports::job_runner) fn kill_descendants(
+    wait: Duration,
+) -> Result<Vec<i32>, PortError> {
+    let me = std::process::id() as i32;
+    let deadline = Instant::now() + wait;
+    loop {
+        let left = descendants(&process_table()?, me);
+        if left.is_empty() || Instant::now() >= deadline {
+            return Ok(left);
+        }
+        for pid in left {
+            // SAFETY: kill takes plain integers and touches no memory.
+            unsafe { kill(pid, SIGKILL) };
+        }
+        thread::sleep(POLL / 4);
+    }
+}
+
+/// One row of the process table: pid, parent pid, and whether the process
+/// has ended and only waits to be reaped.
+type Row = (i32, i32, bool);
+
+/// The live processes below `root` in `table`, children and theirs.
+fn descendants(table: &[Row], root: i32) -> Vec<i32> {
+    let mut found = Vec::new();
+    let mut parents = vec![root];
+    while let Some(parent) = parents.pop() {
+        for (pid, _, zombie) in table.iter().filter(|row| row.1 == parent) {
+            parents.push(*pid);
+            if !zombie {
+                found.push(*pid);
+            }
+        }
+    }
+    found
+}
+
+/// `pid ppid zombie` from the text of a `/proc/<pid>/stat`: the command name
+/// sits in parentheses and may hold spaces and parentheses itself, so the
+/// fields are read after the last `)`.
+#[cfg(any(target_os = "linux", test))]
+fn parse_stat(text: &str) -> Option<Row> {
+    let (head, rest) = text.rsplit_once(')')?;
+    let pid = head.split_once(' ')?.0.parse().ok()?;
+    let mut fields = rest.split_whitespace();
+    let state = fields.next()?;
+    let ppid = fields.next()?.parse().ok()?;
+    Some((pid, ppid, state.starts_with('Z')))
+}
+
+#[cfg(target_os = "linux")]
+fn process_table() -> Result<Vec<Row>, PortError> {
+    let proc = fs::read_dir("/proc").map_err(|error| failed(format!("/proc: {error}")))?;
+    Ok(proc
+        .filter_map(|entry| fs::read_to_string(entry.ok()?.path().join("stat")).ok())
+        .filter_map(|text| parse_stat(&text))
+        .collect())
+}
+
+#[cfg(not(target_os = "linux"))]
+fn process_table() -> Result<Vec<Row>, PortError> {
+    Ok(Vec::new())
+}
+
+/// The live processes of this user, zombies and this one left out, whose
+/// environment holds the entry `mark`; and, with `since`, those orphaned to
+/// init that began within `since` of now and whose environment cannot be read.
+fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), PortError> {
+    let out = Command::new("ps")
+        .args(["-A", "-o", "pid=,ppid=,uid=,stat=,etime="])
+        .env("LC_ALL", "C")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|error| failed(format!("ps: {error}")))?;
+    if !out.status.success() {
+        return Err(failed(format!("ps: {}", out.status)));
+    }
+    // SAFETY: getuid takes nothing and touches no memory.
+    let me = (unsafe { libc::getuid() }).to_string();
+    let own = std::process::id() as i32;
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (mut found, mut unread) = (Vec::new(), Vec::new());
+    for line in text.lines() {
+        let mut fields = line.split_whitespace();
+        let (Some(pid), Some(ppid), Some(uid), Some(state), Some(age)) = (
+            fields.next().and_then(|f| f.parse::<i32>().ok()),
+            fields.next().and_then(|f| f.parse::<i32>().ok()),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        if uid != me || state.starts_with('Z') || pid == own {
+            continue;
+        }
+        match environ(pid) {
+            Some(env) if env.split(|b| *b == 0).any(|e| e == mark) => found.push(pid),
+            Some(_) => {}
+            None => {
+                // One second of slack: `ps` gives the age in whole seconds.
+                let young = since
+                    .zip(etime_secs(age))
+                    .is_some_and(|(since, age)| age <= since.as_secs() + 1);
+                if ppid == 1 && young {
+                    unread.push(pid);
+                }
+            }
+        }
+    }
+    Ok((found, unread))
+}
+
+/// The seconds in a `ps` elapsed time, `[[dd-]hh:]mm:ss`.
+fn etime_secs(text: &str) -> Option<u64> {
+    let (days, clock) = text.split_once('-').unwrap_or(("0", text));
+    let mut secs = 0;
+    for part in clock.split(':') {
+        secs = secs * 60 + part.parse::<u64>().ok()?;
+    }
+    Some(secs + days.parse::<u64>().ok()? * 86_400)
+}
+
+/// The environment `pid` started with, entries split by NULs, or `None`
+/// when it cannot be read (gone, or another user's).
+#[cfg(target_os = "linux")]
+fn environ(pid: i32) -> Option<Vec<u8>> {
+    fs::read(format!("/proc/{pid}/environ")).ok()
+}
+
+/// The environment in the answer of `KERN_PROCARGS2`: an `int` argument
+/// count, the executable's path, NULs, the arguments and then the
+/// environment, each NUL ended. For a platform binary the host leaves the
+/// environment out; that gives `None`, as does an environment with nothing
+/// in it, which the answer cannot tell apart.
+#[cfg(any(target_os = "macos", test))]
+fn env_part(buffer: &[u8]) -> Option<&[u8]> {
+    let argc = i32::from_ne_bytes(buffer.get(..4)?.try_into().ok()?);
+    let mut rest = &buffer[4..];
+    // The path, then the padding after it, then each argument.
+    let end = rest.iter().position(|b| *b == 0)?;
+    rest = &rest[end..];
+    rest = &rest[rest.iter().take_while(|b| **b == 0).count()..];
+    for _ in 0..usize::try_from(argc).ok()? {
+        let end = rest.iter().position(|b| *b == 0)?;
+        rest = &rest[end + 1..];
+    }
+    rest.iter().any(|b| *b != 0).then_some(rest)
+}
+
+/// macOS: `KERN_PROCARGS2`, see [`env_part`].
+#[cfg(target_os = "macos")]
+fn environ(pid: i32) -> Option<Vec<u8>> {
+    let mut max: libc::c_int = 0;
+    let mut size = std::mem::size_of::<libc::c_int>();
+    let mut mib = [libc::CTL_KERN, libc::KERN_ARGMAX];
+    // SAFETY: `mib` names two levels and `max` has room for the answer.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            2,
+            (&raw mut max).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 || max <= 0 {
+        return None;
+    }
+    let mut buffer = vec![0u8; max as usize];
+    let mut size = buffer.len();
+    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    // SAFETY: `mib` names three levels and `buffer` holds `size` bytes.
+    let read = unsafe {
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            buffer.as_mut_ptr().cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if read != 0 {
+        return None;
+    }
+    buffer.truncate(size);
+    env_part(&buffer).map(<[u8]>::to_vec)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn environ(_pid: i32) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(test)]
+mod tree_tests {
+    use super::*;
+
+    /// t-755: a descendant found by the tree walk needs no group, session or
+    /// environment in common with the check: one reparented to the supervisor
+    /// after its parent ended, and its own children, are all there; a zombie,
+    /// a process beside the tree and the root itself are not.
+    #[test]
+    fn the_walk_finds_every_live_descendant_and_nothing_else() {
+        let table = [
+            (10, 1, false),  // the root's own parent's other child
+            (20, 10, false), // the root
+            (21, 20, false), // a child
+            (22, 21, false), // its child, whatever its session
+            (23, 20, true),  // a zombie child
+            (24, 1, false),  // unrelated
+        ];
+        let mut found = descendants(&table, 20);
+        found.sort();
+        assert_eq!(found, [21, 22]);
+        assert!(descendants(&table, 24).is_empty());
+    }
+
+    /// A command name with spaces and parentheses does not shift the fields.
+    #[test]
+    fn a_stat_line_is_read_after_the_last_close_paren() {
+        assert_eq!(
+            parse_stat("4242 (a b) (c) S 17 4242 4242 0 -1 4194304"),
+            Some((4242, 17, false))
+        );
+        assert_eq!(parse_stat("9 (x) Z 3 9 9 0"), Some((9, 3, true)));
+        assert_eq!(parse_stat("garbage"), None);
+    }
+
+    /// t-755: the answer of `KERN_PROCARGS2` for a platform binary stops
+    /// after its arguments, and reads as an environment that is hidden.
+    #[test]
+    fn an_answer_with_no_environment_reads_as_hidden() {
+        let mut answer = 2i32.to_ne_bytes().to_vec();
+        answer.extend_from_slice(b"/bin/sleep\0\0\0sleep\0\x33\x30\x30\0");
+        assert_eq!(env_part(&answer), None);
+        answer.extend_from_slice(b"A=1\0YARD_CHECK_ID=x\0");
+        assert_eq!(env_part(&answer), Some(&b"A=1\0YARD_CHECK_ID=x\0"[..]));
+        assert_eq!(env_part(b"xy"), None);
+    }
+
+    #[test]
+    fn ps_elapsed_times_read_in_seconds() {
+        assert_eq!(etime_secs("00:07"), Some(7));
+        assert_eq!(etime_secs("02:03"), Some(123));
+        assert_eq!(etime_secs("01:02:03"), Some(3723));
+        assert_eq!(etime_secs("2-01:02:03"), Some(2 * 86_400 + 3723));
+        assert_eq!(etime_secs("x"), None);
+    }
+
+    #[test]
+    fn a_left_note_names_both_kinds() {
+        assert_eq!(Left::default().note(), None);
+        let left = Left {
+            running: vec![5],
+            unread: vec![6],
+        };
+        let note = left.note().unwrap();
+        assert!(note.contains("[5]") && note.contains("[6]"), "{note}");
+    }
 }
