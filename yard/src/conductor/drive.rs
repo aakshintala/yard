@@ -57,6 +57,7 @@ mod close;
 mod conditions;
 mod dispatch;
 mod filing;
+mod fix_cancel;
 mod fix_ci;
 mod forms;
 mod generated;
@@ -114,6 +115,9 @@ pub struct Config {
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
+    /// The repo's keys on cancelling other PRs' CI for a red main's fix
+    /// (ci-throughput.md, section 6).
+    pub fix_cancel: crate::config::FixCancel,
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,

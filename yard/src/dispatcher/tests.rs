@@ -4,6 +4,7 @@ mod backup_files;
 mod builds;
 mod cpu;
 mod error_counts;
+mod fix_first;
 mod harness_waits;
 mod host_fit;
 mod kinds;
