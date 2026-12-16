@@ -52,6 +52,15 @@ impl Drop for TempDir {
 }
 
 pub(crate) fn temp_dir(name: &str) -> TempDir {
+    // The worker refuses a bare root below a directory others can write, and
+    // many tests make their own `worker/` with create_dir_all, which a
+    // group-writable umask (0002) leaves 0775. Every test here runs under
+    // 022, whatever umask the run began with.
+    static UMASK: std::sync::Once = std::sync::Once::new();
+    // SAFETY: umask cannot fail.
+    UMASK.call_once(|| unsafe {
+        libc::umask(0o022);
+    });
     // The guard's counter keeps two tests that pick the same name from
     // sharing a directory or the runner socket derived from it.
     temp_dir_in(crate::testing::TempDir::new("worker", name))
@@ -453,8 +462,14 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// A bare `remote.git` in `dir` with one commit on main, and the worker's
-/// clone of it as `example/widgets`.
+/// clone of it as `example/widgets`: copied from one made per process
+/// ([`seed::from_template`]).
 fn seed_repo(dir: &Path) {
+    seed::from_template(dir, seed_repo_fresh);
+}
+
+/// [`seed_repo`] made with git in `dir`, as the template is.
+fn seed_repo_fresh(dir: &Path) {
     let dir = dir.to_path_buf();
     git(
         &dir,
@@ -489,7 +504,11 @@ fn seed_bare(dir: &Path) {
     let root = dir.join("worker/bare");
     let bare = root.join("example/widgets");
     fs::create_dir_all(bare.parent().unwrap()).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    // The worker's dir too, whatever the umask: bare_root checks every
+    // directory above its root.
+    for private in [root.parent().unwrap(), &root] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     git(dir, &["init", "--quiet", "--bare", bare.to_str().unwrap()]);
     let remote = dir.join("remote.git");
     git(
@@ -1185,6 +1204,7 @@ mod restarts;
 mod results;
 mod review;
 mod rotation;
+mod seed;
 mod serving;
 mod start_notes;
 mod tool_versions;
