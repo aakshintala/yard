@@ -1220,8 +1220,8 @@
 # t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
 1829 app/src/ui_tests.rs
 # t-761: grew 1811 -> 1822 lines (the drawing lists the owner cards' and Dismiss keys)
-# t-769: the helpers that tell a covered stack page's hidden elements from the screen's own (covered_pages, covered, tap), grew 1822 -> 1923 lines, and the merge of main kept both sides' tests
-1923 app/src/ui_tests.rs
+# t-769: the helpers that tell a covered stack page's hidden elements from the screen's own (covered_pages, covered, tap), grew 1822 -> 1947 lines, and the merge of main kept both sides' tests
+1947 app/src/ui_tests.rs
 # t-769: the merge of main passes the tx the openers now take to the rail's calls, grew 2950 -> 2953 lines
 2953 app/src/ui/thread.rs
 # t-802: the fake git names the commits after a merge, makes a merge read clean and undoes a renumber commit

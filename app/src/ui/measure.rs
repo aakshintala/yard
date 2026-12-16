@@ -136,7 +136,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                     if let Some(run) = st.measure.as_mut() {
                         run.rest = order;
                     }
-                    channel::open(st, place);
+                    channel::open(st, place, tx);
                     set(st, Step::Opened);
                     true
                 }
@@ -169,7 +169,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                 window.exit(3);
                 return false;
             };
-            channel::open(st, place);
+            channel::open(st, place, tx);
             true
         }
         // Hidden is seen by `visible`, as Rune reports it; minimised is looked at again.

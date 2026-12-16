@@ -700,6 +700,7 @@ mod tests {
             channel::open(
                 st,
                 channel::Place::Channel(crate::client::topics::Channel::General, "General".into()),
+                tx,
             );
             add(
                 st,
