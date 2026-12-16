@@ -1461,16 +1461,15 @@ fn a_ruling_on_a_check_that_failed_after_its_repair_starts_a_job_with_the_ruling
         panic!("expected a park");
     };
     eprintln!("{}", report.seen);
-    let builds = jobs_of(&world, JobKind::Build).len();
+    let started = world.jobs.started().len();
     unpark_ruling(&world, ticket, "t912 ruling text");
     world.run(ticket);
-    let started: Vec<_> = jobs_of(&world, JobKind::Build)
-        .into_iter()
-        .chain(jobs_of(&world, JobKind::Fix))
-        .collect();
+    let first = &world.jobs.started()[started];
     assert!(
-        started.len() > builds && started.iter().any(|j| j.brief.contains("t912 ruling text")),
-        "no job carried the ruling: {:?}",
+        matches!(first.kind, JobKind::Build | JobKind::Fix)
+            && first.brief.contains("t912 ruling text"),
+        "the first job after the unpark was {:?}: {:?}",
+        first.kind,
         world.record(ticket)
     );
 }

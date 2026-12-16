@@ -23,7 +23,11 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         // A head no build or fix made (a merge) goes back to a fix job, when
         // a ruling asked for the repair.
+        // A placement at `build` names the build job, even when a fix made
+        // the head (t-912).
+        let placed_build = facts.placed.as_deref() == Some("build") && !facts.placed_repaired;
         let kind = match (facts.head_job, &facts.answering) {
+            (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
             (None, Some(_)) => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
