@@ -1412,3 +1412,5 @@
 1609 yard/src/worker/protocol.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
+1766 yard/src/ports/github/fake.rs
