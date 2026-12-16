@@ -342,7 +342,7 @@ fn owner_alerts(world: &World) -> Vec<String> {
 
 #[test]
 fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     world.run(ticket);
@@ -399,7 +399,7 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
 
 #[test]
 fn a_repo_with_reruns_off_parks_a_failed_check_with_no_rerun() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     let mut conductor = world.conductor("lane-a");
@@ -422,7 +422,7 @@ fn a_repo_with_reruns_off_parks_a_failed_check_with_no_rerun() {
 
 #[test]
 fn a_repo_with_reruns_off_merges_a_moved_main_before_parking_a_failed_check() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     // Main moves on after the claim: the merge of main is not a rerun.
@@ -511,7 +511,7 @@ fn conductor_with<'a>(
 fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
     use yard::ports::github::{Check, RunAttempt};
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     conductor_with(&world, &world.github, &["ci"])
@@ -595,7 +595,7 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
 fn a_required_check_red_after_its_rerun_parks_and_still_leaves_the_owner_no_alert() {
     use yard::ports::github::{Check, RunAttempt};
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     conductor_with(&world, &world.github, &["ci"])
@@ -1261,7 +1261,7 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
 
 #[test]
 fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     world.github.answer_next_rerun(Rerun::NotYet);
@@ -1298,8 +1298,7 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded(
     );
 }
 
-/// A pass that stops writing a `ci_failed` park leaves none, and the pass
-/// after a restart writes it, with no alert to the owner either time.
+/// A pass that stops writing a `ci_failed` park leaves none; the next writes it, alerting nobody.
 #[test]
 fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it_with_no_alert() {
     let dir = passes_dir("crash");
@@ -1313,6 +1312,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        parks_ci: true,
     };
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
@@ -1351,7 +1351,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
 fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
     use yard::store::DecisionKind;
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     world

@@ -11,7 +11,7 @@ use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;
-use super::pipeline::{Brief, Node, NodeType, Pipeline, Session};
+use super::pipeline::{Brief, FIX_CI_NODE, Node, NodeType, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
     Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
@@ -56,6 +56,7 @@ mod close;
 mod conditions;
 mod dispatch;
 mod filing;
+mod fix_ci;
 mod forms;
 mod generated;
 mod merging;
@@ -69,6 +70,7 @@ mod strays;
 use amend::*;
 pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
+pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
 

@@ -1,6 +1,7 @@
 //! Folding a ticket's event record into its facts.
 
 use super::super::event::{Event, default_review_node};
+use super::super::pipeline::FIX_CI_NODE;
 use super::super::step::{ParkReason, Step};
 use super::facts::*;
 use crate::ports::job_runner::{Diagnosis, JobKind};
@@ -564,6 +565,7 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    facts.ci_failure = None;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
                         facts.fix_owed = None;
                     }
@@ -690,6 +692,9 @@ impl Facts {
                     if facts.ci_passed.as_ref() == Some(commit) {
                         facts.ci_passed = None;
                     }
+                    if facts.ci_failure.as_ref().map(|failure| &failure.commit) == Some(commit) {
+                        facts.ci_failure = None;
+                    }
                     if facts.rerun.as_ref() != Some(commit) {
                         facts.rerun = Some(commit.clone());
                         facts.rerun_tests.clear();
@@ -727,6 +732,54 @@ impl Facts {
                     facts.raise(node, findings);
                     facts.supersede(*kind, node, commit, findings);
                     facts.open_findings.extend(findings.iter().copied());
+                }
+                Event::CiFailed {
+                    commit,
+                    checks,
+                    rerun_failed,
+                } => {
+                    // A failure at the merge step undoes the green, as a
+                    // rerun there does: the walk leaves `wait_ci` by `fail`.
+                    if facts.ci_passed.as_ref() == Some(commit) {
+                        facts.ci_passed = None;
+                    }
+                    facts.ci_failure = Some(CiFailure {
+                        commit: commit.clone(),
+                        checks: checks.clone(),
+                        rerun_failed: *rerun_failed,
+                    });
+                }
+                // A suspected flake is a round: its failed jobs run once
+                // more on the same head (ci-throughput.md, section 3).
+                Event::FlakeSuspected { commit, .. } => {
+                    facts.fix_ci_rounds += 1;
+                    if facts.fix_owed == Some(ParkReason::CiFailed) {
+                        facts.fix_owed = None;
+                    }
+                    facts.flake_rerun = Some(commit.clone());
+                    facts.ci_failure = None;
+                }
+                // A CI fix is no review round and sends no findings: the
+                // fix a review is waiting to verify stays as it was.
+                Event::Fixed {
+                    commit,
+                    node: Some(node),
+                    ..
+                } if node == FIX_CI_NODE => {
+                    facts.fix_ci_rounds += 1;
+                    facts.ci_failure = None;
+                    if facts.fix_owed == Some(ParkReason::CiFailed) {
+                        facts.fix_owed = None;
+                    }
+                    facts.head = Some(commit.clone());
+                    facts.answering = None;
+                    facts.rerun_unchanged = false;
+                    facts.repaired_merge = None;
+                    facts.merge_grant = false;
+                    facts.head_job = Some(JobKind::Fix);
+                    facts.repaired = false;
+                    facts.check_failed = None;
+                    facts.commands_before_fix = facts.commands.len();
                 }
                 Event::Fixed {
                     commit,

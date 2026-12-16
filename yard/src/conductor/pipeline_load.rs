@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::pipeline::{Brief, Command, Node, NodeType, Pipeline, Session, When};
+use super::pipeline::{Brief, Command, FIX_CI_NODE, Node, NodeType, Pipeline, Session, When};
 use super::rounds::Limit;
 use super::step::ParkReason;
 use crate::store::{ReviewKind, TicketKind};
@@ -426,10 +426,11 @@ fn node(
                 Some("build") => NodeType::Job(Brief::Build),
                 Some("repair" | "check-repair") => NodeType::Job(Brief::Repair),
                 Some("fix") => NodeType::Job(Brief::Fix),
+                Some("fix-ci") => NodeType::Job(Brief::FixCi),
                 Some(other) => {
                     faults.push(format!(
                         "{at} brief {other:?}: not a brief yard has (questions, diagnose, \
-                         build, repair, fix)"
+                         build, repair, fix, fix-ci)"
                     ));
                     return None;
                 }
@@ -610,12 +611,13 @@ fn review_word(kind: ReviewKind) -> &'static str {
 }
 
 /// Whether the engine enforces `limit` on a node of `kind`: a `fix` job's
-/// is its rounds' (alert and park), a `command` or another job's parks when
+/// is its rounds' (alert and park), a `fix-ci` job's its CI rounds' (alert
+/// and park), a `command` or another job's parks when
 /// its runs reach it, and a `repair`'s is the one repair per head. Any other
 /// node's would be accepted and never applied.
 fn enforced(kind: NodeType, limit: Limit) -> Result<(), String> {
     match kind {
-        NodeType::Job(Brief::Fix) => Ok(()),
+        NodeType::Job(Brief::Fix | Brief::FixCi) => Ok(()),
         NodeType::Job(Brief::Repair) => match limit {
             Limit {
                 alert: None,
@@ -682,7 +684,7 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
             }
         }
         for (outcome, to) in &node.edges {
-            if !node.kind.routed().contains(&outcome.as_str()) {
+            if !node.kind.may_route(outcome) {
                 faults.push(format!(
                     "{at} {name}: `{outcome}` is the {} type's own and takes no edge",
                     node.kind.name()
@@ -693,6 +695,21 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
                     "{at} {name}: `{outcome}` leads to {to}, which is no node"
                 ));
             }
+            if node.kind == NodeType::WaitCi
+                && outcome == "fail"
+                && pipeline
+                    .node(to)
+                    .is_some_and(|to| to.kind != NodeType::Job(Brief::FixCi))
+            {
+                faults.push(format!(
+                    "{at} {name}: `fail` leads to {to}, which is no fix-ci job"
+                ));
+            }
+        }
+        if node.kind == NodeType::Job(Brief::FixCi) && name != FIX_CI_NODE {
+            faults.push(format!(
+                "{at} {name}: a fix-ci job node is named {FIX_CI_NODE}"
+            ));
         }
         if node.session == Some(Session::Continue) && !matches!(node.kind, NodeType::Job(_)) {
             faults.push(format!(
@@ -1025,6 +1042,7 @@ done = "wait_ci"
 [pipeline.p.wait_ci]
 type = "wait_ci"
 pass = "code_review"
+fail = "fix_ci"
 
 [pipeline.p.code_review]
 type = "review"
@@ -1043,6 +1061,12 @@ type = "job"
 brief = "fix"
 session = "continue"
 limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "check"
+
+[pipeline.p.fix_ci]
+type = "job"
+brief = "fix-ci"
+limit = { alert = 3, park = 5, reason = "ci_failed" }
 done = "check"
 
 [pipeline.p.merge]
@@ -1089,6 +1113,29 @@ type = "merge"
         }
         assert!(!pipeline.unreviewed);
         assert_eq!(pipeline.rounds_limit(), Limit::ROUNDS);
+        assert!(pipeline.fixes_ci());
+    }
+
+    #[test]
+    fn wait_ci_fail_leads_only_to_a_fix_ci_job_named_fix_ci() {
+        let text = DEFAULT.replace("fail = \"fix_ci\"", "fail = \"fix\"");
+        has(
+            &refused(&text),
+            "wait_ci: `fail` leads to fix, which is no fix-ci job",
+        );
+        let text = DEFAULT
+            .replace("fail = \"fix_ci\"", "fail = \"mend\"")
+            .replace("[pipeline.p.fix_ci]", "[pipeline.p.mend]");
+        has(&refused(&text), "mend: a fix-ci job node is named fix_ci");
+        // With no `fail` edge, a CI failure parks `ci_failed` as before.
+        let text = DEFAULT
+            .split("[pipeline.p.fix_ci]")
+            .next()
+            .unwrap()
+            .to_string()
+            + "[pipeline.p.merge]\ntype = \"merge\"\n";
+        let loaded = load(&text.replace("fail = \"fix_ci\"\n", "")).unwrap();
+        assert!(!loaded.get("p").unwrap().fixes_ci());
     }
 
     /// A formatter's check, as a `command` node before the check, whose
@@ -1173,6 +1220,7 @@ fail = "repair"
             + "[pipeline.p.merge]\ntype = \"merge\"\n";
         let text = cut
             .replace("rounds_node = \"fix\"\n", "")
+            .replace("fail = \"fix_ci\"\n", "")
             .replace("pass = \"code_review\"", "pass = \"merge\"");
         let faults = refused(&text);
         has(&faults, "no review node");

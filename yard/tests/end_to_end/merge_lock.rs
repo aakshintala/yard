@@ -381,6 +381,7 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
                 github: FakeGitHub::new(),
                 jobs: FakeJobRunner::new(),
                 git: FakeGit::new(),
+                parks_ci: false,
             };
             // The local check, then the merge check, during which the clock
             // runs on past the lease.

@@ -311,6 +311,28 @@ pub struct Facts {
     /// placement, in order, `true` for a pass: each visit of a `check` node
     /// in a cycle is the outcome of its own.
     pub check_results: Vec<bool>,
+    /// The CI failure a `fix_ci` job answers: one that stood on its commit
+    /// after wait_ci's own rerun, its merge of main and its repair
+    /// (`wait_ci.failed`). Cleared when CI passes, a rerun is asked on its
+    /// commit, or a `fix_ci` job ends.
+    pub ci_failure: Option<CiFailure>,
+    /// The `fix_ci` rounds so far: each `fix_ci` job that ended done, and
+    /// each that ended `blocked` with kind `flake` (ci-throughput.md,
+    /// section 3). Its node's `limit` counts these.
+    pub fix_ci_rounds: u32,
+    /// The commit a `fix_ci` job's suspected flake had its failed jobs
+    /// rerun on: a failure that stands there again is the rerun's.
+    pub flake_rerun: Option<CommitSha>,
+}
+
+/// A CI failure that stood on `commit` after wait_ci's own rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFailure {
+    pub commit: CommitSha,
+    /// The failed checks main's own red does not name: the new failures.
+    pub checks: Vec<String>,
+    /// The flake rerun the last `fix_ci` round asked failed too.
+    pub rerun_failed: bool,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -318,6 +340,12 @@ pub struct Facts {
 pub const REPAIRED_MERGE_FAILED: &str = "the repaired merge fails the local check";
 
 impl Facts {
+    /// Whether a CI failure that stood after wait_ci's own rerun is
+    /// recorded on `head` (`wait_ci.failed`).
+    pub fn ci_failed_on(&self, head: Option<&CommitSha>) -> bool {
+        head.is_some() && self.ci_failure.as_ref().map(|failure| &failure.commit) == head
+    }
+
     /// The merge a ruling owed is settled: it was made, or the check ran.
     pub(super) fn settle_owed(&mut self) {
         self.merge_owed = false;

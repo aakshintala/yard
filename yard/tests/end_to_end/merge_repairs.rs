@@ -704,6 +704,7 @@ pub(super) fn file_world(name: &str) -> (World, rusqlite::Connection) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        parks_ci: false,
     };
     (world, rusqlite::Connection::open(&path).unwrap())
 }

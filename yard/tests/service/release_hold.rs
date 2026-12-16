@@ -288,7 +288,7 @@ fn a_green_run_that_skipped_the_named_jobs_does_not_end_the_hold() {
 }
 
 #[test]
-fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_as_on_any_day() {
+fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_fix_as_on_any_day() {
     let mut world = release_world("release-fix-round", "");
     release_run(
         &world,
@@ -325,8 +325,8 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_a
         std::slice::from_ref(&head)
     );
     assert_ne!(waits_with(&world, a).0, "main_red");
-    // The rerun fails too: it parks `ci_failed` for flywheel, as on a green
-    // day, and never waits on the release run or on main.
+    // The rerun fails too: a fix_ci round starts, as on a green day, and
+    // it never waits on the release run or on main.
     let failed = FakeGitHub::snapshot_at(&head, CheckState::Failed, 2);
     world
         .lanes
@@ -338,11 +338,12 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_a
     world.clock.advance(WAIT);
     world.tick();
     let events = world.store.events(a).unwrap();
-    let park = events
+    let failed = events
         .iter()
-        .rfind(|event| event.name == "parked")
-        .expect("no park");
-    assert_eq!(park.payload["reason"], "ci_failed");
+        .rfind(|event| event.name == "wait_ci.failed")
+        .expect("no CI failure");
+    assert_eq!(failed.payload["checks"], serde_json::json!(["ci"]));
+    assert!(!events.iter().any(|event| event.name == "parked"));
     assert_eq!(release_holders(&world), Some(vec![]));
     assert_eq!(main_holders(&world), None);
 }

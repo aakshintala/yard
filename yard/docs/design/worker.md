@@ -262,7 +262,7 @@ Rejected: 2 threads. A targeted run barely slows at 4, and a full run still fini
 
 Decision P-2795, a light-gate trial (owner, posts 2785 and 2793).
 
-The problem. The local check and a pull request's CI no longer run the test suite; the suite runs on main only, after merge. So a build or fix job is the only place its own change gets tested before it merges.
+The problem. The local check does not run the whole test suite, and a CI failure costs a round trip. So a build or fix job tests its own change before it hands off.
 
 The rule, for every build and fix job in this repo:
 

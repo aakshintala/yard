@@ -134,7 +134,7 @@ pub const VERDICTS: &[&str] = &["confirmed", "not_found"];
 /// (`docs/design/descriptions.md`, section 3).
 pub const DESCRIPTIONS: &[&str] = &["ok", "problem", "after", "problem,after"];
 /// The kinds a `blocked` gives.
-pub const BLOCKED_KINDS: &[&str] = &["denied", "environment", "main_red", "other"];
+pub const BLOCKED_KINDS: &[&str] = &["denied", "environment", "flake", "main_red", "other"];
 
 /// The fields of the branch every `build`, `fix` and `repair` form gives:
 /// the PR's description is built from the newest of them.
@@ -1270,7 +1270,7 @@ mod tests {
             (
                 "blocked",
                 r#"{"blocked": {"kind": "tired", "details": "x"}}"#,
-                "`blocked.kind`: must be one of denied, environment, main_red, other",
+                "`blocked.kind`: must be one of denied, environment, flake, main_red, other",
             ),
             (
                 "blocked",

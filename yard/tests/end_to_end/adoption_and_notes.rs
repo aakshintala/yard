@@ -598,7 +598,7 @@ fn parked_ci_failed(world: &World) -> TicketId {
 
 #[test]
 fn an_unpark_after_a_commit_in_the_worktree_checks_and_pushes_the_new_head() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = parked_ci_failed(&world);
     // A role commits the repair in the lane's worktree and unparks.
     let worktree = world.worktree(ticket);
@@ -628,7 +628,7 @@ fn an_unpark_after_a_commit_in_the_worktree_checks_and_pushes_the_new_head() {
 
 #[test]
 fn a_tier_set_after_the_unpark_does_not_park_ci_failed_on_the_old_head() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = parked_ci_failed(&world);
     let worktree = world.worktree(ticket);
     let repair = world.git.commit(&worktree, "repair").unwrap();
@@ -652,7 +652,7 @@ fn a_tier_set_after_the_unpark_does_not_park_ci_failed_on_the_old_head() {
 
 #[test]
 fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = parked_ci_failed(&world);
     let worktree = world.worktree(ticket);
     world.git.commit(&worktree, "repair").unwrap();
@@ -692,7 +692,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
 
 #[test]
 fn an_unpark_with_no_new_commit_parks_ci_failed_again() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = parked_ci_failed(&world);
     world.git.leave_unchanged();
     unpark(&world, ticket);

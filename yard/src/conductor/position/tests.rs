@@ -6,6 +6,7 @@ use super::*;
 mod ci_merge;
 mod diagnose;
 mod empty_surveyor;
+mod fix_ci;
 mod gap_ruling;
 mod pipeline;
 mod rounds;

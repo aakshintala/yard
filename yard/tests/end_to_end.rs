@@ -73,6 +73,27 @@ impl Drop for World {
     }
 }
 
+/// The default pipeline with no `wait_ci` `fail` edge, as a repo's own.
+fn parking_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    use yard::conductor::pipeline::Pipeline;
+    static PARKING: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
+    let pipeline = PARKING.get_or_init(|| {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        pipeline.nodes.retain(|node| node.name != "fix_ci");
+        for node in &mut pipeline.nodes {
+            node.edges
+                .retain(|(outcome, _)| node.name != "wait_ci" || outcome != "fail");
+        }
+        Box::leak(Box::new(pipeline))
+    });
+    let mut loaded = yard::conductor::pipeline_load::Loaded::default();
+    loaded.pipelines.insert("default".to_string(), *pipeline);
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded,
+        setting: None,
+    }
+}
+
 struct World {
     passes: std::path::PathBuf,
     clock: Arc<FakeClock>,
@@ -80,6 +101,9 @@ struct World {
     github: FakeGitHub,
     jobs: FakeJobRunner,
     git: FakeGit,
+    /// The repo's pipeline has no `wait_ci` `fail` edge: a CI failure parks
+    /// `ci_failed` rather than starting a `fix_ci` job.
+    parks_ci: bool,
 }
 
 impl World {
@@ -99,7 +123,16 @@ impl World {
             github: FakeGitHub::new(),
             jobs: FakeJobRunner::new(),
             git: FakeGit::new(),
+            parks_ci: false,
         }
+    }
+
+    /// This world with the default pipeline less its `wait_ci` `fail` edge
+    /// and `fix_ci` node, the pipeline a repo writes to park a CI failure
+    /// with a role (ci-throughput.md, section 3).
+    fn parking_ci(mut self) -> World {
+        self.parks_ci = true;
+        self
     }
 
     fn conductor(&self, holder: &str) -> Conductor<'_> {
@@ -138,7 +171,10 @@ impl World {
                 rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
-                pipelines: Default::default(),
+                pipelines: match self.parks_ci {
+                    true => parking_ci_pipelines(),
+                    false => Default::default(),
+                },
                 pr_template: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
@@ -269,6 +305,7 @@ fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        parks_ci: false,
     };
     (world, hook)
 }
@@ -358,6 +395,9 @@ mod merge_generated;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
+
+#[path = "end_to_end/fix_ci.rs"]
+mod fix_ci;
 
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;

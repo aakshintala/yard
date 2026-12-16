@@ -1044,6 +1044,8 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         }
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
+        Event::CiFailed { checks, .. } => format!("CI failed: fix_ci on {}", checks.join(", ")),
+        Event::FlakeSuspected { .. } => "fix_ci suspects a flake: CI rerun".to_string(),
         Event::JobRetried { kind, .. } => format!("Job retried once: {kind}"),
         Event::JobStopped { by, .. } => format!("Job stopped by {by}"),
         Event::JobEnded { outcome, .. } => format!("Job ended: {outcome}"),

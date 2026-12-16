@@ -299,6 +299,28 @@ pub enum Event {
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },
+    /// CI failed on `commit` and the failure stood after wait_ci's rerun,
+    /// its merge of main and its repair: `checks` are the failed checks
+    /// main's own red does not name, the new failures a `fix_ci` job gets.
+    /// `rerun_failed` says the flake rerun a `fix_ci` round asked failed too
+    /// (`docs/design/ci-throughput.md`, section 3).
+    #[serde(rename = "wait_ci.failed")]
+    CiFailed {
+        commit: CommitSha,
+        checks: Vec<String>,
+        #[serde(default)]
+        rerun_failed: bool,
+    },
+    /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
+    /// saying `what`: it could not make the failure happen locally and the
+    /// log shows no cause in the change. Yard reruns the failed jobs once
+    /// more; the round counts.
+    #[serde(rename = "fix_ci.flake")]
+    FlakeSuspected {
+        job: JobId,
+        commit: CommitSha,
+        what: String,
+    },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
@@ -1024,6 +1046,40 @@ mod tests {
             json!({"job": 7, "commit": "c2", "round": 1, "node": "fix", "outcome": "done"})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+    }
+
+    /// A CI failure and a suspected flake are stored and read back; a
+    /// failure written without `rerun_failed` reads as a first failure.
+    #[test]
+    fn a_ci_failure_and_a_suspected_flake_round_trip() {
+        let failed = Event::CiFailed {
+            commit: CommitSha("c1".to_string()),
+            checks: vec!["test".to_string()],
+            rerun_failed: true,
+        };
+        let (name, payload) = failed.to_row().unwrap();
+        assert_eq!(name, "wait_ci.failed");
+        assert_eq!(
+            payload,
+            json!({"commit": "c1", "checks": ["test"], "rerun_failed": true})
+        );
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
+        let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));
+        assert!(matches!(
+            Event::from_row(&first).unwrap(),
+            Event::CiFailed {
+                rerun_failed: false,
+                ..
+            }
+        ));
+        let flake = Event::FlakeSuspected {
+            job: JobId(4),
+            commit: CommitSha("c1".to_string()),
+            what: "passed 20 local runs".to_string(),
+        };
+        let (name, payload) = flake.to_row().unwrap();
+        assert_eq!(name, "fix_ci.flake");
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), flake);
     }
 
     #[test]

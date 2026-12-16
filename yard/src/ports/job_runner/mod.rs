@@ -738,6 +738,13 @@ pub enum JobOutput {
     MainRed {
         what: String,
     },
+    /// A fix job that ended `blocked` with kind `flake`: a failing CI test
+    /// it could not make fail locally, whose log shows no cause in the
+    /// change (ci-throughput.md, section 3). `what` is the form's
+    /// `details`. The job failed; a `fix_ci` job reruns CI once on it.
+    Flake {
+        what: String,
+    },
     /// A job that ended `blocked` with kind `environment` or `denied`: the
     /// host or a tool stopped it, or a guard refused a command it needs
     /// (`docs/design/parks.md`, section 2). It parks.

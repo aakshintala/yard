@@ -589,15 +589,27 @@ impl Conductor<'_> {
         findings: Vec<Finding>,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
+        let spec = self.step_spec(at, kind, worktree, brief, findings)?;
+        self.job(at.step, at.run, &spec, on)
+    }
+
+    /// The spec of the `kind` job [`Self::step_job`] runs.
+    pub(super) fn step_spec(
+        &self,
+        at: StepRun<'_>,
+        kind: JobKind,
+        worktree: &Worktree,
+        brief: String,
+        findings: Vec<Finding>,
+    ) -> Result<JobSpec, Halt> {
         let StepRun {
             step,
             ticket,
-            run,
             facts,
             authors,
             ..
         } = at;
-        let spec = JobSpec {
+        Ok(JobSpec {
             models: None,
             command: None,
             quota: Default::default(),
@@ -629,7 +641,6 @@ impl Conductor<'_> {
             lane: Default::default(),
             token_limit: None,
             slot: None,
-        };
-        self.job(step, run, &spec, on)
+        })
     }
 }

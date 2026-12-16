@@ -152,7 +152,7 @@ fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outco
 
 #[test]
 fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let (rows, outcome) = amended(&world, ticket, "c1");
 
@@ -180,7 +180,7 @@ fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
 
 #[test]
 fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothing() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     // Someone else pushed x1 over c1.
     let (_, outcome) = amended(&world, ticket, "x1");
@@ -213,7 +213,7 @@ fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
 
 #[test]
 fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is_retried() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
@@ -251,7 +251,7 @@ fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is
 
 #[test]
 fn a_push_that_landed_without_its_event_is_recorded_and_the_branch_moved_with_receipts_kept() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     parked_at_push(&world, ticket, "x1");
     // The push put b1, a1's tree on c1, on the remote and the process
@@ -275,7 +275,7 @@ fn a_push_that_landed_without_its_event_is_recorded_and_the_branch_moved_with_re
 
 #[test]
 fn a_rebuild_whose_branch_was_moved_but_event_lost_is_recorded_not_taken_for_new_work() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     parked_at_push(&world, ticket, "x1");
     world.git.set_parents("b1", &["c1"]);
