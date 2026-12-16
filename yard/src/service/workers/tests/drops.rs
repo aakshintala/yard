@@ -14,6 +14,15 @@ const START: i64 = 1_797_328_800_000;
 /// its dir, its address, its shared state and its count of unregistered
 /// places.
 fn watched(name: &str, drops: Drops) -> (PathBuf, String, Arc<Shared>, Arc<AtomicUsize>) {
+    watched_within(name, drops, REGISTER_TIMEOUT)
+}
+
+/// [`watched`], giving a peer `register_timeout` to send its register.
+fn watched_within(
+    name: &str,
+    drops: Drops,
+    register_timeout: Duration,
+) -> (PathBuf, String, Arc<Shared>, Arc<AtomicUsize>) {
     let dir = crate::testing::temp_path(&format!("listen-drops-{name}"));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -28,6 +37,7 @@ fn watched(name: &str, drops: Drops) -> (PathBuf, String, Arc<Shared>, Arc<Atomi
         yard: PathBuf::from("yard"),
         shared: shared.clone(),
         silence: SILENCE,
+        register_timeout,
     };
     let open = Arc::new(AtomicUsize::new(0));
     let counting = open.clone();
@@ -56,7 +66,10 @@ fn connect_and_close(addr: &str) {
 /// logged, and the sixteen timeouts of one peer make one line.
 #[test]
 fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
-    let (dir, addr, shared, open) = watched("idle", Drops::default());
+    // The idle peers are all connected and counted, then the one over the
+    // cap is refused, within this: the listener takes each at once.
+    let within = Duration::from_millis(300);
+    let (dir, addr, shared, open) = watched_within("idle", Drops::default(), within);
     let idle: Vec<TcpStream> = (0..MAX_UNREGISTERED)
         .map(|_| TcpStream::connect(&addr).unwrap())
         .collect();
@@ -78,14 +91,14 @@ fn idle_peers_are_capped_and_closed_once_the_register_time_is_up() {
         shared.drops.lines()
     );
     for mut stream in idle {
-        stream.set_read_timeout(Some(REGISTER_TIMEOUT * 2)).unwrap();
+        stream.set_read_timeout(Some(within * 2)).unwrap();
         assert_eq!(stream.read(&mut byte).unwrap(), 0);
     }
-    assert!(started.elapsed() < REGISTER_TIMEOUT + Duration::from_secs(2));
-    let quiet = lines_of(&shared, "sent no whole register within 5 s");
+    assert!(started.elapsed() < within + Duration::from_secs(2));
+    let quiet = lines_of(&shared, "sent no whole register within 0.3 s");
     assert_eq!(
         quiet,
-        ["yardd: dropped 127.0.0.1: sent no whole register within 5 s"]
+        ["yardd: dropped 127.0.0.1: sent no whole register within 0.3 s"]
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

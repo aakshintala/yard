@@ -110,9 +110,12 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         send_mid_run: true,
     };
     let started = Instant::now();
-    assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
+    assert_eq!(
+        absent.wait_for(&job, Duration::from_millis(300)).unwrap(),
+        None
+    );
     assert!(
-        started.elapsed() >= Duration::from_millis(1900),
+        started.elapsed() >= Duration::from_millis(290),
         "the wait returned after {:?}",
         started.elapsed()
     );

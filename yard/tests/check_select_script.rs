@@ -138,6 +138,7 @@ fn the_check_always_runs_the_scans_clippy_and_the_test_build() {
     for part in [
         "would run repo-checks: (cd . && sh yard/scripts/repo-checks.sh)",
         "would run file-size: (cd yard && bash scripts/file-size.sh)",
+        "would run quarantine: (cd yard && bash scripts/quarantine-check.sh)",
         "would run fmt: (cd yard && cargo fmt --check)",
         "would run clippy: (cd yard && cargo clippy --all-targets -- -D warnings)",
         "would run build: (cd yard && cargo test --all-targets --no-run)",
