@@ -20,10 +20,9 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// The protocol both sides speak: a worker whose `register.protocol` differs
 /// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
 /// with any change to a message either side sends: a new message or call, a
-/// new required field, a changed meaning. `PROTOCOL` changes with the
-/// messages, which the crate version does not (t-719): the test in
-/// `protocol/fingerprint.rs` fails when this module's types change and it
-/// did not, and regenerates it in `protocol/version.rs`.
+/// new required field, a changed meaning (t-719): the test in
+/// `protocol/fingerprint.rs` fails until it is raised, and regenerates it in
+/// `protocol/version.rs`.
 pub use version::PROTOCOL;
 mod version;
 
