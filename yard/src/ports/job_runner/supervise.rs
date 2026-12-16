@@ -876,16 +876,66 @@ mod tests {
         assert_eq!(result, "0", "{log}");
     }
 
-    /// `--total-timeout-ms` runs across the boundary: the build takes 1.2 s of
-    /// 2 s, the test starts (its marker exists) and is killed 1.2 s later,
-    /// though its own limit is far off. A total that started over for the
-    /// test would let it go and end `0`.
+    /// Run a split check on the real clock: the build and test commands are
+    /// given as shell text. Returns the result, the log, how long it took and
+    /// the directory (removed by the caller). The clock is registered, so
+    /// the run leaves other tests' processes alone.
+    fn run_timed(
+        tag: &str,
+        limits: &[&str],
+        build: &str,
+        test: &str,
+    ) -> (String, String, Duration, PathBuf) {
+        let dir = crate::testing::temp_path(tag);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        advance(&dir, Duration::ZERO);
+        let mut argv = vec!["--dir", dir.to_str().unwrap()];
+        argv.extend_from_slice(limits);
+        argv.extend([
+            "--merge-stderr",
+            "--then",
+            test,
+            "--",
+            "/bin/sh",
+            "-c",
+            build,
+        ]);
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let began = Instant::now();
+        let result = run(&args).unwrap();
+        let took = began.elapsed();
+        let log = fs::read_to_string(dir.join("stdout")).unwrap();
+        (result, log, took, dir)
+    }
+
+    /// `--total-timeout-ms` runs across the boundary: the build takes 0.9 s of
+    /// 1.5 s, the test starts (it writes a marker) and is killed at 1.5 s in
+    /// all. A total that started over for the test would end it at 2.4 s,
+    /// past the 2.25 s bound.
     #[test]
     fn the_total_limit_of_a_split_check_runs_across_both_halves() {
-        let limits = ["--timeout-ms", "600000", "--total-timeout-ms", "2000"];
-        let (result, log) = run_split("total-limit", &limits, [1200, 1200], false);
+        let limits = ["--timeout-ms", "600000", "--total-timeout-ms", "1500"];
+        let marker = crate::testing::temp_path("total-marker");
+        let test = format!("touch '{}'; sleep 30", marker.display());
+        let (result, log, took, dir) = run_timed("total-limit", &limits, "sleep 0.9", &test);
+        let started = marker.exists();
+        let _ = fs::remove_file(&marker);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(started, "the test half never started: {log}");
         assert_eq!(result, "timeout", "{log}");
-        assert!(log.contains("timed out after 2 s"), "{log}");
+        assert!(log.contains("timed out"), "{log}");
+        assert!(took < Duration::from_millis(2250), "ran {took:?}: {log}");
+    }
+
+    /// Each half sleeps 0.4 s under a 0.6 s limit of its own; together they
+    /// run 0.8 s. Reusing the build's deadline for the test would kill it.
+    #[test]
+    fn a_split_check_whose_halves_each_fit_but_together_do_not_passes() {
+        let limits = ["--timeout-ms", "600"];
+        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 0.4", "sleep 0.4");
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(result, "0", "{log}");
     }
 
     /// Each half's deadline counts from its own start, and the combined one
