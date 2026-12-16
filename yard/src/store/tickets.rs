@@ -1493,6 +1493,36 @@ impl Store {
         Ok(ids)
     }
 
+    /// How many open tickets of `repo` have an open pull request, by yard's
+    /// own record: an `open_pr.done` with no `merge.done` or
+    /// `after_merge.pr_closed` after it, and whose latest park or unpark is
+    /// not a `pr_closed` park (a PR seen closed without merging, until an
+    /// unpark says it was reopened). A pull request no ticket owns is not
+    /// counted (order.md section 3, Open pull requests limit new starts).
+    pub fn open_ticket_prs(&self, repo: &str) -> Result<usize, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tickets
+             WHERE state = ?1 AND repo = ?2
+               AND EXISTS (
+                   SELECT 1 FROM events opened
+                   WHERE opened.ticket_id = tickets.id AND opened.name = 'open_pr.done'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM events ended
+                         WHERE ended.ticket_id = tickets.id AND ended.seq > opened.seq
+                           AND ended.name IN ('merge.done', 'after_merge.pr_closed'))
+                     AND NOT COALESCE((
+                         SELECT latest.name = 'parked'
+                                AND json_extract(latest.payload, '$.reason') = 'pr_closed'
+                         FROM events latest
+                         WHERE latest.ticket_id = tickets.id AND latest.seq > opened.seq
+                           AND latest.name IN ('parked', 'unparked')
+                         ORDER BY latest.seq DESC LIMIT 1), 0))",
+            params![text(&TicketState::Open)?, repo],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
+    }
+
     /// The ready list, oldest first.
     fn ready_by_id(&self) -> Result<Vec<Ticket>, StoreError> {
         let mut statement = self.conn.prepare(

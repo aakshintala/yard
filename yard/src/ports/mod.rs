@@ -57,6 +57,11 @@ pub enum PortError {
     /// A merge was refused because the PR cannot be merged as it stands.
     #[error("{port}: not mergeable: {message}")]
     NotMergeable { port: &'static str, message: String },
+    /// GitHub refused the App's merge because the PR changes a file under
+    /// `.github/workflows/` and the App lacks the `workflows` permission,
+    /// which it is never given: a person merges it by hand (t-909).
+    #[error("{port}: the merge changes a workflow file: {message}")]
+    WorkflowRefused { port: &'static str, message: String },
     /// The service asked for a wait longer than the adapter will sleep. The
     /// caller can wait `wait` and try the pass again later.
     /// The caller's claim on the ticket is gone, so the pass must stop: a

@@ -838,6 +838,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::NoIssue => "its PR title or commit format needs an issue it lacks",
         ParkReason::HostFit => "its host can run no model entry of its step",
         ParkReason::WorkflowEdit => "the change edits a workflow file",
+        ParkReason::MergeWorkflow => "merge this PR by hand: it changes a workflow file",
         ParkReason::SpecGap => "waiting on a ruling the ticket does not settle",
         ParkReason::CauseNotFound => "the diagnosis found no cause",
         ParkReason::NoCiJob => "no CI job proves the fix where the bug shows",

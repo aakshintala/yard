@@ -60,7 +60,7 @@ fn a_cap_over_an_in_process_hosts_config_takes_effect_at_the_config() {
 /// waits for a free lane like a new ticket.
 #[test]
 fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
-    let mut world = World::new("parked-lanes");
+    let mut world = World::with("parked-lanes", |text| repo_lanes_of_eight(text, 2));
     world.pending_ci();
     let [a, b, c, d] = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
 
@@ -253,7 +253,7 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
 /// they do not block each other.
 #[test]
 fn unparked_tickets_waiting_for_a_lane_do_not_block_one_another() {
-    let mut world = World::new("unparked-queue");
+    let mut world = World::with("unparked-queue", |text| repo_lanes_of_eight(text, 2));
     world.pending_ci();
     let [a, b, c, d] = ["a", "b", "c", "d"].map(|title| world.ticket(title, TicketKind::Task));
 
@@ -276,7 +276,7 @@ fn unparked_tickets_waiting_for_a_lane_do_not_block_one_another() {
 /// cap.
 #[test]
 fn an_unparked_ticket_still_waits_for_a_lane_after_a_later_record() {
-    let mut world = World::new("unparked-tier");
+    let mut world = World::with("unparked-tier", |text| repo_lanes_of_eight(text, 2));
     world.pending_ci();
     let [a, b, c] = ["a", "b", "c"].map(|title| world.ticket(title, TicketKind::Task));
 
