@@ -795,3 +795,36 @@ fn park_records_and_unknown_events_do_not_move_the_position() {
         }
     );
 }
+
+#[test]
+fn no_checks_and_conflicting_merges_main() {
+    let events = waiting_for_ci();
+    let pr = PrRead::Wait(PrWait::NoChecks {
+        mergeable: Mergeable::Conflicting,
+    });
+    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::MergeMain));
+}
+
+/// At the merge step too, a known conflict with no checks merges main; an
+/// unknown `mergeable` stays a wait, read again next pass.
+#[test]
+fn no_checks_and_conflicting_at_merge_merges_main() {
+    let events = up_to_review(&[]);
+    let conflicting = PrRead::Wait(PrWait::NoChecks {
+        mergeable: Mergeable::Conflicting,
+    });
+    assert_eq!(
+        at(&events, Some(&conflicting)),
+        Position::Run(Step::MergeMain)
+    );
+    let unknown = PrWait::NoChecks {
+        mergeable: Mergeable::Unknown,
+    };
+    assert_eq!(
+        at(&events, Some(&PrRead::Wait(unknown.clone()))),
+        Position::Wait {
+            step: Step::Merge,
+            on: Wait::Pr(unknown),
+        }
+    );
+}
