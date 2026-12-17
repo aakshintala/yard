@@ -173,27 +173,26 @@ impl Conductor<'_> {
         let commit = need(&facts.head, "a commit")?;
         // The diagnosis named a host whose local check proves the fix: a
         // check anywhere else proves nothing, so a mark a role changed or
-        // cleared since parks the ticket for a ruling on its proof.
-        let marked = match &facts.proof_host {
-            Some(_) => self.store.ticket(ticket.id)?.host_mark,
-            None => None,
-        };
-        if let Some(host) = &facts.proof_host
-            && marked.as_deref() != Some(host.as_str())
-        {
-            return Err(Halt::Park(ParkReport {
-                step,
-                reason: ParkReason::NoCiJob,
-                seen: format!(
-                    "the diagnosis proves the fix by the local check on host {host}, and the \
-                     ticket is {} now",
-                    match &marked {
-                        Some(mark) => format!("marked host:{mark}"),
-                        None => "not marked for any host".to_string(),
-                    }
-                ),
-                logs: Vec::new(),
-            }));
+        // cleared since, or a pass running on another host, parks the
+        // ticket for a ruling on its proof.
+        if let Some(host) = &facts.proof_host {
+            let marked = self.store.ticket(ticket.id)?.host_mark;
+            if marked.as_deref() != Some(host.as_str()) || self.host != *host {
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::NoCiJob,
+                    seen: format!(
+                        "the diagnosis proves the fix by the local check on host {host}, and \
+                         the ticket is {} while this pass runs on host {}",
+                        match &marked {
+                            Some(mark) => format!("marked host:{mark}"),
+                            None => "not marked for any host".to_string(),
+                        },
+                        self.host
+                    ),
+                    logs: Vec::new(),
+                }));
+            }
         }
         // The head's job is sent back to repair a failed check.
         if let Some(failure) = facts.check_failed.as_ref() {

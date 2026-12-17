@@ -352,3 +352,34 @@ fn a_hand_mark_mending_a_refusal_makes_the_check_on_that_host_the_proof() {
     assert_eq!(run_on(&world, ticket, "mac", &marks), done());
     assert!(world.job_kinds().contains(&JobKind::Check));
 }
+
+/// F-4489: the proof is the check on the diagnosed host, so a pass that
+/// runs on another host parks before its check even when the ticket is
+/// marked for the diagnosed host (a mark set while that pass was building).
+#[test]
+fn a_check_by_a_pass_on_another_host_is_no_proof() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Bug, &[]);
+    mac_only(&world, Some("mac"));
+    run_on(&world, ticket, "test-host", &[("mac", None)]);
+    world.store.release_claim(ticket, "run@test-host").ok();
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("mac")
+    );
+
+    let mut conductor = world.conductor("run@mac");
+    conductor.host = "test-host".to_string();
+    let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+
+    assert_eq!(report.step, Step::Check);
+    assert_eq!(report.reason, ParkReason::NoCiJob);
+    assert!(
+        report.seen.contains("runs on host test-host"),
+        "{}",
+        report.seen
+    );
+    assert!(!world.job_kinds().contains(&JobKind::Check));
+}
