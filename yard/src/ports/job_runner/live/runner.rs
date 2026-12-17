@@ -22,7 +22,16 @@ impl LiveJobRunner {
             sccache_wait: super::sccache::START_WAIT,
             #[cfg(test)]
             sample_every: None,
+            own_env: super::process_env,
         }
+    }
+
+    /// This runner with `lookup` as the worker's own environment for a model
+    /// job's bare `check_env` entries.
+    #[cfg(test)]
+    pub(crate) fn with_own_env(mut self, lookup: fn(&str) -> Option<OsString>) -> LiveJobRunner {
+        self.own_env = lookup;
+        self
     }
 
     /// This runner with `wait` as the limit on each detached sccache
@@ -304,7 +313,9 @@ impl LiveJobRunner {
         if kind != JobKind::Activation {
             if !order.thread_env.is_empty() {
                 let entries = order.thread_env.iter().map(String::as_str);
-                for (name, value) in super::check_env_values(entries, &self.config.path) {
+                for (name, value) in
+                    super::check_env_values_from(entries, &self.config.path, self.own_env)
+                {
                     command.env(name, value);
                 }
             } else if self.config.test_threads > 0 {

@@ -855,6 +855,9 @@ pub struct LiveJobRunner {
     /// test whose measured runs are shorter than the second it takes.
     #[cfg(test)]
     sample_every: Option<Duration>,
+    /// The worker's own environment as a test gives it, for the bare
+    /// `check_env` entries of a model job; [`process_env`] outside a test.
+    own_env: fn(&str) -> Option<OsString>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -865,6 +868,11 @@ fn failed(message: String) -> PortError {
         port: "job_runner",
         message,
     }
+}
+
+/// This process's own value of `name`.
+fn process_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
 }
 
 /// The note a job recorded `lost` carries.

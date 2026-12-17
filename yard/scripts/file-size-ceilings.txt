@@ -222,7 +222,7 @@
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 2816 yard/src/ports/github/live/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here; t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here; t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 6861 yard/src/ports/job_runner/live/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -252,9 +252,9 @@
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
@@ -262,18 +262,18 @@
 7146 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-608: the lease-check interval beside the lease, its --lease-check-ms flag, and the call to the test-only sccache guard
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-535: the Order carries a model job's token_limit to its supervisor
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-645: a model job's environment names its worktree, YARD_WORKTREE (3 lines)
 # t-645: a check is told its checkout, YARD_WORKTREE (3 lines)
 # t-638: a check run reads its failed and flaky tests from the test_report JUnit file when the repo sets one
 # t-638: a successful targeted rerun flakes only what its test report shows passing
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
@@ -283,7 +283,7 @@
 7015 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 # t-232 pipelines load from config: grew again after main moved under the branch
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -303,7 +303,7 @@
 2876 yard/src/ports/github/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
 7091 yard/src/ports/job_runner/live/tests.rs
@@ -756,7 +756,7 @@
 # t-638: test_report setting and its fields, on top of merges of main
 7065 yard/src/config.rs
 # t-638: test_report setting and its fields, on top of merges of main
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-638: test_report setting and its fields, on top of merges of main
 7143 yard/src/ports/job_runner/live/tests.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -808,7 +808,7 @@
 1591 yard/src/store/mod.rs
 # t-714: the check's YARD_WORKTREE is made canonical where it is set, beside the other check env
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
 7174 yard/src/ports/job_runner/live/tests.rs
 # t-659: park_clean keys and the boxed read_config, as merged with main again
@@ -924,7 +924,7 @@
 # t-181: the test for the System tab's builds table sits with the other System tests
 6294 yard/console/app.test.js
 # t-181: a check's result carries its peak memory and its run and base times
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-181: the system read passes each host's slot count and slot directories to the builds rows
 1725 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, through the hold ledger
@@ -945,7 +945,7 @@
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (the wait between ticks gives the feed reader its turns)
 397 yard/src/dispatcher.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 7177 yard/src/ports/job_runner/live/tests.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -969,7 +969,7 @@
 # t-185: registering model_pins.rs and its ModelPin
 1599 yard/src/store/mod.rs
 # t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
-1106 yard/src/ports/job_runner/live.rs
+1114 yard/src/ports/job_runner/live.rs
 # t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
 7175 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
@@ -1150,8 +1150,8 @@
 # t-181: the conductor reports a check's measures; the split tickets cut it after this lands (D-181-3)
 9837 yard/src/conductor/drive.rs
 # t-181: a check's result carries its measures; the split tickets cut it after this lands (D-181-3)
-# t-446: the check_env lookup split and the thread_env plumbing: 1097 -> 1106 lines
-1106 yard/src/ports/job_runner/live.rs
+# t-446: the check_env lookup split, the thread_env plumbing and a test-only own-env lookup: 1097 -> 1114 lines
+1114 yard/src/ports/job_runner/live.rs
 # t-181: the system read passes the host's slots to the builds rows; the split tickets cut it after this lands (D-181-3)
 1732 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, kept across takes; the split tickets cut it after this lands (D-181-3)

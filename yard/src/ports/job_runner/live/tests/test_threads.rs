@@ -100,13 +100,13 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
     assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "7");
 
-    // A bare inherit: the job gets the runner's own value, or the order's
-    // 11 when the runner has none; which one depends on the host running
-    // the test, but never the host's `test_threads`, set here to a value no
-    // environment holds.
+    // A bare inherit: the job gets the worker's own value, 5, over the
+    // order's 11 and the host's 9973.
     config.test_threads = 9973;
     config.check_env = vec!["RUST_TEST_THREADS".to_string()];
-    let runner = LiveJobRunner::new(config.clone());
+    let own: fn(&str) -> Option<OsString> =
+        |name| (name == "RUST_TEST_THREADS").then(|| "5".into());
+    let runner = LiveJobRunner::new(config.clone()).with_own_env(own);
     let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
     assert_eq!(order.thread_env, ["RUST_TEST_THREADS"]);
     order
@@ -114,23 +114,27 @@ fn a_test_threads_the_repos_check_env_names_wins_over_the_hosts() {
         .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
     let job = runner.launch("t-3-build-1-2", &order).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let threads = fs::read_to_string(setup.bin("run-2.threads")).unwrap();
-    // The exact inherited value is checked by
-    // `a_bare_test_threads_entry_inherits_the_workers_own_value`, which
-    // gives the lookup; here the host's value must not be applied.
-    assert_ne!(threads, "9973");
+    assert_eq!(fs::read_to_string(setup.bin("run-2.threads")).unwrap(), "5");
 
-    config.test_threads = 4;
-
-    // No entry names it: the host's value, whatever the runner's own
-    // environment holds.
-    config.check_env = vec!["CI".to_string()];
-    let runner = LiveJobRunner::new(config);
-    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
-    assert!(order.thread_env.is_empty());
+    // A bare inherit the worker has no value for sets nothing: the order's
+    // 11 stays.
+    let runner = LiveJobRunner::new(config.clone()).with_own_env(|_| None);
     let job = runner.launch("t-3-build-1-3", &order).unwrap();
     assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    assert_eq!(fs::read_to_string(setup.bin("run-3.threads")).unwrap(), "4");
+    assert_eq!(
+        fs::read_to_string(setup.bin("run-3.threads")).unwrap(),
+        "11"
+    );
+
+    // No entry names it: the host's 4 wins over a worker value of 5.
+    config.test_threads = 4;
+    config.check_env = vec!["CI".to_string()];
+    let runner = LiveJobRunner::new(config).with_own_env(own);
+    let order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
+    assert!(order.thread_env.is_empty());
+    let job = runner.launch("t-3-build-1-4", &order).unwrap();
+    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
+    assert_eq!(fs::read_to_string(setup.bin("run-4.threads")).unwrap(), "4");
 }
 
 /// A bare `RUST_TEST_THREADS` entry passes on the worker's own value, exactly,
