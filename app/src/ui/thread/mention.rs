@@ -39,6 +39,11 @@ fn choices(t: &Thread, q: &str) -> Vec<String> {
         .collect()
 }
 
+/// Where the `@` of the open list stands.
+pub(super) fn opened_at(t: &Thread) -> Option<usize> {
+    t.mention.map(|m| m.at)
+}
+
 /// Follows a change of the draft: a typed `@` that starts a name opens the list, and the list
 /// closes once the caret is out of the name.
 pub(super) fn follow(t: &mut Thread, before: &str) {
@@ -59,9 +64,25 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
             at: edit.focus - 1,
             marked: 0,
         }),
-        (Some(m), _) if query(edit, &m).is_some() => Some(m),
+        // A paste into the name is not a name typed: the list closes, and no pill follows.
+        (Some(m), _)
+            if query(edit, &m).is_some()
+                && edit.text.chars().count().abs_diff(before.chars().count()) <= 1 =>
+        {
+            Some(m)
+        }
         _ => None,
     };
+}
+
+/// Keeps the draft after text was put in as it stands (a paste): the list follows the change,
+/// but nothing in the text is read as typed.
+pub(in crate::ui) fn pasted(st: &mut State, id: u64) {
+    if let Some(t) = find(st, id) {
+        follow(t, &t.before.clone());
+        t.before = t.draft.text.clone();
+    }
+    keep_draft(st, id);
 }
 
 /// The @ control: types `@` and opens the list.

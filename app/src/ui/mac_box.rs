@@ -157,6 +157,14 @@ fn changed(st: &mut State, to: Target) {
     }
 }
 
+/// Keeps the draft after text put in as it stands: Markdown in it is not converted as typed.
+fn pasted(st: &mut State, to: Target) {
+    match to {
+        Target::Reply(id) => thread::mention::pasted(st, id),
+        Target::NewThread => channel::pasted(st),
+    }
+}
+
 fn send(st: &mut State, to: Target) {
     match to {
         Target::Reply(id) => thread::send(st, id),
@@ -344,7 +352,7 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
             }
             if let Some(edit) = edit(st, to) {
                 edit.insert(c.text());
-                changed(st, to);
+                pasted(st, to);
             }
         });
         return true;
@@ -417,7 +425,7 @@ pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
     let taken = rich::paste_url(edit, c.text())
         || (!c.is_rich() && rich::paste_markdown(edit, c.text(), &[]));
     if taken {
-        changed(st, to);
+        pasted(st, to);
     }
     taken
 }
@@ -952,6 +960,40 @@ mod tests {
         assert_eq!(markdown(&mut rt), "[https://x.io](https://y.io)");
     }
 
+    /// One character put in by Command-Shift-V is text, not typing: a `*` that would close
+    /// `**bold**` typed stays an asterisk.
+    #[test]
+    fn one_character_pasted_is_never_read_as_typed_markdown() {
+        let (mut rt, clip) = with_clipboard();
+        type_reply(&mut rt, "**bold*");
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "**bold*");
+        plain_paste(&mut rt, &clip, "*");
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "**bold**");
+        assert!(edit.marks().is_empty(), "the asterisks are text, not bold");
+        assert_eq!(markdown(&mut rt), "\\*\\*bold\\*\\*");
+    }
+
+    /// A role's name that was pasted, by either paste, is text when a space follows it: no pill,
+    /// no tag. Typed from `@`, the same name is a pill (the test above).
+    #[test]
+    fn a_role_name_pasted_then_a_space_is_text_and_tags_nobody() {
+        let (mut rt, clip) = with_clipboard();
+        type_reply(&mut rt, "hi ");
+        paste_in(&mut rt, ClipboardContent::new("@surveyor"));
+        type_reply(&mut rt, " ");
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "hi @surveyor ");
+        assert!(rich::tags(edit).is_empty());
+        assert!(rich::pills(edit).is_empty());
+        plain_paste(&mut rt, &clip, "@flywheel");
+        type_reply(&mut rt, " ");
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "hi @surveyor @flywheel ");
+        assert!(rich::tags(edit).is_empty());
+        assert!(rich::pills(edit).is_empty());
+    }
+
     /// An image on the clipboard and no text: Command-Shift-V puts in no text and attaches
     /// nothing, and a clipboard with nothing in it leaves nothing armed for the next paste.
     #[test]
@@ -1267,14 +1309,25 @@ mod tests {
 
     /// Plain `---` in the box is three hyphens in the thread, not a rule or a heading.
     #[test]
-    fn plain_dashes_typed_in_the_box_are_dashes_in_the_thread() {
-        for typed in ["---", "text\n---", "text\n===", "-"] {
+    fn plain_markdown_typed_in_the_box_is_the_same_text_in_the_thread() {
+        for typed in [
+            "---",
+            "text\n---",
+            "text\n===",
+            "-",
+            "&copy; and &amp;",
+            "    four spaces",
+        ] {
             let sent = rich::to_markdown(&rich::rich(TextEdit::new(typed)));
             let (mut rt, _, _) = box_and_post(&sent);
             // The box held the same words: empty it, so the texts left are the post's.
             rt.update(|st, _| *thread::draft(st, 500) = TextEdit::new(""));
             frame(&mut rt);
-            let shown = texts(&rt);
+            // The thread sets a name it links apart with bidi marks; they are not text.
+            let shown: Vec<String> = texts(&rt)
+                .iter()
+                .map(|t| t.replace(['\u{2066}', '\u{2069}'], ""))
+                .collect();
             let last = typed.rsplit('\n').next().unwrap();
             assert!(
                 shown.iter().any(|t| t.contains(last)),

@@ -968,8 +968,10 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
         return;
     };
     if t.draft.is_rich() {
+        // The `@` of the list this box opened is where a name typed from it begins.
+        let at = mention::opened_at(t);
         mention::follow(t, &t.before.clone());
-        rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()));
+        rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
     }
     t.before = t.draft.text.clone();
     let words = rich::to_markdown(&t.draft);

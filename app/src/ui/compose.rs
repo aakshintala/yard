@@ -323,8 +323,17 @@ impl Draft {
     pub fn changed(&mut self, names: &Names, new_thread: bool) {
         if self.edit.is_rich() {
             // Typed Markdown becomes marks; `@role` stays this box's own pick.
-            rich::typed(&mut self.edit, &self.last, &[]);
+            rich::typed(&mut self.edit, &self.last, &[], None);
         }
+        self.follow_text(names, new_thread);
+    }
+
+    /// `changed` for text put in as it stands (a paste): nothing in it is read as typed.
+    pub fn pasted(&mut self, names: &Names, new_thread: bool) {
+        self.follow_text(names, new_thread);
+    }
+
+    fn follow_text(&mut self, names: &Names, new_thread: bool) {
         let now = self.edit.text.clone();
         if now == self.last {
             return self.follow_caret();

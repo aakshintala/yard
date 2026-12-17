@@ -329,9 +329,16 @@ fn escape(seg: &str, before: Option<char>, after: Option<char>, start: bool) -> 
         let next = chars.get(i + 1).copied().or(after);
         let intraword =
             prev.is_some_and(char::is_alphanumeric) && next.is_some_and(char::is_alphanumeric);
+        // `&copy;` and `&#169;` are one character to Markdown.
+        let entity = c == '&' && {
+            let mut name = chars[i + 1..].iter().skip_while(|&&n| n == '#');
+            let n = name.clone().take_while(|n| n.is_alphanumeric()).count();
+            n > 0 && name.nth(n) == Some(&';')
+        };
         match c {
             '\\' | '*' | '~' | '`' | '[' | ']' => out.push('\\'),
             '_' if !intraword => out.push('\\'),
+            '&' if entity => out.push('\\'),
             _ => {}
         }
         out.push(c);
@@ -359,6 +366,10 @@ fn escape(seg: &str, before: Option<char>, after: Option<char>, start: bool) -> 
         if digits > 0 && rest[digits..].starts_with('.') && spaced(digits + 1) {
             out.insert(lead + digits, '\\');
         }
+    }
+    // Four spaces open a code block, and no backslash escapes a space: the first is `&#x20;`.
+    if out.starts_with("    ") {
+        out.replace_range(..1, "&#x20;");
     }
     out
 }
@@ -505,6 +516,10 @@ fn parse_inline(s: &str, roles: &[String]) -> (String, Vec<MarkRange>) {
             {
                 plain(&mut toks, &s[i + 1..i + 2]);
                 i += 2;
+            }
+            '&' if s[i..].starts_with("&#x20;") => {
+                plain(&mut toks, " ");
+                i += 6;
             }
             '`' => {
                 let n = s[i..].len() - s[i..].trim_start_matches('`').len();
@@ -703,8 +718,10 @@ fn link(s: &str, i: usize) -> Option<(&str, String, usize)> {
 /// quote, three backticks start a code block, and `@role` and a space a pill when `role` is one
 /// of `roles`. Each is one undo step after the typing, so Command-Z right after keeps the
 /// characters typed. `before` is the text before the edit; anything but one character typed at
-/// the caret converts nothing. Returns whether it converted.
-pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String]) -> bool {
+/// the caret converts nothing. `at` is where the `@` of the role list typed in this box stands: a
+/// name that did not grow from it (pasted, or restored with the draft) is text, not a pill.
+/// Returns whether it converted.
+pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String], at: Option<usize>) -> bool {
     let (a, b) = edit.range();
     let t = &edit.text;
     if a != b || t.len() <= before.len() || !edit.is_rich() || edit.history_len().1 > 0 {
@@ -742,7 +759,7 @@ pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String]) -> bool {
             return true;
         }
     }
-    if c == ' ' && pill(edit, ls, &line, roles) {
+    if c == ' ' && pill(edit, ls, &line, roles, at) {
         return true;
     }
     if edit.has_mark(&Mark::Code) {
@@ -804,8 +821,15 @@ fn opener(line: &str, d: &str, after: &str) -> Option<usize> {
     Some(o)
 }
 
-/// `@role` and the space just typed: the name becomes a pill.
-fn pill(edit: &mut TextEdit, ls: usize, line: &str, roles: &[String]) -> bool {
+/// `@role` and the space just typed: the name becomes a pill, when it was typed from the `@` at
+/// `typed_at`.
+fn pill(
+    edit: &mut TextEdit,
+    ls: usize,
+    line: &str,
+    roles: &[String],
+    typed_at: Option<usize>,
+) -> bool {
     let Some(word) = line.strip_suffix(' ') else {
         return false;
     };
@@ -813,7 +837,8 @@ fn pill(edit: &mut TextEdit, ls: usize, line: &str, roles: &[String]) -> bool {
         return false;
     };
     let name = &word[at + 1..];
-    if name.is_empty()
+    if typed_at != Some(ls + at)
+        || name.is_empty()
         || !name.chars().all(name_char)
         || word[..at].chars().next_back().is_some_and(name_char)
         || !roles.iter().any(|r| r == name)
@@ -1085,7 +1110,11 @@ pub fn paste_markdown(edit: &mut TextEdit, pasted: &str, roles: &[String]) -> bo
         return false;
     }
     let md = from_markdown(pasted, roles);
-    if md.marks().is_empty() && md.blocks().iter().all(|b| *b == Block::Paragraph) {
+    // Text Markdown reads as itself (no mark, no block, no escape to undo) goes in as it is.
+    if md.text == pasted
+        && md.marks().is_empty()
+        && md.blocks().iter().all(|b| *b == Block::Paragraph)
+    {
         return false;
     }
     let (a, b) = edit.range();
@@ -1171,6 +1200,11 @@ mod tests {
             ("===", "\\==="),
             ("-", "\\-"),
             ("a-b\n--", "a-b\n\\--"),
+            ("&copy; &#169; &amp;", "\\&copy; \\&#169; \\&amp;"),
+            ("AT&T & co; &x", "AT&T & co; &x"),
+            ("    four", "&#x20;   four"),
+            ("a\n     five", "a\n&#x20;    five"),
+            ("   three", "   three"),
         ] {
             let edit = rich(TextEdit::new(typed));
             assert_eq!(to_markdown(&edit), md);
@@ -1223,7 +1257,10 @@ mod tests {
         assert_eq!(from_markdown("@nobody", &roles()).pills().count(), 0);
     }
 
+    /// `words` typed a key at a time, as the reply box's role list follows them: the `@` typed
+    /// opens it, and it holds until a space.
     fn typing(edit: &mut TextEdit, words: &str) {
+        let mut open = None;
         for c in words.chars() {
             let before = edit.text.clone();
             edit.key(
@@ -1233,7 +1270,13 @@ mod tests {
                 },
                 None,
             );
-            typed(edit, &before, &roles());
+            let at = open;
+            match c {
+                '@' => open = Some(edit.focus - 1),
+                ' ' => open = None,
+                _ => {}
+            }
+            typed(edit, &before, &roles(), at);
         }
     }
 
@@ -1284,6 +1327,22 @@ mod tests {
             (e.text.as_str(), e.active_block()),
             ("- ", Block::Paragraph)
         );
+    }
+
+    #[test]
+    fn a_name_pasted_or_restored_is_not_a_pill_when_a_space_follows_it() {
+        // `@surveyor` already in the box, then a space typed after it.
+        for md in ["@surveyor", "hi @surveyor"] {
+            let mut e = restore(md, &[], false);
+            e.set_caret(e.text.len());
+            typing(&mut e, " ");
+            assert_eq!(e.pills().count(), 0, "{md:?}");
+            assert!(tags(&e).is_empty(), "{md:?}");
+        }
+        // The same name typed in the box is one.
+        let mut e = rich(TextEdit::default());
+        typing(&mut e, "@surveyor ");
+        assert_eq!(tags(&e), ["surveyor"]);
     }
 
     fn tab_key(shift: bool) -> KeyEvent {
@@ -1444,6 +1503,14 @@ mod tests {
         assert_eq!(to_markdown(&e), "start **bold** and `code`");
         e.undo();
         assert_eq!(e.text, "start ");
+        // Escapes in pasted Markdown are read: `\*x\*` is the text `*x*`, and sends as escaped.
+        let mut e = from_markdown("a ", &roles());
+        assert!(paste_markdown(&mut e, "\\*x\\*", &roles()));
+        assert_eq!(e.text, "a *x*");
+        assert!(e.marks().is_empty());
+        assert_eq!(to_markdown(&e), "a \\*x\\*");
+        let mut e = from_markdown("a ", &roles());
+        assert!(!paste_markdown(&mut e, "plain words", &roles()));
         let mut e = from_markdown("```\n\n```", &roles());
         assert!(!paste_markdown(&mut e, "**not**", &roles()));
     }

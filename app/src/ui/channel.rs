@@ -615,6 +615,15 @@ pub(super) fn changed(st: &mut State) {
     keep(st);
 }
 
+/// `changed` for text put in as it stands: nothing in it is read as typed.
+pub(super) fn pasted(st: &mut State) {
+    if let Some(c) = find(st) {
+        let names = c.names.clone();
+        c.draft.pasted(&names, true);
+    }
+    keep(st);
+}
+
 fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     // On iPhone Tab is still the way to the rows' Copy buttons; only the Mac's box picks with it.
     if st.device.phone && ev.key == rune::Key::Tab {
