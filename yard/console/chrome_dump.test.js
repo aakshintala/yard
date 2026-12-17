@@ -161,6 +161,38 @@ exec sleep 60
     assert.equal(out.trim(), "rejected", "devtools: the crashed launch rejects");
     assert.ok(Date.now() - started < 8000, "devtools: nothing keeps polling for the port after Chrome exits");
 
+    // Chrome that hangs on its first launch and never writes its port (t-993) is started once more, in a fresh profile dir.
+    {
+      const slow = path.join(dir, "slow"), slowCount = path.join(dir, "slow.count");
+      fs.writeFileSync(slow, `#!/bin/bash
+n=$(cat '${slowCount}' 2>/dev/null || echo 0); echo $((n + 1)) > '${slowCount}'
+if [ "$n" -lt 1 ]; then exec sleep 60; fi
+for a in "$@"; do case "$a" in --user-data-dir=*) p="\${a#--user-data-dir=}";; esac; done
+printf '4321\\n/devtools/browser/x\\n' > "$p/DevToolsActivePort"
+exec sleep 60
+`, { mode: 0o755 });
+      const prof3 = fs.mkdtempSync(path.join(dir, "prof-"));
+      const { port, stop } = await launchDevtools(slow, [`--user-data-dir=${prof3}`], prof3, { log: quiet, portMs: 500, graceMs: 200 });
+      await stop();
+      assert.equal(port, 4321, "devtools: a first launch that never wrote its port is retried once");
+    }
+
+    // Chrome that never writes its port on either try rejects as the host's failure, naming both tries, and leaves no
+    // profile dir of its own behind (t-993).
+    {
+      const hung = path.join(dir, "hung"), hungCount = path.join(dir, "hung.count");
+      fs.writeFileSync(hung, `#!/bin/bash
+n=$(cat '${hungCount}' 2>/dev/null || echo 0); echo $((n + 1)) > '${hungCount}'
+exec sleep 60
+`, { mode: 0o755 });
+      const prof4 = fs.mkdtempSync(path.join(dir, "prof-"));
+      const e = await launchDevtools(hung, [`--user-data-dir=${prof4}`], prof4, { log: quiet, portMs: 300, graceMs: 200 }).then(() => null, e => e);
+      assert.ok(e && e.infra, "devtools: a Chrome that never starts is an infrastructure failure: " + (e && e.message));
+      assert.match(e.message, /first try: .*never written.*second try, in a fresh profile dir: .*never written/, "devtools: the error names both tries");
+      assert.equal(Number(fs.readFileSync(hungCount, "utf8")), 2, "devtools: a Chrome that never writes its port is started twice, not more");
+      assert.deepEqual(fs.readdirSync(dir).filter(f => f.startsWith(path.basename(prof4) + "-retry-")), [], "devtools: the retry's profile dir is removed");
+    }
+
     console.log("chrome_dump.test.js: ok");
   } catch (e) {
     console.error("FAIL", e.message);

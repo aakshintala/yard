@@ -1232,6 +1232,8 @@ function olderPage(d) {
   try {
     ({ stop: stopChrome, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], profile,
       { probe: async port => (await openPage(port)).close() }));
+    // The launch may start Chrome more than once (a retry, t-533, t-993); no page may start it again after.
+    const launches = started.filter(f => f === chrome).length;
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
     nearLog.length = 0;
     const ctl = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><pre id="result"></pre><img src="${farUrl}/control.png" onload="result.textContent='seen'" onerror="result.textContent='seen'">`));
@@ -2110,11 +2112,12 @@ function olderPage(d) {
       console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
     // One Chrome serves every page of the run (t-685): a Chrome for each page would start the program again.
-    assert.equal(started.filter(f => f === chrome).length, 1, "Chrome was started once for the whole run: " + started.join(" "));
+    assert.equal(started.filter(f => f === chrome).length, launches, "Chrome was started once for the whole run: " + started.join(" "));
   } catch (e) { failed = e; }
   if (stopChrome) await stopChrome();
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  if (failed) { console.error("FAIL headless Chrome:", failed.message); process.exit(1); }
+  // Chrome that never started, on both tries, is the host's failure, not the page's: INFRA, not FAIL (t-993).
+  if (failed) { console.error(failed.infra ? "INFRA headless Chrome:" : "FAIL headless Chrome:", failed.message); process.exit(1); }
   process.exit(0);
 })();
