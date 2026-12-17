@@ -417,3 +417,32 @@ fn a_wait_that_ends_on_a_merge_is_followed_by_the_repair_not_another_wait() {
     assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
 }
+
+/// t-987: A's own wait_ci merges main and pushes the merge commit, a commit
+/// B's clone never fetched. B's pass reads it for the overlap and waits on
+/// A, with no failed read.
+#[test]
+fn a_pass_over_b_reads_the_merge_of_main_a_pushed() {
+    let world = World::new();
+    // A reaches the CI wait, GitHub shows it conflicting, and its next pass
+    // merges main: its pushed head becomes the merge commit.
+    let a = ahead(&world, &["src/widget.rs"]);
+    super::models_and_titles::conflict_on(&world, "c1");
+    world.git.set_merge_main(MergeMain::Merged(sha("m1")));
+    world.run(a);
+    let merged = pushed(&world, a);
+    assert_eq!(merged, sha("m1"), "A did not push its merge of main");
+    assert_eq!(times(&world, a, "wait_ci.merged_main"), 1);
+    world
+        .git
+        .set_pushed_paths_of(&merged, &["src/widget.rs", "src/main_file.rs"]);
+
+    let b = behind(&world, &["src/widget.rs"]);
+    let report = world.run(b);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {a} (src/widget.rs)").as_str()),
+        "{report:?}"
+    );
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
+}
