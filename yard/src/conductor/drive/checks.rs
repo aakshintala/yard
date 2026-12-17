@@ -2,7 +2,12 @@
 
 use super::*;
 use crate::config::QUARANTINE_DIR;
-use crate::ports::git::DirFile;
+use crate::ports::git::{DirFile, Worktree};
+use crate::store::Quarantine;
+
+/// The directory and name of the quarantine list before it became a
+/// directory.
+const OLD_QUARANTINE_LIST: (&str, &str) = ("yard/scripts", "quarantine.txt");
 
 impl Conductor<'_> {
     /// CI failed on the pushed head for good and the ticket parks
@@ -67,7 +72,8 @@ impl Conductor<'_> {
     /// `tests` failed on `commit` and passed when rerun, in CI or in the
     /// local check (`seen`). Record each one's sighting, file a flake ticket
     /// for each one seen before, open again one closed quiet (neither when
-    /// the repo sets `file_flake_tickets = false`), and append
+    /// the repo sets `file_flake_tickets = false`; a test main quarantines is
+    /// still noted on its listed ticket), and append
     /// `then`: one transaction, so a pass that dies writes none of it and
     /// the next pass counts no sighting twice. The earlier sightings are read
     /// in that transaction too, so of two tickets' first sightings the later
@@ -97,12 +103,10 @@ impl Conductor<'_> {
                  It had done the same before, so it is flaky.",
                 ticket.id
             );
-            if self.config().file_flake_tickets {
-                file.push((
-                    test.clone(),
-                    filed(ticket, format!("{FLAKY_TITLE}{test}"), body),
-                ));
-            }
+            file.push((
+                test.clone(),
+                filed(ticket, format!("{FLAKY_TITLE}{test}"), body),
+            ));
             then.push(row(&Event::FlakeSeen {
                 test: test.clone(),
                 commit: commit.clone(),
@@ -125,7 +129,10 @@ impl Conductor<'_> {
             "flake.seen",
             "flake.filed",
             &file,
-            &quarantined,
+            Quarantine {
+                listed: &quarantined,
+                filing: self.config().file_flake_tickets,
+            },
             &then,
         )?;
         Ok(())
@@ -148,12 +155,31 @@ impl Conductor<'_> {
         let entries = match self.git.main_dir(&worktree, QUARANTINE_DIR) {
             Ok(entries) if !entries.is_empty() => entries,
             // Main has no entries, or its read failed: the branch's own.
-            _ => self
-                .git
-                .dir_at(&worktree, commit, QUARANTINE_DIR)
-                .unwrap_or_default(),
+            _ => {
+                let own = self
+                    .git
+                    .dir_at(&worktree, commit, QUARANTINE_DIR)
+                    .unwrap_or_default();
+                if own.is_empty() {
+                    return Ok(self.old_list_at(&worktree, commit));
+                }
+                own
+            }
         };
         Ok(quarantine_entries(&entries))
+    }
+
+    /// The branch's quarantine list in its old form, the file
+    /// `yard/scripts/quarantine.txt` (a line a test and its ticket), at
+    /// `commit`: a branch cut before the list became a directory still holds
+    /// it (D-978-3). It is read as a file of its directory; none when it, or
+    /// the directory, cannot be read.
+    fn old_list_at(&self, worktree: &Worktree, commit: &CommitSha) -> Vec<(String, TicketId)> {
+        let (dir, name) = OLD_QUARANTINE_LIST;
+        let files = self.git.dir_at(worktree, commit, dir).unwrap_or_default();
+        let text = files.iter().find(|(file, _)| file == name);
+        text.map(|(_, text)| old_quarantine_lines(text))
+            .unwrap_or_default()
     }
 
     /// What the repair brief says of each failed test with an open flake
@@ -876,6 +902,21 @@ pub(super) fn quarantine_entries(entries: &[DirFile]) -> Vec<(String, TicketId)>
         .filter_map(|(name, text)| {
             let ticket = text.lines().next()?.trim().parse().ok()?;
             Some((name.clone(), ticket))
+        })
+        .collect()
+}
+
+/// The `(test, ticket)` of each line of the old quarantine file: blank lines,
+/// `#` comments and a line with no ticket id after its test are skipped.
+fn old_quarantine_lines(text: &str) -> Vec<(String, TicketId)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let test = words.next()?;
+            let ticket = words.next()?.parse().ok()?;
+            Some((test.to_string(), ticket))
         })
         .collect()
 }

@@ -165,3 +165,42 @@ fn the_fallback_reads_the_list_at_the_sighted_commit_not_the_branchs_later_head(
     assert!(flake_tickets(&world).is_empty());
     assert_eq!(noted(&world, fixing).len(), 2);
 }
+
+/// F-4415: a branch cut before the list became a directory holds the old
+/// file `yard/scripts/quarantine.txt`; with main unreadable, that is read.
+#[test]
+fn the_fallback_reads_the_old_list_file_a_branch_cut_before_the_directory_holds() {
+    let world = World::new();
+    let fixing = listed(&world);
+    world.git.set_main_unreadable(true);
+    let old = format!("# Flaky tests\n\nwidgets::other t-1\n{FLAKY} {fixing}\n");
+    world.git.set_branch_dir(
+        "yard/scripts",
+        &[("quarantine.txt", &old), ("check.sh", "#!/bin/sh\n")],
+    );
+
+    sight_twice(&world);
+
+    assert!(flake_tickets(&world).is_empty());
+    assert_eq!(noted(&world, fixing).len(), 2);
+}
+
+/// F-4416: with `file_flake_tickets = false` a sighting of a test main
+/// quarantines is still noted on the listed ticket; nothing is filed.
+#[test]
+fn with_file_flake_tickets_off_a_quarantined_sighting_is_still_noted_on_the_listed_ticket() {
+    let world = World::new();
+    let fixing = listed(&world);
+    world.git.set_main_dir(QUARANTINE_DIR, &refs(&list(fixing)));
+
+    for _ in [1, 2] {
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let (state, output) = rerun_check(&[], &[FLAKY]);
+        world.jobs.script(JobKind::Check, state, output);
+        let report = world.run_with(ticket, |config| config.file_flake_tickets = false);
+        assert_eq!(report, done());
+    }
+
+    assert!(flake_tickets(&world).is_empty());
+    assert_eq!(noted(&world, fixing).len(), 2);
+}

@@ -17,6 +17,17 @@ pub const FLAKY_TITLE: &str = "Flaky test: ";
 /// The events that file a ticket for a test, which its `test` field names.
 const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
 
+/// How [`Store::file_seen_unless_quarantined`] treats a sighting beyond the
+/// ordinary rules (t-978).
+#[derive(Debug, Clone, Copy)]
+pub struct Quarantine<'a> {
+    /// Each test main quarantines with the ticket its entry names.
+    pub listed: &'a [(String, TicketId)],
+    /// Whether a test not quarantined may file or open a ticket; false when
+    /// the repo sets `file_flake_tickets = false`.
+    pub filing: bool,
+}
+
 /// One test of `yard flake list`: its flake ticket, its sightings in the
 /// window by host, and every sighting it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,31 +295,47 @@ impl Store {
         file: &[(String, NewTicket)],
         then: &[(String, Value)],
     ) -> Result<Vec<TicketId>, StoreError> {
-        self.file_seen_unless_quarantined(held, seen, filed, file, &[], then)
+        self.file_seen_unless_quarantined(
+            held,
+            seen,
+            filed,
+            file,
+            Quarantine {
+                listed: &[],
+                filing: true,
+            },
+            then,
+        )
     }
 
     /// [`Store::file_seen_before`], except that a test of `file` main's
-    /// quarantine directory names (`quarantined`: each test with the ticket
+    /// quarantine directory names (`quarantine.listed`: each test with the ticket
     /// its entry names) is not filed when that ticket exists and is not closed:
     /// `flake.sighted` is appended to that ticket's record instead
     /// (D-978-1). An entry whose ticket is closed or not found quarantines
-    /// nothing, so the test files as before (D-978-2).
+    /// nothing, so the test files as before (D-978-2). With `filing` false
+    /// in `quarantine` (the repo sets `file_flake_tickets = false`) a quarantined test is
+    /// still noted on its listed ticket, and every other test files and opens
+    /// nothing.
     pub fn file_seen_unless_quarantined(
         &self,
         held: Held<'_>,
         seen: &str,
         filed: &str,
         file: &[(String, NewTicket)],
-        quarantined: &[(String, TicketId)],
+        quarantine: Quarantine<'_>,
         then: &[(String, Value)],
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let mut repeats = Vec::new();
             let mut again = Vec::new();
             for (test, ticket) in file {
-                if let Some(listed) = self.quarantined_on(quarantined, test)? {
+                if let Some(listed) = self.quarantined_on(quarantine.listed, test)? {
                     let payload = json!({ "test": test });
                     self.append_event(listed, super::flakes::FLAKE_SIGHTED, &payload)?;
+                    continue;
+                }
+                if !quarantine.filing {
                     continue;
                 }
                 if let Some(known) = self.flake_ticket(test)? {
