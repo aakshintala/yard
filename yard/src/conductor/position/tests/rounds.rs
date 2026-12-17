@@ -1199,6 +1199,39 @@ fn a_claims_fix_after_a_place_at_fix_goes_to_verify_not_another_fix() {
 }
 
 #[test]
+fn a_claims_fix_after_both_reviews_approve_the_unchanged_head_goes_to_verify() {
+    // Findings 1 and 2 were raised on c1. A fix committed f1 and shipped it;
+    // code review and behaviour review both approved f1 with no new finding,
+    // yet 1 and 2 stay open. A fix then ended with claims and no new commit.
+    let mut events = up_to_review(&[1, 2]);
+    events.push(Event::Fixed {
+        job: JobId(4),
+        commit: sha("f1"),
+        round: 1,
+        report: None,
+        findings: Vec::new(),
+        unclaimed: Vec::new(),
+        claims: Vec::new(),
+        evidence_notes: Vec::new(),
+        node: None,
+    });
+    events.extend(shipped("f1"));
+    for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
+        let mut approved = review(kind, &[]);
+        if let Event::Reviewed { commit, .. } = &mut approved {
+            *commit = sha("f1");
+        }
+        events.push(approved);
+    }
+    let mut claims = claims_only_fix(2, &[(1, "a"), (2, "b")]);
+    if let Event::Fixed { commit, .. } = &mut claims {
+        *commit = sha("f1");
+    }
+    events.push(claims);
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+}
+
+#[test]
 fn two_same_claims_fixes_after_a_place_at_fix_go_to_verify_not_a_third_fix() {
     // Two fixes in a row end with the same claims at the same head: the
     // next job is the verify, never a third fix.
