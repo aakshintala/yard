@@ -1454,7 +1454,7 @@ The text decides, by its picks, in this order. `POST /api/topics` takes `work`, 
 
 | Picks | The thread |
 |---|---|
-| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
+| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work. The slug `general` is reserved for General: opening a piece of work or a stream with it is refused, so `in=general` and `#general` always mean General. A store that holds one anyway keeps it readable through `work=general`, and `in=general` marks General |
 | General, or no channel, and no tagged role | No `work` and no `to`. The triage role is the addressee and places the thread. A thread whose only roles are the owner and the triage role reads as Direct with the triage role |
 | General and one tagged role | No `work` and no `to`; the role goes in `tags`. The triage role is the addressee, as for any General thread, and the tagged role is subscribed, so the thread shows in General, where it was started. When the tagged role is the triage role it adds no subscriber, and the root's tag keeps the thread, a triage note, out of Direct. A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role | `to` is that role: the Direct conversation with it |

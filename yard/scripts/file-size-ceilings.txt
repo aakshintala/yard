@@ -1495,3 +1495,5 @@
 1858 yard/src/service/console.rs
 # t-937: a channel's read and a role's page carry the whole channel's unread count (the rule itself is in topics/channel.rs)
 1925 yard/src/service/console/topics.rs
+# t-937: the fixture-shape test holds the all-threads list and a channel read apart, since only a channel read carries unread {count, oldest}; it stays beside the shape test it extends
+2808 yard/src/service/console/tests/threads.rs

@@ -165,10 +165,20 @@ fn a_finished_piece_of_work_is_hidden_only_when_the_owner_hides_it() {
 }
 
 #[test]
-fn general_is_refused_by_the_write_even_when_a_work_has_that_slug() {
+fn general_is_refused_by_the_write_and_no_work_can_have_that_slug() {
     let (world, phone) = enrolled_with("hidden-general", false);
-    open_work(&world, "general");
+    // The slug is reserved (D-937-2): opening it is refused, so the write
+    // refusal is General's alone. The store's own test keeps the case of a
+    // row inserted directly.
+    let opened = world.store.open_work(&NewWork {
+        slug: "general".to_string(),
+        name: "general".to_string(),
+        scope: "All of general.".to_string(),
+        keeper: None,
+        by: "surveyor".to_string(),
+    });
+    assert!(opened.unwrap_err().to_string().contains("General's name"));
     let (code, value) = hidden(&world, &phone, "general", r#"{"hidden":true}"#);
     assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")));
-    assert!(!world.store.work("general").unwrap().hidden);
+    assert!(world.store.work("general").is_err());
 }

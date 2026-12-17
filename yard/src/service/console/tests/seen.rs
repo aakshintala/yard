@@ -173,3 +173,212 @@ fn mark_all_read_refuses_without_a_session_and_marks_nothing() {
         "nothing was marked"
     );
 }
+
+/// A thread in `work` (or General when `None`) that the owner is not
+/// subscribed to: a role to another role, no tag for the owner.
+fn between_roles(world: &World, work: Option<&str>) -> i64 {
+    world
+        .store
+        .new_post_placed(
+            &NewPost {
+                sender: "flywheel".to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: "Between us".to_string(),
+            },
+            &[],
+            work,
+            None,
+        )
+        .unwrap()
+        .id
+}
+
+/// An unread General thread the owner is subscribed to by a tag: three
+/// subscribers, so it is not Direct.
+fn general_thread(world: &World, body: &str) -> i64 {
+    world
+        .store
+        .new_post_placed(
+            &NewPost {
+                sender: "flywheel".to_string(),
+                addressee: Some("surveyor".to_string()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: body.to_string(),
+            },
+            &["owner".to_string()],
+            None,
+            None,
+        )
+        .unwrap()
+        .id
+}
+
+/// The owner's own post in `work`, so it is not unread.
+fn owners_post(world: &World, work: &str, body: &str) -> i64 {
+    world
+        .store
+        .new_post_placed(
+            &NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: body.to_string(),
+            },
+            &[],
+            Some(work),
+            None,
+        )
+        .unwrap()
+        .id
+}
+
+#[test]
+fn mark_all_read_moves_the_rows_of_subscribed_threads_that_were_not_unread() {
+    let (world, phone) = enrolled_with("seen-behind", false);
+    open_work(&world, "eval");
+    // Not unread, no `reads` row: the owner's own post.
+    let own = owners_post(&world, "eval", "My note");
+    // Not unread, row behind: the owner read the root, then wrote a reply.
+    let behind = post(&world, Some("eval"), "Question");
+    world.store.mark_read(behind, behind).unwrap();
+    let answered = world
+        .store
+        .new_post(&NewPost {
+            sender: "owner".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(behind),
+            body: "My answer".to_string(),
+        })
+        .unwrap()
+        .id;
+    // Unread, for contrast.
+    let unread = post(&world, Some("eval"), "News");
+    let page = json_of(&world, "/api/topics?work=eval&state=any");
+    assert_eq!(page["unread"], json!({"count": 1, "oldest": unread}));
+    let row = |topic| world.store.read_of(topic).unwrap().map(|(post, _)| post);
+    assert!(
+        row(own).is_none_or(|post| post < own),
+        "own: {:?}",
+        row(own)
+    );
+    assert!(row(behind).unwrap() < answered, "behind: {:?}", row(behind));
+
+    let (code, value) = seen(&world, Some(&phone.session), "eval", "");
+    assert_eq!(code, "200");
+    assert_eq!(value["marked"], 3, "{value}");
+    assert_eq!(row(own), Some(own));
+    assert_eq!(row(behind), Some(answered));
+    assert_eq!(row(unread), Some(unread));
+    let (_, value) = seen(&world, Some(&phone.session), "eval", "");
+    assert_eq!(value["marked"], 0, "{value}");
+}
+
+#[test]
+fn mark_all_read_marks_the_named_page_and_no_other() {
+    let (world, phone) = enrolled_with("seen-mixed", false);
+    open_work(&world, "eval");
+    open_work(&world, "other");
+    let eval: Vec<i64> = (0..3)
+        .map(|n| post(&world, Some("eval"), &format!("E{n}")))
+        .collect();
+    let other: Vec<i64> = (0..2)
+        .map(|n| post(&world, Some("other"), &format!("O{n}")))
+        .collect();
+    let direct: Vec<i64> = (0..2)
+        .map(|n| post(&world, None, &format!("D{n}")))
+        .collect();
+    let general: Vec<i64> = (0..2)
+        .map(|n| general_thread(&world, &format!("G{n}")))
+        .collect();
+    // The owner is not subscribed to these: never marked.
+    let silent = [
+        between_roles(&world, Some("eval")),
+        between_roles(&world, None),
+    ];
+    assert_eq!(
+        json_of(&world, "/api/topics?general=1&state=any")["unread"],
+        json!({"count": 2, "oldest": general[0]}),
+        "General has its two, not the Direct threads or a work's"
+    );
+    let row = |topic: &i64| world.store.read_of(*topic).unwrap();
+    let untouched = |topics: &[i64]| topics.iter().all(|topic| row(topic).is_none());
+
+    let (_, value) = seen(&world, Some(&phone.session), "general", "");
+    assert_eq!(value["marked"], 2, "{value}");
+    assert!(general.iter().all(|topic| row(topic).is_some()));
+    assert!(untouched(&eval) && untouched(&other) && untouched(&direct) && untouched(&silent));
+    let (_, value) = seen(&world, Some(&phone.session), "general", "");
+    assert_eq!(value["marked"], 0, "{value}");
+
+    let (_, value) = seen(&world, Some(&phone.session), "eval", "");
+    assert_eq!(value["marked"], 3, "{value}");
+    assert!(eval.iter().all(|topic| row(topic).is_some()));
+    assert!(untouched(&other) && untouched(&direct) && untouched(&silent));
+
+    let (_, value) = seen(&world, Some(&phone.session), "role:flywheel", "");
+    assert_eq!(value["marked"], 2, "{value}");
+    assert!(direct.iter().all(|topic| row(topic).is_some()));
+    assert!(untouched(&other) && untouched(&silent));
+
+    // What is left is the other work's, still unread.
+    assert_eq!(
+        json_of(&world, "/api/topics?work=other&state=any")["unread"],
+        json!({"count": 2, "oldest": other[0]})
+    );
+}
+
+#[test]
+fn a_roles_page_counts_and_marks_past_one_page_and_its_standing_topic() {
+    let (world, phone) = enrolled_with("seen-role-whole", false);
+    let roots: Vec<i64> = (0..32)
+        .map(|n| post(&world, None, &format!("Direct {n}")))
+        .collect();
+    world
+        .store
+        .open_standing_topics(&world.config.role_names())
+        .unwrap();
+    let standing = world.store.standing_topic("flywheel").unwrap().unwrap();
+    // The role tags a third role into its standing topic: three subscribers.
+    world
+        .store
+        .new_post_placed(
+            &NewPost {
+                sender: "flywheel".to_string(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: Some(standing),
+                body: "Look.".to_string(),
+            },
+            &["surveyor".to_string()],
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(world.store.topic(standing).unwrap().subscribers.len(), 3);
+    let direct = json_of(&world, "/api/direct/flywheel");
+    assert_eq!(direct["topics"].as_array().unwrap().len(), 30, "one page");
+    assert_eq!(
+        direct["unread"],
+        json!({"count": 33, "oldest": standing.min(roots[0])}),
+        "{}",
+        direct["unread"]
+    );
+    let (_, value) = seen(&world, Some(&phone.session), "role:flywheel", "");
+    assert_eq!(value["marked"], 33, "{value}");
+    assert_eq!(
+        json_of(&world, "/api/direct/flywheel")["unread"],
+        json!({"count": 0, "oldest": null})
+    );
+    let (_, value) = seen(&world, Some(&phone.session), "role:flywheel", "");
+    assert_eq!(value["marked"], 0, "{value}");
+}
