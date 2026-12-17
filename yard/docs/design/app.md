@@ -342,7 +342,32 @@ The reply box and the new-thread box on iPhone take the whole width, so the text
 | Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
 
 - Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach" and "Send".
-- The Mac keeps its box's layout: it attaches by its picker, paste and drop (Files on a post in the app). Its Send is the arrow glyph (Glyphs and words on buttons).
+- The Mac's box is described in The box on the Mac. iPhone keeps a plain text field: it has no formatting row.
+
+## The box on the Mac
+
+The reply box and the new-thread box on the Mac format text as it is typed, as a chat app's box does, and send Markdown. The field is Rune's rich text field (`rune-edit`, `TextEdit::rich`); the app patches nothing in Rune.
+
+The box is one rounded rectangle (radius 10, hairline border, the sheet colour) the width of the pane, in three rows:
+
+| Row | What it holds |
+|---|---|
+| Formatting | Bold, Italic, Strikethrough; Link; Numbered list, Bulleted list; Quote; Code, Code block. Icons of 16px in groups split by a hairline, each with a tooltip naming its shortcut. A control whose mark covers the selection or the caret is drawn pressed |
+| Text | The rich field, with the placeholder "New thread in #<slug>", "Message <Role>" or "Reply". It grows with its text up to 40% of the window's height, then scrolls |
+| Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: Send as the up arrow, dimmed while the box holds no text and no file |
+
+- Aa's choice is kept in the app's settings. The formatting row is shown at first.
+- Shortcuts: Command-B, Command-I, Command-Shift-X (strikethrough), Command-Shift-U (link, with the selection as its text; Command-K stays search), Command-Shift-7 and Command-Shift-8 (numbered and bulleted list), Command-Shift-9 (quote), Command-E (code), Command-Option-Shift-C (code block). Return sends; Shift-Return starts a new line, and inside a list a new item. Tab moves focus from the text to Send, and Shift-Tab from the text back through the box's controls, as in any Mac form; Tab never inserts a character in plain text. The exceptions: inside a list item, Tab and Shift-Tab indent and outdent the item; inside a code block, Tab inserts a tab; with the @ list open, Tab picks the highlighted role.
+- Typed Markdown becomes formatting as it is typed: `**x**`, `_x_`, `~~x~~` and `` `x` `` when their closing mark is typed; `- `, `1. ` and `> ` at a line's start; three backticks on an empty line starts a code block. Command-Z right after undoes the conversion and keeps the typed characters.
+- The emoji button opens the system's character picker (the one Control-Command-Space opens) at the caret.
+- @ opens a list of the roles the nav names, filtered as more is typed. Picking one, or typing `@role` and a space, puts the role in the text as a pill: one unit the caret steps over and Delete removes whole. A pill does what `@role` text does today (console-api.md, the composer): the post also goes to that role.
+- What is sent is Markdown: bold `**`, italic `_`, strikethrough `~~`, a link `[text](url)`, lists as `- ` and `1. `, a quote as `> `, code in backticks, a code block fenced with three backticks, a pill as `@role`. Text inside a code mark or a code block is sent as it stands, with no escaping of its own characters; Markdown characters typed as plain text elsewhere are escaped so they read as typed.
+- A paste of plain text that is Markdown is converted as if typed. A paste of rich text (from a browser or another app) keeps bold, italic, strikethrough, links, lists, quotes and code, and drops every other style: fonts, sizes, colours and underline. A paste into a code block is plain text. Command-Shift-V pastes plain text with no conversion.
+- The draft is saved as the Markdown it would send, and read back through the same conversion, so a draft and its sent post never differ.
+- What the box shows is what the thread draws: a post just sent renders with the same marks it had in the box. A case where they differ is a bug, and the app's tests hold one round trip (box to Markdown to box, and box to Markdown to the thread's drawing) for every row of the formatting row and for a pill.
+- Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
+- Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
+- Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row.
 
 ## Search in the app
 
