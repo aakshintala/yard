@@ -461,6 +461,7 @@ mod tests {
             model: model.to_string(),
             family: "f".to_string(),
             provider: provider.to_string(),
+            harness: None,
         };
         // `(model, provider, skipped, tokens)` for each job started.
         let started = |kind, model: &str, provider: &str, skipped: bool, tokens: Option<u64>| {

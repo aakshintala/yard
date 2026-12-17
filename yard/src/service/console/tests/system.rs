@@ -1227,6 +1227,7 @@ fn api_system_gives_the_model_measures_of_the_last_7_days() {
         model: "b".to_string(),
         family: "f".to_string(),
         provider: "p2".to_string(),
+        harness: None,
     };
     world
         .store
