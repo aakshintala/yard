@@ -33,8 +33,8 @@ fn the_verify_brief_leaves_a_browser_the_host_cannot_start_to_ci() {
 
 /// CI really holds the claim: the Linux `check` job runs the viewer's
 /// browser test with `YARD_REQUIRE_BROWSERS=1`, which fails it when a
-/// browser is missing. While quarantine.txt skips it as a flake (t-749), a
-/// step of its own runs it by name; once the line is gone, the full
+/// browser is missing. While scripts/quarantine/ skips it as a flake (t-749), a
+/// step of its own runs it by name; once its entry file is gone, the full
 /// `cargo test` step runs it.
 #[test]
 fn the_linux_check_job_runs_the_file_viewers_browser_test() {
@@ -42,13 +42,10 @@ fn the_linux_check_job_runs_the_file_viewers_browser_test() {
     let files = fs::read_to_string(root.join("src/service/console/tests/files.rs")).unwrap();
     assert!(files.contains(&format!("#[test]\nfn {VIEWER_TEST}()")));
     let full = format!("service::console::tests::files::{VIEWER_TEST}");
-    let quarantined = fs::read_to_string(root.join("scripts/quarantine.txt"))
+    let quarantined = fs::read_dir(root.join("scripts/quarantine"))
         .unwrap()
-        .lines()
-        .any(|line| {
-            !line.trim_start().starts_with('#')
-                && full.contains(line.split_whitespace().next().unwrap_or("\0"))
-        });
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .any(|name| name != "README" && full.contains(&name));
     let workflow = fs::read_to_string(root.join("../.github/workflows/yard.yml")).unwrap();
     let check = workflow
         .split("\n  check:\n")
