@@ -1488,7 +1488,7 @@
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
-1925 app/src/ui_tests.rs
+1922 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
