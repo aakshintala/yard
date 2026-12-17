@@ -495,8 +495,8 @@ impl Store {
 
     /// Close topic `root` from `yardd` with `text` when it is open.
     pub(super) fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
-        if self.refuse_closed(root).is_ok() {
-            self.close_topic(root, YARDD, Some(text))?;
+        if self.refuse_settled(root).is_ok() {
+            self.resolve_topic(root, YARDD, Some(text))?;
         }
         Ok(())
     }

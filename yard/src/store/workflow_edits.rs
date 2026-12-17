@@ -124,11 +124,11 @@ impl Store {
             .collect();
         questions.dedup();
         for question in questions {
-            match self.refuse_closed(question) {
+            match self.refuse_settled(question) {
                 Ok(()) => {
-                    self.close_topic(question, YARDD, Some(WITHDRAWN))?;
+                    self.resolve_topic(question, YARDD, Some(WITHDRAWN))?;
                 }
-                Err(StoreError::TopicClosed(_)) => {}
+                Err(StoreError::Settled(_)) => {}
                 Err(error) => return Err(error),
             }
         }

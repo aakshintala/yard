@@ -1091,8 +1091,7 @@ mod workflow_edit {
         let topic = world.store.topic(first).unwrap();
         assert!(!topic.open);
         let closed = topic.replies.last().unwrap();
-        assert_eq!(closed.kind, PostKind::Closed);
-        assert_eq!(closed.sender, "yardd");
+        assert!(yard::store::resolves(closed), "{closed:?}");
         assert!(closed.body.contains("withdrawn"), "{}", closed.body);
     }
 

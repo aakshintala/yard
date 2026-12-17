@@ -1014,7 +1014,7 @@ fn a_body_that_starts_at_done_when_sends_its_filer_a_note_and_builds() {
     let posts = posts_on(&world, ticket);
     assert_eq!(posts.len(), 1, "{posts:?}");
     let note = &posts[0];
-    assert_eq!(note.kind, PostKind::Note);
+    assert_eq!(note.kind, PostKind::Post);
     assert_eq!(
         (note.sender.as_str(), note.addressee.as_str()),
         ("yardd", "flywheel")
@@ -1278,7 +1278,7 @@ fn a_pass_with_questions_parks_and_still_sends_the_note() {
     assert_eq!(report.reason, ParkReason::Questions);
     let notes: Vec<_> = posts_on(&world, ticket)
         .into_iter()
-        .filter(|post| post.kind == PostKind::Note)
+        .filter(|post| post.kind == PostKind::Post)
         .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
 }
