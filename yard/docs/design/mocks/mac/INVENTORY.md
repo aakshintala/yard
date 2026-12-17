@@ -42,7 +42,7 @@ Tokens shared by every page: `--owner` #1E5A44, `--lamp` #F2B705, `--lamp-soft`,
 - Hover toolbar: "+1", "👍", "👀", "☺︎+", "💬 Reply in thread", "↪︎ Forward", "⋮ More".
 - "More" menu: "Quote" Q (only with a selection), "Reply" R, "Copy text" ⌘C, "Copy link", "Share…".
 - The emoji picker is a 16-emoji grid. Reactions are 24px pills; the owner's own has a `--tick` border.
-- Box: A capsule (radius 22, min-height 44). Send sits at .35 opacity while the box is empty. Placeholder: "New thread in #console", or "Message Surveyor" in a direct. Typing @role shows "Also sends to **Role**".
+- Box: the rich box of app.md (The box on the Mac). A rounded rectangle (radius 10) in three rows: formatting (Bold, Italic, Strikethrough | Link | Numbered, Bulleted | Quote | Code, Code block), the rich field, and controls (+, Aa, emoji, @ at the left; Send as an up arrow at the right, dimmed while empty). Aa hides the formatting row and is remembered. Typed Markdown converts as typed; @ or `@role` puts a role pill in the text and shows "Also sends to **Role**". Placeholder: "New thread in #console", or "Message Surveyor" in a direct. `?demo=1` fills the first box with a formatted draft; `?md=1` shows under each box the Markdown a send would carry.
 ### Thread card
 - Header, left to right: "Thread" + small "# console" (with a space); member faces: 24px circles overlapping −5px, plus a count; "⋯" (menu: "Rename", "Move to…", "Summarise", "Mute", "Mark done"); the expand button; "×", which closes the card
 - Expand button: Titled "Expand thread to the channel's width"; expanded, "Collapse thread". Expanded, the channel card is hidden and the thread is centred at 860px. `?full=1` opens it expanded.

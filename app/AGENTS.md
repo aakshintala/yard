@@ -43,6 +43,17 @@ UPDATE_SCREENS=1 cargo test
 git diff screens/
 ```
 
+### Screenshots
+
+App tickets ask for screenshots on the phone and the Mac. From a lane, "screenshots" means PNGs of the headless test runtime: `SCREENSHOTS=<dir>` writes `<dir>/<drawing name>.png` beside each drawing the tests compare, from the same render the drawing's colours are sampled from, at the drawing's size and mode (`src/shots.rs`). Keep the directory outside the worktree, which yard commits whole. Through `yard slot run` the environment is cleared, so set the variable inside the command it runs: `yard slot run -- env SCREENSHOTS="$TMPDIR/shots" cargo test`. List the changed drawings against the merge base with the PR's base, not a local `main`, which may be stale:
+
+```sh
+SCREENSHOTS="$TMPDIR/shots" cargo test
+git diff --name-only "$(git merge-base origin/main HEAD)" -- screens/
+```
+
+The PNGs that count are those of the drawings the branch changed: one `screens/<name>.txt` changed is `<name>.png`. The pixels come from the Linux rasteriser on a lane, so glyph edges may differ slightly from the Mac. What needs the real device (gestures, system sheets, Rune's paste prompt) stays a check on the installed build after merge (D-782-8). How the PNGs reach the PR is `yard/docs/design/descriptions.md`, section 4b.
+
 To look at a screen as a picture, render it with no window (debug builds only). `RUNE_PREFS_DIR` keeps the run's settings apart from the app's own:
 
 ```sh
@@ -84,12 +95,14 @@ target/debug/yard-app --tree tree.json
 | `src/ui/thread/rail.rs` | The thread's rail: Waiting on you, Decisions, the tickets it made and mentioned, and the threads it continues; a panel under the bar's glyph from 900 points, and the first line of the ⋯ sheet under 900 |
 | `src/ui/thread/post_link.rs` | A thread opened at a post by its `#<n>`, scrolled to it and marked for 2 seconds, and the post's menu with Copy link: a right-click on the Mac, a long press on iPhone |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
+| `src/ui/thread/tick.rs` | The tick on the owner's post: a check after the last word, or on a line of its own after a block, grey then blue, its words on hover and a long press |
 | `src/main.rs` | Parses the app's own flags, exiting 2 on a bad one, and starts the app with `ui::start`, which opens the prefs the flags name |
 | `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`, read as OS strings; an empty `--data-dir` is an error; every other argument is Rune's |
 | `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden (a window hide, not Command-H), minimised, or the longest channel that scrolls, foot to its real top (every older page read) and back, said only once the state is seen, or exit 3 when no list scrolls; the window calls go through its `Window` trait so a test records them |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
+| `src/shots.rs` | Tests only: each compared screen written as a PNG when `SCREENSHOTS` names a directory |
 | `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes (a Mac screen at the app's 115% too), scrolled from top to foot at each, for clipped controls and texts |
 | `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
 | `tests/flags.rs` | The binary run with a bad `--measure-state`, a flag with no value, or a flag followed by another flag (`--data-dir --measure-state scrolling`), or an empty `--data-dir`: it exits 2; a non-UTF-8 directory does not panic |

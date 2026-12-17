@@ -366,6 +366,12 @@ impl FakeJobRunner {
         self.sessions.borrow().get(handle).cloned()
     }
 
+    /// Make the host know a job under `key` that never started here, as a
+    /// job a restart left: `find` gives it.
+    pub fn know(&self, key: &str) {
+        self.keys.borrow_mut().push(key.to_string());
+    }
+
     /// Make the next `stop` fail, as a job that will not end would.
     pub fn fail_next_stop(&self) {
         self.fail_stop.set(true);
