@@ -2,6 +2,13 @@
 //! Pure: the conductor reads the runs, jobs and reports on a head and on
 //! main's decided head, and this decides. It fails closed: an input it
 //! cannot read fails the verdict or leaves it pending, never passes it.
+//!
+//! Holds: The `yard/ci` verdict (pure; `docs/design/ci-throughput.md`,
+//! section 1): `TestId`, `RunRead`, `Failures`, `Verdict`; `read_failures`,
+//! `judge`, `main_failing`, and the readers of nextest's `junit.xml` and
+//! `binaries.json`.
+//!
+//! Edit it for: The verdict's rules and what an artifact holds.
 
 use std::collections::{BTreeMap, BTreeSet};
 

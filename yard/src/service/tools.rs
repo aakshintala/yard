@@ -544,6 +544,11 @@ fn record_move(
     // record after the link moved.
     let headline = fit_headline(&format!("{by} moved job {} to tools {to}", job.0));
     store.atomically(|| {
+        // The event `tools.changed` {`job`, `from`, `to`, `by`, `why`}: `yard job retool` moved
+        // the running job `job` from tools version `from` to `to` on its host
+        // (`docs/design/worker.md`, section 9). Appended by yardd after the worker moved the
+        // job's link, with the job's recorded version and, when `by` is not flywheel, a
+        // `report` to flywheel, in one transaction. The conductor skips it.
         store.append_event(ticket, "tools.changed", &payload)?;
         store.set_job_tools(job, to, unpinned)?;
         store.end_job_move(job)?;

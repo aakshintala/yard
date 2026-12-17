@@ -1,5 +1,10 @@
 //! `yard journal`: the lines a role's sessions write as they go
 //! (`docs/design/roles.md`, section 10).
+//!
+//! Holds: The commands over journal lines.
+//!
+//! Edit it for: `yard journal add`, `list`, `show` (`docs/design/roles.md`,
+//! section 10).
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};

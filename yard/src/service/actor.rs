@@ -1,5 +1,9 @@
 //! Who is asking: the actor yardd resolves for each request from the socket
 //! peer's uid and the token the request carries, never from an argument.
+//!
+//! Holds: The actor per request (peer uid, token).
+//!
+//! Edit it for: Who is asking (design: `docs/design/identities.md`).
 
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;

@@ -1497,3 +1497,37 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+5349 yard/src/activations.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+4842 yard/src/brief.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+2198 yard/src/cli.rs
+# t-961: event docs moved in from the events table of docs/contracts.md
+1638 yard/src/conductor/event.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1511 yard/src/conductor/pipeline_load.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1842 yard/src/ports/git/fake.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1772 yard/src/ports/github/fake.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1586 yard/src/service/tools.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+2941 yard/src/settings.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1693 yard/src/store/activations.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1989 yard/src/store/commitments.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1542 yard/src/store/experiment.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1727 yard/src/store/mod.rs
+# t-961: event docs moved in from the events table of docs/contracts.md
+1532 yard/src/store/parks.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1873 yard/src/store/standup.rs
+# t-961: event docs moved in from the events table of docs/contracts.md
+2838 yard/src/store/tickets.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1504 yard/tests/end_to_end.rs

@@ -314,7 +314,7 @@ The owner learns of a waiting card from Needs you. The console has no way to rea
 | worker.md section 2 | Adds `send` and `log.append` |
 | worker.md section 9 | A version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
 | contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
-| contracts.md Events | `message.delivered` |
+| `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
 | contracts.md CLI | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
 
