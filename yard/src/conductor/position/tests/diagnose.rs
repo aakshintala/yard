@@ -39,16 +39,19 @@ fn the_common_path_advances_one_step_per_event() {
     ];
 
     let mut events = Vec::new();
-    assert_eq!(at(&events, None), Position::Run(Step::Claim));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Claim));
     for (event, next) in path {
         events.push(event);
         let pr = events.contains(&Event::PrOpened { pr: PrNumber(5) });
-        assert_eq!(at(&events, pr.then_some(&green)), Position::Run(next));
+        assert_eq!(
+            at_published(&events, pr.then_some(&green)),
+            Position::Run(next)
+        );
     }
     events.push(Event::AfterMerge {
         unblocked: vec![TicketId(2)],
     });
-    assert_eq!(at(&events, None), Position::Finished);
+    assert_eq!(at_published(&events, None), Position::Finished);
 }
 
 #[test]
@@ -63,13 +66,19 @@ fn an_adopted_head_waits_on_ci_again_even_when_ci_passed_on_it_before() {
         rewritten: false,
         abandoned: None,
     });
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::Check)
+    );
     events.push(Event::Checked {
         job: JobId(9),
         commit: sha("c1"),
         receipt: None,
     });
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::WaitCi)
+    );
 }
 
 #[test]
@@ -390,7 +399,12 @@ fn a_platform_only_fix_waits_on_its_ci_job_succeeding() {
         Event::PrOpened { pr: PrNumber(5) },
     ];
     let bug = |events: &[Event], read: &PrRead| {
-        position(TicketKind::Bug.into(), events, Some(read)).position
+        position(
+            Shape::from(TicketKind::Bug).on(publish_first()),
+            events,
+            Some(read),
+        )
+        .position
     };
     let stop = |conclusion: &str| {
         park(

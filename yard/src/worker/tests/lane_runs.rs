@@ -278,6 +278,21 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "check.started",
         "wip.saved",
         "check.done",
+        // The reviews run before the push: the fake's two reviews find the
+        // widget plain, the fix mends it, check runs again, verify closes it.
+        "job.model_picked",
+        "job.ended",
+        "review.done",
+        "job.model_picked",
+        "job.ended",
+        "review.done",
+        "job.model_picked",
+        "wip.saved",
+        "fix.done",
+        "check.done",
+        "job.model_picked",
+        "job.ended",
+        "verify.done",
         "push.done",
     ];
     assert_eq!(

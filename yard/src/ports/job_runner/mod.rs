@@ -226,6 +226,11 @@ pub struct LaneJob {
     pub restore: Option<String>,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
+    /// For a review or verify job: whether a push already carried its head
+    /// to the branch. A head not yet pushed is only on its wip ref, and the
+    /// review worker refuses it when the ref is missing or at another
+    /// commit; a published head may be fetched by its sha.
+    pub head_published: bool,
 }
 
 /// The quota readings as a pick reads them. A reading is keyed by its
