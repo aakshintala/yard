@@ -166,6 +166,16 @@ impl LiveJobRunner {
             .map_err(|_| failed(format!("{}: not a job kind: {text}", path.display())))
     }
 
+    /// The kind of the job under `key`, `None` when its dir is gone, even if
+    /// it went after the read began (t-888).
+    pub(super) fn kind_if_present(&self, key: &str) -> Result<Option<JobKind>, PortError> {
+        match self.kind(key) {
+            Ok(kind) => Ok(Some(kind)),
+            Err(_) if !self.dir(key).is_dir() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The pick over the list of `spec`'s kind at its tier. `None` for a
     /// kind with no list.
     pub(super) fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
@@ -607,9 +617,21 @@ impl LiveJobRunner {
             if read(&exit)?.is_some() {
                 return Ok(());
             }
-            return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
+            return Ok(write_exit(&dir, &exit, STOPPED)?);
         }
-        let model = self.kind(key)? != JobKind::Check;
+        let kind = match self.kind(key) {
+            Ok(kind) => kind,
+            // The dir went while it was stopped: a supervisor the lock names
+            // is still stopped, and nothing is left to record the end in.
+            Err(_) if !dir.is_dir() => {
+                if !session_stopped && !lock.trim().is_empty() {
+                    stop_session(lock)?;
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let model = kind != JobKind::Check;
         if model && !session_stopped && read(&exit)?.is_none() && builtin::stop(&dir) {
             // Asked to stop, the supervisor stops its harness and records
             // the end; its session is killed after, if it has not.
@@ -657,7 +679,7 @@ impl LiveJobRunner {
             return Ok(());
         }
         let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
-        Ok(supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))?)
+        Ok(write_exit(&dir, &exit, ended)?)
     }
 
     /// The harness session id a job resuming the ended model job `key`
@@ -1151,5 +1173,40 @@ impl LiveJobRunner {
             build_threads: self.build_threads,
             split: config.check_split.clone(),
         }
+    }
+}
+
+/// Write a job's `exit`. A job dir that is no longer there (removed on its
+/// host while the job was stopped) has nothing to record the end in: that
+/// is not an error, and the stop counts as done (t-888).
+fn write_exit(dir: &Path, exit: &Path, ended: &str) -> Result<(), PortError> {
+    match supervise::write_atomic(exit, ended) {
+        Err(_) if !dir.is_dir() => Ok(()),
+        written => written.map_err(io_failed(exit)),
+    }
+}
+
+#[cfg(test)]
+mod write_exit_tests {
+    use super::write_exit;
+    use std::fs;
+
+    #[test]
+    fn an_exit_into_a_removed_job_dir_is_not_an_error_but_a_failed_write_into_a_dir_is() {
+        let root = crate::testing::temp_path("t888-write-exit");
+        let _ = fs::remove_dir_all(&root);
+        crate::testing::remove_at_exit(&root);
+        let gone = root.join("gone");
+        write_exit(&gone, &gone.join("exit"), "stopped").unwrap();
+        assert!(!gone.exists(), "a removed job dir is not made again");
+
+        let dir = root.join("there");
+        fs::create_dir_all(&dir).unwrap();
+        write_exit(&dir, &dir.join("exit"), "stopped").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "stopped");
+        // `exit` a directory: the write fails while the job dir is there.
+        let blocked = root.join("blocked");
+        fs::create_dir_all(blocked.join("exit/x")).unwrap();
+        assert!(write_exit(&blocked, &blocked.join("exit"), "stopped").is_err());
     }
 }

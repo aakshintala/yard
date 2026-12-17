@@ -1,9 +1,8 @@
 //! The live runner against a stand-in `claude` harness ([`FAKE_CLAUDE`]): a
 //! shell script each test writes into its `bin`, which the config's
 //! `[harness.claude]` names, serving the `example/` models. Each run counts
-//! itself in `claude.count`, keeps its argv, environment and first stdin
-//! line, and prints the stream the test set with [`Setup::record`] or wrote
-//! to `claude.stdout`.
+//! itself in `claude.count`, keeps its argv, environment and first stdin line,
+//! and prints the stream the test set with [`Setup::record`] or `claude.stdout`.
 //!
 //! The text of every record ends, as a real model's does, with the
 //! `STATUS: <status>` line the harness layer tells the model to end with.
@@ -28,6 +27,7 @@ mod merge_generated;
 mod pasted_text;
 mod sccache;
 mod split;
+mod stale_lock;
 mod test_report;
 mod threads;
 mod witness;

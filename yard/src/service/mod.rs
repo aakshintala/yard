@@ -141,6 +141,16 @@ pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(reason.to_string()))
 }
 
+/// A job yardd is still trying to stop: its ticket, host, the last error
+/// and since when its stop has failed.
+#[derive(Debug, Clone)]
+pub struct StuckStop {
+    pub ticket: TicketId,
+    pub host: String,
+    pub error: String,
+    pub since: crate::types::Timestamp,
+}
+
 /// The service's state. Only the pause is stored, so a restart keeps it
 /// (`docs/design/settings.md`); a restart rereads main's CI.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -199,6 +209,11 @@ pub struct State {
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.
     #[serde(skip)]
     pub unstopped: BTreeMap<String, TicketId>,
+    /// The last failed stop of each job in `unstopped`, by key (t-888):
+    /// `yard status` lists them. An entry whose key left `unstopped` is
+    /// stale and not shown.
+    #[serde(skip)]
+    pub stuck_stops: BTreeMap<String, StuckStop>,
     /// Tickets yardd stopped whose stop failed before its jobs could be
     /// listed, so none is in `unstopped` yet: all its jobs are stopped again
     /// on every tick until one stop gets through. No pass over the ticket
@@ -347,6 +362,37 @@ impl Shared {
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The job under `key` stopped: it leaves `unstopped`.
+    pub fn stopped(&self, key: &str) {
+        let mut state = self.lock();
+        state.unstopped.remove(key);
+        state.stuck_stops.remove(key);
+    }
+
+    /// A stop of the job under `key` failed with `error`: it goes into
+    /// `unstopped`, and `yard status` lists it from the first failure on.
+    pub fn stop_failed(
+        &self,
+        key: String,
+        ticket: TicketId,
+        host: &str,
+        error: &dyn std::fmt::Display,
+        now: crate::types::Timestamp,
+    ) {
+        let mut state = self.lock();
+        let since = state.stuck_stops.get(&key).map_or(now, |stuck| stuck.since);
+        state.stuck_stops.insert(
+            key.clone(),
+            StuckStop {
+                ticket,
+                host: host.to_string(),
+                error: error.to_string(),
+                since,
+            },
+        );
+        state.unstopped.insert(key, ticket);
     }
 
     /// The state if no one holds it now, for a test that checks the lock is
