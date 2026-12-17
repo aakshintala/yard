@@ -1359,6 +1359,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1455,6 +1456,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         github: &github,
         ..world.conductor("lane-a")
     };

@@ -262,8 +262,14 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::Diagnose if facts.no_ci_job() && !facts.rerunning("diagnose") => park(
                 Step::Diagnose,
                 ParkReason::NoCiJob,
-                "reproduces only where the local check does not run; no CI job runs there"
-                    .to_string(),
+                match &facts.host_refused {
+                    Some(refused) => {
+                        format!("reproduces only where the local check does not run; {refused}")
+                    }
+                    None => "reproduces only where the local check does not run; \
+                             no CI job runs there"
+                        .to_string(),
+                },
             ),
             // A CI failure that stood after wait_ci's own rerun starts a
             // `fix_ci` round at once, under its node's limit: every round
