@@ -502,6 +502,12 @@ pub struct Order {
     /// an activation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
+    /// For a model job but an activation: the `check_env` entries that name
+    /// `RUST_TEST_THREADS`, the repo's then the host's. Any one keeps the
+    /// host's `test_threads` off the job, which gets what the entries give it
+    /// instead, as a check would (worker.md section 6c).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_env: Vec<String>,
     /// How long the order stays valid, in seconds, counted by the worker
     /// from the moment its `launch` arrived: one not started by then starts
     /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
@@ -868,6 +874,9 @@ pub struct LiveJobRunner {
     /// test whose measured runs are shorter than the second it takes.
     #[cfg(test)]
     sample_every: Option<Duration>,
+    /// The worker's own environment as a test gives it, for the bare
+    /// `check_env` entries of a model job; [`process_env`] outside a test.
+    own_env: fn(&str) -> Option<OsString>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -878,6 +887,11 @@ fn failed(message: String) -> PortError {
         port: "job_runner",
         message,
     }
+}
+
+/// This process's own value of `name`.
+fn process_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
 }
 
 /// The note a job recorded `lost` carries.
@@ -925,6 +939,15 @@ fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
     path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
+    check_env_values_from(entries, path, |name| std::env::var_os(name))
+}
+
+/// [`check_env_values`] with the worker's own environment given as `own`.
+fn check_env_values_from<'a>(
+    entries: impl Iterator<Item = &'a str>,
+    path: &OsString,
+    own: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
@@ -933,7 +956,7 @@ fn check_env_values<'a>(
             Some((name, value)) => (name, Some(value.into())),
             None => match entry {
                 "PATH" => (entry, Some(path.into())),
-                _ => (entry, std::env::var_os(entry)),
+                _ => (entry, own(entry)),
             },
         };
         if let Some(value) = value {
@@ -942,6 +965,12 @@ fn check_env_values<'a>(
         }
     }
     values
+}
+
+/// Whether the `check_env` entry `entry` names `name`, as a bare inherit or
+/// `name=value`.
+pub(crate) fn names(entry: &str, name: &str) -> bool {
+    entry.split_once('=').map_or(entry, |(n, _)| n) == name
 }
 
 /// The threads a check may use: the host's `build_threads` when set
@@ -960,12 +989,7 @@ fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> 
             (cores / builds as usize).max(1).to_string()
         }
     };
-    let named = |name: &str| {
-        check
-            .check_env
-            .iter()
-            .any(|entry| entry.split_once('=').map_or(entry.as_str(), |(n, _)| n) == name)
-    };
+    let named = |name: &str| check.check_env.iter().any(|entry| names(entry, name));
     ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter(|name| !named(name))

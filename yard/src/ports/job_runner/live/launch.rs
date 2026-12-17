@@ -46,6 +46,7 @@ impl LiveJobRunner {
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
             tools: None,
@@ -110,6 +111,15 @@ impl LiveJobRunner {
             });
             return Ok(order);
         }
+        // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
+        // host's `test_threads` off the job (worker.md section 6c).
+        order.thread_env = self
+            .config
+            .check_env
+            .iter()
+            .filter(|entry| names(entry, "RUST_TEST_THREADS"))
+            .cloned()
+            .collect();
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
