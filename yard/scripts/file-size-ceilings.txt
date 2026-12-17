@@ -79,6 +79,8 @@
 # t-860: merged with main; the fix_ci node's console rows (fix_ci.rerun_asked) add lines on top of main's growth
 1994 yard/docs/design/console-api.md
 1992 yard/docs/design/console-api.md
+# t-860: merged with main; the fix_ci node's console rows add lines on top of main's growth
+2001 yard/docs/design/console-api.md
 # t-929: Tags and Subscriptions say --to, repeatable, with --tag accepted for one release
 1999 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
@@ -1607,7 +1609,7 @@
 # t-860: the fix_ci node sits in the default pipeline text and its tests, on top of main's review-first order
 1553 yard/src/conductor/pipeline_load.rs
 # t-860: the fix_ci node's end-to-end world (parking_ci_pipelines) and the merges of main
-1531 yard/tests/end_to_end.rs
+1532 yard/tests/end_to_end.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
 # t-843: grew 1925 -> 1930 lines
 1927 app/src/ui_tests.rs
