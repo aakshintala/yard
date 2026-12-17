@@ -1601,3 +1601,7 @@
 1556 yard/src/ports/job_runner/remote.rs
 # t-937: the slug general is reserved for General (D-937-2), after merging main
 2001 yard/docs/design/console-api.md
+# t-914 adopt from another clone
+1599 yard/src/worker/protocol.rs
+# t-914 adopt from another clone
+1914 yard/src/worker/runner.rs
