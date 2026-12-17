@@ -196,8 +196,9 @@ fn a_linux_check_that_main_also_fails_still_keeps_the_fix_on_linux() {
 fn a_hand_mark_set_after_the_read_is_kept_and_the_ticket_parks() {
     let world = World::new();
     let ticket = failed_after_rerun(&world, &[MAC_CHECK], &["check"]);
-    // The role's mark lands after `to_mac` read the (empty) mark: the
-    // conductor's host facts are read in between.
+    // The role's mark lands after `to_mac` read the (empty) mark and before
+    // its write: the host facts are read in between, and the write under
+    // the claim must meet the mark.
     let mut conductor = world.conductor("lane-a");
     conductor.host = "test-host".to_string();
     conductor.repo_mut().mac_checks = vec![MAC_CHECK.to_string()];

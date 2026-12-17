@@ -51,9 +51,11 @@ impl Conductor<'_> {
                 logs: Vec::new(),
             }))
         };
+        // The mark is read before the host facts, so a mark set while they
+        // are read is met only by the recheck under the claim.
+        let marked = self.store.ticket(ticket.id)?.host_mark;
         let facts = self.host_facts();
         let is_mac = |host: &str| facts.kinds.get(host).copied().flatten() == Some(HostKind::Mac);
-        let marked = self.store.ticket(ticket.id)?.host_mark;
         let host = match marked.as_deref() {
             Some(mark) if is_mac(mark) => mark.to_string(),
             // A role's mark for another host is kept, as a diagnosis keeps
