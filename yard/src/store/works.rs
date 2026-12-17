@@ -165,6 +165,9 @@ impl Store {
             _ => {}
         }
         check_slug(&new.slug)?;
+        if new.slug == GENERAL {
+            return Err(StoreError::Board(format!("{GENERAL} is General's name")));
+        }
         check_line("name", &new.name)?;
         check_line("scope", &new.scope)?;
         let tx = self.join()?;
@@ -950,9 +953,31 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_work_or_stream_with_the_slug_general_is_refused() {
+        let (store, _clock) = store();
+        refused(
+            store.open_work(&work("general", "flywheel")),
+            "general is General's name",
+        );
+        refused(
+            store.open_work(&stream("general", "switchyard", "owner")),
+            "general is General's name",
+        );
+        assert!(store.work("general").is_err(), "nothing was written");
+    }
+
+    #[test]
     fn general_is_refused_even_when_a_work_has_that_slug_and_a_role_is_no_channel() {
         let (store, _clock) = store();
-        store.open_work(&work("general", "flywheel")).unwrap();
+        // `open_work` refuses the slug, so the fixture is a direct insert.
+        store
+            .conn
+            .execute(
+                "INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
+                 VALUES ('general', 'The general', 'work', 'Scope', 'flywheel', NULL, 0, 0)",
+                [],
+            )
+            .unwrap();
         for hide in [true, false] {
             refused(
                 store.set_hidden("general", hide, "owner"),

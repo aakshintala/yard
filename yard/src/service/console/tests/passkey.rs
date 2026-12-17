@@ -127,7 +127,7 @@ impl Authenticator {
     }
 }
 
-fn origin(addr: SocketAddr) -> String {
+pub(super) fn origin(addr: SocketAddr) -> String {
     format!("http://localhost:{}", addr.port())
 }
 

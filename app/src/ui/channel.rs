@@ -1956,7 +1956,7 @@ pub(crate) mod tests {
         fake.lose_writes(stored);
         if stored {
             let body = json!({ "topics": list }).to_string();
-            fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+            fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         } else {
             serve_eval(&fake, list);
         }
@@ -2020,7 +2020,7 @@ pub(crate) mod tests {
         row["root_text"] = full[..600].into();
         row["root_more"] = true.into();
         let body = json!({ "topics": [row] }).to_string();
-        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 500.into();
         thread["posts"][0]["text"] = root.into();
@@ -2269,7 +2269,7 @@ pub(crate) mod tests {
         serve_eval(&fake, vec![]);
         let body = json!({ "topics": [started(500, "hi", at)] }).to_string();
         fake.lose_writes(true);
-        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut rt = left_while_sending(&fake);
         fake.release_uploads();
         until(&mut rt, |st| st.prefs.get::<Value>("unsure:draft:work:eval").is_some());

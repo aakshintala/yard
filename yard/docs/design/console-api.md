@@ -178,6 +178,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
 | `next_before` | integer or null | The cursor for the next page, as above; `null` on the last page. A list that pages ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice | as above |
+| `unread.count`, `unread.oldest` | integer, integer or null | Only under `work=<slug>` or `general=1`: a channel's read. `count` is every thread in the channel, open or closed and on any page, that the owner is subscribed to and that is unread by `topics[].unread`'s rule; `oldest` is the root id of the oldest of them, null when none. It is computed over the whole channel, not the page returned, so it does not move as older pages load; a post arriving or a thread being read changes the next read's. An unknown slug gives 0 and null. The New replies pill reads it (t-937) | reads, posts |
 
 The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
 
@@ -250,6 +251,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
 | `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
+| `unread.count`, `unread.oldest` | integer, integer or null | As a channel's read gives them, over every thread this read lists on any page | reads, posts |
 
 ### GET /api/tickets
 
@@ -655,7 +657,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
-| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`. 404 for no such channel or role. A session write |
+| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`, `n` the threads whose `reads` row moved (it was behind the newest post, or the thread was unread), so a repeat call returns 0 (D-937-1). No body is needed; an empty JSON object is taken. 400 with no `in`, 404 for no such channel or role. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
@@ -1463,7 +1465,7 @@ The text decides, by its picks, in this order. `POST /api/topics` takes `work`, 
 
 | Picks | The thread |
 |---|---|
-| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
+| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work. The slug `general` is reserved for General: opening a piece of work or a stream with it is refused, so `in=general` and `#general` always mean General. A store that holds one anyway keeps it readable through `work=general`, and `in=general` marks General |
 | General, or no channel, and no tagged role | No `work` and no `to`. The triage role is the addressee and places the thread. A thread whose only roles are the owner and the triage role reads as Direct with the triage role |
 | General and one tagged role | No `work` and no `to`; the role goes in `tags`. The triage role is the addressee, as for any General thread, and the tagged role is subscribed, so the thread shows in General, where it was started. When the tagged role is the triage role it adds no subscriber, and the root's tag keeps the thread, a triage note, out of Direct. A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role | `to` is that role: the Direct conversation with it |
