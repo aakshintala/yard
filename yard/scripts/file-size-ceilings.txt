@@ -1545,7 +1545,9 @@
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
-2548 yard/src/cli/tests/parks.rs
+# t-989: grew 2548 -> 2627 lines
+# t-989: grew 2627 -> 2630 lines
+2630 yard/src/cli/tests/parks.rs
 # t-798: the fake rebuilds the next push on the remote head, so the push.rebuilt step and its head_moved park are tested
 1568 yard/src/ports/git/fake.rs
 # t-728: the job order gains measure_build, so the order literal in the launch round trip names it
@@ -1876,7 +1878,8 @@
 # t-950: ForTicket forwards commit_ci, which the yard/ci verdict reads for main's commits
 1589 yard/src/ports/github/mod.rs
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
-1583 yard/src/store/parks/tests.rs
+# t-989: grew 1583 -> 1610 lines
+1610 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 # t-978: grew 1836 -> 1884 lines
 # t-978: grew 1884 -> 1924 lines
@@ -1947,7 +1950,8 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
-1532 yard/src/store/parks.rs
+# t-989: grew 1532 -> 1541 lines
+1541 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1873 yard/src/store/standup.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
@@ -2034,3 +2038,13 @@
 1719 yard/src/conductor/event.rs
 # t-971: the fake can rerun a commit it already reran, for the replay test of a real accepted flake rerun
 1780 yard/src/ports/github/fake.rs
+# t-984: the copy-back guard fails its build when it cannot name itself in the slot's lock
+1978 yard/src/cli/slot_run.rs
+# t-984: expiry at the deadline proceeds without the lock against an unnamed holder; its diagnosis test and the reworked lock tests stay beside expire_slot
+1802 yard/src/ports/job_runner/slots.rs
+# t-984: the restart tests check that an ended hold with a recorded group is expired on its host, or kept for the gate's sweep on a worker's
+2495 yard/src/service/slot.rs
+# t-984: the guard-entry test for a copy-back that cannot name itself, and its injectable naming step
+2022 yard/src/cli/slot_run.rs
+# t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
+1806 yard/src/ports/job_runner/slots.rs
