@@ -625,38 +625,62 @@ impl Store {
     }
 
     /// Resolve the park topics no ticket is parked in: every open one of a
-    /// closed ticket, and every one but the newest of an open ticket. Run
-    /// when the store opens, by `route_backfilled`; it finds nothing once a
-    /// store is clean.
+    /// closed ticket; of an open ticket every open one but the newest topic
+    /// (a newer topic supersedes an older one, resolved or not); and the
+    /// newest too when the ticket's last stop was released after it, as an
+    /// unpark before this repair left it. Run when the store opens, by
+    /// `route_backfilled`; it finds nothing once a store is clean.
     pub(super) fn resolve_stale_parks(&self) -> Result<(), StoreError> {
-        let stale = format!(
-            "SELECT r.id, t.state FROM posts r
-             JOIN tickets t ON t.id = r.ticket
+        let open = format!(
+            "SELECT r.id, r.ticket, t.state,
+                    r.id = (SELECT MAX(n.id) FROM posts n
+                            WHERE n.kind = 'park' AND n.ticket = r.ticket)
+             FROM posts r JOIN tickets t ON t.id = r.ticket
              WHERE r.kind = 'park'
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})
-               AND (t.state = 'closed'
-                    OR EXISTS (SELECT 1 FROM posts n
-                               WHERE n.kind = 'park' AND n.ticket = r.ticket AND n.id > r.id
-                                 AND NOT EXISTS (SELECT 1 FROM posts c
-                                                 WHERE c.topic = n.id AND {CLOSES})))
              ORDER BY r.id"
         );
-        let find = |conn: &rusqlite::Connection| -> Result<Vec<(i64, String)>, StoreError> {
+        let find = |conn: &rusqlite::Connection| -> Result<Vec<_>, StoreError> {
             Ok(conn
-                .prepare(&stale)?
-                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-                .collect::<Result<_, _>>()?)
+                .prepare(&open)?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<Vec<(i64, i64, String, bool)>, _>>()?)
         };
-        if find(&self.conn)?.is_empty() {
+        let mut stale = Vec::new();
+        let mut released: std::collections::HashMap<i64, bool> = Default::default();
+        for (root, ticket, state, newest) in find(&self.conn)? {
+            let text = match (state.as_str(), newest) {
+                ("closed", _) => "closed: the ticket closed",
+                (_, false) => "closed: the ticket parked again",
+                (_, true) => {
+                    let gone = match released.get(&ticket) {
+                        Some(gone) => *gone,
+                        None => {
+                            let events = self.events(TicketId(ticket))?;
+                            let gone = open_stop(&events).is_none()
+                                && events
+                                    .iter()
+                                    .any(|e| stop_reason(&e.name, &e.payload).is_some());
+                            released.insert(ticket, gone);
+                            gone
+                        }
+                    };
+                    if !gone {
+                        continue;
+                    }
+                    "closed: unparked"
+                }
+            };
+            stale.push((root, text));
+        }
+        if stale.is_empty() {
             return Ok(());
         }
         let tx = self.transaction()?;
-        for (root, state) in find(&self.conn)? {
-            let text = match state.as_str() {
-                "closed" => "closed: the ticket closed",
-                _ => "closed: the ticket parked again",
-            };
+        for (root, text) in stale {
             self.resolve_topic(root, YARDD, Some(text))?;
         }
         tx.commit()?;
@@ -1331,10 +1355,11 @@ impl Store {
         Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
     }
 
-    /// Every parked ticket: one per open ticket with an open `park` topic,
-    /// its newest, with the reason and time of the ticket's last park and
-    /// the topic's addressee as taker. A closed ticket is parked no more,
-    /// whatever topic an old store left open.
+    /// Every parked ticket: one per open ticket whose newest `park` topic
+    /// is open and whose last stop has no release after it, with the reason
+    /// and time of the ticket's last park and the topic's addressee as
+    /// taker. A closed ticket is parked no more, nor is one whose newest
+    /// topic is resolved, whatever an older topic an old store left open.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
         let roots: Vec<Post> = self
             .conn
@@ -1342,25 +1367,23 @@ impl Store {
                 "SELECT {COLUMNS} FROM posts r
                  WHERE r.kind = 'park'
                    AND r.ticket IN (SELECT t.id FROM tickets t WHERE t.state = 'open')
+                   AND r.id = (SELECT MAX(n.id) FROM posts n
+                               WHERE n.kind = 'park' AND n.ticket = r.ticket)
                    AND NOT EXISTS (SELECT 1 FROM posts c
                                    WHERE c.topic = r.id AND {CLOSES})
-                 ORDER BY r.ticket, r.id DESC"
+                 ORDER BY r.ticket"
             ))?
             .query_map(params![], row_post)?
             .collect::<Result<_, _>>()?;
         let mut parks: Vec<Park> = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
-            // Rows come newest first per ticket: keep the first.
-            if parks.last().is_some_and(|park| park.ticket == ticket) {
-                continue;
-            }
             let events = self.events(ticket)?;
-            let Some((reason, last)) = events
-                .iter()
-                .rev()
-                .find_map(|event| Some((stop_reason(&event.name, &event.payload)?, event)))
-            else {
+            let Some(stop) = open_stop(&events) else {
+                continue;
+            };
+            let last = &events[stop];
+            let Some(reason) = stop_reason(&last.name, &last.payload) else {
                 continue;
             };
             let since = run_since(&events, last, &reason);

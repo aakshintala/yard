@@ -1478,3 +1478,106 @@ fn t941_the_stale_park_pass_leaves_one_open_park_per_open_ticket() {
         .unwrap();
     assert_eq!(posts, again);
 }
+
+/// A ticket with a released stop and open park topics, as an unpark before
+/// the repair left it: the older topic of two, or both.
+fn unparked_with_open_roots(store: &Store, name: &str, roots: usize) -> TicketId {
+    let id = ticket(store, name, &[]).id;
+    park(store, id, "ci_failed", "red");
+    store
+        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    for _ in 0..roots {
+        stale_root(store, id);
+    }
+    id
+}
+
+#[test]
+fn t941_a_resolved_newest_park_supersedes_an_older_open_one() {
+    let (store, _) = store();
+    let id = ticket(&store, "older", &[]).id;
+    park(&store, id, "ci_failed", "red");
+    stale_root(&store, id);
+    let newest = store.open_park(id).unwrap().unwrap().id;
+    store.resolve_topic(newest, YARDD, Some("done")).unwrap();
+    assert_eq!(open_park_roots(&store, id), 1);
+    // The older topic is open, the newest is not: not parked.
+    assert!(store.parks().unwrap().is_empty());
+
+    store.resolve_stale_parks().unwrap();
+
+    assert_eq!(open_park_roots(&store, id), 0);
+    assert!(store.parks().unwrap().is_empty());
+}
+
+#[test]
+fn t941_a_ticket_unparked_before_the_repair_is_not_parked() {
+    let (store, _) = store();
+    let one = unparked_with_open_roots(&store, "one", 1);
+    let two = unparked_with_open_roots(&store, "two", 2);
+    // A ticket still parked beside them stays.
+    let parked = ticket(&store, "parked", &[]).id;
+    park(&store, parked, "job_failed", "again");
+    assert_eq!(open_park_roots(&store, one), 1);
+    assert_eq!(open_park_roots(&store, two), 2);
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![parked]);
+
+    store.resolve_stale_parks().unwrap();
+
+    assert_eq!(open_park_roots(&store, one), 0);
+    assert_eq!(open_park_roots(&store, two), 0);
+    assert_eq!(open_park_roots(&store, parked), 1);
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![parked]);
+}
+
+/// Opening the store, with no call of the pass, repairs a dirty store, and
+/// opening it again writes nothing.
+#[test]
+fn t941_opening_the_store_resolves_stale_parks_once() {
+    let dir = crate::testing::TempDir::new("parks", "t941-open");
+    let dir = dir.to_path_buf();
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    let file =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let (closed, twice, released, live) = {
+        let store = Store::open_configured(&file, clock.clone()).unwrap();
+        let closed = ticket(&store, "closed", &[]).id;
+        store.close_ticket(closed).unwrap();
+        stale_root(&store, closed);
+        let twice = ticket(&store, "twice", &[]).id;
+        park(&store, twice, "ci_failed", "red");
+        stale_root(&store, twice);
+        let released = unparked_with_open_roots(&store, "released", 1);
+        let live = ticket(&store, "live", &[]).id;
+        park(&store, live, "job_failed", "again");
+        assert_eq!(open_park_roots(&store, closed), 1);
+        assert_eq!(open_park_roots(&store, twice), 2);
+        assert_eq!(open_park_roots(&store, released), 1);
+        (closed, twice, released, live)
+    };
+
+    let store = Store::open_configured(&file, clock.clone()).unwrap();
+    assert_eq!(open_park_roots(&store, closed), 0);
+    assert_eq!(open_park_roots(&store, twice), 1);
+    assert_eq!(open_park_roots(&store, released), 0);
+    assert_eq!(open_park_roots(&store, live), 1);
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![twice, live]);
+    let posts = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = posts(&store);
+    drop(store);
+
+    let again = Store::open_configured(&file, clock).unwrap();
+    assert_eq!(posts(&again), before);
+}
