@@ -20,6 +20,11 @@ use harness::Yard;
 /// within a case.
 const MAX_REPEATS: usize = 20;
 
+/// How long a second build is watched while the first holds the only slot:
+/// longer than the 30 s spacing between build starts, so the spacing alone
+/// cannot be what keeps it waiting.
+const SPACING_PAST: Duration = Duration::from_secs(35);
+
 /// Fail when any line repeats more than [`MAX_REPEATS`] times in yardd's
 /// log since its last start.
 fn assert_no_repeating_error(yard: &Yard) {
@@ -54,7 +59,7 @@ fn a_live_hold_at_the_cap_is_never_given_to_a_second_build_after_a_restart() {
     yard.start();
     let mut second = yard.build(&two);
     let started = yard.wait_for(
-        Duration::from_secs(8),
+        SPACING_PAST,
         || second.started(),
         || assert_within_cap(&yard, 1),
     );
@@ -116,6 +121,7 @@ fn second_build_gets_the_slot(yard: &Yard, within: Duration) {
     second.release();
     assert_eq!(second.exit_within(Duration::from_secs(30)), Some(0));
     assert!(yard.wait_for(Duration::from_secs(15), || yard.holds().is_empty(), || ()));
+    assert_no_repeating_error(yard);
 }
 
 /// A build whose command ends while yardd is down: its guard hands the free
@@ -232,18 +238,22 @@ fn a_live_hold_keeps_its_slot_number_across_a_restart() {
 /// waits for it to end, and yardd's log does not repeat an error.
 #[test]
 fn a_restart_during_a_restart_keeps_a_live_hold() {
-    let mut yard = Yard::new("twice", 1, |text| text);
+    // tick_secs = 30: the API listens well within the first tick, so the
+    // second kill lands inside it however slow the host.
+    let mut yard = Yard::new("twice", 1, |text| {
+        text.replace("tick_secs = 1\n", "tick_secs = 30\n")
+    });
     yard.start();
     let mut first = started(&yard, &yard.lane());
     yard.kill();
     yard.start();
-    // Within its first tick (tick_secs = 1).
+    // Within its first tick.
     yard.kill();
     yard.start();
     let lane = yard.lane();
     let mut second = yard.build(&lane);
     let early = yard.wait_for(
-        Duration::from_secs(8),
+        SPACING_PAST,
         || second.started(),
         || assert_within_cap(&yard, 1),
     );

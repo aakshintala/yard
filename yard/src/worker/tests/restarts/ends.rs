@@ -89,8 +89,9 @@ fn t920_a_build_its_worker_ended_stopped_with_no_files_is_collected() {
     lane.pass();
     lane.pass();
     let stopped = job(&lane, &key);
-    assert!(
-        stopped.state.is_some(),
+    assert_eq!(
+        stopped.state,
+        Some(JobState::Failed),
         "the build {key} its worker ended stopped with no files was never collected: \
          {stopped:?}\n{:?}",
         lane.names()
