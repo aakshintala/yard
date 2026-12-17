@@ -279,6 +279,16 @@ pub struct Repo {
     /// of this repo starts, in GB: one cold build directory's size.
     #[serde(default)]
     pub build_free_gb: u64,
+    /// Available memory a split check's `check_test` needs before it takes
+    /// a test slot, in GB: its measured peak (ci-throughput.md section 5).
+    /// 0 checks only the host's floor.
+    #[serde(default)]
+    pub test_mem_gb: u64,
+    /// Free space the lanes disk must have, over its floor, before a split
+    /// check's `check_test` takes a test slot, in GB: its checkout and the
+    /// archive.
+    #[serde(default)]
+    pub test_free_gb: u64,
     /// How many days a passed check's receipt answers a later check of the
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]

@@ -390,6 +390,7 @@ impl Facts {
                     facts.repair_unchanged = None;
                     facts.checked = Some(commit.clone());
                     facts.check_failed = None;
+                    facts.failed_last.clear();
                 }
                 Event::CheckFailed {
                     job,
@@ -411,6 +412,11 @@ impl Facts {
                     facts.recheck = false;
                     facts.repair_unchanged = None;
                     facts.command_failed = None;
+                    facts.failed_last = tests
+                        .iter()
+                        .chain(running.iter().flatten())
+                        .cloned()
+                        .collect();
                     facts.check_failed = Some(CheckFailed {
                         job: *job,
                         commit: commit.clone(),

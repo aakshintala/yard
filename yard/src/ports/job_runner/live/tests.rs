@@ -28,6 +28,7 @@ mod pasted_text;
 mod sccache;
 mod split;
 mod stale_lock;
+mod test_phase;
 mod test_report;
 mod test_threads;
 mod threads;
@@ -337,6 +338,8 @@ impl Setup {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         }
     }
 }
@@ -5617,6 +5620,8 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         cache_max_gb: None,
         build_threads: None,
         split: None,
+        phase: None,
+        failed_first: Vec::new(),
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {

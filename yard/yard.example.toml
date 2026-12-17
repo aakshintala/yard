@@ -128,6 +128,10 @@ merge_uncounted = ["Cargo.lock"]
 # when both fit; else it waits for its slot. Default 0.
 # build_mem_gb = 8
 # build_free_gb = 10
+# Optional, for a repo with check_build and check_test: the memory and free
+# space (GB) its check_test needs before it takes a test slot. Default 0.
+# test_mem_gb = 4
+# test_free_gb = 4
 # Optional: how many days a passed local check answers the next check of
 # the same tree, command and tools on the same host, which then does not
 # run. 0 turns receipts off. Default 3.
@@ -193,6 +197,12 @@ worker_token = "keys/lane-host.token"
 # model job it launches, as worker.toml's test_threads sets it for a worker
 # (docs/design/worker.md section 6c). 0 sets nothing. Default 4.
 # test_threads = 4
+# Optional, for a host that runs inside yardd: test slots, where a split
+# check's check_test runs after check_build frees its build slot, and the
+# NEXTEST_TEST_THREADS each gets (docs/design/ci-throughput.md section 5).
+# Default 0 and none.
+# test_slots = 2
+# test_slot_threads = 4
 # [[hosts.lane-host.disks]]
 # path = "/var"
 # min_free_gb = 10

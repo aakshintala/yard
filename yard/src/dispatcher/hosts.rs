@@ -119,6 +119,12 @@ pub fn apply_caps(
     let jobs = job_caps(store, config, shared, host, caps.lanes)?;
     store.note_build_cap(host, caps.builds)?; // slot use is measured against it
     shared.slots(host).set_cap(caps.builds);
+    // A worker's host splits no check: its tests run in the build slot.
+    let (test_slots, threads) = match config.hosts.get(host) {
+        Some(settings) if !config.remote(host) => (settings.test_slots, settings.test_slot_threads),
+        _ => (0, None),
+    };
+    shared.slots(host).set_test_caps(test_slots, threads);
     shared.slots(host).set_job_caps(jobs.cap, jobs.ceiling);
     Ok(caps)
 }

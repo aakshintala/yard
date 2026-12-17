@@ -415,6 +415,13 @@ impl LiveJobRunner {
             let shell = ["-c".to_string(), check.check.clone()];
             return self.check_command_for(key, dir, cwd, &shell, check);
         };
+        // A base run of either half runs the whole check at the base, in
+        // its own temp dir: the kept archive is the branch's.
+        if let Some(phase) = check.phase
+            && !key.ends_with(BASE_SUFFIX)
+        {
+            return self.phase_command(key, dir, cwd, split, phase, check);
+        }
         let split = split.filled(&self.config.check_tmp.join(key), cwd);
         let shell = ["-c".to_string(), split.build];
         self.check_command_then(key, dir, cwd, &shell, Some((&split.test, total)), check)
@@ -473,6 +480,11 @@ impl LiveJobRunner {
         // macOS).
         let worktree = fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
         command.env("YARD_WORKTREE", worktree);
+        // The tests the ticket's last failed check named, for the repo's
+        // command to run first (ci-throughput.md section 5).
+        if !check.failed_first.is_empty() {
+            command.env("YARD_FAILED_FIRST", check.failed_first.join("\n"));
+        }
         self.git_env(&mut command)?;
         command.args(["--", "/bin/sh"]);
         // A cargo that finds no sccache server starts one inside this run's
@@ -942,8 +954,11 @@ impl LiveJobRunner {
         let recorded = self.recorded_order(key)?;
         let mut order = self.recorded_check_order(key)?;
         let names = self.rerun_names(key)?.unwrap_or_default();
+        // A split check's test job reruns `check_test` alone, on the archive
+        // its build left (ci-throughput.md section 5).
+        let testing = matches!(order.phase, Some(super::super::CheckPhase::Test { .. }));
         let shell = match (&order.check_tests, names.is_empty()) {
-            (Some(tests), false) => {
+            (Some(tests), false) if !testing => {
                 let mut shell = vec![
                     "-c".to_string(),
                     format!("{tests} \"$@\""),
@@ -958,7 +973,7 @@ impl LiveJobRunner {
         // own: its limit is two timeouts, and neither phase gets more than
         // one.
         let phases = match (&shell, &order.split) {
-            (None, Some(_)) => 2,
+            (None, Some(_)) if order.phase.is_none() => 2,
             _ => 1,
         };
         let limit = Duration::from_millis(order.check_timeout_ms);
@@ -1201,12 +1216,20 @@ impl LiveJobRunner {
                 worktrees.display()
             ))
         })?;
-        let mut paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        let testing = matches!(check.phase, Some(super::super::CheckPhase::Test { .. }));
+        let mut paths = match testing {
+            true => slots::SlotPaths::test(worktrees, &repo, slot),
+            false => slots::SlotPaths::new(worktrees, &repo, slot),
+        };
         self.git_for(key)
             .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
-        paths
-            .make(check.cache_max_gb)
-            .map_err(io_failed(&paths.slot_dir))?;
+        if testing {
+            fs::create_dir_all(&paths.slot_dir).map_err(io_failed(&paths.slot_dir))?;
+        } else {
+            paths
+                .make(check.cache_max_gb)
+                .map_err(io_failed(&paths.slot_dir))?;
+        }
         check.check_env = slots::fill_check_env(&check.check_env, Some(&paths));
         Ok((paths.checkout, check))
     }
@@ -1237,6 +1260,8 @@ impl LiveJobRunner {
             builds: config.builds,
             build_threads: self.build_threads,
             split: config.check_split.clone(),
+            phase: None,
+            failed_first: Vec::new(),
         }
     }
 }

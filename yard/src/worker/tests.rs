@@ -293,6 +293,8 @@ fn check_order(lane: &Path) -> Order {
             cache_max_gb: None,
             running_test_pattern: None,
             test_report: None,
+            phase: None,
+            failed_first: Vec::new(),
         }),
         job_timeout_ms: None,
         resume: None,

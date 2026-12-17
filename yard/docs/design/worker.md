@@ -155,6 +155,7 @@ Both caps already exist per host: `[hosts.<name>] lanes` and `builds` in the con
   - A ticket already placed on a host the rule now bars (the key set, or a label added, after it was placed) is not moved from its worktree: it waits on that host, its line "placed on rh2, a linux host, but labelled area:app for a mac host; remove the label or mark it for rh2", until a role fixes the label or marks it.
   - A `host:<name>` mark overrides the rule. With the key unset, placement is as above.
   - Config load refuses a kind other than `mac` or `linux`. It does not check that a host of the kind serves the repo: at a reload, hosts may not have connected yet.
+- Test slots (ci-throughput.md section 5): `[hosts.<name>] test_slots`, default 0, gives a host in `yardd` a second pool where a split check's `check_test` runs once its `check_build` has passed and freed its build slot. A test slot is guarded by the host's CPU ceiling and the repo's `test_mem_gb` and `test_free_gb`, promised against builds as builds are; `test_slot_threads`, set, is its `NEXTEST_TEST_THREADS`. A build prefers the build slot its ticket last used when that one is free. A worker host does not split.
 - `admit` counts lanes per host. `yard run <ticket>` through `yardd` accepts `--host` naming any connected host.
 - `yard status` lists each host: connected or down since when, lanes in use of cap, builds in use of cap.
 - A host whose worker never connected shows `connected: false`, `down_since: null`. A host with no `worker_token` shows `connected: true`, `in_process: true`.

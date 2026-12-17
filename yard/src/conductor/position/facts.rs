@@ -96,6 +96,10 @@ pub struct Facts {
     pub repaired: bool,
     /// The local check failed on the head and a repair job is due.
     pub check_failed: Option<CheckFailed>,
+    /// The tests the last failed check named, failed or still running at
+    /// its timeout, kept until a check passes: the next check runs them
+    /// first (ci-throughput.md section 5, "Order of tests").
+    pub failed_last: Vec<String>,
     /// The commit whose check repair ended blocked by a red main
     /// (`check.main_red`): once main is green it is merged in and the check
     /// runs again.

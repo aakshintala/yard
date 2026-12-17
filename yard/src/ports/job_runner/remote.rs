@@ -995,6 +995,24 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.lanes.check_command()
     }
 
+    /// A check runs on the lane runner, which says whether it splits.
+    fn splits_checks(&self) -> bool {
+        self.lanes.splits_checks()
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).awaits_test(job)
+    }
+
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.by_key(&job.0).start_test(job, slot, threads)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.by_kind(Some(spec.kind)).pick(spec)
     }

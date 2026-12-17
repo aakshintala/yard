@@ -22,7 +22,7 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-pub use split::{ARCHIVE, CheckSplit, SOURCE};
+pub use split::{ARCHIVE, CheckPhase, CheckSplit, SOURCE};
 
 use super::PortError;
 use crate::store::{Cause, Finding, TicketKind};
@@ -207,6 +207,18 @@ pub struct JobSpec {
     /// stops it once its turns reach this (a summary job's reserve,
     /// `console-api.md`, Summarise). `None`: no limit.
     pub token_limit: Option<u64>,
+    /// For a check the gate splits across two slots (ci-throughput.md
+    /// section 5): run the repo's `check_build` alone and keep its archive,
+    /// for the gate to start `check_test` in a test slot once the build
+    /// passes ([`JobRunner::start_test`]). Set by the gate; false for every
+    /// other job, and where the repo does not split its check.
+    pub build_only: bool,
+    /// For a check, the tests the ticket's last failed check named, which
+    /// it runs first, so a fix that did not work fails in seconds
+    /// (ci-throughput.md section 5, "Order of tests"): the check's command
+    /// gets them as `YARD_FAILED_FIRST`, one per line. Empty for every
+    /// other job.
+    pub failed_first: Vec<String>,
 }
 
 /// What an author's job carries for the lane's session.
@@ -978,6 +990,23 @@ impl JobRunner for FreshJobs<'_> {
         self.held.check_command()
     }
 
+    fn splits_checks(&self) -> bool {
+        self.launching(|runner| runner.splits_checks())
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.held.awaits_test(job)
+    }
+
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.held.start_test(job, slot, threads)
+    }
+
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held.ends_through_tool(kind)
     }
@@ -1098,6 +1127,41 @@ pub trait JobRunner {
     fn slot(&self, key: &str) -> Option<u32> {
         let _ = key;
         None
+    }
+
+    /// Whether this runner runs a split check's two halves as two jobs when
+    /// the gate asks ([`JobSpec::build_only`]): only a runner on the host the
+    /// check runs on, with the repo's `check_build` and `check_test` set
+    /// (ci-throughput.md section 5). `false` runs the whole check in its
+    /// build slot, as with `test_slots = 0`.
+    fn splits_checks(&self) -> bool {
+        false
+    }
+
+    /// Whether `job`, a check launched [`JobSpec::build_only`], has ended
+    /// its build in success and waits for its test job, which
+    /// [`JobRunner::start_test`] starts: its wait said it succeeded, but the
+    /// check is not over.
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Start the test half of the split check `job`, whose build passed, in
+    /// test slot `slot` with `threads` as `NEXTEST_TEST_THREADS`. Waits on
+    /// `job` go on to wait for the test job, and its result is the check's.
+    /// Started once: a second call starts nothing.
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        let _ = (slot, threads);
+        Err(PortError::Failed {
+            port: "job runner",
+            message: format!("{} cannot run a check's tests on their own", job.0),
+        })
     }
 
     /// Whether this runner's model jobs of `kind` can run `yard job end`, as

@@ -144,6 +144,8 @@ fn spec(kind: JobKind) -> JobSpec {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     }
 }
 
@@ -588,6 +590,8 @@ fn need(repo: &str, mem_mb: u64, disk_gb: u64) -> Need {
         claim_within: None,
         fix: false,
         first: false,
+        test_mem_mb: 0,
+        test_disk_gb: 0,
     }
 }
 
@@ -1215,6 +1219,7 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 }
 
 mod jobs;
+mod test_slots;
 
 /// A repo paused while its build runs (settings.md, "A pause for one repo"):
 /// the build finishes, its check does not launch until the resume.

@@ -2111,3 +2111,23 @@
 2022 yard/src/cli/slot_run.rs
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+5353 yard/src/activations.rs
+# t-874: the test_phase tests' module line and CheckOrder's phase and failed_first fields
+7029 yard/src/ports/job_runner/live/tests.rs
+# t-874: the remote runner forwards the split check calls (splits_checks, awaits_test, start_test)
+1561 yard/src/ports/job_runner/remote.rs
+# t-874: a test slot's checkout and directory paths (SlotPaths::test)
+1822 yard/src/ports/job_runner/slots.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+2453 yard/src/service/console/tests/writes.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+3325 yard/src/service/workers.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+2943 yard/src/settings.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+1639 yard/src/worker/protocol.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+1593 yard/tests/end_to_end/adoption_and_notes.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+1551 yard/tests/end_to_end/red_main.rs

@@ -244,6 +244,18 @@ A build or fix job's `yard slot run` keeps one build slot for its command: a job
 
 A check after a failed round runs the tests that failed last round first, then the rest, so a fix that did not work fails in seconds.
 
+### Decided while building (t-874)
+
+- **Where it runs.** Test slots are for hosts that run inside `yardd`; a worker host does not split, and its split check runs both commands in its build slot as with `test_slots = 0`. `[hosts.<h>] test_slots` (default 0) and `test_slot_threads` (default none: no `NEXTEST_TEST_THREADS` is set) are read with the host's other caps.
+- **The archive.** `{archive}` names a file in `<check temp>/<check key>-archive/`, outside every slot, so `check_build` writes the archive where it is kept and nothing is copied; when it exits 0 the build slot is freed. Measured for yard on a Linux host with cargo-nextest 0.9: 669 MB in 87 files, packed in 1.8 s of a 75 s `cargo nextest archive`; a copy on the same xfs disk takes no measurable time (reflink). The archive is removed when the check ends or is stopped, not when the test slot frees, so a rerun of `check_test` still has it.
+- **The test slot's checkout.** Slot `n` of the test pool has its own checkout `<worktrees>/.slots/<owner>/<name>/test-<n>` and `{slot_dir}` `{cache}/test-<n>`, made ready (reset, clean, checkout detached, head read) as a build slot's is. It is kept between checks, as a build slot's checkout is, rather than removed when the slot frees: recreating it each time costs a checkout of the whole tree. `cache_max_gb` does not apply to it.
+- **Reruns and the base run.** A failed `check_build` is not rerun and takes no test slot. A failed `check_test`'s rerun runs `check_test` alone, in the same test slot, on the kept archive. A base run of either half runs the whole check (`check_build` then `check_test`) at the base in its own temp dir, since the kept archive is the branch's.
+- **Guards.** A test slot is taken only while the host is under its CPU ceiling and, as with builds, while the reading's available memory less every running build's and test's promise is at least `test_mem_gb` plus the floor, and the same on the lanes disk with `test_free_gb`. Builds count the test slots' memory and disk promises too. A held test start waits in the ticket's build-slot wait row with a `test_` cause (`test_full`, `test_unread`, `test_guard_cpu`, `test_memory`, `test_disk`, `test_other`); the conductor's next wait starts it.
+- **After a restart.** Test-slot holds and the split registry are in memory only. A check found again after a restart whose build had passed but whose tests had not started takes a test slot under its handle's key, with no ticket and no memory or disk promise, since its repo's need is not known there; a test half already running holds no test slot until it ends. Keeping test holds in `slot_holds` is left for later.
+- **Which slot a ticket gets.** The preference is held in memory: the build slot the ticket's last take used, for any take that names a ticket, checks and slot runs alike. Lost at a restart, it costs only one cold-ish build.
+- **Failed tests first.** yard cannot reorder tests inside a command it does not understand, so it passes the names: a check gets `YARD_FAILED_FIRST`, the failed and still-running tests of the ticket's last failed check, one per line, kept until a check passes. The repo's `check_test` (or `check`) runs those first, for nextest as a filter run before the full run.
+- **Measure 7.** Test-slot waits are recorded in the same wait rows as build-slot waits, under their `test_` causes, so measure 7's waits per host come from the store. A test slot's peak memory and disk are not recorded yet.
+
 ## 6. A red main's fix goes first, for a lane and for a runner
 
 order.md section 4 already makes a `fixes_main` ticket urgent, first in order, first for a build slot, and able to start over a host's lane cap up to the worker's `capacity`. This adds two things.
@@ -285,7 +297,7 @@ From the store, weekly, against the four weeks before. `python3 eval/verdict_mea
 4. Forgiven failures, and masked ones (`eval/verdict_measures.py` reports the count): a test forgiven on a PR that merged, which still fails on main after the fix of main's break merged. Each masked one records `verdict.masked` {`test`, `pr`} and alerts the coordinator, who decides whether the repo goes `"strict"`.
 5. Local checks passed whose head then failed CI on a test the check chose, and on one it did not (the scoped tests' miss rate), per unique head. `eval/check_measures.py` reads the heads from `cache.suspect`, and whether a test was chosen from the passing check's log.
 6. The whole local check's time, per host, and its parts. `eval/check_measures.py` reads the check jobs' wall time and the `local-check:` lines of their logs.
-7. Wait for a build slot and for a test slot, per host; peak memory and disk of a test slot.
+7. Wait for a build slot and for a test slot, per host (a test slot's waits carry `test_` causes, t-874); peak memory and disk of a test slot (not recorded yet).
 8. Evictions and CI cancellations for a fix, with the time each saved the fix.
 
 ## Contract changes

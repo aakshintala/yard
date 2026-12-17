@@ -1335,6 +1335,8 @@ pub(super) fn with_check_left_running(world: &World, ticket: TicketId) -> yard::
         builds: None,
         lane: Default::default(),
         token_limit: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let handle = world.jobs.start(&left.key, &spec).unwrap();
     world.store.set_job_handle(left.id, &handle.0).unwrap();
