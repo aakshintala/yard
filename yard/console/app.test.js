@@ -60,14 +60,12 @@ const test = (name, fn) => cases.push([name, fn]);
 /* Waits until every page has finished its refresh, not for a count of timers. */
 const settle = async () => { do { await tick(); } while (booted.some(run => run("loading || again"))); };
 const fixture = name => JSON.parse(fs.readFileSync(path.join(__dirname, "fixtures", name), "utf8"));
-
 test("a shown summary says so when newer posts have come in since it was written", () => {
   const page = boot({ fixtures: true, fetch: down });
   const html = last => page.run(`state.shown.add(7); summaryHtml({ id: 7, last_id: ${last}, posts: [{ id: 5 }], summary: { text: "Where it stands.", upto: 5, at: 1, pending: false, error: null } })`);
   assert.doesNotMatch(html(5), /newer posts/);
   assert.match(html(6), /newer posts it does not cover/);
 });
-
 test("fixture paging follows closing-post ids, even with one closed_at", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const all = JSON.stringify({ topics: closedTopics(45) });
@@ -83,7 +81,6 @@ test("fixture paging follows closing-post ids, even with one closed_at", async (
   assert.equal(new Set(seen).size, 45);
   assert.deepEqual(seen, [...seen].sort((a, b) => b - a));
 });
-
 test("a General thread whose one tag is the triage role is not Direct and is listed in General (t-439)", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const row = (id, root_tags, triage_note = true) => ({ id, work: null, state: "open", owes: [], subscribers: ["owner", "surveyor"], root_tags, triage_note });
@@ -94,7 +91,6 @@ test("a General thread whose one tag is the triage role is not Direct and is lis
   assert.equal(page.run(`isDirect({ work: null, subscribers: ["owner", "surveyor"] })`), true, "a row without root_tags reads as before");
   assert.deepEqual(JSON.parse(page.run(`fixtureThreads("threads?general=1", ${JSON.stringify(all)})`)).topics.map(t => t.id), [1]);
 });
-
 test("fixture threads under state=any page by the last post id, newest first, open and closed together", async () => {
   const page = boot({ fixtures: true, fetch: down });
   const all = JSON.stringify({ topics: closedTopics(45, { subscribers: ["owner"], work: null }).map((t, i) => ({ ...t, state: i % 2 ? "open" : "closed", last_id: 5000 + ((i * 7) % 45) })) });
@@ -110,7 +106,6 @@ test("fixture threads under state=any page by the last post id, newest first, op
   assert.equal(new Set(seen).size, 45);
   assert.deepEqual(seen, [...seen].sort((a, b) => b - a));
 });
-
 test("Show older reports an HTTP error and a malformed body, and does not throw", async () => {
   for (const reply of [{ ok: false, status: 500, text: async () => "{}" }, { ok: true, status: 200, text: async () => "not json" }]) {
     const page = boot({ fixtures: true, fetch: async url => /topics\.json/.test(url) ? reply : down() });
@@ -2906,18 +2901,10 @@ test("at 1280px the left column holds Inbox with its count, Channels, Direct, th
 });
 
 test("a park the owner takes is a row in Inbox that opens the ticket, and Inbox does not say nothing needs you while one is owed", async () => {
-  const page = await at("#inbox");
-  const park = { kind: "park", ticket: "t-7", title: "Fix the <b>park</b>", reason: "needs a ruling", since: Date.now() - 3600000 };
-  page.run(`data["topics?state=open"] = { topics: [], next_before: null }; data.nav.pending_answers = 0; data["needs-you"] = { topics: [], alerts: [] }; render()`);
-  assert.match(page.el("#list").innerHTML, /Nothing needs you\./, "no park, no thread: nothing is owed");
-  page.run(`data["needs-you"] = { topics: [${JSON.stringify(park)}], alerts: [] }; render()`);
-  const html = page.el("#list").innerHTML;
-  assert.doesNotMatch(html, /Nothing needs you\./);
-  assert.match(html, /data-open="t" data-id="t-7"/, "its row opens the ticket's page");
-  assert.match(html, /t-7 parked: needs a ruling/);
-  assert.match(html, /Fix the &lt;b&gt;park&lt;\/b&gt;/, "the title is escaped");
-});
-
+  const page = await at("#inbox"), park = { kind: "park", ticket: "t-7", title: "Fix the <b>park</b>", reason: "needs a ruling", since: Date.now() - 3600000 };
+  page.run(`data["topics?state=open"] = { topics: [], next_before: null }; data.nav.pending_answers = 0; data["needs-you"] = { topics: [], alerts: [] }; render()`); assert.match(page.el("#list").innerHTML, /Nothing needs you\./, "no park, no thread: nothing is owed");
+  page.run(`data["needs-you"] = { topics: [${JSON.stringify(park)}], alerts: [] }; render()`); const html = page.el("#list").innerHTML; assert.doesNotMatch(html, /Nothing needs you\./); assert.match(html, /data-open="t" data-id="t-7"/, "its row opens the ticket's page");
+  assert.match(html, /t-7 parked: needs a ruling/); assert.match(html, /Fix the &lt;b&gt;park&lt;\/b&gt;/, "the title is escaped"); });
 test("every row's count is the threads that need the owner and its name is bold while one is unread; a role's row draws a session dot and its activity with no words", async () => {
   const page = await at("#inbox");
   page.run(`Object.assign(data.nav.works[0], { needs_you: 0, unread: 0, open: 7 });
