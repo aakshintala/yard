@@ -102,3 +102,25 @@ fn an_old_park_thread_is_resolved_by_no_one_but_yardd_and_a_reply_subscribes() {
     store.resolve_topic(root, "yardd", Some("done")).unwrap();
     assert!(!store.topic(root).unwrap().open);
 }
+
+/// A park written before notices (a root, in `topic_roots`) is resolved by
+/// the park's end, as `only_yardd_resolves_a_park_topic` checked: an
+/// `unparked` event closes the old thread.
+#[test]
+fn an_unpark_resolves_an_old_park_thread() {
+    let (store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    let payload = serde_json::json!({
+        "step": "build", "reason": "ci_failed", "seen": "ci red", "logs": []
+    });
+    store.append_event(id, "parked", &payload).unwrap();
+    let root = store.old_park_root(id).unwrap();
+    migrate(&store);
+    assert!(store.topic(root).unwrap().open);
+    assert!(store.open_park(id).unwrap().is_some());
+    store
+        .append_event(id, "unparked", &serde_json::json!({"by": "flywheel"}))
+        .unwrap();
+    assert!(!store.topic(root).unwrap().open);
+    assert!(store.open_park(id).unwrap().is_none());
+}
