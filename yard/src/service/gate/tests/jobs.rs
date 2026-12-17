@@ -941,6 +941,7 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::Memory { .. }
         | HeldBack::Disk { .. }
         | HeldBack::Spacing { .. }
+        | HeldBack::Restoring
         | HeldBack::MainFix { .. } => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();
