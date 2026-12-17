@@ -369,8 +369,9 @@ pub(super) fn assert_settled(lane: &Lane, passes: &[String]) {
         .filter(|said| said.starts_with("error"))
         .collect();
     let mut once = errors.clone();
+    once.sort();
     once.dedup();
-    assert_eq!(once, errors, "a pass error repeats: {passes:?}");
+    assert_eq!(once.len(), errors.len(), "a pass error repeats: {passes:?}");
     let parked = lane
         .events()
         .into_iter()
@@ -408,6 +409,9 @@ pub(super) fn assert_outlived_or_reran(lane: &Lane, key: &str) -> crate::store::
         return job;
     }
     assert_eq!(job.state, Some(JobState::Failed), "{job:?}");
+    let lost = exit_marker(&job).trim() == "lost"
+        || job.log.as_deref().is_some_and(|log| log.starts_with("lost"));
+    assert!(lost, "{key} failed but not as lost: {job:?}");
     let rerun = jobs[at + 1..]
         .iter()
         .find(|later| later.kind == job.kind && later.state == Some(JobState::Succeeded));

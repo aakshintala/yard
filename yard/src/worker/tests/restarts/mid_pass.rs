@@ -40,7 +40,8 @@ fn a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was() {
     assert_settled(&lane, &passes);
     assert_eq!(count(&lane, "build.done"), 1, "{:?}", lane.names());
     assert_eq!(builds(&lane).len(), 1, "{:?}", builds(&lane));
-    assert!(count(&lane, "check.done") >= 1, "{:?}", lane.names());
+    // The check after the fix is a second check.done; the first check starts once.
+    assert_eq!(count(&lane, "check.started"), 1, "{:?}", lane.names());
 }
 
 #[test]
