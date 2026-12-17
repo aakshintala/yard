@@ -7,7 +7,7 @@ use rune::Runtime;
 use serde_json::{Value, json};
 
 use super::tests::{EVAL, channel, many, opened};
-use super::{Channel, Screen, State};
+use super::{Channel, Screen, State, load};
 use crate::client::Method;
 use crate::fixtures::Fake;
 use crate::ui_tests::{KEPT, PHONE, has, rect, texts, until};
@@ -73,7 +73,7 @@ fn the_count_stays_at_every_offset() {
     let mut steps = 0;
     loop {
         assert_eq!(channel(&mut rt, Channel::unseen), vec![2, 6, 11]);
-        assert!(texts(&rt).contains(&"3 threads with new replies".to_owned()), "{:?}", texts(&rt));
+        assert!(texts(&rt).contains(&"↑ 3 unread threads".to_owned()), "{:?}", texts(&rt));
         if side(&mut rt, 1) == 0 {
             break;
         }
@@ -97,7 +97,7 @@ fn the_pill_stays_while_the_only_unread_entry_is_below_the_view_and_steps_to_it(
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(side(&mut rt, 12), 1, "the only unread entry is below the view");
-    assert!(texts(&rt).contains(&"1 thread with new replies".to_owned()), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
     // Not `rt.click`: its settle pins the list back to its end before the press.
     let [x, y, w, h] = rect(&rt, "new-replies");
     let (x, y) = (x + w / 2.0, y + h / 2.0);
@@ -213,19 +213,23 @@ fn opening_a_thread_drops_the_count_by_one() {
 fn mark_all_read_clears_the_count_and_the_pill() {
     let (fake, mut rt) = eval_with(|_| {});
     assert!(has(&rt, "new-replies"));
+    // Once the console has marked the channel, its next read has no unread thread.
+    let mut read: Value = serde_json::from_str(&many(12)).unwrap();
+    read["topics"].as_array_mut().unwrap().iter_mut().for_each(|t| t["unread"] = false.into());
+    fake.after_write(EVAL, crate::fixtures::topics::page(&read.to_string(), "work=eval"));
     rt.click("mark-all-read");
     until(&mut rt, |st| {
         st.screens
             .iter()
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen().is_empty()))
     });
-    let posted: Vec<String> = fake
+    let posted: Vec<(String, Value)> = fake
         .written()
         .into_iter()
-        .filter(|(m, _, _)| *m == Method::Post)
-        .map(|(_, url, _)| url)
+        .filter(|(m, url, _)| *m == Method::Json && url.ends_with("/api/seen"))
+        .map(|(_, url, body)| (url, serde_json::from_slice(&body).unwrap()))
         .collect();
-    assert_eq!(posted, vec![format!("{KEPT}/api/seen?in=eval")]);
+    assert_eq!(posted, vec![(format!("{KEPT}/api/seen"), json!({ "in": "eval" }))]);
     assert!(!has(&rt, "new-replies") && !has(&rt, "mark-all-read"));
 }
 
@@ -242,4 +246,157 @@ fn the_count_is_every_unread_thread_whatever_is_on_screen() {
     }
     let unseen = channel(&mut rt, Channel::unseen);
     assert_eq!(unseen.len(), 12, "the newest are on screen but unread: {unseen:?}");
+}
+
+/// Presses `key` as a pointer does, without the settle `rt.click` does first, which pins the
+/// list back to its end.
+fn press_as_pointer(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.pointer_move(x, y);
+    rt.pointer_down(x, y);
+    rt.pointer_up(x, y);
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn the_step_goes_to_the_oldest_unread_above_the_view_not_one_below_it() {
+    let (_, mut rt) = eval_with(|t| t["unread"] = [2, 12].contains(&t["id"].as_i64().unwrap()).into());
+    let mut steps = 0;
+    while side(&mut rt, 12) != 1 {
+        scroll_up(&mut rt, 100.0);
+        steps += 1;
+        assert!(steps < 100, "entry 12 never left the view");
+    }
+    assert_eq!(side(&mut rt, 2), -1, "the other unread entry is above");
+    press_as_pointer(&mut rt, "new-replies");
+    assert_eq!(channel(&mut rt, |c| c.stepped), Some(2));
+    assert_eq!(side(&mut rt, 2), 0, "scrolled to it");
+}
+
+#[test]
+fn the_count_covers_older_pages_not_yet_loaded_and_does_not_move_as_they_load() {
+    let fake = Arc::new(Fake::console());
+    // 35 unread threads: the first page holds the newest 30.
+    let threads = many(35);
+    fake.serve(EVAL, crate::fixtures::topics::page(&threads, "work=eval"));
+    fake.serve(
+        "/api/topics?work=eval&state=any&order=started&before=6",
+        crate::fixtures::topics::page(&threads, "work=eval&before=6"),
+    );
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, |c| c.rows.len()), 30);
+    assert_eq!(channel(&mut rt, Channel::unread), 35);
+    assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
+    // The oldest unread are not loaded: the step goes to the top, which reads their page.
+    press_as_pointer(&mut rt, "new-replies");
+    until(&mut rt, |_| fake.asked().iter().any(|u| u.ends_with("before=6")));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+    });
+    assert_eq!(channel(&mut rt, Channel::unread), 35, "the count did not move as the page loaded");
+    assert_eq!(channel(&mut rt, |c| c.unloaded), 0);
+    assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_failed_tell_leaves_the_thread_unread_and_the_count_and_pill_stay() {
+    let (fake, mut rt) = eval_with(|t| {
+        t["unread"] = (t["id"] == 12).into();
+        if t["id"] == 12 {
+            t["replies"] = 0.into();
+        }
+    });
+    fake.answer_writes(500, "{}");
+    rt.frame(1.1);
+    until(&mut rt, |_| !seen_sent(&fake).is_empty());
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen() == vec![12]))
+    });
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    assert!(has(&rt, "new-replies"));
+}
+
+#[test]
+fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
+    let (fake, mut rt) = eval_with(|_| {});
+    let page = |all: bool| {
+        let mut body: Value = serde_json::from_str(&many(12)).unwrap();
+        for t in body["topics"].as_array_mut().unwrap() {
+            if t["id"] == 12 {
+                t["last_at"] = (t["last_at"].as_i64().unwrap() + 60_000).into();
+            }
+            t["unread"] = (all || t["id"] == 12).into();
+        }
+        crate::fixtures::topics::page(&body.to_string(), "work=eval")
+    };
+    // Once the console has marked everything, only the thread that gained a post is unread.
+    fake.after_write(EVAL, page(false));
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/api/seen")));
+    // A refresh lands before the answer: thread 12 has a newer post, and is unread.
+    fake.serve(EVAL, page(true));
+    rt.update(|st, _| load(st, None));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.iter().any(|r| r.id == 12 && r.last_at % 1000 == 0 && r.last_at != c.rows[0].last_at)))
+    });
+    fake.hold_reads(EVAL);
+    fake.release_writes();
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen().len() < 12))
+    });
+    assert_eq!(channel(&mut rt, Channel::unseen), vec![12], "the thread with the new post stays unread");
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    fake.release_reads();
+}
+
+#[test]
+fn the_pill_floats_at_the_top_of_the_channel_centred_and_lets_presses_through() {
+    let (_, mut rt) = eval_with(|_| {});
+    let pill = rect(&rt, "unread-pill");
+    let list = channel(&mut rt, |c| c.view.unwrap());
+    let foot = rect(&rt, "phone-box");
+    assert!((pill[1] - list[1]).abs() < 12.0, "at the top of the list: {pill:?} {list:?}");
+    assert!(pill[1] + pill[3] < foot[1], "not in the foot: {pill:?} {foot:?}");
+    assert!(list[1] + list[3] <= foot[1] + 1.0, "the list ends above the box: {list:?} {foot:?}");
+    let (a, b) = (rect(&rt, "new-replies"), rect(&rt, "mark-all-read"));
+    let (left, right) = (a[0], b[0] + b[2]);
+    let page = rect(&rt, "channel");
+    assert!(((left + right) / 2.0 - (page[0] + page[2] / 2.0)).abs() < 2.0, "{a:?} {b:?} {page:?}");
+    // An entry under the strip beside the buttons is pressed through it.
+    let mid = pill[1] + pill[3] / 2.0;
+    let mut steps = 0;
+    let under = loop {
+        let found = channel(&mut rt, move |c| {
+            c.rects.iter().find(|(_, [_, y, _, h])| *y <= mid && mid <= y + h).map(|(id, _)| *id)
+        });
+        if let Some(id) = found {
+            break id;
+        }
+        scroll_up(&mut rt, 40.0);
+        steps += 1;
+        assert!(steps < 100, "no entry came under the pill");
+    };
+    let before = channel(&mut rt, Channel::unseen).len();
+    rt.pointer_move(12.0, mid);
+    rt.pointer_down(12.0, mid);
+    rt.pointer_up(12.0, mid);
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, Channel::unseen).len(), before - 1, "entry {under} was opened");
 }

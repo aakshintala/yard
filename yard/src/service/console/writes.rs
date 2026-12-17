@@ -35,6 +35,8 @@ pub enum Target {
     Unsubscribe(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
+    /// `POST /api/seen`: mark every thread of a channel or role's page read.
+    SeenAll,
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
@@ -95,6 +97,7 @@ impl Target {
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
             "settings" => return Some(Target::Settings),
+            "seen" => return Some(Target::SeenAll),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
@@ -388,6 +391,13 @@ struct Reaction {
 #[serde(deny_unknown_fields)]
 struct Seen {
     post: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SeenAll {
+    /// A work's slug, `general`, or `role:<name>`.
+    r#in: String,
 }
 
 #[derive(Deserialize)]
@@ -711,6 +721,15 @@ pub fn run(
             }
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        Target::SeenAll => {
+            let SeenAll { r#in: within } = parse(body)?;
+            let marked = super::topics::mark_all_read(store, roles, &within)?
+                .ok_or_else(|| Refusal::new(404, format!("no channel or role {within}")))?;
+            Ok((
+                json!({ "ok": true, "text": "Seen", "marked": marked }),
+                None,
+            ))
         }
         Target::Reply(id) => reply_write(store, id, body),
         Target::Close(id) => {

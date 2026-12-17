@@ -1408,3 +1408,9 @@
 1523 yard/src/ports/git/live/plumbing.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-833: grew 1909 -> 1949 lines: the unread total of a channel's read and POST /api/seen's mark_all_read
+1949 yard/src/service/console/topics.rs
+# t-833: grew 2899 -> 2949 lines: the test for POST /api/seen and the unread total across pages
+2949 yard/src/service/console/tests/threads.rs
+# t-833: the unread count, its pill and the entry drawing moved out to channel/unread.rs and channel/entry.rs: 2188 -> 2096 lines
+2096 app/src/ui/channel.rs

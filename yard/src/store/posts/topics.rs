@@ -8,10 +8,15 @@ impl Store {
     // debt: reads every topic with its posts; read a page in SQL once the
     // board holds thousands of topics.
     pub fn all_topics(&self) -> Result<Vec<Topic>, StoreError> {
-        let _snapshot = rusqlite::Transaction::new_unchecked(
-            &self.conn,
-            rusqlite::TransactionBehavior::Deferred,
-        )?;
+        // One snapshot, unless the caller's transaction already is one: a
+        // console write reads every topic inside its own.
+        let _snapshot = match self.conn.is_autocommit() {
+            true => Some(rusqlite::Transaction::new_unchecked(
+                &self.conn,
+                rusqlite::TransactionBehavior::Deferred,
+            )?),
+            false => None,
+        };
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(

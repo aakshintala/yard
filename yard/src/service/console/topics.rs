@@ -782,6 +782,8 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
     };
     let mut listed: Vec<Thread> = threads(store)?.into_iter().filter(keep).collect();
+    // Every unread thread of the list, not only the page's.
+    let unread_total = listed.iter().filter(|thread| thread.unread()).count();
     // The cursor of a page: the id of the post that closed a closed topic,
     // or of the newest post in a list of any state.
     let cursor = |thread: &Thread| match query.state {
@@ -815,7 +817,7 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         .iter()
         .map(|thread| thread_summary(store, roles, thread))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({ "topics": topics, "next_before": next_before }))
+    Ok(json!({ "topics": topics, "next_before": next_before, "unread_total": unread_total }))
 }
 
 /// On the owner's post, who picked it up and whether every role whose
@@ -1120,6 +1122,10 @@ pub fn direct(
     }
     activity.sort_by(|a, b| (a.0, Reverse(a.1), &a.2).cmp(&(b.0, Reverse(b.1), &b.2)));
     let activity: Vec<Value> = activity.iter().map(entry_json).collect();
+    let unread_total = listed
+        .iter()
+        .filter(|thread| thread.unread() && Some(thread.topic.root.id) != standing)
+        .count();
     let (page, next_before) = started_page(listed, before);
     let topics = page
         .iter()
@@ -1131,8 +1137,43 @@ pub fn direct(
         "standing": standing,
         "topics": topics,
         "next_before": next_before,
+        "unread_total": unread_total,
         "activity": activity,
     })))
+}
+
+/// `POST /api/seen`: every unread thread of `within`, a work's slug, `general` or `role:<name>`,
+/// is read to its newest post. How many were unread; `None` for no such channel or role.
+pub fn mark_all_read(
+    store: &Store,
+    roles: &[&str],
+    within: &str,
+) -> Result<Option<usize>, StoreError> {
+    let all = threads(store)?;
+    let here: Vec<&Thread> = match within.strip_prefix("role:") {
+        Some(role) if roles.contains(&role) => {
+            let standing = store.standing_topic(role)?;
+            all.iter()
+                .filter(|t| t.direct_with(role) || Some(t.topic.root.id) == standing)
+                .collect()
+        }
+        Some(_) => return Ok(None),
+        None if within == "general" => all
+            .iter()
+            .filter(|t| t.work.is_none() && !t.direct(roles))
+            .collect(),
+        None if store.works()?.iter().any(|work| work.slug == within) => all
+            .iter()
+            .filter(|t| t.work.as_ref().is_some_and(|work| work.slug == within))
+            .collect(),
+        None => return Ok(None),
+    };
+    let mut marked = 0;
+    for thread in here.into_iter().filter(|t| t.unread()) {
+        store.mark_read(thread.topic.root.id, thread.last().id)?;
+        marked += 1;
+    }
+    Ok(Some(marked))
 }
 
 /// Whether `works` holds the piece of work or stream of `thread`.

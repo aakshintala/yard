@@ -4,14 +4,13 @@
 //! the top, with a line for each day; it opens at the newest. The header's quiet line counts the
 //! threads and those that need the owner. The box at the foot starts a thread there.
 
-use crate::ui::Fit as _;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::{El, KeyEvent, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Button, Kit};
 use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
@@ -22,13 +21,15 @@ use crate::client::picture::WriteError;
 use crate::client::thread::Post;
 use crate::client::topics::{self, Page, Row};
 use crate::client::ReadError;
-use unread::{read_all, read_one, step};
+use entry::{day, day_line, entry, hm};
 
 pub(in crate::ui) use unread::dwell;
 
 mod direct;
+mod entry;
 mod head;
 mod unread;
+pub(in crate::ui) use entry::mark_of;
 pub(super) use head::head;
 
 /// Where the screen is: a channel, or the threads between the owner and a role.
@@ -186,6 +187,10 @@ pub struct Channel {
     pub rows: Vec<Row>,
     /// The page of older threads to read on reaching the top; none on the last.
     next_before: Option<i64>,
+    /// How many unread threads the console holds beyond the ones in `rows`, which are all older
+    /// than them: the first page's `unread_total` less the unread rows loaded, and 0 when there
+    /// is no older page.
+    unloaded: u32,
     /// A read of older threads is out.
     older: bool,
     /// The nav Home last read: the marks, and the names the box's panels list.
@@ -252,6 +257,7 @@ impl Channel {
             read: Read::Loading,
             rows: Vec::new(),
             next_before: None,
+            unloaded: 0,
             older: false,
             nav,
             names,
@@ -306,16 +312,6 @@ impl Channel {
             Some(_) => Some("This may not have sent.".into()),
             None => self.line.clone(),
         }
-    }
-
-    /// Every unread thread in the channel, in the order drawn, wherever its entry is: the count
-    /// moves only when a thread is read or a post arrives, never with scrolling.
-    pub fn unseen(&self) -> Vec<u64> {
-        self.rows
-            .iter()
-            .filter(|r| r.new_replies())
-            .map(|r| r.id)
-            .collect()
     }
 }
 
@@ -509,6 +505,7 @@ fn landed(
         (Ok(mut page), None) => {
             // The standing topic is the conversation, drawn as its messages, not as an entry.
             c.standing = page.standing;
+            let total = page.unread_total;
             page.topics.retain(|r| Some(r.id) != page.standing);
             let mut moved = false;
             if let Some(s) = standing {
@@ -546,6 +543,11 @@ fn landed(
                 c.next_before
             };
             rows.extend(page.topics);
+            let held = rows.iter().filter(|r| r.new_replies()).count() as u32;
+            c.unloaded = match (total, next) {
+                (Some(t), Some(_)) => t.saturating_sub(held),
+                _ => 0,
+            };
             // Nothing is redrawn, or placed again, for a read that found nothing new.
             if moved || rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
@@ -558,6 +560,11 @@ fn landed(
             c.relaid();
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id) && Some(r.id) != c.standing);
+            let found = rows.iter().filter(|r| r.new_replies()).count() as u32;
+            c.unloaded = match page.next_before {
+                Some(_) => c.unloaded.saturating_sub(found),
+                None => 0,
+            };
             rows.append(&mut c.rows);
             c.rows = rows;
             c.next_before = page.next_before;
@@ -783,170 +790,6 @@ fn left(
     }
 }
 
-/// "2 Dec", the day of `at` in the device's zone.
-fn day(at: i64) -> String {
-    super::when(at)
-        .rsplit_once(' ')
-        .map_or_else(String::new, |(d, _)| d.to_owned())
-}
-
-/// "14:05".
-fn hm(at: i64) -> String {
-    super::when(at)
-        .rsplit(' ')
-        .next()
-        .unwrap_or_default()
-        .to_owned()
-}
-
-pub(super) fn mark_of(nav: Option<&Nav>, who: &str, size: f32, k: &Kit) -> El {
-    mark::view(
-        nav.and_then(|n| n.mark(who)),
-        nav.and_then(|n| n.picture(who)),
-        who,
-        size,
-        false,
-        k,
-    )
-}
-
-/// The line under an entry: the reply count, the marks of up to three roles that replied, the
-/// latest first, and the time of the last reply; bold with a dot when it holds new replies.
-fn replies(r: &Row, nav: Option<&Nav>, k: &Kit) -> Option<El> {
-    if r.replies == 0 {
-        return None;
-    }
-    let new = r.new_replies();
-    let words = match r.replies {
-        1 => "1 reply".to_owned(),
-        n => format!("{n} replies"),
-    };
-    let mut line = row().key(format!("replies-{}", r.id)).gap(6.0).center_y();
-    if new {
-        line = line.child(
-            el().key(format!("new-{}", r.id))
-                .w(6.0)
-                .h(6.0)
-                .radius(3.0)
-                .fill(k.c.text_base)
-                .a11y_hidden(),
-        );
-    }
-    line = line.child(
-        text(words)
-            .font(if new { k.ty.small_medium } else { k.ty.small })
-            .color(if new { k.c.text_base } else { k.c.text_muted }),
-    );
-    for who in &r.repliers {
-        line = line.child(mark_of(nav, who, 16.0, k));
-    }
-    Some(
-        line.child(
-            text(format!("Last reply {}", hm(r.last_at)))
-                .font(if new { k.ty.small_medium } else { k.ty.small })
-                .color(k.c.text_faint),
-        ),
-    )
-}
-
-/// One thread: who started it, with the "needs you" tag, the time, the root's text with "Show
-/// more" when it was cut, the root's files as a post draws them, and the line of replies. A
-/// press opens the thread.
-fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
-    let from = r.from.clone().unwrap_or_else(|| "owner".into());
-    let mut head = row()
-        .gap(8.0)
-        .center_y()
-        .child(
-            text(home::name(&from))
-                .font(k.ty.ui_medium)
-                .color(k.c.text_base)
-                .fit(k),
-        );
-    if r.needs_you() {
-        head = head.child(
-            el().key(format!("needs-you-{}", r.id))
-                .px(6.0)
-                .py(1.0)
-                .radius(4.0)
-                .fill(k.c.warning.bg)
-                .child(text("needs you").font(k.ty.small_medium).color(k.c.warning.fg)),
-        );
-    }
-    head = head.child(text(hm(r.at)).font(k.ty.small).color(k.c.text_faint));
-    let id = r.id;
-    // The foot of an entry with no reply: "Show more" when the root is cut, else its last part.
-    let foot = move |part: El| {
-        part.on_layout(move |st: &mut State, rect: [f32; 4]| {
-            if let Some(c) = find(st) {
-                c.feet.insert(id, rect);
-            }
-        })
-    };
-    let alone = r.replies == 0;
-    let files = super::image::on_post(origin, &r.root_files, k);
-    let root = text(r.root_text.clone())
-        .font(k.ty.ui)
-        .color(k.c.text_base)
-        .wrap();
-    let root_is_foot = alone && !r.root_more && files.is_none();
-    let mut body = col()
-        .grow(1.0)
-        .min_w(0.0)
-        .gap(4.0)
-        .child(head)
-        .child(if root_is_foot { foot(root) } else { root });
-    if r.root_more {
-        let more = text("Show more")
-            .font(k.ty.small_medium)
-            .color(k.c.text_muted)
-            .key(format!("more-{}", r.id));
-        body = body.child(if alone { foot(more) } else { more });
-    }
-    if let Some(files) = files {
-        body = body.child(if alone && !r.root_more { foot(files) } else { files });
-    }
-    if let Some(line) = replies(r, nav, k) {
-        body = body.child(line);
-    }
-    let title = r.title.clone();
-    row()
-        .key(format!("entry-{id}"))
-        .w_full()
-        .px(16.0)
-        .py(8.0)
-        .gap(10.0)
-        .role("button")
-        .label(r.title.clone())
-        .on_press(move |st: &mut State| {
-            if let Some(origin) = st.kept() {
-                // Opening the thread reads it: the thread tells `yardd` (thread.rs).
-                read_one(st, id);
-                super::thread::open(st, origin, id, title.clone())
-            }
-        })
-        .on_layout(move |st: &mut State, rect: [f32; 4]| {
-            if let Some(c) = find(st) {
-                c.rects.insert(id, rect);
-            }
-        })
-        .child(mark_of(nav, &from, 28.0, k))
-        .child(body)
-}
-
-fn day_line(words: String, k: &Kit) -> El {
-    row()
-        .w_full()
-        .px(16.0)
-        .pt(12.0)
-        .pb(4.0)
-        .gap(8.0)
-        .center_y()
-        .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
-        .child(text(words).font(k.ty.small_medium).color(k.c.text_faint))
-        .child(el().grow(1.0).h(1.0).fill(k.c.border_muted).a11y_hidden())
-}
-
 fn list(c: &Channel, k: &Kit) -> El {
     let nav = c.nav.as_ref();
     let mut rows = col().w_full().grow(1.0).justify_end().pb(8.0).child(
@@ -957,6 +800,11 @@ fn list(c: &Channel, k: &Kit) -> El {
                     .filter(|c| c.laid >= 2)
                     .and_then(|c| c.view)
                     .is_some_and(|[_, top, _, h]| y >= top - 1.0 && y <= top + h);
+                // Its own move counts as a layout: the list's rect may not change again once it
+                // has stuck to the bottom, and the top is reached by scrolling.
+                if let Some(c) = find(st) {
+                    c.laid = c.laid.saturating_add(1);
+                }
                 if shown {
                     top_shown(st);
                 }
@@ -1040,9 +888,8 @@ fn list(c: &Channel, k: &Kit) -> El {
         .child(rows)
 }
 
-/// The foot: while any thread is unread, the count of them, which steps to one, and Mark all
-/// read; why a send failed, the open
-/// panel, the files attached, and the box. A drop on it attaches to the box.
+/// The foot: why a send failed, the open panel, the files attached, and the box. A drop on it
+/// attaches to the box.
 fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     let mut out = col()
         .key("compose-foot")
@@ -1054,29 +901,6 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
         .on_drop_files(|st: &mut State, paths, tx| {
             attach::dropped(st, Some(Target::NewThread), paths, tx)
         });
-    let unseen = c.unseen().len();
-    if unseen > 0 {
-        let words = match unseen {
-            1 => "1 thread with new replies".to_owned(),
-            n => format!("{n} threads with new replies"),
-        };
-        out = out.child(
-            row()
-                .w_full()
-                .justify_center()
-                .gap(8.0)
-                .child(
-                    super::wrapping(words, k, |b| b.variant(ButtonVariant::Outline).on_press(step))
-                        .key("new-replies"),
-                )
-                .child(
-                    super::wrapping("Mark all read".into(), k, |b| {
-                        b.variant(ButtonVariant::Ghost).on_press(read_all)
-                    })
-                    .key("mark-all-read"),
-                ),
-        );
-    }
     if let Some(line) = c.said() {
         out = out.child(
             text(line)
@@ -1113,7 +937,15 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .h_full()
         .child(super::hide::head(c, back, k))
         .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-        .child(list(c, k))
+        .child(
+            // The pill floats over the top of the list.
+            col()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .child(list(c, k))
+                .children(unread::pill(c, k)),
+        )
         .child(foot(c, k, device))
 }
 
@@ -1691,10 +1523,11 @@ pub(crate) mod tests {
             ],
             next_before: None,
             standing: None,
+            unread_total: None,
         };
         rt.update(|st, _| {
             landed(st, &place, None, new, Ok(sent.clone()), Proof::default());
-            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None }), Proof::default());
+            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None, unread_total: None }), Proof::default());
         });
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, [500]);

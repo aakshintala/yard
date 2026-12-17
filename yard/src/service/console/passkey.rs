@@ -352,6 +352,7 @@ impl Console {
                 | Target::Dismiss
                 | Target::Summary(_)
                 | Target::Seen(_)
+                | Target::SeenAll
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files

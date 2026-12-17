@@ -1090,6 +1090,73 @@ fn unread_follows_the_owners_last_look_and_ignores_the_owners_own_posts() {
     assert_eq!(status(&stranger), "401");
 }
 
+/// Mark all read moves every unread thread of a channel or role to its newest post and nothing
+/// outside it; the page's `unread_total` counts every unread thread, not only the page's.
+#[test]
+fn mark_all_read_reads_a_channel_and_counts_its_unread_across_pages() {
+    let (world, phone) = enrolled_with("threads-seen-all", false);
+    open_work(&world, "eval", None);
+    let mut made = Vec::new();
+    for n in 0..32 {
+        let id = ok(
+            &world,
+            &phone,
+            "/api/topics",
+            json!({"text": format!("Thread {n}."), "work": "eval", "tags": ["surveyor"]}),
+        )["topic"]
+            .as_i64()
+            .unwrap();
+        reply(&world, "surveyor", id, "Done.");
+        made.push(id);
+    }
+    let note = ok(
+        &world,
+        &phone,
+        "/api/topics",
+        json!({"text": "Run it.", "to": "flywheel"}),
+    )["topic"]
+        .as_i64()
+        .unwrap();
+    reply(&world, "flywheel", note, "On it.");
+    let page = json_of(&world, "/api/topics?work=eval&state=any&order=started");
+    assert_eq!(page["topics"].as_array().unwrap().len(), 30);
+    assert_eq!(page["unread_total"], 32);
+    // The first thread read by opening it falls out of the total, on a page that does not hold it.
+    ok(
+        &world,
+        &phone,
+        &format!("/api/topics/{}/seen", made[0]),
+        json!({"post": made[0] + 1}),
+    );
+    let total = |path: &str| json_of(&world, path)["unread_total"].clone();
+    assert_eq!(total("/api/topics?work=eval&state=any&order=started"), 31);
+    ok(&world, &phone, "/api/seen", json!({"in": "eval"}));
+    let page = json_of(&world, "/api/topics?work=eval&state=any&order=started");
+    assert_eq!(page["unread_total"], 0);
+    assert!(
+        page["topics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["unread"] == false)
+    );
+    // The Direct thread was outside the channel; its role's page reads it.
+    assert_eq!(total("/api/direct/flywheel"), 1);
+    ok(&world, &phone, "/api/seen", json!({"in": "role:flywheel"}));
+    assert_eq!(total("/api/direct/flywheel"), 0);
+    let marked = ok(&world, &phone, "/api/seen", json!({"in": "general"}));
+    assert_eq!(marked["marked"], 0);
+    refused(&world, &phone, "/api/seen", json!({"in": "nowhere"}), "404");
+    refused(
+        &world,
+        &phone,
+        "/api/seen",
+        json!({"in": "role:nobody"}),
+        "404",
+    );
+    refused(&world, &phone, "/api/seen", json!({}), "400");
+}
+
 /// Nav carries every role's mark, the same on every read, and a picked
 /// one once set; needs-you names who asked.
 #[test]
