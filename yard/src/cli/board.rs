@@ -87,8 +87,14 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) =
-        recipients(*kind, *reply_to, to, tags, &config.park_routing().roles)?;
+    let (addressee, tags, deprecated) = recipients(
+        *kind,
+        *reply_to,
+        to,
+        tags,
+        &config.park_routing().roles,
+        from,
+    )?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -205,6 +211,7 @@ pub(super) fn recipients(
     to: &[String],
     tagged: &[String],
     roles: &[String],
+    from: &str,
 ) -> Result<Recipients, CliError> {
     let deprecated = (!tagged.is_empty()).then(|| {
         "--tag is deprecated and will be refused in the next release: \
@@ -239,9 +246,12 @@ pub(super) fn recipients(
         // names that are no role or owner (a lane, which tags no one),
         // which stay the addressee alone.
         _ => {
-            let taggable = names
-                .iter()
-                .all(|name| name == "owner" || roles.contains(name));
+            // Only a role or the owner tags, so another sender's one name
+            // stays the addressee alone, as it was.
+            let taggable = (from == "owner" || roles.iter().any(|role| role == from))
+                && names
+                    .iter()
+                    .all(|name| name == "owner" || roles.contains(name));
             let tags = if names.len() > 1
                 || (taggable
                     && reply_to.is_none()
