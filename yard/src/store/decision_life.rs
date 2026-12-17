@@ -11,11 +11,21 @@ use serde_json::json;
 use super::{Decision, DecisionKind, NewPost, PostKind, Store, StoreError, YARDD};
 use crate::types::{TicketId, Timestamp};
 
-/// The event `yard decision use` appends.
+/// The event `yard decision use <id> --did <text>` appends on an owner answer
+/// recorded in session that holds (identities.md section 4a): `{by, decision,
+/// did}`; one per role per record. A `once` record is `used` when every `--for`
+/// role has used it, or with no `--for` at the first. An annotation, also kept
+/// in `decision_events`.
 pub const DECISION_USED: &str = "decision.used";
-/// The event `yard decision end` appends.
+/// The event `yard decision end <id> --why <text>` appends on a record that
+/// holds or is replaced, or `POST /api/decisions/{id}/end` by the owner (`by`
+/// `owner`) on one that holds: `{by, decision, why}`. It stops holding and
+/// parks nothing. An annotation, also kept in `decision_events`.
 pub const DECISION_ENDED: &str = "decision.ended";
-/// The event the owner's confirmation of a pending record appends.
+/// The event the owner's confirmation of a pending record appends (`POST
+/// /api/decisions/{id}/confirm`): `{by, decision}`, `by` `owner`. It approves
+/// its keep-list item from then, and its `--for` roles get their alerts. An
+/// annotation, also kept in `decision_events`.
 pub const DECISION_CONFIRMED: &str = "decision.confirmed";
 
 /// `[owner] once_days` when the config does not set it.

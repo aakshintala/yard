@@ -2,6 +2,12 @@
 //! section 1): the merged tickets whose verdict forgave main's failures, the
 //! `verdict.masked` record with its alert, and measures 1, 2 and 4 of
 //! section 7.
+//!
+//! Holds: `VERDICT_POSTED`, `VERDICT_MASKED`; what merged verdicts forgave,
+//! `record_masked` (its alert to the coordinator), and `verdict_measures`,
+//! measures 1, 2 and 4 of ci-throughput.md section 7.
+//!
+//! Edit it for: Queries over verdicts.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -11,12 +17,20 @@ use serde_json::{Value, json};
 use super::{NewPost, PostKind, Store, StoreError, YARDD};
 use crate::types::{TicketId, Timestamp};
 
-/// On a ticket's record: yardd posted `yard/ci` on its head. `{head, state,
-/// description, forgiven, new, main_commit, runs, failures, main_failing,
-/// main_runs, runner_seconds}`.
+/// On a ticket's record: yardd posted `yard/ci` on its head, under the claim
+/// (ci-throughput.md section 1). `head`; `state` (`success`, `failure` or
+/// `pending`); `description`; `forgiven` and `new` (tests by full identity,
+/// `workflow/job: binary test`); `main_commit` (main's decided head whose
+/// failing tests were read; null when none was); and what it was decided from:
+/// `runs` (each `[run, attempt]`), `failures`, `main_failing`, `main_red`
+/// (main's decided head had a run that did not succeed, whatever failed; null
+/// when main was not read), `runner_seconds`. A pass posts only when the state,
+/// description or runs differ from the last on that head.
 pub const VERDICT_POSTED: &str = "verdict.posted";
-/// On a merged ticket's record: a test its verdict forgave still fails on main
-/// after the fix of main's break merged. `{test, pr}`.
+/// On a merged ticket's record: a test its verdict forgave still fails on
+/// main's decided head after a merged `fixes_main` ticket that named it.
+/// `{test, pr, why}`. Appended, unheld, on the forgiving ticket, once per test,
+/// with an `alert` post to the coordinator in the same transaction.
 pub const VERDICT_MASKED: &str = "verdict.masked";
 /// Who a masked failure alerts.
 const COORDINATOR: &str = "coordinator";

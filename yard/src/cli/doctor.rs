@@ -2,6 +2,12 @@
 //! on the first two groups (paths it writes, the briefs); `yard doctor`
 //! checks those and the rest: the App keys, each repo's clone, and the
 //! programs jobs run.
+//!
+//! Holds: `yard doctor` and the checks `yardd` will not start without. They
+//! open no descriptor on the store: `yard config reload` runs them in a running
+//! `yardd`, where closing one drops its connections' locks (t-745).
+//!
+//! Edit it for: What an install must have before a ticket runs.
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;

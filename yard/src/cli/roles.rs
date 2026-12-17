@@ -1,3 +1,10 @@
+//! The `yard role` commands `execute_store_on` leaves to the command line: a
+//! charter edit, a role's mark, its picture, and `yard milestone list`'s
+//! lines. A role is added or removed by the service; `role charter apply` is
+//! in `roles/charter.rs`.
+//!
+//! Edit it for: A change to what `yard role` prints or edits.
+
 use super::*;
 
 mod charter;

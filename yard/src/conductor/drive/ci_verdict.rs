@@ -2,6 +2,14 @@
 //! (`docs/design/ci-throughput.md`, section 1): read from the head's runs,
 //! judged against main's failing tests now, laid over the PR read, and posted
 //! once the pass holds the claim.
+//!
+//! Holds: `with_verdict` and `post_verdict`: for a repo with `ci_verdict`, the
+//! verdict on a PR's head decided on each read, laid over its checks, and
+//! posted as `yard/ci` under the claim; main's failing tests from its decided
+//! head; `verdict.masked` found.
+//!
+//! Edit it for: Where the verdict's inputs are read and how the conductor reads
+//! it.
 
 use std::collections::BTreeSet;
 

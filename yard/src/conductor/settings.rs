@@ -4,6 +4,14 @@
 //! The settings read the config they are given. Every caller gives the
 //! config in force, `crate::settings::in_force(file, store)`: the file's
 //! keys with the values `yard set` put over them.
+//!
+//! Holds: `Settings`, every value the conductor reads of a ticket's repo
+//! settings, one method per key, each with its fallback for a repo the
+//! config does not name. `yardd`, `yard --direct run` and `yard live` each
+//! pass `in_force(file, store)`, so a `yard set` value is seen on every path.
+//! `testing::config` is the default-settings config tests start from.
+//!
+//! Edit it for: A repo key the conductor reads, or its fallback.
 
 use std::sync::Arc;
 use std::time::Duration;

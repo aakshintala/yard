@@ -1,5 +1,12 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
+//!
+//! Holds: The `yard` command; one JSON value per command. `yard ticket mark <t>
+//! run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`,
+//! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
+//! hand, no lane`.
+//!
+//! Edit it for: A new subcommand.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
