@@ -501,22 +501,10 @@ fn owner_posts(world: &World) -> Vec<String> {
         .collect()
 }
 
-/// The clearing lines `yardd` closed the owner's alerts with: each closes
-/// the alert's topic (console-api.md Amendment 15).
+/// The clearing lines `yardd` resolved the owner's alerts with: each
+/// resolves the alert's topic (console-api.md, What `yardd` posts).
 fn owner_notes(world: &World) -> Vec<String> {
-    world
-        .store
-        .read_posts(&yard::store::PostFilter {
-            addressee: "owner",
-            after: 0,
-            kind: Some(yard::store::PostKind::Closed),
-            open_questions: false,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|post| post.sender == "yardd")
-        .map(|post| post.body)
-        .collect()
+    yardd_posts(world, "owner", yard::store::PostKind::Event)
 }
 
 /// A conductor whose repo requires `required` and waits `waits`.
@@ -1028,9 +1016,10 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
     assert_eq!(owner_notes(&world), Vec::<String>::new());
 }
 
-/// `yardd`'s posts of `kind` to `to`, oldest first.
+/// `yardd`'s posts of `kind` to `to`, oldest first. Of `Event`, only the
+/// events that resolve a thread.
 fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<String> {
-    // A close goes to `all`: it is `to`'s when its thread's root went to `to`.
+    // A resolution goes to `all`: it is `to`'s when its thread's root went to `to`.
     let posts = world.store.posts_since(yard::types::Timestamp(0)).unwrap();
     let roots: Vec<i64> = posts
         .iter()
@@ -1040,6 +1029,7 @@ fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<Stri
     posts
         .into_iter()
         .filter(|post| post.kind == kind && post.sender == "yardd")
+        .filter(|post| kind != yard::store::PostKind::Event || yard::store::resolves(post))
         .filter(|post| post.addressee == to || post.topic.is_some_and(|t| roots.contains(&t)))
         .map(|post| post.body)
         .collect()
@@ -1047,10 +1037,10 @@ fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<Stri
 
 /// Every post `yardd` wrote to a role or the owner about a wait condition.
 fn condition_posts(world: &World) -> Vec<String> {
-    use yard::store::PostKind::{Alert, Closed, Note};
+    use yard::store::PostKind::{Alert, Event as Resolved, Post};
     ["switchyard", "flywheel", "owner"]
         .into_iter()
-        .flat_map(|to| [Alert, Note, Closed].map(|kind| yardd_posts(world, to, kind)))
+        .flat_map(|to| [Alert, Post, Resolved].map(|kind| yardd_posts(world, to, kind)))
         .flatten()
         .filter(|body| body.starts_with("Wait "))
         .collect()
@@ -1061,7 +1051,7 @@ fn condition_posts(world: &World) -> Vec<String> {
 /// `github:<repo>` alert, and park none; the outage's end gives one note.
 #[test]
 fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
-    use yard::store::PostKind::{Alert, Closed};
+    use yard::store::PostKind::{Alert, Event as Resolved};
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -1126,7 +1116,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
-        let notes = to(role, Closed);
+        let notes = to(role, Resolved);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
         let cleared = match role {
             "owner" => "GitHub answers again for",
@@ -1143,7 +1133,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
 /// clearing note.
 #[test]
 fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
-    use yard::store::PostKind::Closed;
+    use yard::store::PostKind::Event as Resolved;
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -1177,7 +1167,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
-        assert_eq!(yardd_posts(&world, role, Closed).len(), 1, "{role}");
+        assert_eq!(yardd_posts(&world, role, Resolved).len(), 1, "{role}");
     }
 }
 
@@ -1214,7 +1204,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
 /// one note.
 #[test]
 fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
-    use yard::store::PostKind::{Alert, Closed};
+    use yard::store::PostKind::{Alert, Event as Resolved};
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1260,7 +1250,7 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
         )
         .unwrap();
     world.run(ticket);
-    let notes = yardd_posts(&world, "switchyard", Closed);
+    let notes = yardd_posts(&world, "switchyard", Resolved);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("CI wait"), "{notes:?}");
     assert!(world.store.open_conditions().unwrap().is_empty());
@@ -1281,6 +1271,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        pipelines: Default::default(),
     };
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
@@ -1404,7 +1395,7 @@ pub(super) fn from_ci_merge(record: &[String], count: usize) -> Vec<String> {
 
 #[test]
 fn a_ci_failure_after_main_moved_merges_main_and_a_failing_merged_tree_goes_to_the_build() {
-    let world = World::new();
+    let world = World::publish_first();
     // The build's check passes; the merged tree's fails on a test the base
     // passes, as a new enum variant meeting a new exhaustive match would.
     world

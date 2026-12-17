@@ -200,7 +200,7 @@ fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
             "--to",
             "owner",
             "--kind",
-            "note",
+            "post",
             "--text",
             "see",
             "--file-id",
@@ -259,7 +259,7 @@ fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
             "--to",
             "owner",
             "--kind",
-            "note",
+            "post",
             "--text",
             "x",
             "--file",
@@ -310,7 +310,7 @@ fn a_role_posts_reads_and_removes_its_files_on_the_socket() {
         &world,
         &surveyor,
         &[
-            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "bare",
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "bare",
         ],
         "",
     ));
@@ -337,7 +337,7 @@ fn a_post_with_an_eleventh_unknown_or_used_file_is_refused_whole() {
         .collect();
     let post = |ids: &[String]| {
         let mut args = vec![
-            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "x",
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "x",
         ];
         for id in ids {
             args.extend(["--file-id", id.as_str()]);

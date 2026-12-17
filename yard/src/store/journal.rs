@@ -276,7 +276,7 @@ pub(crate) mod tests {
             .new_post(&crate::store::NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: crate::store::PostKind::Note,
+                kind: crate::store::PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "x".to_string(),

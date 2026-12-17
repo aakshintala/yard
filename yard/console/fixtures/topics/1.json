@@ -99,9 +99,9 @@
       "card_text": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "With A, does the tooltip still show the command while it runs, or only once it exits?",
       "id": 212,
-      "kind": "reply",
+      "kind": "post",
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
@@ -125,7 +125,7 @@
       "files": [],
       "headline": "While it runs: t-49 keeps the tooltip as it is today, the command and its start time. Once it exits the tooltip shows the exit code.",
       "id": 214,
-      "kind": "reply",
+      "kind": "post",
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
@@ -187,6 +187,16 @@
   },
   "reactions": [],
   "reading": [],
+  "refs": [
+    {
+      "id": "t-49",
+      "made_here": false,
+      "ref": "#5290",
+      "state": "ready",
+      "title": "Renamed panes",
+      "waits_on_owner": false
+    }
+  ],
   "repliers": [
     "surveyor"
   ],
