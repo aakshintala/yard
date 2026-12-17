@@ -59,7 +59,7 @@ thread-more "" 951 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 300 76 700 560 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -236 668 16 empty
 - "Wed 2 Dec 2026" 606 -208 88 12 empty
-- "Reply" 339 211 29 12 bg=#e0e0e0 ink=#806000
+- "Reply" 301 211 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 354 -180 74 20 empty
 - "12:10" 434 -176 26 12 empty
 - "Asks you" 366 -146 606 12 empty
@@ -88,11 +88,10 @@ thread-top "" 316 -236 668 16 empty
 - "A, Create them now" 378 500 582 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 378 542 582 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 378 584 582 20 bg=#e0e0e0 ink=#202020
-- "+1" 719 -200 14 20 empty
-- "👍" 759 -200 9 20 empty
-- "👀" 794 -200 9 20 empty
-- "☺+" 828 -200 17 20 empty
-- "↩" 872 -200 15 20 empty
+- "+1" 760 -200 14 20 empty
+- "👍" 800 -200 9 20 empty
+- "👀" 835 -200 9 20 empty
+- "☺+" 869 -200 17 20 empty
 - "↪" 913 -200 15 20 empty
 - "⋮" 953 -200 9 20 empty
 reply "" 320 695 660 51 bg=#e0e0e0 ink=#808080

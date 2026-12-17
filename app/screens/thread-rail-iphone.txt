@@ -10,7 +10,7 @@ thread-top "" 16 -489 358 44 empty
 thread-continues "Continues The box's first week." 16 -477 358 12 empty
 thread-continued-in "Continued in The third worker." 16 -461 358 12 empty
 - "Wed 2 Dec 2026" 151 -433 88 12 empty
-- "Reply" 39 -382 29 12 empty
+- "Reply" 1 -382 29 12 empty
 mark-owner "" 16 -405 28 28 empty
 - "Y" 26 -397 8 12 empty
 - "You" 54 -405 24 20 empty

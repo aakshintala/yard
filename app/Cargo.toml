@@ -29,6 +29,8 @@ ring = "0.17"
 # A passkey's fields are base64url, and a signed write's assertion header base64 (console-api.md,
 # Passkey). ureq already builds it.
 base64 = "0.23"
+# Add reaction offers every emoji, by name (src/ui/emoji.rs).
+emojis = "0.9.1"
 
 # The Mac's open panel, the iPhone's photo library and the passkey (`src/platform/`), through the Objective-C
 # runtime. Rune's own open panel (`native-file-dialog`) does not build at this pin.

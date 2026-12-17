@@ -529,6 +529,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
+    changed |= post_actions::sync(st);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -821,8 +822,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
-    post_actions::layer(st, &k, &mut layer);
-    thread::menu::layer(st, &k, &mut layer);
+    post_actions::layer(st, &k, cx, &mut layer);
+    thread::menu::layer(st, &k, cx, &mut layer);
     setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);

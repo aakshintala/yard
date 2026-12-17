@@ -233,9 +233,9 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
     Some(Popover::new("thread-rail-panel").trigger(trigger).open(open).build_trigger(k))
 }
 
-/// Under 900 points, the first line of thread `id`'s ⋯ menu: "Thread details", which opens the
-/// rail as a sheet. Nothing from 900, or when the rail would be empty.
-pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
+/// The first line of thread `id`'s ⋯ under 900 points, "Thread details" with the count of
+/// "Waiting on you": nothing from 900, or when the rail would be empty.
+pub(super) fn details_label(st: &State, id: u64) -> Option<String> {
     if st.width.get() >= WIDE {
         return None;
     }
@@ -248,18 +248,25 @@ pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
         _ => None,
     })?;
     let rail = Rail::of(thread, false);
-    if rail.is_empty() {
-        return None;
-    }
+    (!rail.is_empty()).then(|| name(rail.waiting))
+}
+
+/// Opens thread `id`'s rail as a sheet, from the ⋯.
+pub(super) fn open_details(st: &mut State, id: u64) {
+    st.acts.thread.close();
+    st.rail.details = true;
+    st.rail.panel = Some(id);
+    drop(st.rail.sheet.open_at(SheetDetent::Large));
+}
+
+/// Under 900 points, the first line of thread `id`'s ⋯ menu: "Thread details", which opens the
+/// rail as a sheet. Nothing from 900, or when the rail would be empty.
+pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
+    let label = details_label(st, id)?;
     Some(
-        MenuItem::new(name(rail.waiting))
+        MenuItem::new(label)
             .key("thread-details")
-            .on_select(move |st: &mut State| {
-                st.acts.thread.close();
-                st.rail.details = true;
-                st.rail.panel = Some(id);
-                drop(st.rail.sheet.open_at(SheetDetent::Large));
-            }),
+            .on_select(move |st: &mut State| open_details(st, id)),
     )
 }
 

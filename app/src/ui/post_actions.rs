@@ -4,11 +4,12 @@
 //! click and the menu key open, the reaction chips, Quote, Share and Forward.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
-use rune::{El, Share, TextEdit, Tx, col, el, row};
+use rune::{Cx, El, Share, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, SwipeAction, SwipeRow, SwipeState,
-    TextField,
+    Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, Sheet, SheetDetent, SheetState,
+    SwipeAction, SwipeRow, SwipeState, TextField,
 };
 
 use super::channel::Place;
@@ -25,6 +26,8 @@ pub struct At {
     pub thread: u64,
     pub post: u64,
     pub entry: bool,
+    /// The root of a thread that is not Direct, which has no Reply (`Thread::is_root`).
+    pub root: bool,
 }
 
 impl At {
@@ -47,6 +50,12 @@ pub struct Acts {
     focus: Option<At>,
     /// The text the owner has selected inside one post.
     pub(super) selected: Option<(At, String)>,
+    /// The reactions being written, by post and emoji, each with the state the owner has since
+    /// tapped it to: it is written when the write in flight lands, so the writes reach the
+    /// console in the order of the taps.
+    writing: HashMap<(u64, String), Option<bool>>,
+    /// The iPhone's sheet for the one menu: open while the swipe's context menu is ([`sync`]).
+    sheet: SheetState,
     /// The post the emoji picker is open for, and its search.
     picking: Option<At>,
     search: TextEdit,
@@ -70,6 +79,8 @@ impl Acts {
             hover: None,
             focus: None,
             selected: None,
+            writing: HashMap::new(),
+            sheet: SheetState::default(),
             picking: None,
             search: TextEdit::default(),
             forwarding: None,
@@ -88,7 +99,6 @@ struct Shown {
     swipe: SwipeState<At>,
     hover: Option<At>,
     focus: Option<At>,
-    selected: Option<At>,
     phone: bool,
 }
 
@@ -97,32 +107,21 @@ thread_local! {
         swipe: SwipeState::new(),
         hover: None,
         focus: None,
-        selected: None,
         phone: false,
     });
 }
 
 /// Keeps what the views draw of the actions for this frame.
 pub(super) fn show(st: &State) {
+    super::thread::menu::show(st);
     SHOWN.with(|s| {
         *s.borrow_mut() = Shown {
             swipe: st.acts.swipe.clone(),
             hover: st.acts.hover,
             focus: st.acts.focus,
-            selected: st.acts.selected.as_ref().map(|(at, _)| *at),
             phone: st.device.phone,
         }
     });
-}
-
-/// Whether the owner has text selected in `at`.
-pub(super) fn selecting(at: At) -> bool {
-    SHOWN.with(|s| s.borrow().selected == Some(at))
-}
-
-/// Whether the app runs on the iPhone, as last drawn.
-pub(super) fn phone() -> bool {
-    SHOWN.with(|s| s.borrow().phone)
 }
 
 /// Watches the selection in post `at`'s text: Quote is offered while some of it is selected.
@@ -139,26 +138,39 @@ pub(super) fn selected(at: At) -> impl Fn(&mut State, &rune::SelectionChange, &m
     }
 }
 
-/// `said` with Quote beside the selection in it while some of its text is selected: under it on
-/// the iPhone, over it on the Mac. `said` is always held the same way, and Quote is keyed, so
-/// offering Quote moves nothing and the selection it answers stays where it is.
-pub(super) fn quote_button(said: El, at: At, k: &Kit) -> El {
-    let out = rune::col().w_full().min_w(0.0).gap(4.0);
-    if !selecting(at) {
-        return out.child(said);
+/// How tall the Quote button stands, and the gap between it and the selection.
+const QUOTE_H: f32 = 32.0;
+const QUOTE_GAP: f32 = 4.0;
+
+/// Quote, floating beside the selection (`Cx::selection_rects`, in window points): just below its
+/// last line on the iPhone, above its first on the Mac. A press leaves the selection as it is.
+fn quote_float(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    let Some((at, _)) = &st.acts.selected else {
+        return;
+    };
+    let rects = cx.selection_rects();
+    let (Some(first), Some(last)) = (rects.first(), rects.last()) else {
+        return;
+    };
+    // The boxes are not clipped to the scroll: a selection scrolled out of sight offers none.
+    let high = cx.window_size().1;
+    if last[1] + last[3] < 0.0 || first[1] > high {
+        return;
     }
-    let button = row().key(format!("quote-row-{}", at.post)).child(
+    let (x, y) = match st.device.phone {
+        true => (last[0], last[1] + last[3] + QUOTE_GAP),
+        false => (first[0], (first[1] - QUOTE_H - QUOTE_GAP).max(0.0)),
+    };
+    layer.push(
         Button::new("Quote")
             .variant(ButtonVariant::Outline)
             .help("Quote the selection in the reply")
             .on_press(|st: &mut State, tx: &mut Tx| quote_selected(st, tx))
             .build(k)
-            .key(format!("quote-{}", at.post)),
+            .key(format!("quote-{}", at.post))
+            .keeps_text_selection()
+            .pin(Some(x), Some(y), None, None),
     );
-    match phone() {
-        true => out.child(said).child(button),
-        false => out.child(button).child(said),
-    }
 }
 
 /// The reactions any button offers in one press.
@@ -170,12 +182,22 @@ const QUICK: [(&str, &str); 3] = [("+1", "+1"), ("👍", "thumbs up"), ("👀", 
 pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
     SHOWN.with(|s| {
         let s = s.borrow();
-        let swipe = SwipeRow::new(at.key(), at, &s.swipe, child)
-            .leading(
-                SwipeAction::new("reply", "Reply")
-                    .on_trigger_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
-            )
-            .leading_full_swipe(true)
+        let mut swipe = SwipeRow::new(at.key(), at, &s.swipe, child);
+        // Rune's row opens its menu only when it has an action. A root with no Reply keeps a
+        // disabled one a hair wide: nothing to reveal, commit or announce, and the menu stays.
+        swipe = match at.root {
+            false => swipe
+                .leading(
+                    SwipeAction::new("reply", "Reply")
+                        .on_trigger_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
+                )
+                .leading_full_swipe(true),
+            true => swipe
+                .leading(SwipeAction::new("reply", "Reply").disabled(true))
+                .leading_full_swipe(false)
+                .action_width(0.01),
+        };
+        let swipe = swipe
             .label(label)
             .context_menu(true)
             .bind(|st: &mut State| &mut st.acts.swipe)
@@ -238,23 +260,27 @@ fn bar(at: At, k: &Kit) -> El {
             .key(format!("{id}-{key}"))
             .label(name)
     };
-    out.child(tool("☺+", "Add reaction", "add").on_press(move |st: &mut State| open_picker(st, at)))
-        .child(
+    out = out.child(
+        tool("☺+", "Add reaction", "add").on_press(move |st: &mut State| open_picker(st, at)),
+    );
+    if !at.root {
+        out = out.child(
             tool("↩", "Reply in thread", "reply")
                 .on_press(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
-        )
-        .child(
-            tool("↪", "Forward", "forward")
-                .on_press(move |st: &mut State| st.acts.forwarding = Some(at)),
-        )
-        .child(
-            tool("⋮", "More", "more")
-                .on_layout(|st: &mut State, [x, y, _, h]: [f32; 4]| st.acts.more_at = [x, y + h])
-                .on_press(move |st: &mut State| {
-                    let point = st.acts.more_at;
-                    drop(st.acts.swipe.open_context_menu(at, point));
-                }),
-        )
+        );
+    }
+    out.child(
+        tool("↪", "Forward", "forward")
+            .on_press(move |st: &mut State| st.acts.forwarding = Some(at)),
+    )
+    .child(
+        tool("⋮", "More", "more")
+            .on_layout(|st: &mut State, [x, y, _, h]: [f32; 4]| st.acts.more_at = [x, y + h])
+            .on_press(move |st: &mut State| {
+                let point = st.acts.more_at;
+                drop(st.acts.swipe.open_context_menu(at, point));
+            }),
+    )
 }
 
 /// The chips under a post: each emoji and its count, tinted when the owner is among those who
@@ -302,6 +328,8 @@ struct Said {
     place: String,
     title: String,
     reactions: Vec<Reaction>,
+    /// `words` is the start of a longer post: the topics read cuts an entry's root at 600 bytes.
+    cut: bool,
 }
 
 fn said(st: &State, at: At) -> Option<Said> {
@@ -319,6 +347,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     place: super::thread::place_of(t, thread),
                     title: t.title.clone(),
                     reactions: p.reactions.clone(),
+                    cut: false,
                 });
             }
             Screen::Channel(c) if at.entry => {
@@ -335,6 +364,7 @@ fn said(st: &State, at: At) -> Option<Said> {
                     },
                     title: r.title.clone(),
                     reactions: r.reactions.clone(),
+                    cut: r.root_more,
                 });
             }
             _ => {}
@@ -375,32 +405,53 @@ pub(super) fn react(st: &mut State, at: At, emoji: String, _: &mut Tx) {
     write(st, s.origin, at, emoji, !had);
 }
 
+/// Shows the owner's `emoji` on the post as `add` and writes it. While a write of that reaction
+/// is in flight a tap is drawn at once and waits: the write goes when the one before lands, so
+/// the console ends where the last tap left it.
 fn write(st: &mut State, origin: String, at: At, emoji: String, add: bool) {
     mark(st, at.post, &emoji, add);
-    let (post, sent, back) = (at.post, emoji.clone(), emoji.clone());
+    match st.acts.writing.get_mut(&(at.post, emoji.clone())) {
+        Some(wanted) => *wanted = Some(add),
+        None => send(st, origin, at, emoji, add),
+    }
+}
+
+/// Writes the reaction, put back with the error when the write fails.
+fn send(st: &mut State, origin: String, at: At, emoji: String, add: bool) {
+    let key = (at.post, emoji.clone());
+    st.acts.writing.insert(key.clone(), None);
+    let (post, sent, back, next_origin) = (at.post, emoji.clone(), emoji.clone(), origin.clone());
     let started = super::run(
         st,
         move |fetch| reactions::react(fetch, &origin, post, &sent, add),
-        move |st, answer, tx| match answer {
-            Ok(()) => {}
-            Err(WriteError::SignIn) => {
-                mark(st, post, &emoji, !add);
-                super::signin::refused(
-                    st,
-                    Box::new(move |st, ok| {
-                        if let (true, Some(origin)) = (ok, st.kept()) {
-                            write(st, origin, at, emoji, add);
-                        }
-                    }),
-                );
-            }
-            Err(e) => {
-                mark(st, post, &emoji, !add);
-                attach::notice(st, e.line(), tx);
+        move |st, answer, tx| {
+            let wanted = st.acts.writing.remove(&key).flatten();
+            match answer {
+                Ok(()) => {
+                    if let Some(next) = wanted.filter(|next| *next != add) {
+                        send(st, next_origin, at, emoji, next);
+                    }
+                }
+                Err(WriteError::SignIn) => {
+                    mark(st, post, &emoji, !add);
+                    super::signin::refused(
+                        st,
+                        Box::new(move |st, ok| {
+                            if let (true, Some(origin)) = (ok, st.kept()) {
+                                write(st, origin, at, emoji, add);
+                            }
+                        }),
+                    );
+                }
+                Err(e) => {
+                    mark(st, post, &emoji, !add);
+                    attach::notice(st, e.line(), tx);
+                }
             }
         },
     );
     if !started {
+        st.acts.writing.remove(&(at.post, back.clone()));
         mark(st, at.post, &back, !add);
     }
 }
@@ -430,19 +481,43 @@ pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     super::thread::focus_reply(st, tx);
 }
 
-/// The words an action takes from a post: the selection in it, else all of it.
-fn words(st: &State, at: At, s: &Said) -> String {
-    match &st.acts.selected {
-        Some((on, words)) if *on == at => words.clone(),
-        _ => s.words.clone(),
+/// Hands `act` the post's words: the selection in it, else all of it. An entry's root is cut at
+/// 600 bytes in the topics read (`root_more`), so then the thread is read first for the whole.
+fn with_words(
+    st: &mut State,
+    at: At,
+    tx: &mut Tx,
+    act: impl FnOnce(&mut State, Said, String, &mut Tx) + Send + 'static,
+) {
+    close(st);
+    let Some(s) = said(st, at) else { return };
+    let selected = match &st.acts.selected {
+        Some((on, words)) if *on == at => Some(words.clone()),
+        _ => None,
+    };
+    if selected.is_some() || !s.cut {
+        let words = selected.unwrap_or_else(|| s.words.clone());
+        return act(st, s, words, tx);
+    }
+    let (origin, id, post) = (s.origin.clone(), at.thread, at.post);
+    let started = super::run(
+        st,
+        move |fetch| crate::client::thread::get(fetch, &origin, id),
+        move |st, answer, tx| match answer
+            .ok()
+            .and_then(|t| t.posts.into_iter().find(|p| p.id == post))
+        {
+            Some(p) => act(st, s, p.text, tx),
+            None => attach::notice(st, "Could not read the whole post", tx),
+        },
+    );
+    if !started {
+        attach::notice(st, "Could not read the whole post", tx);
     }
 }
 
 fn copy_text(st: &mut State, at: At, tx: &mut Tx) {
-    close(st);
-    if let Some(s) = said(st, at) {
-        copy(st, words(st, at, &s), tx);
-    }
+    with_words(st, at, tx, |st, _, words, tx| copy(st, words, tx));
 }
 
 /// Copy link: `#<post id>`, which links again wherever it is pasted into a post (app.md, Links in
@@ -461,16 +536,32 @@ fn copy(st: &mut State, words: String, tx: &mut Tx) {
 
 /// Share…: the system's sheet with the words as a quote and who said them where; no link.
 fn share(st: &mut State, at: At, tx: &mut Tx) {
-    close(st);
-    let Some(s) = said(st, at) else { return };
-    let shared = share_text(&words(st, at, &s), &s.name, &s.place);
-    #[cfg(test)]
-    st.acts.shared.push(shared.clone());
-    tx.share(
-        Share::new().text(shared),
-        at.key(),
-        |_: &mut State, _, _: &mut Tx| {},
-    );
+    with_words(st, at, tx, move |st, s, words, tx| {
+        let shared = share_text(&words, &s.name, &s.place);
+        #[cfg(test)]
+        st.acts.shared.push(shared.clone());
+        let _ = st;
+        tx.share(
+            Share::new().text(shared),
+            at.key(),
+            |_: &mut State, _, _: &mut Tx| {},
+        );
+    });
+}
+
+/// Runs each frame: on the iPhone the context menu a long press opens is drawn as a sheet, which
+/// is open for as long as the menu is (app.md, "What Rune gives"). True when it changed.
+pub(super) fn sync(st: &mut State) -> bool {
+    let want = st.device.phone && st.acts.swipe.context_menu().is_some();
+    if want && !st.acts.sheet.is_open() {
+        drop(st.acts.sheet.open_at(SheetDetent::Medium));
+        true
+    } else if !want && st.acts.sheet.is_open() {
+        drop(st.acts.sheet.close());
+        true
+    } else {
+        false
+    }
 }
 
 /// Closes the menu.
@@ -485,9 +576,13 @@ fn open_picker(st: &mut State, at: At) {
 }
 
 /// The menu, the emoji picker and the Forward picker, over the window.
-pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
+pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
-        menu(st, open.id, open.point, k, layer);
+        match st.device.phone {
+            true => sheet(st, open.id, k, cx, layer),
+            false => menu(st, open.id, open.point, k, layer),
+        }
     }
     if let Some(at) = st.acts.picking {
         picker(st, at, k, layer);
@@ -497,8 +592,7 @@ pub(super) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
     }
 }
 
-/// The one menu: on the Mac Quote (with a selection in the post), Reply, Copy text, Copy link
-/// and Share…; on the iPhone the reaction row over Reply, Forward, Copy text, Copy link and
+/// The one menu on the Mac: Quote (with a selection in the post), Reply, Copy text, Copy link and
 /// Share….
 fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
     let mut m = Menu::new("post-menu")
@@ -506,31 +600,7 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
         .at(x, y)
         .min_width(200.0)
         .on_close(close);
-    if st.device.phone {
-        let mut quick = row().key("post-menu-reactions").gap(4.0).px(4.0).py(4.0);
-        for (emoji, name) in QUICK {
-            quick = quick.child(
-                Button::new(emoji)
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(move |st: &mut State, tx: &mut Tx| {
-                        close(st);
-                        react(st, at, emoji.to_owned(), tx)
-                    })
-                    .build(k)
-                    .key(format!("menu-react-{name}"))
-                    .label(format!("React with {name}")),
-            );
-        }
-        quick = quick.child(
-            Button::new("☺+")
-                .variant(ButtonVariant::Ghost)
-                .on_press(move |st: &mut State| open_picker(st, at))
-                .build(k)
-                .key("menu-react-add")
-                .label("Add reaction"),
-        );
-        m = m.custom(quick);
-    } else if st.acts.selected.as_ref().is_some_and(|(on, _)| *on == at) {
+    if st.acts.selected.as_ref().is_some_and(|(on, _)| *on == at) {
         m = m.item(
             MenuItem::new("Quote")
                 .key("menu-quote")
@@ -538,41 +608,104 @@ fn menu(st: &State, at: At, [x, y]: [f32; 2], k: &Kit, layer: &mut Vec<El>) {
                 .on_select_tx(|st: &mut State, tx: &mut Tx| quote_selected(st, tx)),
         );
     }
-    m = m.item(
-        MenuItem::new("Reply")
-            .key("menu-reply")
-            .shortcut("R")
-            .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
-    );
-    if st.device.phone {
-        m = m.item(MenuItem::new("Forward").key("menu-forward").on_select(
-            move |st: &mut State| {
-                close(st);
-                st.acts.forwarding = Some(at);
-            },
-        ));
-    }
-    m = m
-        .item(
-            MenuItem::new("Copy text")
-                .key("menu-copy")
-                .shortcut("⌘C")
-                .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
-        )
-        .item(
-            MenuItem::new("Copy link")
-                .key("menu-link")
-                .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
+    if !at.root {
+        m = m.item(
+            MenuItem::new("Reply")
+                .key("menu-reply")
+                .shortcut("R")
+                .on_select_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
         );
-    if !st.device.phone {
-        m = m.separator();
     }
     m.item(
+        MenuItem::new("Copy text")
+            .key("menu-copy")
+            .shortcut("⌘C")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_text(st, at, tx)),
+    )
+    .item(
+        MenuItem::new("Copy link")
+            .key("menu-link")
+            .on_select_tx(move |st: &mut State, tx: &mut Tx| copy_link(st, at, tx)),
+    )
+    .separator()
+    .item(
         MenuItem::new("Share…")
             .key("menu-share")
             .on_select_tx(move |st: &mut State, tx: &mut Tx| share(st, at, tx)),
     )
     .build_overlay(k, layer);
+}
+
+/// A line of a sheet: pressing it runs `press`.
+pub(super) fn sheet_row(
+    key: &str,
+    label: &str,
+    k: &Kit,
+    press: impl Fn(&mut State, &mut Tx) + 'static,
+) -> El {
+    row()
+        .key(key)
+        .w_full()
+        .min_h(44.0)
+        .px(16.0)
+        .center_y()
+        .role("button")
+        .label(label)
+        .on_press(press)
+        .child(text(label).font(k.ty.ui).color(k.c.text_base))
+}
+
+/// The one menu on the iPhone, a sheet (app.md, "What Rune gives"): the reaction row over Reply,
+/// Forward, Copy text, Copy link and Share….
+fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    let mut quick = row().key("post-menu-reactions").gap(4.0).px(12.0).py(4.0);
+    for (emoji, name) in QUICK {
+        quick = quick.child(
+            Button::new(emoji)
+                .variant(ButtonVariant::Ghost)
+                .on_press(move |st: &mut State, tx: &mut Tx| {
+                    close(st);
+                    react(st, at, emoji.to_owned(), tx)
+                })
+                .build(k)
+                .key(format!("menu-react-{name}"))
+                .label(format!("React with {name}")),
+        );
+    }
+    quick = quick.child(
+        Button::new("☺+")
+            .variant(ButtonVariant::Ghost)
+            .on_press(move |st: &mut State| open_picker(st, at))
+            .build(k)
+            .key("menu-react-add")
+            .label("Add reaction"),
+    );
+    let mut rows = col().w_full().child(quick);
+    if !at.root {
+        rows = rows.child(sheet_row("menu-reply", "Reply", k, move |st, tx| {
+            reply(st, at, tx)
+        }));
+    }
+    rows = rows
+        .child(sheet_row("menu-forward", "Forward", k, move |st, _| {
+            close(st);
+            st.acts.forwarding = Some(at);
+        }))
+        .child(sheet_row("menu-copy", "Copy text", k, move |st, tx| {
+            copy_text(st, at, tx)
+        }))
+        .child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
+            copy_link(st, at, tx)
+        }))
+        .child(sheet_row("menu-share", "Share…", k, move |st, tx| {
+            share(st, at, tx)
+        }));
+    Sheet::new("post-sheet", &st.acts.sheet)
+        .label("Post actions")
+        .bind(|st: &mut State| &mut st.acts.sheet)
+        .on_close(close)
+        .child(rows)
+        .build(k, cx, layer);
 }
 
 /// Add reaction: every emoji, found by its name.
@@ -648,7 +781,7 @@ fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         list = list.child(
             Button::new(shown)
                 .variant(ButtonVariant::Ghost)
-                .on_press(move |st: &mut State| forward(st, at, place.clone()))
+                .on_press(move |st: &mut State, tx: &mut Tx| forward(st, at, place.clone(), tx))
                 .build(k)
                 .key(format!("forward-{i}"))
                 .w_full(),
@@ -669,24 +802,25 @@ fn forward_picker(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
         .build(k, layer);
 }
 
-fn forward(st: &mut State, at: At, place: Place) {
+fn forward(st: &mut State, at: At, place: Place, tx: &mut Tx) {
     st.acts.forwarding = None;
-    let Some(s) = said(st, at) else { return };
-    let line = forwarded(
-        &quote(&words(st, at, &s)),
-        &s.name,
-        &s.place,
-        &link(&s.origin, at.thread, at.post),
-    );
-    if st.width.get() < super::WIDE && matches!(st.top(), Screen::Thread(_)) {
-        super::back(st);
-    }
-    super::channel::open_bare(st, place);
-    for (_, s) in &mut st.screens {
-        if let Screen::Channel(c) = s {
-            c.draft.append(&line);
+    with_words(st, at, tx, move |st, s, words, _| {
+        let line = forwarded(
+            &quote(&words),
+            &s.name,
+            &s.place,
+            &link(&s.origin, at.thread, at.post),
+        );
+        if st.width.get() < super::WIDE && matches!(st.top(), Screen::Thread(_)) {
+            super::back(st);
         }
-    }
+        super::channel::open_bare(st, place);
+        for (_, s) in &mut st.screens {
+            if let Screen::Channel(c) = s {
+                c.draft.append(&line);
+            }
+        }
+    });
 }
 
 /// The most a quote takes of the box, in bytes.
@@ -717,9 +851,14 @@ pub fn quote(words: &str) -> String {
     out
 }
 
-/// What Share… hands the system: the quote, then who said it and where.
+/// What Share… hands the system: the words whole as a quote, then who said them and where. The
+/// 2,000 bytes `quote` takes are the reply box's limit, not the share sheet's.
 pub fn share_text(words: &str, name: &str, place: &str) -> String {
-    format!("{}— {name}, in {place}", quote(words))
+    let mut out = String::new();
+    for line in words.trim_end_matches('\n').lines() {
+        out.push_str(&format!("> {line}\n"));
+    }
+    format!("{out}\n— {name}, in {place}")
 }
 
 /// A post's address in the console.

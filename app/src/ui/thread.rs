@@ -355,21 +355,20 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
 }
 
 /// Command-R (D-307-1, point 5): the reply box quotes the thread's last post, and takes focus.
-/// The root is no post to quote (console-api.md, The root), so a thread of one post is answered
+/// The root is no post to answer (console-api.md, The root), so a thread of one post is answered
 /// whole. A post selected by the owner is not offered yet: the app has no selection.
 pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
     let Screen::Thread(t) = st.top_mut() else {
         return;
     };
     if let Read::Ready(thread) = &t.read {
-        let root = thread.posts.first().map(|p| p.id);
         t.quoting = thread
             .posts
             .iter()
             .rev()
             .find(|p| p.kind != "event")
             .map(|p| p.id)
-            .filter(|id| Some(*id) != root);
+            .filter(|id| !thread.is_root(*id));
     }
     focus_reply(st, tx);
 }
@@ -389,13 +388,11 @@ pub(super) fn place_of(t: &Thread, thread: &client::Thread) -> String {
 }
 
 /// Reply in thread on post `post` of thread `id` (console-api.md, A post's actions): the reply
-/// answers it, and the box keeps what it holds. The root is no post to answer.
+/// answers it, and the box keeps what it holds. A root is offered no Reply (`At::root`), but
+/// Quote on text in it answers it.
 pub(super) fn answer(st: &mut State, id: u64, post: u64) {
-    if let Some(t) = find(st, id)
-        && let Read::Ready(thread) = &t.read
-    {
-        let root = thread.posts.first().map(|p| p.id);
-        t.quoting = Some(post).filter(|p| Some(*p) != root);
+    if let Some(t) = find(st, id) {
+        t.quoting = Some(post);
     }
 }
 
@@ -1268,7 +1265,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
         said = said.child(chips);
     }
-    let said = post_actions::quote_button(said.children(tick::saids(t, p, k)), at, k);
+    let said = said.children(tick::saids(t, p, k));
     let label = format!("{}: {}", home::name(&p.sender), p.text.lines().next().unwrap_or_default());
     let row = post_link::dress(t, p.id, out.child(main.child(said)), k);
     post_actions::wrap(at, label, row, k)
@@ -1276,10 +1273,12 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
 
 /// Post `p` of thread `t`, for its actions.
 fn at(t: &Thread, p: &Post) -> post_actions::At {
+    let root = matches!(&t.read, Read::Ready(th) if th.is_root(p.id));
     post_actions::At {
         thread: t.id,
         post: p.id,
         entry: false,
+        root,
     }
 }
 

@@ -3,7 +3,7 @@
 //!
 //! The place opens what the thread is in.
 
-use rune::{El, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::{Kit};
 
 use super::Thread;
@@ -96,8 +96,14 @@ pub(super) fn bar(
     if thread.is_none() {
         bar = bar.child(el().grow(1.0));
     }
-    bar.children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
-        .child(super::menu::trigger(t.id, t.title.clone(), k))
+    let bar = bar
+        .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
+        .child(super::menu::trigger(t.id, t.title.clone(), k));
+    // The summary, while "Summarise" has it shown, goes under the bar.
+    match thread.and_then(|th| super::menu::summary_block(t.id, th, k)) {
+        Some(summary) => col().w_full().child(bar).child(summary),
+        None => bar,
+    }
 }
 
 #[cfg(test)]

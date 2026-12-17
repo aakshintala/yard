@@ -129,9 +129,29 @@ fn swipe_right(rt: &mut Runtime<State>, key: &str, from: f32) {
     frames(rt, 30);
 }
 
+/// Thread `id`, an ordinary one (three members, so not a direct thread): its root `id + 1` and its
+/// reply `id + 2`, saying `root` and `reply`.
+fn ordinary(fake: &Fake, id: u64, root: &str, reply: &str) {
+    fake.serve(
+        &format!("/api/topics/{id}"),
+        json!({"id": id, "title": "Code", "state": "open",
+        "members": ["design", "owner", "coordinator"],
+        "posts": [
+            {"id": id + 1, "at": 1_796_209_800_000_i64, "sender": "owner", "kind": "note", "text": root},
+            {"id": id + 2, "at": 1_796_209_860_000_i64, "sender": "design", "kind": "reply", "text": reply},
+        ]})
+        .to_string(),
+    );
+}
+
 /// The identities channel, whose entries are drawn as entries, with the owner's "+1" on thread
 /// 75's root (the fixtures carry no reaction on a channel's entry).
 fn general(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    general_with(fake, size, |_| {})
+}
+
+/// `general`, with `edit` changing thread 75's row in the page.
+fn general_with(fake: &Arc<Fake>, size: (f32, f32), edit: impl Fn(&mut Value)) -> Runtime<State> {
     let query = "work=identities&state=any&order=started";
     let mut page: Value = serde_json::from_str(&crate::fixtures::topics::page(
         crate::fixtures::topics::THREADS,
@@ -141,6 +161,7 @@ fn general(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     for t in page["topics"].as_array_mut().unwrap() {
         if t["id"] == 75 {
             t["reactions"] = json!([{"emoji": "+1", "by": ["owner"]}]);
+            edit(t);
         }
     }
     fake.serve(&format!("/api/topics?{query}"), page.to_string());
@@ -375,13 +396,18 @@ fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() 
     ]});
     fake.serve("/api/topics/600", posts.to_string());
     let mut rt = opened(&fake, PHONE, 600);
-    let block = rt
-        .elements()
-        .into_iter()
-        .filter(|e| e.scroll_axes[0] && e.rect[1] >= rect(&rt, "body-602")[1])
-        .map(|e| e.rect)
-        .next()
-        .expect("a block that scrolls sideways");
+    // The block's box, and how far it is scrolled (the offset the runtime keeps by its key).
+    let sideways = |rt: &Runtime<State>| {
+        let block = rt
+            .elements()
+            .into_iter()
+            .filter(|e| e.scroll_axes[0] && e.rect[1] >= rect(rt, "body-602")[1])
+            .map(|e| e.rect)
+            .next()
+            .expect("a block that scrolls sideways");
+        (block, rt.scroll_offset_f64("scroll").map_or(0.0, |o| o.0))
+    };
+    let (block, offset) = sideways(&rt);
     let (x, y) = (block[0] + block[2] - 40.0, block[1] + block[3] / 2.0);
     rt.touch(1, TouchPhase::Started, x, y, 0.0);
     for i in 1..=12 {
@@ -394,6 +420,13 @@ fn a_swipe_inside_a_block_that_scrolls_sideways_scrolls_it_and_does_not_reply() 
         );
         rt.frame(1.0 / 60.0);
     }
+    // The block scrolled with the finger.
+    assert!(
+        sideways(&rt).1 > offset,
+        "{} then {}",
+        offset,
+        sideways(&rt).1
+    );
     for i in 1..=12 {
         rt.touch(
             1,
@@ -514,6 +547,27 @@ fn add_reaction_opens_a_picker_of_every_emoji_with_a_search_field() {
 }
 
 #[test]
+fn the_picker_offers_every_emoji_a_cat_a_flag_and_a_skin_tone() {
+    for (search, key, emoji) in [
+        ("cat", "emoji-cat", "🐈"),
+        ("united states", "emoji-flag: United States", "🇺🇸"),
+        ("thumbs up light", "emoji-thumbs up: light skin tone", "👍🏻"),
+    ] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, WIDE, 90);
+        hover(&mut rt, "acts-91");
+        rt.click("acts-91-add");
+        frames(&mut rt, 2);
+        rt.update(|st, _| st.acts.search.text = search.into());
+        frames(&mut rt, 2);
+        assert!(has(&rt, key), "no {key} for {search:?}");
+        rt.click(key);
+        let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
+        assert_eq!(sent, vec![(Method::Json, json!({"emoji": emoji}))]);
+    }
+}
+
+#[test]
 fn on_a_channel_entry_chips_draw_and_reply_opens_the_thread_with_its_box_in_focus() {
     let fake = Arc::new(Fake::console());
     let mut rt = general(&fake, WIDE);
@@ -561,6 +615,307 @@ fn rows_in_lists_have_no_swipe_and_a_long_press_opens_the_threads_menu() {
     inbox(&mut rt);
     assert!(!keys(&rt).iter().any(|k| k.starts_with("acts-")));
     long_press(&mut rt, "owed-2");
+    for k in [
+        "thread-rename",
+        "thread-move",
+        "thread-summarise",
+        "thread-unsubscribe",
+    ] {
+        assert!(has(&rt, k), "no {k}: {:?}", keys(&rt));
+    }
+}
+
+/// The first and last bytes of a long post's text, to select a line at its top or its foot.
+fn long() -> String {
+    "word ".repeat(300)
+}
+
+/// Selects a few words in the middle of post `id`'s text with the pointer.
+fn drag_in_the_middle(rt: &mut Runtime<State>, id: u64) {
+    let [x, y, _, h] = rect(rt, &format!("body-{id}"));
+    let y = (y + h / 2.0).clamp(150.0, 400.0);
+    rt.pointer_move(x + 4.0, y);
+    rt.pointer_down(x + 4.0, y);
+    for i in 1..=8 {
+        rt.pointer_move(x + 4.0 + 12.0 * i as f32, y);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.pointer_up(x + 100.0, y);
+    frames(rt, 3);
+}
+
+#[test]
+fn quote_sits_beside_the_selection_not_the_post() {
+    let text = long();
+    // On the Mac above the selection: from the middle of a long post it is far below its top.
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", &text);
+    let mut rt = opened(&fake, WIDE, 700);
+    drag_in_the_middle(&mut rt, 702);
+    let (body, quote) = (rect(&rt, "body-702"), rect(&rt, "quote-702"));
+    assert!(quote[1] > body[1] + 60.0, "quote {quote:?} body {body:?}");
+    assert!(
+        quote[1] + quote[3] <= body[1] + body[3],
+        "quote {quote:?} body {body:?}"
+    );
+    // On the iPhone just below it: from the middle it is far above the post's foot.
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", &text);
+    let mut rt = opened(&fake, PHONE, 700);
+    drag_in_the_middle(&mut rt, 702);
+    let (body, quote) = (rect(&rt, "body-702"), rect(&rt, "quote-702"));
+    assert!(quote[1] >= body[1], "quote {quote:?} body {body:?}");
+    assert!(
+        quote[1] + 60.0 < body[1] + body[3],
+        "quote {quote:?} body {body:?}"
+    );
+}
+
+#[test]
+fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", "Answer");
+    let mut rt = opened(&fake, WIDE, 700);
+    hover(&mut rt, "acts-701");
+    assert!(has(&rt, "acts-701-bar"), "{:?}", keys(&rt));
+    assert!(!has(&rt, "acts-701-reply"), "{:?}", keys(&rt));
+    rt.click("acts-701-more");
+    frames(&mut rt, 2);
+    assert!(
+        has(&rt, "menu-copy") && !has(&rt, "menu-reply"),
+        "{:?}",
+        keys(&rt)
+    );
+    press(&mut rt, Key::Escape);
+    frames(&mut rt, 2);
+    // Its reply keeps Reply.
+    hover(&mut rt, "acts-702");
+    assert!(has(&rt, "acts-702-reply"));
+    // The swipe on the root does nothing; on the phone too.
+    let mut rt = opened(&fake, PHONE, 700);
+    swipe_right(&mut rt, "acts-701", 60.0);
+    assert_eq!(quoting(&mut rt), None);
+    swipe_right(&mut rt, "acts-702", 60.0);
+    assert_eq!(quoting(&mut rt), Some(702));
+    long_press(&mut rt, "acts-701");
+    assert!(
+        has(&rt, "menu-copy") && !has(&rt, "menu-reply"),
+        "{:?}",
+        keys(&rt)
+    );
+}
+
+#[test]
+fn a_direct_threads_first_message_keeps_reply_and_answers_it() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    hover(&mut rt, "acts-90");
+    assert!(has(&rt, "acts-90-reply"), "{:?}", keys(&rt));
+    rt.click("acts-90-reply");
+    frames(&mut rt, 2);
+    assert_eq!(quoting(&mut rt), Some(90));
+    let mut rt = opened(&fake, PHONE, 90);
+    swipe_right(&mut rt, "acts-90", 60.0);
+    assert_eq!(quoting(&mut rt), Some(90));
+}
+
+#[test]
+fn quote_on_a_roots_text_makes_the_reply_answer_the_root() {
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root words", "Answer");
+    let mut rt = opened(&fake, WIDE, 700);
+    rt.update(|_, tx| tx.select_all_text("body-701"));
+    frames(&mut rt, 3);
+    rt.click("quote-701");
+    frames(&mut rt, 2);
+    assert_eq!(draft(&mut rt), "> Root words\n\n");
+    assert_eq!(quoting(&mut rt), Some(701));
+    for c in "Yes".chars() {
+        press(&mut rt, Key::Text(c.to_string()));
+    }
+    press(&mut rt, Key::Enter);
+    let sent = wrote(&mut rt, &fake, "/api/topics/700/reply");
+    assert_eq!(sent[0].1["reply_to"], json!(701), "{sent:?}");
+}
+
+#[test]
+fn share_sends_the_whole_post_however_long() {
+    let text = format!("{}END", "word ".repeat(1000));
+    let fake = Arc::new(Fake::console());
+    ordinary(&fake, 700, "Root", &text);
+    let mut rt = opened(&fake, PHONE, 700);
+    long_press(&mut rt, "acts-702");
+    rt.click("menu-share");
+    frames(&mut rt, 2);
+    let shared = read(&mut rt, |st| st.acts.shared.clone());
+    assert_eq!(shared.len(), 1);
+    assert!(
+        shared[0].len() > 5000 && !shared[0].contains('…'),
+        "{}",
+        shared[0].len()
+    );
+    assert!(
+        shared[0].contains("wordEND")
+            || shared[0].contains("word END")
+            || shared[0].contains("END")
+    );
+    assert!(
+        shared[0].ends_with(&format!("— {}, in Code", crate::ui::home::name("design")))
+            || shared[0].contains("\n\n— ")
+    );
+}
+
+/// An entry whose root the topics read cut: `root_more` is set and the thread has all of it.
+fn cut_entry(fake: &Arc<Fake>, size: (f32, f32), whole: &str) -> Runtime<State> {
+    fake.serve(
+        "/api/topics/75",
+        json!({"id": 75, "title": "Long", "state": "open",
+        "members": ["design", "owner", "coordinator"],
+        "posts": [{"id": 75, "at": 1_796_209_800_000_i64, "sender": "owner", "kind": "note",
+                   "text": whole}]})
+        .to_string(),
+    );
+    let head = whole[..600].to_owned();
+    general_with(fake, size, move |t| {
+        t["root_text"] = json!(head);
+        t["root_more"] = json!(true);
+    })
+}
+
+/// A window tall enough to show the tall entry whole: a channel that scrolls opens at its foot,
+/// and the entry's top, where its bar shows, would be above it.
+const TALL: (f32, f32) = (1200.0, 1400.0);
+
+#[test]
+fn copy_text_and_share_on_a_cut_entry_take_the_whole_post() {
+    let whole = format!("{}THE END", "mid ".repeat(300));
+    let fake = Arc::new(Fake::console());
+    let mut rt = cut_entry(&fake, TALL, &whole);
+    for (more, item) in [
+        ("acts-entry-75-more", "menu-copy"),
+        ("acts-entry-75-more", "menu-share"),
+    ] {
+        hover(&mut rt, "acts-entry-75");
+        rt.click(more);
+        frames(&mut rt, 2);
+        rt.click(item);
+        for _ in 0..600 {
+            let n = read(&mut rt, |st| st.acts.copied.len() + st.acts.shared.len());
+            if n > 0 && item == "menu-copy" || n > 1 {
+                break;
+            }
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    }
+    let (copied, shared) = read(&mut rt, |st| {
+        (st.acts.copied.clone(), st.acts.shared.clone())
+    });
+    assert_eq!(copied, vec![whole.clone()]);
+    assert!(shared[0].contains("THE END"), "{}", shared[0]);
+}
+
+#[test]
+fn forward_of_a_cut_entry_quotes_the_whole_post() {
+    let whole = format!("{}THE END", "mid ".repeat(300));
+    let fake = Arc::new(Fake::console());
+    let mut rt = cut_entry(&fake, TALL, &whole);
+    hover(&mut rt, "acts-entry-75");
+    rt.click("acts-entry-75-forward");
+    frames(&mut rt, 2);
+    rt.click("forward-0");
+    let mut text = String::new();
+    for _ in 0..600 {
+        text = read(&mut rt, |st| {
+            st.screens
+                .iter()
+                .find_map(|(_, s)| match s {
+                    Screen::Channel(c) => Some(c.draft.edit.text.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        });
+        if text.contains("THE END") {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(text.contains("THE END"), "{text:?}");
+}
+
+#[test]
+fn two_quick_taps_on_a_reaction_write_in_order_one_at_a_time() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    fake.hold_writes();
+    hover(&mut rt, "acts-91");
+    rt.click("acts-91-react-thumbs up");
+    frames(&mut rt, 2);
+    hover(&mut rt, "acts-91");
+    rt.click("acts-91-react-thumbs up");
+    frames(&mut rt, 2);
+    for _ in 0..50 {
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    // The second tap waits for the first write to land.
+    assert_eq!(
+        writes(&fake, "/api/posts/91/reactions").len(),
+        1,
+        "{:?}",
+        fake.written()
+    );
+    fake.release_writes();
+    for _ in 0..600 {
+        if writes(&fake, "/api/posts/91/reactions").len() == 2 {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    let sent = writes(&fake, "/api/posts/91/reactions");
+    assert_eq!(
+        sent,
+        vec![
+            (Method::Json, json!({"emoji": "👍"})),
+            (Method::Delete, json!({"emoji": "👍"}))
+        ]
+    );
+}
+
+#[test]
+fn plus_one_and_eyes_each_react_in_one_press() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 90);
+    hover(&mut rt, "acts-91");
+    rt.click("acts-91-react-+1");
+    let sent = wrote(&mut rt, &fake, "/api/posts/91/reactions");
+    assert_eq!(sent, vec![(Method::Json, json!({"emoji": "+1"}))]);
+    frames(&mut rt, 4);
+    hover(&mut rt, "acts-91");
+    rt.click("acts-91-react-eyes");
+    for _ in 0..600 {
+        if writes(&fake, "/api/posts/91/reactions").len() == 2 {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(
+        writes(&fake, "/api/posts/91/reactions")[1],
+        (Method::Json, json!({"emoji": "👀"}))
+    );
+}
+
+#[test]
+fn on_the_mac_a_right_click_on_a_list_row_opens_the_threads_menu() {
+    let mut rt = home_ready(WIDE);
+    inbox(&mut rt);
+    let [x, y, w, h] = rect(&rt, "owed-2");
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
     for k in [
         "thread-rename",
         "thread-move",
