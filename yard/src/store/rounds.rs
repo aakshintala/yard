@@ -21,6 +21,10 @@ pub struct RoundsReport {
     /// Rounds by cause: a round sent `n` findings gives 1/`n` to each one's
     /// cause. A round sent none (a CI fix) gives nothing.
     pub by_cause: Vec<(Cause, f64)>,
+    /// The rounds of those tickets at the `fix_ci` node: a `fix.done` of
+    /// node `fix_ci` and a `fix_ci.flake` each count one
+    /// (`docs/design/ci-throughput.md`, section 7, measure 3).
+    pub fix_ci_rounds: u32,
 }
 
 /// One park reason's line of `parks[]` (`docs/design/parks.md`, section 5).
@@ -36,6 +40,8 @@ pub struct ParkStat {
     /// Repeats over `count`, in whole percent: a repeat is a park whose
     /// ticket had an earlier, ended park with the same reason.
     pub repeat_share: i64,
+    /// The lengths summed, whole seconds: the ticket-hours of the reason.
+    pub total_secs: i64,
 }
 
 /// The records that make a merge assisted when they fall between its claim
@@ -148,6 +154,7 @@ impl Store {
                     median_secs: nearest_rank(&lengths, 50).max(0) / 1000,
                     p90_secs: nearest_rank(&lengths, 90).max(0) / 1000,
                     repeat_share: (f64::from(repeats) / f64::from(n) * 100.0).round() as i64,
+                    total_secs: lengths.iter().map(|ms| ms.max(&0)).sum::<i64>() / 1000,
                 }
             })
             .collect();
@@ -264,6 +271,10 @@ impl Store {
         let mut fixes = self
             .conn
             .prepare("SELECT payload FROM events WHERE ticket_id = ?1 AND name = 'fix.done'")?;
+        let mut fix_ci = self.conn.prepare(
+            "SELECT COUNT(*) FROM events WHERE ticket_id = ?1 AND (name IN ('fix_ci.flake', 'fix_ci.blocked') \
+             OR (name = 'fix.done' AND json_extract(payload, '$.node') = 'fix_ci'))",
+        )?;
         let mut cause = self
             .conn
             .prepare("SELECT cause FROM findings WHERE id = ?1")?;
@@ -275,6 +286,8 @@ impl Store {
                 .query_map(params![ticket], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
             report.tickets += 1;
+            report.fix_ci_rounds +=
+                fix_ci.query_row(params![ticket], |row| row.get::<_, u32>(0))?;
             report.per_ticket[payloads.len().min(4)] += 1;
             report.fix_rounds += payloads.len() as u32;
             for payload in payloads {
@@ -361,12 +374,25 @@ mod tests {
             .append_event(ids[1], "fix.done", &json!({"findings": findings}))
             .unwrap();
         // A CI fix sent no findings and still is a round.
-        for _ in 0..6 {
+        for _ in 0..4 {
             store.append_event(ids[2], "fix.done", &json!({})).unwrap();
         }
+        // Two of them at the fix_ci node, and a flake rerun that is a
+        // fix_ci round with no `fix.done`.
+        for _ in 0..2 {
+            store
+                .append_event(ids[2], "fix.done", &json!({"node": "fix_ci"}))
+                .unwrap();
+        }
+        store
+            .append_event(ids[2], "fix_ci.flake", &json!({"job": 1}))
+            .unwrap();
         // A ticket that has not merged is not counted.
         let open = ticket(&store, "open", &[]).id;
         store.append_event(open, "fix.done", &json!({})).unwrap();
+        store
+            .append_event(open, "fix.done", &json!({"node": "fix_ci"}))
+            .unwrap();
         for id in &ids {
             store.append_event(*id, "merge.done", &json!({})).unwrap();
         }
@@ -374,6 +400,7 @@ mod tests {
         assert_eq!(report.tickets, 3);
         assert_eq!(report.per_ticket, [1, 1, 0, 0, 1]);
         assert_eq!(report.fix_rounds, 7);
+        assert_eq!(report.fix_ci_rounds, 3);
         assert!((rounds_of(&report, Cause::Implementation) - 2.0 / 3.0).abs() < 1e-9);
         assert!((rounds_of(&report, Cause::TestGap) - 1.0 / 3.0).abs() < 1e-9);
     }
@@ -547,6 +574,7 @@ mod tests {
                 median_secs: 120,
                 p90_secs: 600,
                 repeat_share: 50,
+                total_secs: 720,
             },]
         );
         // From the start the old park counts too, and `a`'s second is still

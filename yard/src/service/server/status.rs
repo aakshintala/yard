@@ -376,6 +376,7 @@ pub fn status(
         if !disks.is_empty() {
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
         }
+        let (held_json, held_line) = held_slots(&store, name, store.now().0)?;
         let test_threads = test_threads_of(config, shared, name);
         let worker = worker_of(shared, name, in_process);
         let (serves, serves_none, serving_line) = serving(shared, &conditions, name, in_process);
@@ -399,6 +400,7 @@ pub fn status(
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
+            "held": held_json,
             "worker_token": super::super::workers::TokenState::json(token),
             "worker": worker_json(&worker),
             "serves": serves,
@@ -438,6 +440,7 @@ pub fn status(
         if !sizes.is_empty() {
             host_lines.push(format!("\n  {}", sizes.join("; ")));
         }
+        host_lines.extend(held_line);
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected, and when
@@ -446,7 +449,9 @@ pub fn status(
     let review_connected = shared.workers.get(review).is_some();
     let review_refused =
         worker_of(shared, review, false).is_some_and(|sent| sent.refused.is_some());
-    if review_connected || review_refused {
+    let (review_held, review_held_line) = held_slots(&store, review, store.now().0)?;
+    // Holds a restart kept show with their host even when it is not connected.
+    if review_connected || review_refused || !review_held.is_empty() {
         let review_slots = shared.slots(review);
         let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
         let worker = worker_of(shared, review, false);
@@ -456,6 +461,7 @@ pub fn status(
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
+            "held": review_held,
             "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
@@ -470,6 +476,7 @@ pub fn status(
                 .map_or("unknown".to_string(), |n| n.to_string()),
             worker_line(&worker)
         ));
+        host_lines.extend(review_held_line);
     }
     let unplaced: Vec<_> = state
         .unplaced
@@ -755,4 +762,41 @@ pub(super) fn age(minutes: i64) -> String {
         m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
         m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
     }
+}
+
+/// Each slot `host`'s builds hold, with its holder: ticket, job, when its
+/// command started and its age, so a stuck hold shows without reading the
+/// store (t-848). The JSON rows, and a text line when any is held.
+fn held_slots(
+    store: &Store,
+    host: &str,
+    now_ms: i64,
+) -> Result<(Vec<Value>, Option<String>), StoreError> {
+    let holds = store.slot_holds(host)?;
+    let mut rows = Vec::new();
+    let mut parts = Vec::new();
+    for hold in &holds {
+        let job = hold
+            .key
+            .split_once(crate::service::slot::MARK)
+            .map_or(hold.key.as_str(), |(job, _)| job);
+        let age_secs = hold.started_ms.map(|at| (now_ms - at).max(0) / 1000);
+        rows.push(json!({
+            "repo": hold.repo, "slot": hold.slot, "ticket": hold.ticket, "job": job,
+            "started_ms": hold.started_ms, "age_secs": age_secs,
+        }));
+        let ticket = hold
+            .ticket
+            .map_or("no ticket".to_string(), |t| format!("t-{t}"));
+        let since = match (hold.started_ms, age_secs) {
+            (Some(at), Some(age)) => format!("started {at} (ms since the epoch), age {age}s"),
+            _ => "not started".to_string(),
+        };
+        parts.push(format!(
+            "slot {} of {} by {ticket} job {job}, {since}",
+            hold.slot, hold.repo
+        ));
+    }
+    let line = (!parts.is_empty()).then(|| format!("\n  held: {}", parts.join("; ")));
+    Ok((rows, line))
 }

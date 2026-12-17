@@ -301,11 +301,16 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, step, worktree)? {
             return Ok(());
         }
-        // Main is in the branch: a check no rerun can help goes to yardd's
-        // own CI fix round, or parks (repos.md section 2).
+        // Main is in the branch: a check no rerun can help goes to its
+        // `fix_ci` job, else to yardd's own CI fix round, or parks
+        // (repos.md section 2).
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         // A repo that turned reruns off sends a failed check to the fix
@@ -315,6 +320,10 @@ impl Conductor<'_> {
                 "failed checks, not rerun (rerun_failed_checks is off): {}",
                 failed_names(pr).join(", ")
             );
+            self.note_cache_suspect(ticket, facts, pr)?;
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
@@ -341,9 +350,66 @@ impl Conductor<'_> {
                     "CI failed on {}; {RERUN_REFUSED}: {reason}",
                     failed_names(pr).join(", ")
                 );
+                self.note_cache_suspect(ticket, facts, pr)?;
+                if self.ci_failed(ticket, facts, pr)? {
+                    return Ok(());
+                }
                 self.ci_fix_or_park(ticket, facts, pr, seen, Some(reason))
             }
         }
+    }
+
+    /// A CI failure that stood after the rerun, the merge of main and its
+    /// repair: on a pipeline whose `wait_ci` `fail` leads to a `fix_ci`
+    /// job, record `wait_ci.failed` with the failed checks main's own red
+    /// does not name, and say so; the next pass starts the job
+    /// (ci-throughput.md, section 3). `false`: the caller parks as before.
+    fn ci_failed(&self, ticket: &Ticket, facts: &Facts, pr: Option<&PrRead>) -> Result<bool, Halt> {
+        if !self.shape(ticket).pipeline.fixes_ci() {
+            return Ok(false);
+        }
+        let commit = need(&facts.pushed, "a pushed commit")?.clone();
+        let failed = failed_names(pr);
+        // A repo with `ci_verdict` has had each test judged against main's
+        // failures already: its unforgiven tests are the new failures, and
+        // a failed check stays one, whatever main's own red names.
+        let verdict = self.settings().ci_verdict().is_some();
+        let new = match verdict {
+            true => self
+                .last_verdict(ticket.id, &commit)?
+                .map(|posted| posted.new)
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
+        // The ticket marked to fix main fixes main's failures too.
+        let red = match ticket.fixes_main || verdict {
+            true => None,
+            false => self.main_read(ticket)?.0,
+        };
+        let mut checks: Vec<String> = Vec::new();
+        for name in failed {
+            let mains = red
+                .as_ref()
+                .is_some_and(|red| red.failed.iter().any(|known| known == name));
+            if !mains && !checks.iter().any(|known| known == name) {
+                checks.push(name.to_string());
+            }
+        }
+        // Every failure is main's own: the red main waits, not a fix.
+        if checks.is_empty() {
+            return Ok(false);
+        }
+        let rerun_failed = facts.flake_rerun.as_ref() == Some(&commit);
+        self.append(
+            ticket.id,
+            &Event::CiFailed {
+                commit,
+                checks,
+                rerun_failed,
+                new,
+            },
+        )?;
+        Ok(true)
     }
 
     /// [`Self::step`]'s `MergeMain` arm, in its own frame (t-470).
@@ -810,6 +876,17 @@ impl Conductor<'_> {
     /// [`Self::step`]'s `Fix` arm, in its own frame (t-470).
     pub(super) fn fix_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun { ticket, facts, .. } = at;
+        // A CI failure the `wait_ci` `fail` edge sent on: the `fix_ci` job.
+        let shape = self.shape(ticket);
+        if facts.fix_owed != Some(ParkReason::WorkflowEdit)
+            && let Some(failure) = &facts.ci_failure
+            && shape
+                .pipeline
+                .job_due(shape, facts, Step::Fix)
+                .is_some_and(|node| node.kind == NodeType::Job(Brief::FixCi))
+        {
+            return self.fix_ci_step(at, brief, failure);
+        }
         let worktree = need(&facts.worktree, "a worktree")?;
         // A red main's fix sends only what leaves main red to a fix: a
         // pass that stopped after a review, or a mark set since, defers the

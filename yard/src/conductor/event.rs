@@ -415,6 +415,47 @@ pub enum Event {
         #[serde(default)]
         runs: Vec<RunAttempt>,
     },
+    /// CI failed on `commit` and the failure stood after wait_ci's rerun,
+    /// its merge of main and its repair: `checks` are the failed checks
+    /// main's own red does not name, the new failures a `fix_ci` job gets.
+    /// `rerun_failed` says the flake rerun a `fix_ci` round asked failed too
+    /// (`docs/design/ci-throughput.md`, section 3).
+    #[serde(rename = "wait_ci.failed")]
+    CiFailed {
+        commit: CommitSha,
+        checks: Vec<String>,
+        #[serde(default)]
+        rerun_failed: bool,
+        /// For a repo with `ci_verdict`: each failing test the verdict did
+        /// not forgive, by full identity.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        new: Vec<String>,
+    },
+    /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
+    /// saying `what`: it could not make the failure happen locally and the
+    /// log shows no cause in the change. Yard reruns the failed jobs once
+    /// more; the round counts.
+    #[serde(rename = "fix_ci.flake")]
+    FlakeSuspected {
+        job: JobId,
+        commit: CommitSha,
+        what: String,
+    },
+    /// Yard is about to ask GitHub to rerun the failed jobs on `commit` for
+    /// a suspected flake (`declined` false), or GitHub answered it did not
+    /// take the request (`declined` true). Written before the request, so a
+    /// stop between GitHub taking it and `wait_ci.rerun` landing is seen on
+    /// replay and the request is not sent twice.
+    #[serde(rename = "fix_ci.rerun_asked")]
+    FlakeRerunAsked {
+        commit: CommitSha,
+        #[serde(default)]
+        declined: bool,
+    },
+    /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
+    /// `flake`): the ticket parks for its taker, and the round counts.
+    #[serde(rename = "fix_ci.blocked")]
+    FixCiBlocked { job: JobId, kind: String },
     /// Checks on `commit` failed after their rerun, or with no rerun asked, and
     /// the failure is not main's: yardd sends one CI fix round itself
     /// (repos.md, `rerun_failed_checks`). `checks` are the failed Actions jobs
@@ -1506,6 +1547,41 @@ mod tests {
             json!({"job": 7, "commit": "c2", "round": 1, "node": "fix", "outcome": "done"})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+    }
+
+    /// A CI failure and a suspected flake are stored and read back; a
+    /// failure written without `rerun_failed` reads as a first failure.
+    #[test]
+    fn a_ci_failure_and_a_suspected_flake_round_trip() {
+        let failed = Event::CiFailed {
+            commit: CommitSha("c1".to_string()),
+            checks: vec!["test".to_string()],
+            rerun_failed: true,
+            new: vec!["t::a".to_string()],
+        };
+        let (name, payload) = failed.to_row().unwrap();
+        assert_eq!(name, "wait_ci.failed");
+        assert_eq!(
+            payload,
+            json!({"commit": "c1", "checks": ["test"], "rerun_failed": true, "new": ["t::a"]})
+        );
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
+        let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));
+        assert!(matches!(
+            Event::from_row(&first).unwrap(),
+            Event::CiFailed {
+                rerun_failed: false,
+                ..
+            }
+        ));
+        let flake = Event::FlakeSuspected {
+            job: JobId(4),
+            commit: CommitSha("c1".to_string()),
+            what: "passed 20 local runs".to_string(),
+        };
+        let (name, payload) = flake.to_row().unwrap();
+        assert_eq!(name, "fix_ci.flake");
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), flake);
     }
 
     #[test]
