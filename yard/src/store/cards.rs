@@ -316,7 +316,7 @@ impl Card {
     }
 }
 
-fn key_line(key: &str) -> String {
+pub(super) fn key_line(key: &str) -> String {
     format!("card: {key}")
 }
 

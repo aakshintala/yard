@@ -502,8 +502,10 @@ impl Store {
 
     /// Set the taker of each park the migration backfilled, from the roles'
     /// `parks` lists and grants, which the migration could not read. Done
-    /// once per park: the topic's last line says so.
+    /// once per park: the topic's last line says so. First resolve the park
+    /// topics no ticket is parked in ([`Store::resolve_stale_parks`]).
     pub(super) fn route_backfilled(&self) -> Result<(), StoreError> {
+        self.resolve_stale_parks()?;
         let marked = format!(
             "SELECT {COLUMNS} FROM posts r
              WHERE r.kind = 'park' AND r.body LIKE ?1
@@ -613,11 +615,75 @@ impl Store {
         self.new_post_with(&new, &[], (None, None), Some(&reach))
     }
 
-    /// Close the ticket's open park topic, if it has one, with `text`.
+    /// Close every open park topic of the ticket with `text`: an old store
+    /// can hold more than one.
     pub(super) fn close_park(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
-        if let Some(root) = self.open_park(ticket)? {
+        while let Some(root) = self.open_park(ticket)? {
             self.resolve_topic(root.id, YARDD, Some(text))?;
         }
+        Ok(())
+    }
+
+    /// Resolve the park topics no ticket is parked in: every open one of a
+    /// closed ticket; of an open ticket every open one but the newest topic
+    /// (a newer topic supersedes an older one, resolved or not); and the
+    /// newest too when the ticket's last stop was released after it, as an
+    /// unpark before this repair left it. Run when the store opens, by
+    /// `route_backfilled`; it finds nothing once a store is clean.
+    pub(super) fn resolve_stale_parks(&self) -> Result<(), StoreError> {
+        let open = format!(
+            "SELECT r.id, r.ticket, t.state,
+                    r.id = (SELECT MAX(n.id) FROM posts n
+                            WHERE n.kind = 'park' AND n.ticket = r.ticket)
+             FROM posts r JOIN tickets t ON t.id = r.ticket
+             WHERE r.kind = 'park'
+               AND NOT EXISTS (SELECT 1 FROM posts c
+                               WHERE c.topic = r.id AND {CLOSES})
+             ORDER BY r.id"
+        );
+        let find = |conn: &rusqlite::Connection| -> Result<Vec<_>, StoreError> {
+            Ok(conn
+                .prepare(&open)?
+                .query_map([], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+                })?
+                .collect::<Result<Vec<(i64, i64, String, bool)>, _>>()?)
+        };
+        let mut stale = Vec::new();
+        let mut released: std::collections::HashMap<i64, bool> = Default::default();
+        for (root, ticket, state, newest) in find(&self.conn)? {
+            let text = match (state.as_str(), newest) {
+                ("closed", _) => "closed: the ticket closed",
+                (_, false) => "closed: the ticket parked again",
+                (_, true) => {
+                    let gone = match released.get(&ticket) {
+                        Some(gone) => *gone,
+                        None => {
+                            let events = self.events(TicketId(ticket))?;
+                            let gone = open_stop(&events).is_none()
+                                && events
+                                    .iter()
+                                    .any(|e| stop_reason(&e.name, &e.payload).is_some());
+                            released.insert(ticket, gone);
+                            gone
+                        }
+                    };
+                    if !gone {
+                        continue;
+                    }
+                    "closed: unparked"
+                }
+            };
+            stale.push((root, text));
+        }
+        if stale.is_empty() {
+            return Ok(());
+        }
+        let tx = self.transaction()?;
+        for (root, text) in stale {
+            self.resolve_topic(root, YARDD, Some(text))?;
+        }
+        tx.commit()?;
         Ok(())
     }
 
@@ -762,7 +828,7 @@ impl Store {
                 }
                 let detail = self.park_body(row, &reason, count, None)?;
                 let card = self.park_card(row, &reason, &taker, None, detail)?;
-                self.yardd_post(
+                let root = self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
@@ -770,6 +836,11 @@ impl Store {
                     (&card.body(), card.detail),
                     &card.first,
                 )?;
+                // A park on a closed ticket (a late job end) waits on
+                // nobody: no later close resolves it, so it ends here.
+                if self.ticket(row.ticket)?.state == super::TicketState::Closed {
+                    self.resolve_topic(root.id, YARDD, Some("closed: the ticket is closed"))?;
+                }
             }
         }
         Ok(())
@@ -1284,29 +1355,50 @@ impl Store {
         Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
     }
 
-    /// Every parked ticket: one per open `park` topic, with the reason and
-    /// time of the ticket's last park and the topic's addressee as taker.
+    /// Every parked ticket: one per open ticket whose newest `park` topic
+    /// is open and whose last stop has no release after it, with the reason
+    /// and time of the ticket's last park and the topic's addressee as
+    /// taker. A closed ticket is parked no more, nor is one whose newest
+    /// topic is resolved, whatever an older topic an old store left open.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
+        self.parks_where("1", params![])
+    }
+
+    /// The park whose topic is `topic`, if that topic is still open: one
+    /// keyed read, not a scan of every park.
+    pub(crate) fn park_at(&self, topic: i64) -> Result<Option<Park>, StoreError> {
+        Ok(self.parks_where("r.id = ?1", params![topic])?.pop())
+    }
+
+    /// The parks of the open `park` topics whose root `r` matches `filter`.
+    fn parks_where(
+        &self,
+        filter: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Park>, StoreError> {
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM posts r
-                 WHERE r.kind = 'park'
+                 WHERE r.kind = 'park' AND ({filter})
+                   AND r.ticket IN (SELECT t.id FROM tickets t WHERE t.state = 'open')
+                   AND r.id = (SELECT MAX(n.id) FROM posts n
+                               WHERE n.kind = 'park' AND n.ticket = r.ticket)
                    AND NOT EXISTS (SELECT 1 FROM posts c
                                    WHERE c.topic = r.id AND {CLOSES})
-                 ORDER BY r.ticket, r.id"
+                 ORDER BY r.ticket"
             ))?
-            .query_map(params![], row_post)?
+            .query_map(values, row_post)?
             .collect::<Result<_, _>>()?;
-        let mut parks = Vec::new();
+        let mut parks: Vec<Park> = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
             let events = self.events(ticket)?;
-            let Some((reason, last)) = events
-                .iter()
-                .rev()
-                .find_map(|event| Some((stop_reason(&event.name, &event.payload)?, event)))
-            else {
+            let Some(stop) = open_stop(&events) else {
+                continue;
+            };
+            let last = &events[stop];
+            let Some(reason) = stop_reason(&last.name, &last.payload) else {
                 continue;
             };
             let since = run_since(&events, last, &reason);

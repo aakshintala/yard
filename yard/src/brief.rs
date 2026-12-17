@@ -2594,7 +2594,7 @@ mod tests {
             "Why is CI slow?",
             "Place it, bring in who should answer, say so in one line",
             "Do not answer for them.",
-            "a tag subscribes the role",
+            "`--to` on a reply subscribes the role",
             "Never post the line alone and tag after.",
             "will take more than one thread and fits no scope listed",
             "tag yourself",
