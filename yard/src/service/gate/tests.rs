@@ -55,6 +55,7 @@ impl JobRunner for Held {
             model,
             family,
             provider,
+            harness: None,
         });
         Some(Pick {
             chosen,
