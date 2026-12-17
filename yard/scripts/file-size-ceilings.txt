@@ -1497,3 +1497,5 @@
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
+# t-823: the host-diagnosis end-to-end tests add module wiring and helpers here
+1505 yard/tests/end_to_end.rs
