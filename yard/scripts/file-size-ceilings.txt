@@ -1670,6 +1670,8 @@
 1855 yard/src/service/console.rs
 # t-928: the conductor config literal in this test gate gains the paused field
 1501 yard/tests/end_to_end/merge_conflicts.rs
+# t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
+1768 yard/src/cli/slot_run.rs
 # t-978: grew 1500 -> 1502 lines
 1502 yard/tests/end_to_end.rs
 # t-978: grew 1546 -> 1584 lines: the git port reads a directory of main (`files_in`)
