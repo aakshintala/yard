@@ -44,8 +44,14 @@ fn ci_verdict_with_both_loads_and_holds_the_verdict_files() {
         "{paths:?}"
     );
     assert!(
-        paths.contains(&"yard/scripts/quarantine.txt".to_string()),
+        paths.contains(&"yard/scripts/quarantine".to_string()),
         "{paths:?}"
+    );
+    // One file per quarantine entry: adding or deleting one is held.
+    let entry = "yard/scripts/quarantine/a::tests::b".to_string();
+    assert_eq!(
+        crate::config::paths_under(&paths, std::slice::from_ref(&entry)),
+        [entry]
     );
     // Unset, nothing is required.
     assert!(load("", "").is_ok());
