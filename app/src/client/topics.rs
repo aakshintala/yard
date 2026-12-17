@@ -1,5 +1,7 @@
 //! `GET /api/topics` in started order: a channel's threads, open and done (console-api.md,
 //! Amendment 2026-12-05 (5) and 2026-12-06 (10)); and `POST /api/topics`, which starts a thread.
+//!
+//! [`start`] sends its JSON body as `Method::Json`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};

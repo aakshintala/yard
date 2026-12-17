@@ -4,6 +4,12 @@
 //! it is a row of the append-only `audit` record, whose `subject` is the
 //! JSON object {`by`, `changed`, `roles`}: the key names that differ, never
 //! their values, and the names of the roles the config now in force holds.
+//!
+//! Holds: The config in force (`Live`), which every component of `yardd` reads
+//! at each use; `yard config reload` and its `config.reloaded` record
+//! (`docs/design/settings.md`).
+//!
+//! Edit it for: What a reload checks, refuses or records.
 
 use rusqlite::params;
 use serde_json::json;

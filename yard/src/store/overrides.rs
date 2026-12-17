@@ -12,7 +12,13 @@ use crate::types::TicketId;
 /// The remote every worktree pushes to.
 const REMOTE: &str = "origin";
 
-/// The event a role appends when it ran a refused command for the job.
+/// The event a role appends when it ran a refused command for the job: `yard
+/// unpark --override --decision <D> --ran`; the role that made or ratified
+/// `decision` ran the `denied` park's refused `command` for the job, which goes
+/// on without running it. `{command, ran, by, decision}`, `ran` what the role
+/// ran, when given with `--ran-as`. Appended just before `unparked` in one
+/// transaction (identities.md, "A false refusal is overridden by a ratified
+/// decision").
 pub const OVERRIDE_RAN: &str = "override.ran";
 
 /// The refused command a `denied` park's `seen` records, when the job gave

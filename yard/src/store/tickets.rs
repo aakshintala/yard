@@ -1,4 +1,8 @@
 //! Tickets, their dependency edges and the ready list.
+//!
+//! Holds: Tickets, dependency edges, `ready_list`.
+//!
+//! Edit it for: Ticket fields, edges, import, publishing state.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -155,8 +159,11 @@ pub struct Effective {
     pub fixes_main_at: Option<Timestamp>,
 }
 
-/// The event `yard ticket edit` appends: `ticket`, `by`, `revision` (the
-/// one the edit made) and the `title` and `body` it replaced.
+/// The event `yard ticket edit` appends: `ticket`, `by`, `revision` (the one
+/// the edit made) and the `title` and `body` it replaced (both, whichever
+/// changed). It writes the new text and revision on the ticket in the same
+/// transaction. Not a conductor event; like `park.moved`, it annotates the
+/// record and is never its last record.
 pub const TICKET_EDITED: &str = "ticket.edited";
 
 /// The close reason of a ticket sent back to the old tools (move.md
@@ -166,25 +173,50 @@ pub const RETURNED: &str = "returned";
 /// The event a ticket's close appends, marking where it falls in the record.
 pub const TICKET_CLOSED: &str = "ticket.closed";
 
-/// The event `yard ticket return` appends beside its `close.requested`:
-/// `by`, `why` and the process label it put back.
+/// The event `yard ticket return` appends: `by`, `why` and `label`, the process
+/// label it put back on the issue. It gave the ticket back to its issue and
+/// closed it, after a `close.requested` with `reason` `returned`, in one
+/// transaction.
 pub const TICKET_RETURNED: &str = "ticket.returned";
 
 /// The event `yard unpark --ruling <text> --body <file>` appends: `ticket`,
 /// `old` (the body it replaced), `ruling` (the decision's name), `by` and
-/// `revision` (the one the change made).
+/// `revision` (the one the change made). It writes the new body and revision on
+/// the ticket in the ruling's transaction, before `unparked`. Every later brief
+/// is built from the new body, and the ruling stays in its Amendments as the
+/// reason. Like `ticket.edited`, it annotates the record.
 pub const TICKET_BODY_CHANGED: &str = "ticket.body_changed";
 
-/// The event that sets or clears the `fixes_main` mark.
+/// The event that sets or clears the `fixes_main` mark: `by`, `set` (true to
+/// mark, false to clear), `why` (null when none). `yard ticket fixes-main`, or
+/// `yard ticket new --fixes-main`, marked the ticket as the fix for its repo's
+/// red main or cleared the mark, written on the ticket in the same transaction
+/// (`docs/design/order.md`, section 4). Not a conductor event; like
+/// `park.moved`, it annotates the record and is never its last record, so a
+/// mark set on a parked ticket leaves the park in place. Mark times are
+/// strictly increasing across tickets: a mark set in the same millisecond as
+/// another is dated one later. The import sets it from a `fixes_main_labels`
+/// label with `by` `import` and `why` `label <name>`.
 pub const TICKET_FIXES_MAIN: &str = "ticket.fixes_main";
-/// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared.
+/// Appended by `yard ticket mark`: `{by, host}`, `host` null when cleared. It
+/// set or cleared the ticket's `host:` mark, written on the ticket in the same
+/// transaction (`docs/design/identities.md`, section 3). Not a conductor event;
+/// like `ticket.fixes_main`, it annotates the record and is never its last
+/// record.
 pub const TICKET_MARKED: &str = "ticket.marked";
-/// Appended by `yard ticket mark` for a `not-harness:` mark: `{by,
-/// not_harness, cleared}`. Its own name, so a host's drain reads host marks
-/// only ([`Store::drains`]).
+/// Appended by `yard ticket mark` for a `not-harness:` mark: `{by, not_harness,
+/// cleared}`, `not_harness` the harness name. It added or removed one of the
+/// ticket's `not-harness:<name>` marks, written on the ticket in the same
+/// transaction (`docs/design/move.md`, section 9). Its own name, so a host's
+/// drain reads host marks only ([`Store::drains`]). Not a conductor event; it
+/// annotates the record and is never its last record.
 pub const TICKET_NOT_HARNESS: &str = "ticket.not_harness";
-/// Appended by `yard ticket mark <id> run`: `{by, cleared}`. Its own name,
-/// so readers of `ticket.marked` keep reading host marks only.
+/// Appended by `yard ticket mark <id> run`: `{by, cleared}`. It set or cleared
+/// the ticket's `run` mark, written on the ticket (`run_mark`, migration
+/// `202612101000_run_mark`) in the same transaction; setting it also releases
+/// every claim on the ticket (`docs/design/parks.md`, "Tickets no lane works").
+/// Its own name, so readers of `ticket.marked` keep reading host marks only.
+/// Not a conductor event; it annotates the record and is never its last record.
 pub const TICKET_RUN_MARKED: &str = "ticket.run_marked";
 
 /// Why no job of `ticket` may start, or `None` when it may: it is marked
@@ -669,6 +701,9 @@ impl Store {
             "UPDATE tickets SET tier = ?1 WHERE id = ?2",
             params![text(&tier)?, id.0],
         )?;
+        // The event `tier.set` {`tier`, `by`}: a role set the ticket's tier with `yard ticket
+        // tier`, which also writes the tier on the ticket in the same transaction. Not a
+        // conductor event.
         let row = self.append_event(
             id,
             "tier.set",
@@ -832,6 +867,11 @@ impl Store {
              WHERE id = ?5",
             params![text(&level)?, by, why, at.map(|at| at.0), id.0],
         )?;
+        // The event `ticket.priority` {`level` (`urgent`, `normal`, `low`), `by`, `why` (null
+        // when none)}: `yard ticket priority`, or `yard ticket new --priority`, set the
+        // ticket's priority, written on the ticket in the same transaction
+        // (`docs/design/order.md`, section 2). The import sets `low` from a `low_labels` label
+        // with `by` `import` and `why` `label <name>` (section 5). Not a conductor event.
         let row = self.append_event(
             id,
             "ticket.priority",
@@ -1137,6 +1177,17 @@ impl Store {
         }
         // A pass since the mark was last set has had its report.
         let reported = since.iter().any(|event| event.name == "main.hold_passed");
+        // The event `main.hold_passed` {`ticket`, `step` (`merge`; a record from before t-147
+        // may say `start`), `cause` (`main` or `release`; absent on a record from before
+        // t-492)}: a ticket marked `fixes_main` merged while its repo's main was red, or its
+        // release run was (order.md, "A red release run holds merges"). The first one under a
+        // mark sends the owner a `report` from `yardd`: "<ticket> merged while main is red, as
+        // its fix (marked by <role>: <why>)", or "while the release run is red"; no second
+        // report for the same mark. Written, with the report, in one transaction that first
+        // reads the mark, before the merge it records: a write that fails holds the merge,
+        // which a later pass tries again, and a mark cleared a moment before passes nothing. A
+        // merge is recorded once per mark. A merge passes only while no other open ticket of
+        // the repo was marked earlier. Not a conductor event.
         let row = self.append_event(
             id,
             "main.hold_passed",
@@ -1750,6 +1801,10 @@ impl Store {
         // A block that takes is on the ticket's record (t-521); one that
         // exists already changes nothing, so it adds nothing.
         if added > 0 {
+            // The event `ticket.blocked` {`blocker`}: `yard ticket block` added the edge "the
+            // ticket is blocked by `blocker`", in the transaction that writes the edge. Written
+            // only for a new edge, so a repeat adds none; a block on or by a closed ticket is
+            // refused and writes nothing (t-521). Not a conductor event.
             self.append_event(
                 ticket,
                 "ticket.blocked",

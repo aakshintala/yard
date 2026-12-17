@@ -216,7 +216,7 @@ Checked: the lane hosts each serve a quota feed locally and log in to the same s
 | Where | What it says |
 |---|---|
 | contracts.md Config | `[models]` entries are lists; `provider`, `quota_key`; `[quota]` `feed`, `refresh_secs`, `max_age_minutes`, `backoff_minutes`, `limit_patterns`; `[quota.providers.<name>] min_left`, `limit_patterns` |
-| contracts.md Events | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
+| `src/conductor/event.rs` | New `job.model_picked` (`job`, `model`, `provider`, `skipped[]` of `model` and `why`); `job.retried` `rule` gains `quota`; `unparked` gains `model`; `spend.stopped` gains `estimated_jobs` and `jobs_at_zero` |
 | contracts.md Conductor | A job failed on a limit is started on the next entry; no entry is a wait, not a park. A host fits a ticket before it is placed; the condition `fit:<step>` and the park cause `host_fit` (section 4) |
 | parks.md section 1 | Wait condition `quota:<step>`, alert to flywheel |
 | spec.md 4.4 | Each job's model is picked from the step's list, by the rules of this document |
