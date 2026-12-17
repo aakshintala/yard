@@ -141,6 +141,19 @@ impl Store {
         Ok(over && !given && !self.is_slice(ticket)?)
     }
 
+    /// The `job` node that ran the ticket's newest questions pass: the name
+    /// its `questions.done` event records, which a custom pipeline may give
+    /// other than `questions`. A record with none reads as `questions`.
+    pub fn questions_node(&self, ticket: TicketId) -> Result<String, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .rev()
+            .find(|row| row.name == "questions.done")
+            .and_then(|row| row.payload["node"].as_str().map(str::to_string))
+            .unwrap_or_else(|| "questions".to_string()))
+    }
+
     /// Whether the triage role ruled that `ticket` stays whole.
     pub fn is_whole(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(self

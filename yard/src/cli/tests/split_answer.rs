@@ -9,6 +9,15 @@ use crate::types::JobId;
 /// Ticket t-1 parked on its questions after a questions pass whose form
 /// held `estimate`; returns the names of the events `yard answer` adds.
 fn answered_after(name: &str, estimate: Option<u32>) -> Vec<String> {
+    answered_rows(name, estimate, None)
+        .into_iter()
+        .map(|row| row.name)
+        .collect()
+}
+
+/// [`answered_after`] with the rows themselves, the questions pass having
+/// run as `node` (`None`: the default pipeline's).
+fn answered_rows(name: &str, estimate: Option<u32>, node: Option<&str>) -> Vec<EventRow> {
     let world = World::new(name);
     world.new_ticket("a", &[]);
     let (store, id) = (&world.store, TicketId(1));
@@ -26,7 +35,7 @@ fn answered_after(name: &str, estimate: Option<u32>) -> Vec<String> {
             questions: vec!["Which API?".to_string()],
             description: Default::default(),
             warning: None,
-            node: None,
+            node: node.map(str::to_string),
         },
         Event::Parked(ParkReport {
             step: Step::Questions,
@@ -41,13 +50,17 @@ fn answered_after(name: &str, estimate: Option<u32>) -> Vec<String> {
     world
         .yard(&["answer", "t-1", "--by", "surveyor", "--text", "The v2 API."])
         .unwrap();
-    store
-        .events(id)
-        .unwrap()
-        .into_iter()
-        .skip(2)
-        .map(|row| row.name)
-        .collect()
+    store.events(id).unwrap().into_iter().skip(2).collect()
+}
+
+#[test]
+fn the_rerun_goes_to_the_node_the_questions_pass_ran_as() {
+    let rows = answered_rows("answer-node", Some(1_200), Some("survey"));
+    let answered = rows
+        .iter()
+        .find(|row| row.name == "question.answered")
+        .expect("the answer reruns the pass");
+    assert_eq!(answered.payload["then"], "survey", "{rows:?}");
 }
 
 #[test]
