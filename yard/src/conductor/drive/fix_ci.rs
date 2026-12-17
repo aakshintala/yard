@@ -381,13 +381,17 @@ impl Conductor<'_> {
 /// none matches (GitHub names a check's job differently), none: a log of
 /// another failure is not this job's.
 fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
+    // A log carries only its job's name, not its workflow's: where two logs
+    // share a name, a `workflow / job` check cannot tell which is its own,
+    // so neither is sent (one may be main's failure).
+    let shared = |log: &FailedLog| logs.iter().filter(|other| other.job == log.job).count() > 1;
     let named = |log: &FailedLog| {
-        checks
-            .iter()
-            .any(|check| check == &log.job || check.ends_with(&format!(" / {}", log.job)))
+        checks.iter().any(|check| {
+            check == &log.job || (check.ends_with(&format!(" / {}", log.job)) && !shared(log))
+        })
     };
     match logs.iter().any(named) {
-        true => logs.into_iter().filter(named).collect(),
+        true => logs.iter().filter(|log| named(log)).cloned().collect(),
         false => Vec::new(),
     }
 }
@@ -431,6 +435,15 @@ mod tests {
                 &["ci / test".to_string()]
             )),
             ["test"]
+        );
+        // Two workflows' `test` jobs failed: which is the new failure's
+        // cannot be told from the name, so neither log is sent.
+        assert_eq!(
+            jobs(fix_ci_logs(
+                vec![log("test"), log("test"), log("lint")],
+                &["PR / test".to_string()]
+            )),
+            Vec::<String>::new()
         );
     }
 }
