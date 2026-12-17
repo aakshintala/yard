@@ -3,6 +3,9 @@
 //! kept with the text through leaving the box and a restart, and is uploaded only on Send. Each
 //! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
 //! the error and Retry.
+//!
+//! The copies are kept in `attached/` beside the settings, with the draft. Where a drop goes is
+//! here too.
 
 use super::icons::{CLOSE, PLUS, RETRY, glyph};
 use crate::ui::Fit as _;

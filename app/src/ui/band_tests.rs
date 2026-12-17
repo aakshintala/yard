@@ -257,7 +257,9 @@ fn in_the_band(elements: &[ElementInfo], width: f32, band: f32, image: bool) -> 
                     .is_some_and(|bar| bar.starts_with(&format!("{}/", e.path)));
             key != "window-band" && !its_page
         })
-        .filter(|e| overlap(e.rect, [0.0, 0.0, width, band]))
+        // What an ancestor's clip hides is not drawn: a channel's list scrolled under its header
+        // keeps its rows' places above the list, and those are not in the band.
+        .filter(|e| overlap(e.visible, [0.0, 0.0, width, band]))
         .map(|e| format!("{:?} {:?} at {}", e.key, e.rect, e.path))
         .collect()
 }
@@ -289,6 +291,7 @@ fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
     stray.key = Some("stray".into());
     stray.focusable = true;
     stray.rect = [100.0, 10.0, 50.0, 20.0];
+    stray.visible = stray.rect;
     all.push(stray);
     let found = in_the_band(&all, WIDE.0, 28.0, false);
     assert_eq!(found.len(), 1, "{found:?}");

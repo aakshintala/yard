@@ -61,6 +61,9 @@ mark-owner "" 316 660 28 28 bg=#e0e0e0 ink=#202020
 - "Nothing has merged since noon. What's stuck?" 354 684 390 20 bg=#e0e0e0 ink=#202020
 - "1 reply" 366 710 34 12 bg=#e0e0e0 ink=#202020
 - "Last reply 12:48" 428 710 83 12 bg=#e0e0e0 ink=#808080
+new-replies "" 406 89 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 418 91 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 561 91 81 20 bg=#e0e0e0 ink=#202020
 compose "" 312 744 436 44 bg=#e0e0e0 ink=#202020
 compose-text "" 364 749 332 34 bg=#e0e0e0 ink=#808080
 compose-send "" 704 744 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

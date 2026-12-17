@@ -46,6 +46,7 @@ channel "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 668 12 bg=#e0e0e0 ink=#202020
 channel-list "" 300 77 700 663 bg=#e0e0e0 ink=#202020
 mark-owner "" 316 660 28 28 bg=#e0e0e0 ink=#e0e0e0
+new-replies "" 526 89 135 24 bg=#e0e0e0 ink=#e0e0e0 label="↑ 1 unread thread"
 compose "" 312 744 676 44 bg=#e0e0e0 ink=#202020
 compose-text "" 364 749 572 34 bg=#e0e0e0 ink=#808080
 compose-send "" 944 744 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"

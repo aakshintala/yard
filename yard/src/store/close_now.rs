@@ -1,5 +1,12 @@
 //! `yard ticket close` on a ticket nothing of whose work is on a host or on
 //! GitHub: closed at once, in the command's transaction (t-830, D-830-1).
+//!
+//! Holds: `close_or_request` (`yard ticket close`: the request, and the close
+//! in the same transaction when nothing is on a host or GitHub to save or
+//! close; with `--into`, the target checked and a flake ticket's tests moved to
+//! it), `CloseDone`.
+//!
+//! Edit it for: What a close done in the command must find absent.
 
 use rusqlite::params;
 use serde_json::{Value, json};

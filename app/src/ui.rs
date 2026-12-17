@@ -1,6 +1,11 @@
 //! The app's screens: the list of them, the stack of open ones, and the choice of which to draw.
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
+//!
+//! The stack is on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back`
+//! returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen
+//! is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`,
+//! `open_thread`).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -503,6 +508,8 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= channel::dwell(st, now, tx);
+    changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);

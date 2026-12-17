@@ -44,6 +44,9 @@ pub const ENDING_BRIEF: &str = "ending.md";
 /// harness: run each command in the foreground and never end a turn waiting
 /// on a background task, which a non-interactive session stops.
 pub const EVERY_JOB_BRIEF: &str = "every-job.md";
+/// The rule against loading the host's CPU on purpose (t-979): read from
+/// `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it.
+pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
 
 /// The section a `task` ticket's question brief gets, in the briefs dir.
 pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";

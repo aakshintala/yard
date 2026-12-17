@@ -3,6 +3,8 @@
 //! drawing is also a walk of that screen's accessibility tree and a render at each text size,
 //! scrolled from its top to its foot. The binary's own `--text-scale` flag is run in
 //! `tests/text_scale.rs`.
+//!
+//! A Mac screen is also drawn at the app's 115%.
 
 use rune::Runtime;
 

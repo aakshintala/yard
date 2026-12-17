@@ -1,4 +1,8 @@
 //! The steps of the common path and what running one can come to.
+//!
+//! Holds: `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport`.
+//!
+//! Edit it for: A new park reason or wait. Additions only.
 
 use std::fmt;
 

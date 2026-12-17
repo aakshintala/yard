@@ -1,5 +1,9 @@
 //! One ticket through the conductor, in process: the in-memory store and the
 //! fakes for GitHub, git and the job runner. No network, no child process.
+//!
+//! Holds: One ticket through the conductor on fakes.
+//!
+//! Edit it for: A case for new conductor behaviour.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -351,6 +355,8 @@ mod cache_suspect;
 mod ci_fix;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/quarantine.rs"]
+mod quarantine;
 
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;

@@ -1,6 +1,8 @@
 //! The app's own text size (app.md, Text size): seven steps that multiply the device's size, 115%
 //! on the Mac and 100% on iPhone at first. The step is kept in the device's settings, never sent
 //! to `yardd`. Settings' "Text size" opens this screen; the Mac's menu moves it a step at a time.
+//!
+//! The Mac's menu items are Larger Text, Smaller Text and Actual Size.
 
 use std::cell::Cell;
 

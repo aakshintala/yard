@@ -367,6 +367,15 @@ pub enum GitCall {
         path: String,
         quotes: Vec<String>,
     },
+    MainDir {
+        worktree: Worktree,
+        dir: String,
+    },
+    DirAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        dir: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -475,6 +484,8 @@ impl GitCall {
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::MainDir { worktree, .. }
+            | GitCall::DirAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -1184,6 +1195,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                passed_test_pattern: None,
                 cache_max_gb: None,
                 running_test_pattern: None,
                 test_report: None,

@@ -6,6 +6,11 @@
 //! from `[pipeline.<name>]` (`pipeline_load`). What a node does stays its
 //! type's: whether a node is done is read from the folded record, keyed on
 //! the head where the type says so.
+//!
+//! Holds: `Pipeline` (pure).
+//!
+//! Edit it for: The step order as nodes, types and edges; the walk and the
+//! merge guard.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;

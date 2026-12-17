@@ -1,5 +1,9 @@
 //! The off-host push's record (contracts.md, the store, "Off-host push"):
 //! one `backup_pushed` event per destination per push, in `backup_events`.
+//!
+//! Holds: Copy names, gzip and gunzip; the `backup_pushed` events.
+//!
+//! Edit it for: A copy's format or name; what a push records.
 
 use rusqlite::params;
 use serde_json::json;
