@@ -1013,7 +1013,11 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
     let job = store.new_job(run, ticket, JobKind::Build).unwrap();
     let check = store.new_job(run, ticket, JobKind::Check).unwrap();
     store
-        .append_event(ticket, "parked", &serde_json::json!({"reason": "questions"}))
+        .append_event(
+            ticket,
+            "parked",
+            &serde_json::json!({"reason": "questions"}),
+        )
         .unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
