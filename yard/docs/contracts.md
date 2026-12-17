@@ -484,6 +484,12 @@ Holds: One ticket through the conductor on fakes.
 
 Edit it for: A case for new conductor behaviour.
 
+### `tests/restarts.rs`
+
+Holds: The restart suite (t-934). It runs a real `yardd` process and real `yard slot run` guards, kills `yardd` mid-work, starts it again and checks what holds after: the slot rules in repos.md section 3, and that no error line in yardd's log repeats more than 20 times. A real `yardd` runs no pass without GitHub, so the cases that need a pass are in `src/worker/tests/restarts.rs` and `src/worker/tests/restarts/ends.rs`. Those run the real worker code with real supervisors, with yardd's side in process and a fake GitHub. A known bug's case is marked `should_panic` until its fix lands, and the fix's PR removes the mark.
+
+Edit it for: A case for a state a restart must survive.
+
 One ticket owns one entry. A ticket that needs another entry's file adds to it and changes nothing that is there.
 
 ## Migrations
