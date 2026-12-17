@@ -1445,6 +1445,10 @@
 1976 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-911: compare writes each screen as a PNG when SCREENSHOTS names a directory (D-911-1), one line
+1890 app/src/ui_tests.rs
+# t-911: compare_with takes the screenshots directory, so a test drives the PNG path
+1898 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key
 1546 yard/src/ports/job_runner/remote.rs
 # t-859: the review checkout reads an unpushed head from its wip ref; the merge of main grew runner.rs further
@@ -1475,5 +1479,7 @@
 1885 yard/src/service/slot.rs
 # t-914: grew 1892 -> 1895 lines: the worker runs the new reset-keep git call, after main's growth
 1895 yard/src/worker/runner.rs
+# t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
+1925 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
