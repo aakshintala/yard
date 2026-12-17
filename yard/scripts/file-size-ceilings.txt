@@ -2006,7 +2006,8 @@
 # t-860: merged with main again; main's console-api growth lands on top of the fix_ci rows
 2003 yard/docs/design/console-api.md
 # t-860: merged with main again; the fix_ci events' doc comments sit on top of main's event docs
-1714 yard/src/conductor/event.rs
+# t-955: grew 1714 -> 1730 lines
+1730 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
@@ -2050,7 +2051,8 @@
 # t-860: grew 1568 -> 1570 lines: main's two added lines on top of the fix_ci end-to-end world
 1544 yard/tests/end_to_end.rs
 # t-860: grew 2003 -> 2004 lines: main's added line on top of the fix_ci console rows
-2004 yard/docs/design/console-api.md
+# t-955: grew 2004 -> 2005 lines
+2005 yard/docs/design/console-api.md
 # t-963: the conductor test probe in run, and the two-path settings test
 1160 yard/src/conductor/drive.rs
 # t-963: the test that runs both production paths on the every-key config
