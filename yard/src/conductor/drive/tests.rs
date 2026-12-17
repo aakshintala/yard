@@ -825,11 +825,10 @@ fn a_failed_stop_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
     use crate::ports::job_runner::{JobHandle, JobRunner};
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t849");
-    let runner = t849_runner(
-        &dir,
-        t849_ended(Vec::new()),
-        "worker lane-host: no such job",
-    );
+    // Not `stopped` or `lost`: those are let through with no files (t-967).
+    let mut ended = t849_ended(Vec::new());
+    ended.exit = "1".to_string();
+    let runner = t849_runner(&dir, ended, "worker lane-host: no such job");
     let key = "t-1-build-1000-1";
     let stop = runner.stop(key).unwrap_err().to_string();
     assert!(stop.contains("lane-host"), "{stop}");
@@ -982,4 +981,98 @@ fn t888_stop_of_a_job_the_store_records_stopped_is_dropped() {
     )
     .unwrap();
     assert_eq!(shared.lock().unstopped.get(&job.key), None);
+}
+
+/// t-967: a job its worker ended `stopped` with no files, and no local dir,
+/// that a restart left unfinished must end as stopped and free its slot and
+/// seat: `reserve_unfinished` stops it, and the copy of its result must not
+/// refuse it (t-849's "no files to copy"), or the job is re-reserved and
+/// retried on every registration.
+#[test]
+fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
+    use crate::ports::job_runner::JobKind;
+    use crate::ports::job_runner::live::LiveJobRunner;
+    use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers, no_lane_token};
+    use crate::service::Shared;
+    use crate::store::Store;
+    use crate::worker::protocol::Message;
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::io::{BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+
+    let dir = temp_dir("t967");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    let key = job.key.clone();
+    let ended = t849_ended(Vec::new());
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            let line = match message {
+                Message::Result { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::to_value(&ended).unwrap(),
+                },
+                // The worker knows the job (it ended `stopped`) and stops it.
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::String(key.clone()),
+                },
+                Message::Cancel { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                _ => continue,
+            };
+            replies.write_all(line.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    let shared = Shared::new(1);
+    crate::service::reserve_unfinished(
+        &store,
+        &config,
+        "lane-host",
+        &shared,
+        &runner,
+        Some(&[]),
+        Some(&[]),
+    )
+    .unwrap();
+    // The job ended, and nothing holds the host's slot or seat.
+    assert!(
+        store.unfinished_jobs_on("lane-host").unwrap().is_empty(),
+        "the job is still unfinished"
+    );
+    assert_eq!(shared.slots("lane-host").number(&job.key), None);
+    assert!(shared.lock().unstopped.get(&job.key).is_none());
 }
