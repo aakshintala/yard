@@ -354,6 +354,18 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
 
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::DifferFrom {
+            worktree,
+            commit,
+        })
+    }
+
     fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
         let source = source.to_string();
         self.in_worktree(worktree, |worktree| GitCall::PushedPaths {
