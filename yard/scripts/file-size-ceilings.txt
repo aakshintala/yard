@@ -2157,7 +2157,8 @@
 1544 yard/tests/end_to_end.rs
 # t-860: grew 2003 -> 2004 lines: main's added line on top of the fix_ci console rows
 # t-786: the console rows for the Needs you opening and the Yard rows: grew 2004 -> 2008 lines
-2008 yard/docs/design/console-api.md
+# t-874: grew 2008 -> 2009 lines
+2009 yard/docs/design/console-api.md
 # t-963: the conductor test probe in run, and the two-path settings test
 1160 yard/src/conductor/drive.rs
 # t-963: the test that runs both production paths on the every-key config
@@ -2204,7 +2205,8 @@
 # t-984: expiry at the deadline proceeds without the lock against an unnamed holder; its diagnosis test and the reworked lock tests stay beside expire_slot
 1802 yard/src/ports/job_runner/slots.rs
 # t-984: the restart tests check that an ended hold with a recorded group is expired on its host, or kept for the gate's sweep on a worker's
-2495 yard/src/service/slot.rs
+# t-874: grew 2495 -> 2560 lines
+2560 yard/src/service/slot.rs
 # t-984: the guard-entry test for a copy-back that cannot name itself, and its injectable naming step
 2022 yard/src/cli/slot_run.rs
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
@@ -2214,7 +2216,8 @@
 # t-874: the test_phase tests' module line and CheckOrder's phase and failed_first fields
 7029 yard/src/ports/job_runner/live/tests.rs
 # t-874: the remote runner forwards the split check calls (splits_checks, awaits_test, start_test)
-1561 yard/src/ports/job_runner/remote.rs
+# t-874: grew 1561 -> 1565 lines
+1565 yard/src/ports/job_runner/remote.rs
 # t-874: a test slot's checkout and directory paths (SlotPaths::test)
 1822 yard/src/ports/job_runner/slots.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
@@ -2226,7 +2229,8 @@
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 1639 yard/src/worker/protocol.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
-1593 yard/tests/end_to_end/adoption_and_notes.rs
+# t-874: grew 1593 -> 1595 lines
+1595 yard/tests/end_to_end/adoption_and_notes.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 1551 yard/tests/end_to_end/red_main.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
