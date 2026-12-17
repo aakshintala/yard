@@ -2226,3 +2226,5 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-1000: the reply box tests for ending a list or quote with the new-line key and Backspace (the rules are in lines.rs)
+1540 app/src/ui/mac_box.rs

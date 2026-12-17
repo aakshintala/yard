@@ -82,6 +82,7 @@ pub mod compose;
 pub mod enrol;
 mod hide;
 pub mod icons;
+mod lines;
 pub mod links;
 pub mod mac;
 mod mac_box;
