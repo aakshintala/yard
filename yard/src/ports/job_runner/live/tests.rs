@@ -3139,49 +3139,6 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     assert!(log.contains("args: -- --exact widgets::b\n"), "{log}");
 }
 
-#[test]
-fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
-    // One check names its failed test; the other names none. Neither reran
-    // the test by name, so neither has one to call flaky: the conductor
-    // records the check itself (D-424-2).
-    for script in ["echo 'test widgets::a ... FAILED'; exit 101", "exit 101"] {
-        let setup = Setup::new("check-rerun-whole");
-        let lane = setup.repo();
-        let mut config = setup.config();
-        config.check = setup.script(
-            "check.sh",
-            &format!("echo \"args: $*\"\nif [ ! -e .ran ]; then touch .ran; {script}; fi\n"),
-        );
-        let runner = LiveJobRunner::new(config);
-        let key = "t-3-check-1-1";
-        let spec = JobSpec {
-            models: None,
-            head: None,
-            token: None,
-            worktree: lane,
-            ..setup.spec(JobKind::Check)
-        };
-        let job = runner.start(key, &spec).unwrap();
-        assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
-            Some(JobState::Succeeded),
-            "{script}"
-        );
-        let JobOutput::Check {
-            failed,
-            flaky,
-            exit,
-            ..
-        } = runner.result(&job).unwrap().output
-        else {
-            panic!("expected a check");
-        };
-        assert!(failed.is_empty() && flaky.is_empty(), "{script}");
-        assert_eq!(exit, "exit 101");
-        assert!(rerun_log(&setup, key).contains("args: \n"), "{script}");
-    }
-}
-
 /// A rerun that fails a test the first run did not name leaves it failed
 /// beside the first run's own: the base run and the repair deal with both.
 #[test]

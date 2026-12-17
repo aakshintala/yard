@@ -387,3 +387,69 @@ fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
     assert_eq!(flaky, ["widgets::a"]);
     assert_eq!(failed, ["widgets::b", "widgets::c"]);
 }
+
+#[test]
+fn a_check_rerun_whole_that_passes_is_read_by_name_when_the_first_run_named_a_test() {
+    // The check has no `check_tests`, so its rerun is the whole check. A
+    // first run that named no test leaves nothing to read, so the clean
+    // rerun is the check's own flake (D-424-2). One that named a test is
+    // read by name like any rerun (D-864-10): the test is flaky only when
+    // the rerun names it passing, and a silent clean exit leaves it failed.
+    type Case<'a> = (&'a str, &'a str, JobState, &'a [&'a str], &'a [&'a str]);
+    let cases: [Case; 3] = [
+        ("exit 101", "", JobState::Succeeded, &[], &[]),
+        (
+            "echo 'test widgets::a ... FAILED'; exit 101",
+            "echo 'test widgets::a ... ok'",
+            JobState::Succeeded,
+            &[],
+            &["widgets::a"],
+        ),
+        (
+            "echo 'test widgets::a ... FAILED'; exit 101",
+            "",
+            JobState::Failed,
+            &["widgets::a"],
+            &[],
+        ),
+    ];
+    for (first, second, state, failed_want, flaky_want) in cases {
+        let setup = Setup::new("check-rerun-whole");
+        let lane = setup.repo();
+        let mut config = setup.config();
+        config.check = setup.script(
+            "check.sh",
+            &format!(
+                "echo \"args: $*\"\nif [ ! -e .ran ]; then touch .ran; {first}; fi\n{second}\n"
+            ),
+        );
+        let runner = LiveJobRunner::new(config);
+        let key = "t-3-check-1-1";
+        let spec = JobSpec {
+            models: None,
+            head: None,
+            token: None,
+            worktree: lane,
+            ..setup.spec(JobKind::Check)
+        };
+        let job = runner.start(key, &spec).unwrap();
+        assert_eq!(
+            runner.wait_for(&job, MINUTE).unwrap(),
+            Some(state),
+            "{first} / {second}"
+        );
+        let JobOutput::Check {
+            failed,
+            flaky,
+            exit,
+            ..
+        } = runner.result(&job).unwrap().output
+        else {
+            panic!("expected a check");
+        };
+        assert_eq!(failed, failed_want, "{first} / {second}");
+        assert_eq!(flaky, flaky_want, "{first} / {second}");
+        assert_eq!(exit, "exit 101");
+        assert!(rerun_log(&setup, key).contains("args: \n"), "{first}");
+    }
+}

@@ -753,8 +753,9 @@ impl LiveJobRunner {
     /// names. A test is flaky only when its rerun names it as passing
     /// ([`LiveJobRunner::passed_in`]); a count of passes never stands in for
     /// names, and a name the rerun does not report stays failed, whatever
-    /// the rerun's exit. A rerun that exited 0 having run the whole check
-    /// names none (the conductor records that as the check's own flake). A
+    /// the rerun's exit, whole check or not. Only when the first run named
+    /// no test does a rerun that exited 0 name none (the conductor records
+    /// that as the check's own flake). A
     /// rerun that ended some way other than passing or failing (lost, timed
     /// out, stopped) leaves them all failed. A test the rerun names failed
     /// that the first run did not goes on beside the first run's unresolved
@@ -767,7 +768,9 @@ impl LiveJobRunner {
             return Ok((first, Vec::new()));
         };
         let passed = again.trim() == "0";
-        if passed && self.rerun_names(key)?.is_none() {
+        // The first run named no test, so there is no name to check: a clean
+        // whole-check rerun is the check's own flake.
+        if passed && first.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
         if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
