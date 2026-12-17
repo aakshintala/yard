@@ -1,6 +1,10 @@
 //! `yard ledger`: what the roles changed at a stand-up, the figure each
 //! change should move, and whether it did (`docs/design/roles.md`, section
 //! 4). Only the stand-up's chair sets a measure or records an outcome.
+//!
+//! Holds: The commands over the ledger.
+//!
+//! Edit it for: `yard ledger` (`docs/design/roles.md`, section 4).
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};

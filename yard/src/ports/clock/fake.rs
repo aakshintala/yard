@@ -1,3 +1,7 @@
+//! The fake clock: time that moves only when a test moves it.
+//!
+//! Edit it for: A change to the `Clock` port, in the same PR as `mod.rs`.
+
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 

@@ -1,6 +1,12 @@
 //! `yard export --topic <id>` (contracts.md, Board): a thread as Markdown.
 //! A read: yardd renders it from the store, moving no pickup and writing
 //! nothing; the client prints it or writes it to `--out`.
+//!
+//! Holds: `yard export --topic`: a thread rendered as Markdown from the store,
+//! and the client's write of it to `--out`.
+//!
+//! Edit it for: The export's format and its `--out` refusals (see the Board
+//! section of `docs/contracts.md`).
 
 use std::io::Write as _;
 use std::path::Path;

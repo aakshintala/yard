@@ -5,6 +5,12 @@
 //! records it, and starts the job as kind `activation` on `[service] host`.
 //! What starts and how one ended are the store's rules
 //! ([`Store::startable_activations`], [`Store::end_activation`]).
+//!
+//! Holds: Activations started by the dispatcher's tick as job kind
+//! `activation`, ended with a reason read from the store.
+//!
+//! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
+//! sections 3, 5, 6, 7 and 8).
 
 use std::path::Path;
 use std::time::Duration;

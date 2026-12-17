@@ -18,19 +18,24 @@ use crate::conductor::WorkflowEdits;
 use crate::ports::git::live::bundle::Outgoing;
 use crate::types::{CommitSha, TicketId};
 
-/// The event the conductor appends before a `workflow_edit` park: `commit`
-/// (the head it did not push), `branch` (the remote branch the push goes
-/// to), `remote` (that branch's head as the compare read it, null when the
-/// branch was not on the remote; absent in records from before it was
-/// kept), `paths` (the workflow paths the push changes), `permissions` (of
-/// those, the ones whose `permissions:` change) and `question` (the owner's
-/// question post, null when none).
+/// The event the conductor appends at `push` before a `workflow_edit` park,
+/// with the question in the same transaction: `commit` (the head it did not
+/// push), `branch` (the remote branch the push goes to), `remote` (that
+/// branch's head as the compare read it, null when the branch was not on the
+/// remote; absent in records from before it was kept, which a ruling reads as
+/// unknown), `paths` (the workflow paths the push changes), `permissions` (of
+/// those, the ones whose `permissions:` key changes) and `question` (the
+/// owner's question post, null when none). A later `push.held` with no
+/// `permissions:` change, or a push that goes through, closes each question an
+/// earlier `push.held` since the last `push.done` asked and that is still open,
+/// with a `closed` post by `yardd` saying the change was withdrawn.
 pub const PUSH_HELD: &str = "push.held";
 
-/// The event the conductor appends before the `workflow_edit` park a close
-/// opens when the commit its save would push changes a workflow (parks.md
-/// section 3b): `commit` (the commit the save would have pushed),
-/// `reference` (`refs/yard/closed/<ticket>`) and `paths`.
+/// The event the conductor appends at `after_merge` before the `workflow_edit`
+/// park a close opens when the commit its save would push changes a workflow
+/// (parks.md section 3b): `commit` (the commit the save would have pushed),
+/// `reference` (`refs/yard/closed/<ticket>`) and `paths` (the workflow paths it
+/// changes).
 pub const CLOSE_HELD: &str = "close.held";
 
 /// What `yardd` writes when it closes a `permissions:` question because the
