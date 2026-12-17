@@ -162,8 +162,9 @@ pub struct PostArgs {
     )]
     pub text: Option<String>,
     /// A file holding the body, or `-` for stdin. The body is Markdown and
-    /// its first line is the headline, at most 140 bytes. A diagram, a
-    /// table aligned by spaces or a command goes inside a ``` fence.
+    /// its first line is the headline, at most 140 bytes and not blank;
+    /// `--headline` is gone. A diagram, a table aligned by spaces or a
+    /// command goes inside a ``` fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
@@ -699,13 +700,22 @@ mod help_tests {
         let cmd = PostArgs::augment_args(clap::Command::default().name("post"));
         let arg = cmd.get_arguments().find(|a| a.get_id() == "kind").unwrap();
         let help = arg.get_help().unwrap().to_string();
-        let names: Vec<String> = help
-            .replace(" or ", ",")
-            .split([',', '.'])
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase()))
-            .collect();
-        assert!(!names.is_empty(), "help: {help}");
+        let list = |text: &str| -> Vec<String> {
+            text.replace(" or ", ",")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .collect()
+        };
+        let first = help.split(", the kinds").next().unwrap();
+        let mut names = list(first);
+        let tail = help
+            .split("Only yardd writes ")
+            .nth(1)
+            .expect("yardd kinds");
+        names.extend(list(tail.trim_end_matches('.')));
+        for want in ["due", "event", "post"] {
+            assert!(names.iter().any(|n| n == want), "help omits {want}: {help}");
+        }
         for name in &names {
             assert!(
                 parse_post_kind(name).is_ok(),
