@@ -103,6 +103,7 @@ impl World {
     fn run_with(&self, github: &dyn GitHub, ticket: TicketId) -> Report {
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
             store: &self.store,
             github,
             jobs: &self.jobs,

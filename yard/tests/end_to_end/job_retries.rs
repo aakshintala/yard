@@ -76,6 +76,7 @@ fn a_commit_made_while_the_check_runs_is_not_recorded_as_checked() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1177,6 +1178,7 @@ fn dies_once_the_retry_starts(world: &World, ticket: TicketId) {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

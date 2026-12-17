@@ -4,6 +4,7 @@
 
 use super::super::position::CiFailure;
 use super::*;
+use crate::ports::github::RunAttempt;
 use crate::store::earlier_handoffs_section;
 
 /// The brief section a `fix_ci` job is added, in the briefs dir:
@@ -182,11 +183,22 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let github = self.github.for_ticket(ticket.id);
         // A request asked before and never answered in the record may have
-        // been taken: it is read, never sent again. A run past its first
-        // attempt is the rerun; none seen parks, and the park lets the
-        // next pass ask afresh.
+        // been taken: it is read, never sent again. A run at a newer attempt
+        // than the ask recorded (wait_ci's own rerun is older) is the rerun;
+        // none seen parks, and the park lets the next pass ask afresh.
         if facts.flake_asked.as_ref() == Some(commit) {
             let Reruns { runs, tests } = github.past_reruns(&ticket.repo, commit)?;
+            // No baseline (an ask recorded before `runs` existed) leaves
+            // nothing provably newer: it parks.
+            let before = facts.flake_asked_runs.as_deref();
+            let newer = |now: &RunAttempt| {
+                before.is_some_and(|before| {
+                    !before
+                        .iter()
+                        .any(|then| then.run == now.run && then.attempt >= now.attempt)
+                })
+            };
+            let runs: Vec<RunAttempt> = runs.into_iter().filter(newer).collect();
             if !runs.is_empty() {
                 let event = Event::RerunRequested {
                     commit: commit.clone(),
@@ -200,6 +212,7 @@ impl Conductor<'_> {
             let lifted = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,
+                runs: None,
             };
             self.append_all(ticket.id, &[lifted])?;
             return Err(Halt::Park(ParkReport {
@@ -212,9 +225,13 @@ impl Conductor<'_> {
                 logs: Vec::new(),
             }));
         }
+        // The runs already past their first attempt (wait_ci's own rerun),
+        // so a replay takes only a newer attempt as this rerun.
+        let before = github.past_reruns(&ticket.repo, commit)?.runs;
         let asked = Event::FlakeRerunAsked {
             commit: commit.clone(),
             declined: false,
+            runs: Some(before),
         };
         self.append_all(ticket.id, &[asked])?;
         // An error says nothing of whether the request was taken: it stays
@@ -224,6 +241,7 @@ impl Conductor<'_> {
             let declined = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,
+                runs: None,
             };
             self.append_all(ticket.id, &[declined])?;
         }

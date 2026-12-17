@@ -290,7 +290,10 @@ impl Facts {
                     facts.approvals.push((role.clone(), head.clone()));
                 }
                 Event::Diagnosed {
-                    report, verdict, ..
+                    report,
+                    verdict,
+                    host_refused,
+                    ..
                 } => {
                     if let Some(Diagnosis::NotFound { ruled_out }) = verdict {
                         for cause in ruled_out {
@@ -302,13 +305,31 @@ impl Facts {
                     facts.diagnosis = Some(report.clone());
                     facts.verdict = verdict.clone();
                     facts.cause_ruled = false;
+                    // A host's local check proves the fix once the ticket is
+                    // marked for it; refused, it is no proof.
                     (facts.proof_needed, facts.ci_job) = match verdict {
+                        Some(Diagnosis::Confirmed {
+                            local: false,
+                            host: Some(_),
+                            ..
+                        }) => (host_refused.is_some(), None),
                         Some(Diagnosis::Confirmed {
                             local: false,
                             ci_job,
                             ..
                         }) => (true, ci_job.clone()),
                         _ => (false, None),
+                    };
+                    facts.host_refused = host_refused.clone();
+                    // The proof is the local check on that host, so the
+                    // host is kept: a check run elsewhere proves nothing.
+                    facts.proof_host = match verdict {
+                        Some(Diagnosis::Confirmed {
+                            local: false,
+                            host: Some(host),
+                            ..
+                        }) if host_refused.is_none() => Some(host.clone()),
+                        _ => None,
                     };
                 }
                 // The diagnosis runs again: the one before it stands no more.
@@ -320,6 +341,8 @@ impl Facts {
                     facts.diagnose_deep = true;
                     facts.proof_needed = false;
                     facts.ci_job = None;
+                    facts.host_refused = None;
+                    facts.proof_host = None;
                 }
                 // A capture is a ruling that more evidence is needed: the
                 // diagnosis runs again, on the ordinary list, once the next
@@ -331,6 +354,8 @@ impl Facts {
                     facts.diagnose_deep = false;
                     facts.proof_needed = false;
                     facts.ci_job = None;
+                    facts.host_refused = None;
+                    facts.proof_host = None;
                     facts.captures.push(*capture);
                 }
                 // A quiet close undone: the ticket starts again at its claim
@@ -803,8 +828,13 @@ impl Facts {
                     }
                     facts.flake_owed = Some(commit.clone());
                 }
-                Event::FlakeRerunAsked { commit, declined } => {
+                Event::FlakeRerunAsked {
+                    commit,
+                    declined,
+                    runs,
+                } => {
                     facts.flake_asked = (!declined).then(|| commit.clone());
+                    facts.flake_asked_runs = runs.clone();
                 }
                 // A fix_ci job that ended blocked is a round too; the failure
                 // stands, so the next pass after the park starts the next.
@@ -1084,9 +1114,16 @@ impl Facts {
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {
                         facts.ci_job = Some(job.clone());
+                        // A host diagnosis cleared `proof_needed` because
+                        // the host's check was the proof; a CI job in its
+                        // place must be required again.
+                        if facts.proof_host.take().is_some() {
+                            facts.proof_needed = true;
+                        }
                     }
                     if *waive_proof {
                         facts.proof_needed = false;
+                        facts.proof_host = None;
                     }
                     // The repair of the host is done: the verify runs again
                     // on the same fix, in place of the one that ran on the
@@ -1281,7 +1318,29 @@ impl Facts {
                         facts.cancelled_runs.push(run);
                     }
                 }
-                Event::Other { .. } | Event::Unknown => {}
+                // A role's hand mark naming the host the diagnosis chose and
+                // the mark was refused for: the refusal is mended, and the
+                // check on that host is the proof (D-823-11). A mark naming
+                // another host leaves the refusal as it is.
+                Event::Other { name, payload } => {
+                    if name == crate::store::TICKET_MARKED {
+                        let marked = payload.get("host").and_then(|host| host.as_str());
+                        let diagnosed = match &facts.verdict {
+                            Some(Diagnosis::Confirmed {
+                                local: false,
+                                host: Some(host),
+                                ..
+                            }) => Some(host.as_str()),
+                            _ => None,
+                        };
+                        if facts.host_refused.is_some() && marked.is_some() && marked == diagnosed {
+                            facts.host_refused = None;
+                            facts.proof_host = marked.map(str::to_string);
+                            facts.proof_needed = false;
+                        }
+                    }
+                }
+                Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check
             // that ran to a result of its own, ends the streak.

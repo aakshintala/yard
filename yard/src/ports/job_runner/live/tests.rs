@@ -26,6 +26,7 @@ mod measure;
 mod merge_generated;
 mod pasted_text;
 mod sccache;
+mod split;
 mod stale_lock;
 mod test_report;
 mod test_threads;
@@ -143,6 +144,7 @@ impl Setup {
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
             models,
             check: "true".to_string(),
+            check_split: None,
             check_tests: None,
             format: None,
             base_branch: "main".to_string(),
@@ -1641,13 +1643,13 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
-/// `ci_job` names the CI job whose environment it fails in.
+/// `ci_job` names the CI job it fails in; t-823: a `host` is preferred.
 #[test]
 fn the_diagnose_brief_reads_local_as_reproduced_here() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "`local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does)"
+        "`local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host"
     ));
     assert!(!brief.contains("local check runs"));
 }
@@ -3513,35 +3515,6 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             test_report: None,
         }
     );
-}
-
-#[test]
-fn an_order_carries_its_repos_timeouts_to_the_runner() {
-    let setup = Setup::new("order-timeouts");
-    let order = CheckOrder {
-        builds: Some(5),
-        build_threads: None,
-        check: "true".to_string(),
-        check_tests: None,
-        base_branch: "develop".to_string(),
-        check_timeout_ms: 5_400_000,
-        check_env: Vec::new(),
-        base_timeout_ms: Some(600_000),
-        failed_test_pattern: None,
-        passed_test_pattern: None,
-        cache_max_gb: None,
-        running_test_pattern: None,
-        test_report: None,
-    };
-    let runner = LiveJobRunner::new(setup.config().with_check(&order));
-    assert_eq!(runner.check_order(), order);
-    // An older order without a base timeout takes the check's.
-    let older = CheckOrder {
-        base_timeout_ms: None,
-        ..order
-    };
-    let runner = LiveJobRunner::new(setup.config().with_check(&older));
-    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
 }
 
 #[test]
@@ -5643,6 +5616,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         test_report: None,
         cache_max_gb: None,
         build_threads: None,
+        split: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {

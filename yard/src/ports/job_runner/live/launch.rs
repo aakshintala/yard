@@ -82,6 +82,7 @@ impl LiveJobRunner {
             if let Some(command) = &spec.command {
                 check.check = command.run.clone();
                 check.check_tests = None;
+                check.split = None;
                 if let Some(timeout) = command.timeout {
                     check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
                 }
@@ -256,10 +257,9 @@ impl LiveJobRunner {
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
-                let shell = ["-c".to_string(), check.check.clone()];
                 let rev = order.head.as_ref().map(|head| head.0.clone());
                 let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
-                let mut command = self.check_command_for(key, &dir, &cwd, &shell, &check)?;
+                let mut command = self.whole_check_command(key, &dir, &cwd, None, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
             }

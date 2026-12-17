@@ -828,6 +828,7 @@ fn a_confirmed_cause_builds_with_its_reproduction_in_the_brief() {
         command: None,
         local: true,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };
@@ -1215,6 +1216,7 @@ fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
         command: None,
         local: true,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };

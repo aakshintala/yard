@@ -403,6 +403,7 @@ fn parked_on_no_ci_job(name: &str) -> World {
         command: None,
         local: false,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };
