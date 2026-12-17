@@ -187,3 +187,26 @@ fn a_long_question_title_is_fitted_on_read() {
     made.body = body(&title);
     assert_eq!(made.headline(), fit_headline(&title));
 }
+
+#[test]
+fn an_owners_question_with_a_long_title_is_stored_and_a_roles_is_refused() {
+    let (store, _clock) = store();
+    let title = "q".repeat(200);
+    let body = serde_json::json!({
+        "topic": "t", "keep_list": false, "title": title,
+        "context": [], "options": [], "recommendation": "r"
+    })
+    .to_string();
+    let question = |sender: &str| NewPost {
+        kind: PostKind::Question,
+        ..note(sender, "owner", &body)
+    };
+    let made = store.new_post(&question("owner")).unwrap();
+    assert_eq!(made.body, body, "the body is stored whole");
+    assert_eq!(made.headline(), fit_headline(&title));
+    assert_eq!(
+        store.post(made.id).unwrap().headline(),
+        fit_headline(&title)
+    );
+    assert!(store.new_post(&question("surveyor")).is_err());
+}
