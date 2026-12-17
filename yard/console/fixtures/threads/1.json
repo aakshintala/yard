@@ -156,6 +156,9 @@
   "park_offer": null,
   "continued_in": [],
   "reading": [],
+  "refs": [
+    {"id": "t-12", "title": "Eval repos", "state": "ready", "made_here": true, "waits_on_owner": false, "ref": "#12"}
+  ],
   "root_text": "Create the 22 eval repos now?",
   "root_more": false,
   "root_files": [],

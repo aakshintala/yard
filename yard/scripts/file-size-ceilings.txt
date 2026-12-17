@@ -26,6 +26,8 @@
 # t-810: and 2959 -> 2966: the thread's ticket repo reaches a post's links
 2941 app/src/ui/thread.rs
 # t-761: grew 2944 -> 2950 lines (a thread keeps its owner card's line and draws the card's controls under the post)
+# t-834: grew 2950 -> 2951 lines
+2951 app/src/ui/thread.rs
 2947 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
@@ -72,7 +74,7 @@
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
 2052 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3186 yard/docs/design/console-api.md
+1992 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 # t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
 1828 yard/docs/design/console-api.md
@@ -365,7 +367,7 @@
 2413 yard/src/service/console/tests/writes.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1877 yard/src/service/console/topics.rs
-3838 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 2658 yard/src/service/mod.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -395,14 +397,14 @@
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
 # t-686: the stale-refresh race test sits in gate::tests beside the build-slot tests it extends, and take_refreshing re-reads the fix mark once the slot frees
 # t-265: Gated carries the spend factor in force to the brake
-4580 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-721: the stale-read test waits until a read begun after the older one has applied, instead of racing two threads; the test now also waits on the older waiter's next read before checking the mark
-4620 yard/src/service/gate.rs
-4184 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
-4185 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-4257 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -660,7 +662,7 @@
 # t-448: thread reads and rows carry `reactions`
 1722 yard/src/service/console.rs
 # t-448: tests for reactions on thread reads, the owner mark and opening clearing it
-2923 yard/src/service/console/tests/threads.rs
+2899 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 # t-301: merge of main; set to the size after the merge (the Needs you count for the app badge lives here)
 1903 yard/src/service/console/topics.rs
@@ -720,7 +722,7 @@
 # t-265: its Gated literal names spend_factor
 2182 yard/src/service/console/tests/writes.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
-4258 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 2741 yard/src/service/mod.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -944,7 +946,7 @@
 # t-181: the system read passes each host's slot count and slot directories to the builds rows
 1725 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, through the hold ledger
-4585 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-181: the store-backed hold ledger records a build's wait
 2771 yard/src/service/mod.rs
 # t-181: a slot free carries the build's peak memory
@@ -952,7 +954,7 @@
 # t-181: the store exports the builds measures
 1599 yard/src/store/mod.rs
 # t-181: the wait of a check kept across takes that ran out (F-3244), with its test
-4641 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
 9815 yard/src/conductor/drive.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -1070,7 +1072,7 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 397 yard/src/dispatcher.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
-4681 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 2771 yard/src/service/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
@@ -1173,7 +1175,7 @@
 # t-181: the system read passes the host's slots to the builds rows; the split tickets cut it after this lands (D-181-3)
 1732 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, kept across takes; the split tickets cut it after this lands (D-181-3)
-4751 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-181: the hold ledger records a build's wait; the split tickets cut it after this lands (D-181-3)
 2786 yard/src/service/mod.rs
 # t-181: a slot free carries the build's peak memory; the split tickets cut it after this lands (D-181-3)
@@ -1201,7 +1203,7 @@
 # t-793: alert_due_conditions_except opens the pass's hold on the owner cards
 1616 yard/src/store/conditions.rs
 # t-208 (roles.md R17): as merged with main, the standing topic's console tests
-2939 yard/src/service/console/tests/threads.rs
+2899 yard/src/service/console/tests/threads.rs
 # t-208 (roles.md R17): as merged with main, Direct keeps the standing topic
 1898 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main, standing topics opened at start
@@ -1309,7 +1311,10 @@
 # t-741: the import reads the repo triage role from Config::repo_triage, carried on its settings, and the poll's ticket takes it as an argument; a test that an omitted key parks for the console triage role
 2635 yard/src/import.rs
 # t-763: the merge of main (base 1822 lines), this branch's runtime_args, which starts the app from its arguments for the --data-dir tests, and until_within, which the measure tests wait with
-1889 app/src/ui_tests.rs
+# t-834: grew 1889 -> 1901 lines
+# t-834: grew 1901 -> 1902 lines
+# t-834: grew 1902 -> 1916 lines
+1916 app/src/ui_tests.rs
 # t-763: the channel's list reports where it is and how far it scrolls (reach), and whether older threads remain, so --measure-state scrolling can try each channel and page up to the real top before turning
 2188 app/src/ui/channel.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (fake)
@@ -1333,6 +1338,12 @@
 1546 yard/src/worker/protocol.rs
 # t-798: the worker runs the MoveBranch call
 1806 yard/src/worker/runner.rs
+# t-834: System's machines table decides by whether its measured columns fit, not by the text size (the column widths beside the table they size)
+# t-834: grew 1529 -> 1531 lines
+1531 app/src/ui/system_page.rs
+# t-834: the test device draws at its own text size, 100%, and the drawing lists the text size screen's keys
+# t-834: grew 1860 -> 1872 lines
+1872 app/src/ui_tests.rs
 # t-847: the fix form takes not_this_change, which parks yardd's own CI fix round ci_failed
 1774 yard/src/store/handoffs.rs
 # t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
@@ -1430,6 +1441,10 @@
 1837 yard/src/worker/runner.rs
 # t-816: grew 1576 -> 1581 lines (PROTOCOL 14 merge)
 1581 yard/src/worker/protocol.rs
+# t-900: the console declares the refs module that builds a thread read's refs[]
+1844 yard/src/service/console.rs
+# t-900: the thread read carries refs[]
+1909 yard/src/service/console/topics.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
 1778 yard/src/ports/git/fake.rs
 # t-847: the fake git file after main's growth plus the commit_on_base and branch-commit fakes
@@ -1488,3 +1503,7 @@
 1766 yard/src/ports/github/fake.rs
 # t-862: grew 1609 -> 1610 lines: the split field of the order, on top of main's own growth
 1610 yard/src/worker/protocol.rs
+# t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
+1831 yard/src/service/slot.rs
+# t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
+1885 yard/src/service/slot.rs

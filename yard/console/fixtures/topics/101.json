@@ -95,6 +95,16 @@
   "question": null,
   "reactions": [],
   "reading": [],
+  "refs": [
+    {
+      "id": "t-58",
+      "made_here": false,
+      "ref": "t-58",
+      "state": "ready",
+      "title": "Tab order",
+      "waits_on_owner": false
+    }
+  ],
   "repliers": [
     "surveyor"
   ],
