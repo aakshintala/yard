@@ -343,14 +343,12 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
 /// The guard records its own pid at its claim, and the command's group (the
 /// command's pid) once the command runs, in its `.guards` file.
 pub fn build_runs(config: &Config, hold: &crate::store::SlotHold) -> bool {
-    // The guard file, when there is one, says it: the command's group has a
-    // member, or the guard is copying back. A live guard whose command is gone
-    // does not keep the hold (D-848-4). Without a file, a hold whose command
-    // started has lost its guard (the guard writes the file before it starts
-    // the command), so nothing runs; one that has not started is in its claim
-    // window, which the pid the claim recorded covers.
-    slots::guard_state(&config.worktrees, &hold.key)
-        .unwrap_or_else(|| hold.started_ms.is_none() && guard_alive(hold))
+    // The guard file says it: the command's group has a member, or the guard
+    // is copying back. A live guard whose command is gone does not keep the
+    // hold (D-848-4). A hold with no guard file, or whose file names no start
+    // time, is never kept by a pid or group alone (D-848-5): the guard writes
+    // the file, with its own start time, before it claims the slot.
+    slots::guard_state(&config.worktrees, &hold.key).unwrap_or(false)
 }
 
 /// Whether `hold`, a run's, is past its deadline: its `until_ms`, or the
@@ -378,8 +376,10 @@ pub fn deadline_passed(
 
 /// Expire `hold`, past its deadline on yardd's own host (D-848-1): kill its
 /// command's group and, when a process outlives that, set its build
-/// directory aside, so the slot's next build starts in a fresh one.
-pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> slots::Expired {
+/// directory aside, so the slot's next build starts in a fresh one. `None`
+/// when the directory could not be set aside: the hold is kept and expired
+/// again at the next tick (D-848-5).
+pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> Option<slots::Expired> {
     let paths = slots::SlotPaths::new(&config.worktrees, Path::new(&hold.repo), hold.slot);
     let group = hold.guard_pid.and_then(|pid| u32::try_from(pid).ok());
     let held = group.map(|group| slots::Held {
@@ -387,20 +387,15 @@ pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> slots::Exp
         job: hold.job(),
         started_ms: hold.started_ms,
     });
-    slots::expire_slot(&paths.cache, hold.slot, held, true, slots::EXPIRE_LOCK_WAIT).unwrap_or_else(
-        |error| {
+    slots::expire_slot(&paths.cache, hold.slot, held, true, slots::EXPIRE_LOCK_WAIT)
+        .inspect_err(|error| {
             eprintln!(
                 "yardd: setting aside {} of the expired hold {}: {error}",
                 paths.slot_dir.display(),
                 hold.key
             );
-            slots::Expired {
-                survivors: group.map(i64::from).into_iter().collect(),
-                set_aside: None,
-                busy: false,
-            }
-        },
-    )
+        })
+        .ok()
 }
 
 /// Expire `hold` on `host`'s worker, as [`expire_here`] does: what it left,
@@ -1346,7 +1341,9 @@ mod tests {
             started_ms: None,
             ..started
         };
-        assert!(build_runs(&config, &claiming));
+        // The guard writes its file before it claims: a pid alone is no
+        // evidence either (D-848-5).
+        assert!(!build_runs(&config, &claiming));
     }
 
     /// At its deadline a survivor that cannot be killed (here a zombie, whose
@@ -1389,8 +1386,11 @@ mod tests {
         let aside = paths
             .cache
             .join(format!("slot-1.expired-t-1-build-1-{group}"));
-        assert_eq!(left.set_aside, Some(aside.clone()));
-        assert!(left.survivors.contains(&i64::from(group)), "{left:?}");
+        assert_eq!(left.as_ref().unwrap().set_aside, Some(aside.clone()));
+        assert!(
+            left.as_ref().unwrap().survivors.contains(&i64::from(group)),
+            "{left:?}"
+        );
         assert!(aside.join("old").exists());
         // The next build starts cold in a fresh directory.
         paths.make(None).unwrap();
@@ -1557,8 +1557,11 @@ mod tests {
         let expired = expire_here(&config, &hold);
         let status = reaped.join().unwrap().unwrap();
         assert!(!status.success(), "the sleeper ran to its end");
-        assert!(expired.survivors.is_empty(), "{expired:?}");
-        assert_eq!(expired.set_aside, None);
+        assert!(
+            expired.as_ref().unwrap().survivors.is_empty(),
+            "{expired:?}"
+        );
+        assert_eq!(expired.as_ref().unwrap().set_aside, None);
     }
 
     #[test]

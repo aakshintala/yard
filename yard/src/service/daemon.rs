@@ -251,27 +251,26 @@ pub(super) struct StoreHolds {
     expiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
-/// Record `hold` as expired, with what expiring it `left` (`None` when its
-/// host could not be asked), and drop it; whether that was kept. A hold not
-/// recorded stays kept, so the next sweep tries again; so does one whose
-/// guard was copying back (`busy`): the copy ends or the next tick expires it.
+/// Record `hold` as expired, with what expiring it `left`, and drop it;
+/// whether that was kept. The slot and its directory name stay held until its
+/// host confirms the expiry (D-848-5): `None` (the host did not answer or
+/// could not set the directory aside) keeps the hold, and so does a guard
+/// that kept the slot's lock and could not be stopped (`busy`). A hold not
+/// recorded stays kept too, so the next sweep tries again.
 fn record_expired(
     config: &Config,
     hold: &crate::store::SlotHold,
     left: Option<&crate::ports::job_runner::slots::Expired>,
 ) -> bool {
-    if left.is_some_and(|left| left.busy) {
+    let Some(left) = left.filter(|left| !left.busy) else {
         return false;
-    }
+    };
     let aside = left
-        .and_then(|left| left.set_aside.as_ref())
+        .set_aside
+        .as_ref()
         .map(|path| path.display().to_string());
     let recorded = Store::open_configured(config, Arc::new(SystemClock)).and_then(|store| {
-        store.slot_expired(
-            hold,
-            left.map(|left| left.survivors.as_slice()),
-            aside.as_deref(),
-        )
+        store.slot_expired(hold, Some(left.survivors.as_slice()), aside.as_deref())
     });
     if let Err(error) = &recorded {
         eprintln!(
@@ -333,7 +332,7 @@ impl gate::HoldLedger for StoreHolds {
     fn expired(&self, hold: &crate::store::SlotHold) -> bool {
         if self.runs_here(&hold.host) {
             let left = super::slot::expire_here(&self.config, hold);
-            return record_expired(&self.config, hold, Some(&left));
+            return record_expired(&self.config, hold, left.as_ref());
         }
         // A worker answers on a connection its own thread reads: ask from
         // another, and free the slot once the expiry is recorded.
@@ -682,4 +681,58 @@ pub(crate) fn restart_text(restarted: &[String], down: &[String], missed: &[Stri
         text += &format!("{sep}{}", down.join(", "));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::job_runner::slots::Expired;
+    use crate::store::SlotHold;
+
+    /// A worker that did not answer at expiry (disconnected), or whose guard
+    /// still held the slot's lock, leaves the hold, so the slot and its
+    /// directory name stay taken until the worker confirms the set-aside
+    /// (D-848-5); an answer records it and frees the hold.
+    #[test]
+    fn an_expired_hold_stays_until_its_host_confirms_the_set_aside() {
+        let root = crate::testing::TempDir::new("daemon", "record-expired");
+        let db = root.join("yard.db");
+        let text = crate::config::testing::text(&db.display().to_string());
+        let config = Config::parse(&text, &root).unwrap();
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let hold = SlotHold {
+            key: format!("t-{}-build-1.slot.x", id.0),
+            host: config.service.host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: Some(77),
+            started_ms: Some(1),
+        };
+        store.keep_slot_hold(&hold).unwrap();
+        let kept = || store.slot_holds(&hold.host).unwrap().len();
+
+        assert!(!record_expired(&config, &hold, None), "the host was silent");
+        assert_eq!(kept(), 1);
+        let busy = Expired {
+            survivors: Vec::new(),
+            set_aside: None,
+            busy: true,
+        };
+        assert!(!record_expired(&config, &hold, Some(&busy)));
+        assert_eq!(kept(), 1);
+        let aside = Expired {
+            survivors: vec![78],
+            set_aside: Some(root.join("slot-1.expired-x-77")),
+            busy: false,
+        };
+        assert!(record_expired(&config, &hold, Some(&aside)));
+        assert_eq!(kept(), 0);
+    }
 }

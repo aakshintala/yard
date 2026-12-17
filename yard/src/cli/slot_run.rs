@@ -296,8 +296,9 @@ fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
 /// next build holds it only while it makes the directory.
 const COPY_LOCK_WAIT: Duration = Duration::from_secs(60);
 
-/// Enter the guard's copy back: take the slot's lock, which keeps its expiry
-/// and its next build out until the copy is done, and check the slot's group
+/// Enter the guard's copy back: take the slot's lock, which keeps its next
+/// build out until the copy is done (its expiry does not wait: at the hold's
+/// deadline the guard is stopped and the job ends failed), and check the slot's group
 /// file still names this command. It does not when yardd expired the hold and
 /// set the directory aside or a later build took the slot: the guard's copy
 /// then points at a directory that is not its build's (repos.md section 3).
@@ -307,9 +308,12 @@ fn enter_copy_back(
     job: &str,
 ) -> Result<slots::SlotLock, String> {
     let group = group.ok_or("the command never started")?;
-    let lock = slots::lock_slot(&paths.cache, paths.slot, COPY_LOCK_WAIT)
+    let mut lock = slots::lock_slot(&paths.cache, paths.slot, COPY_LOCK_WAIT)
         .map_err(|error| format!("locking the slot: {error}"))?
         .ok_or("the slot stayed locked")?;
+    // Named in the lock file: yardd stops this guard, and the copy with it,
+    // at the hold's deadline instead of waiting for it (D-848-5).
+    lock.note_holder(&paths.cache, paths.slot);
     if !slots::marked_by(&paths.slot_dir, group, job) {
         return Err(format!(
             "the slot's hold was expired and {} is not this build's",

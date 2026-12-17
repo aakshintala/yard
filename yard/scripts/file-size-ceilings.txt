@@ -1491,6 +1491,8 @@
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
 # t-848 (review fixes): the guard looks for its leader's exit with waitid and tells the run is over before the reap, so the copy-back mark precedes the group's end (D-848-4), with its test
-1959 yard/src/cli/slot_run.rs
+1963 yard/src/cli/slot_run.rs
 # t-848 (review fixes): the tests of the identity rule: a started hold with no guard file, and the restart and expiry tests that record their command's identity
-2224 yard/src/service/slot.rs
+2227 yard/src/service/slot.rs
+# t-848 (D-848-5): the slot module holds the copy-back lock note, the stop of a copying guard, the no-identity set-aside and the generation counter outside the cache, with their tests
+1665 yard/src/ports/job_runner/slots.rs
