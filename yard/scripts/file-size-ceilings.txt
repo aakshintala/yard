@@ -1486,3 +1486,5 @@
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
+# t-914: grew 1892 -> 1895 lines: the worker runs the new reset-keep git call, after main's growth
+1895 yard/src/worker/runner.rs
