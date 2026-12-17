@@ -366,16 +366,15 @@ fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
 }
 
 #[test]
-fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+fn idle_close_days_is_gone_so_a_config_that_sets_it_is_refused() {
+    // Threads never close (console-api.md, The board), so nothing closes
+    // one for being idle (t-695).
     let text = testing::text("yard.db");
-    let none = Config::parse(&text, Path::new("")).unwrap();
-    assert_eq!(none.idle_close_days(), 0, "no console section");
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
-    let omitted = Config::parse(&on, Path::new("")).unwrap();
-    assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+    Config::parse(&on, Path::new("")).unwrap();
     let set = format!("{on}idle_close_days = 14\n");
-    let config = Config::parse(&set, Path::new("")).unwrap();
-    assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("idle_close_days"), "{error}");
 }
 
 #[test]

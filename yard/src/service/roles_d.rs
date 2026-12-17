@@ -419,7 +419,7 @@ fn close_topics(store: &Store, name: &str) -> Result<Vec<i64>, String> {
             continue;
         }
         store
-            .close_topic(topic.root.id, YARDD, Some(&why))
+            .resolve_topic(topic.root.id, YARDD, Some(&why))
             .map_err(|failed| format!("topic {} is still open: {failed}", topic.root.id))?;
         closed.push(topic.root.id);
     }
@@ -535,7 +535,7 @@ mod tests {
         let new = NewPost {
             sender: sender.to_string(),
             addressee: Some(to.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "a look at the stale ones, please".to_string(),
@@ -548,7 +548,7 @@ mod tests {
         let new = NewPost {
             sender: "surveyor".to_string(),
             addressee: Some("flywheel".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "have a look too".to_string(),
@@ -954,13 +954,14 @@ mod tests {
         // The revoked token is refused on its next use.
         let caller = actor::resolve(&store, &live.get(), Some(&token), 4242, 0).unwrap();
         assert_eq!(caller.actor, Actor::Uid(4242));
-        // Its topic is closed by yardd, saying why.
-        let closed = store.closed_topics("scout").unwrap();
-        assert_eq!(closed[0].root.id, topic);
-        let last = closed[0].replies.last().unwrap();
+        // Its topic is resolved by yardd, saying why.
+        let settled = store.settled_topics("scout").unwrap();
+        assert_eq!(settled[0].root.id, topic);
+        let last = settled[0].replies.last().unwrap();
+        assert!(crate::store::resolves(last), "{last:?}");
         assert_eq!(
             (last.kind, last.sender.as_str()),
-            (PostKind::Closed, "yardd")
+            (PostKind::Event, "yardd")
         );
         assert!(last.body.contains("scout was removed"), "{}", last.body);
         // A post to the removed name is refused, and so is a tag of it; a
@@ -1128,10 +1129,10 @@ mod tests {
         assert!(live.get().role_names().contains(&"scout"));
         mend_audit_of(&live, "role.removed");
         // The first try's close was undone with its failed record.
-        assert!(store.closed_topics("scout").unwrap().is_empty());
+        assert!(store.settled_topics("scout").unwrap().is_empty());
         let output = remove(&live, &store, &shared, "admin", "scout").unwrap();
         assert_eq!(output.value["topics_closed"], serde_json::json!([topic]));
-        assert_eq!(store.closed_topics("scout").unwrap()[0].root.id, topic);
+        assert_eq!(store.settled_topics("scout").unwrap()[0].root.id, topic);
         assert!(!live.get().role_names().contains(&"scout"));
     }
 

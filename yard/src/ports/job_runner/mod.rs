@@ -386,12 +386,14 @@ pub struct CheckFailure {
 }
 
 /// The entry a job runs on: the model at its effort, written
-/// `<model>:<effort>`, its family and the provider it draws on.
+/// `<model>:<effort>`, its family, the provider it draws on and, when the
+/// runner knows it at the pick, the `[harness.<name>]` that serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
     pub provider: String,
+    pub harness: Option<String>,
 }
 
 impl JobModel {
@@ -401,6 +403,7 @@ impl JobModel {
             model: model.to_string(),
             family: family.to_string(),
             provider: format!("model:{model}"),
+            harness: None,
         }
     }
 }

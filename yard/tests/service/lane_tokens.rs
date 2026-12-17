@@ -312,7 +312,13 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
     slots.set_gauges(Some(reading(40)));
     assert_eq!(world.tick(), [a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
-    let notes = posts(&world, PostKind::Closed);
+    let notes: Vec<_> = world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(yard::store::resolves)
+        .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(world.ask(&["status"]).value["conditions"], json!([]));
 }

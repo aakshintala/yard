@@ -75,7 +75,7 @@ impl Store {
     pub(super) fn improve_reported(&self, id: i64) -> Result<bool, StoreError> {
         Ok(self.conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM posts p JOIN activations a ON a.id = p.activation
-                            WHERE p.activation = ?1 AND p.kind = 'report' AND p.sender = a.role)",
+                            WHERE p.activation = ?1 AND p.kind = 'post' AND p.sender = a.role)",
             [id],
             |row| row.get(0),
         )?)
@@ -142,12 +142,12 @@ impl Store {
             .query_row(
                 "SELECT a.started_at,
                         (SELECT MAX(p.id) FROM posts p WHERE p.activation = a.id
-                           AND p.kind = 'report' AND p.sender = a.role)
+                           AND p.kind = 'post' AND p.sender = a.role)
                  FROM activations a
                  WHERE a.role = ?1 AND a.subject_kind = 'improve' AND a.state = 'ended'
                    AND a.end_reason NOT IN ('failed', 'timeout') AND a.started_at IS NOT NULL
                    AND EXISTS (SELECT 1 FROM posts p WHERE p.activation = a.id
-                               AND p.kind = 'report' AND p.sender = a.role)
+                               AND p.kind = 'post' AND p.sender = a.role)
                  ORDER BY a.started_at DESC, a.id DESC LIMIT 1",
                 [role],
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -181,7 +181,7 @@ impl Store {
     ) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id, kind, at, body FROM posts
-             WHERE sender = ?3 AND addressee = ?1 AND kind IN ('note', 'answer')
+             WHERE sender = ?3 AND addressee = ?1 AND kind IN ('post', 'answer')
                AND at >= ?2
              ORDER BY at DESC, id DESC",
         )?;
@@ -670,7 +670,7 @@ impl Store {
             entries.push(pair?);
         }
         let mut statement = self.conn.prepare(
-            "SELECT id, kind, sender, addressee, at, COALESCE(headline, title, body) FROM posts
+            "SELECT id, kind, sender, addressee, at, COALESCE(title, body) FROM posts
              WHERE kind IN ('question', 'alert') AND (sender = ?1 OR addressee = ?1)
                AND at >= ?2
              ORDER BY at DESC, id DESC",
@@ -989,19 +989,19 @@ mod tests {
         );
         post(
             &store,
-            ("owner", ROLE, "note"),
+            ("owner", ROLE, "post"),
             now - 3 * DAY_MS,
             "Quote every URL.",
         );
         post(
             &store,
-            ("owner", ROLE, "note"),
+            ("owner", ROLE, "post"),
             now - DAY_MS,
             "Quote every URL.",
         );
         post(
             &store,
-            ("owner", ROLE, "note"),
+            ("owner", ROLE, "post"),
             now - 8 * DAY_MS,
             "Too old.",
         );
@@ -1185,7 +1185,7 @@ mod tests {
         );
         let report = post(
             &store,
-            (ROLE, ROLE, "report"),
+            (ROLE, ROLE, "post"),
             now - 2 * DAY_MS + 50,
             "Wrote L-1.",
         );
@@ -1199,7 +1199,7 @@ mod tests {
         );
         let other = post(
             &store,
-            (ROLE, ROLE, "report"),
+            (ROLE, ROLE, "post"),
             now - DAY_MS + 50,
             "Half done.",
         );
@@ -1309,7 +1309,7 @@ mod tests {
              VALUES (?1, 'every:1h', 'check CI', 'open', 0, ?1, 1)",
             [ROLE],
         );
-        let evidence = post(&store, (ROLE, "owner", "note"), now - 9000, "CI is red");
+        let evidence = post(&store, (ROLE, "owner", "post"), now - 9000, "CI is red");
         // Five fires. The first activation took the first fire and wrote a
         // lesson; the second took the next three, folded, and wrote nothing;
         // the third failed with nothing written, and its restart recorded a
@@ -1355,7 +1355,7 @@ mod tests {
         let (store, _) = store(24);
         let now = 10 * DAY_MS;
         let a = activation(&store, "improve", (now - 100, now - 50), "settled");
-        let evidence = post(&store, (ROLE, "owner", "note"), now - 200, "x");
+        let evidence = post(&store, (ROLE, "owner", "post"), now - 200, "x");
         let store = store.with_activation(a, ROLE);
         let lesson = |text: &str| crate::store::NewLesson {
             role: ROLE.to_string(),
@@ -1371,7 +1371,7 @@ mod tests {
             .retire_lesson(retired, "stale", Some(&format!("A-{a}")))
             .unwrap();
         let open = store
-            .add_commitment(ROLE, "post:note", "answer it", 30)
+            .add_commitment(ROLE, "post:post", "answer it", 30)
             .unwrap()
             .id;
         store
@@ -1435,7 +1435,7 @@ mod tests {
         };
         // Added and fired days before the period, still not done.
         add(
-            "post:note",
+            "post:post",
             "fired",
             0,
             now - 6 * DAY_MS,
@@ -1443,7 +1443,7 @@ mod tests {
             None,
         );
         // A newer change.
-        add("post:note", "open", 0, now - 1000, None, None);
+        add("post:post", "open", 0, now - 1000, None, None);
         // A repeating commitment added earlier, dropped in the period.
         add(
             "every:1h",
@@ -1455,7 +1455,7 @@ mod tests {
         );
         // Closed before the period: absent.
         add(
-            "post:note",
+            "post:post",
             "done",
             0,
             now - 6 * DAY_MS,
