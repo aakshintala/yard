@@ -583,6 +583,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         test_report: None,
         cache_max_gb: None,
         build_threads: None,
+        split: None,
     };
     let share =
         |builds, check_env, cores| super::super::build_share(&order(builds, check_env), cores);

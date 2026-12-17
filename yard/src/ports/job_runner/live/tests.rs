@@ -46,6 +46,7 @@ mod sends;
 mod sessions;
 mod setup;
 mod slots;
+mod split;
 mod stale_lock;
 mod supervisor;
 mod test_report;

@@ -123,6 +123,11 @@ impl SlotCopy {
     /// Copy what the command changed in the copy back to the worktree, and
     /// remove there what it removed. A reviewer's copy writes nothing.
     pub fn copy_back(&self) -> io::Result<()> {
+        self.copy_back_with(|| {})
+    }
+
+    /// [`SlotCopy::copy_back`]; `between` runs after each file's stamp is read.
+    fn copy_back_with(&self, between: impl Fn()) -> io::Result<()> {
         if !self.copy_back {
             return Ok(());
         }
@@ -137,7 +142,14 @@ impl SlotCopy {
         // Removals first, so a file that became a directory, or the reverse,
         // finds its place free and what is placed is not removed after.
         for path in self.before.keys() {
-            if stamp(&self.copy.join(path)).is_none() {
+            let missing = stamp(&self.copy.join(path)).is_none();
+            between();
+            if missing {
+                // Expiry may have set the copy aside while this loop ran:
+                // its files are then missing, and the removals are not the
+                // command's. Checked after the stamp, so a copy still there
+                // now was there when the file was found missing.
+                self.still_here()?;
                 remove_file(&self.worktree, path)?;
             }
         }
@@ -146,7 +158,18 @@ impl SlotCopy {
                 place(&self.copy.join(&path), &self.worktree, &path)?;
             }
         }
-        Ok(())
+        // Cut short after the last check: the job fails.
+        self.still_here()
+    }
+
+    fn still_here(&self) -> io::Result<()> {
+        match self.copy.is_dir() {
+            true => Ok(()),
+            false => Err(io::Error::other(format!(
+                "the slot's copy {} was set aside while copying back",
+                self.copy.display()
+            ))),
+        }
     }
 }
 

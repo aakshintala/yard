@@ -118,6 +118,7 @@ impl Setup {
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
             models,
             check: "true".to_string(),
+            check_split: None,
             check_tests: None,
             format: None,
             base_branch: "main".to_string(),

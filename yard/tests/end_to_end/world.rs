@@ -42,6 +42,54 @@ impl Drop for World {
     }
 }
 
+/// The default pipeline with no `wait_ci` `fail` edge, as a repo's own: a
+/// CI failure goes to yardd's own CI-fix round, which these tests cover.
+pub(crate) fn parking_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    use yard::conductor::pipeline::Pipeline;
+    static PARKING: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
+    let pipeline = PARKING.get_or_init(|| {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        pipeline.nodes.retain(|node| node.name != "fix_ci");
+        for node in &mut pipeline.nodes {
+            node.edges
+                .retain(|(outcome, _)| node.name != "wait_ci" || outcome != "fail");
+        }
+        Box::leak(Box::new(pipeline))
+    });
+    pipelines_of(pipeline)
+}
+
+/// The default pipeline with the `fix_ci` node and its `wait_ci` edge kept
+/// and its round limit at 0: a CI failure that stands reaches the
+/// `ci_failed` park through the real route.
+pub(crate) fn zero_fix_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    use yard::conductor::pipeline::Pipeline;
+    static ZERO: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
+    let pipeline = ZERO.get_or_init(|| {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        for node in &mut pipeline.nodes {
+            if node.name == "fix_ci" {
+                let limit = node.limit.as_mut().expect("fix_ci has a limit");
+                limit.alert = None;
+                limit.park = 0;
+            }
+        }
+        Box::leak(Box::new(pipeline))
+    });
+    pipelines_of(pipeline)
+}
+
+pub(crate) fn pipelines_of(
+    pipeline: &'static yard::conductor::pipeline::Pipeline,
+) -> yard::conductor::pipeline_load::RepoPipelines {
+    let mut loaded = yard::conductor::pipeline_load::Loaded::default();
+    loaded.pipelines.insert("default".to_string(), pipeline);
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded,
+        setting: None,
+    }
+}
+
 pub(crate) struct World {
     pub(crate) passes: std::path::PathBuf,
     pub(crate) clock: Arc<FakeClock>,
@@ -100,6 +148,19 @@ impl World {
         self
     }
 
+    /// This world with the default pipeline less its `wait_ci` `fail` edge
+    /// and `fix_ci` node, the pipeline a repo writes to park a CI failure
+    /// with a role (ci-throughput.md, section 3).
+    pub(crate) fn zero_fix_ci(mut self) -> World {
+        self.pipelines = zero_fix_ci_pipelines();
+        self
+    }
+
+    pub(crate) fn parking_ci(mut self) -> World {
+        self.pipelines = parking_ci_pipelines();
+        self
+    }
+
     pub(crate) fn conductor(&self, holder: &str) -> Conductor<'_> {
         self.conductor_over(holder, &self.jobs)
     }
@@ -115,6 +176,7 @@ impl World {
         config.repos.get_mut(REPO).unwrap().pipeline = self.pipelines.setting.clone();
         Conductor {
             fresh: None,
+            hosts: None,
             store: &self.store,
             github: &self.github,
             jobs,

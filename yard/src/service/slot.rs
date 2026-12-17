@@ -378,6 +378,12 @@ pub fn guard_runs(config: &Config, host: &str, hold: &crate::store::SlotHold) ->
     !config.remote(host) && build_runs(config, hold)
 }
 
+/// Whether yardd runs `host` itself, so it can kill and set aside there.
+pub fn runs_here(config: &Config, host: &str) -> bool {
+    let known = host == config.service.host || config.hosts.contains_key(host);
+    known && !config.remote(host)
+}
+
 /// Whether `hold`'s build runs on this host: its command's process group has
 /// a member (its leader the one recorded when it started), or its guard is
 /// copying the build back, which it does before it frees the slot.
@@ -2145,6 +2151,16 @@ mod tests {
         assert_eq!(expired[0].payload["job"], job.as_str());
         assert_eq!(expired[0].payload["slot"], 4);
         assert_eq!(expired[1].payload["slot"], 5);
+        // The group nothing recorded a leader for still has a member: its
+        // host expired it at the restart, naming the survivor, and was not
+        // left to drop it unseen (D-848-5).
+        assert!(
+            expired[1].payload["survivors"]
+                .as_array()
+                .is_some_and(|pids| !pids.is_empty()),
+            "{:?}",
+            expired[1].payload
+        );
         // The running guard's hold is kept with its end, for the first tick
         // to expire: a restart never moves a deadline on (t-848).
         let kept = store.slot_holds(&host).unwrap().remove(1);
@@ -2164,7 +2180,9 @@ mod tests {
 
     /// On a worker host the guard runs on the worker's machine, so yardd
     /// cannot ask after it: the worker names the guards it finds running, and
-    /// a hold past its end is kept for one of them and dropped for none.
+    /// a hold past its end is kept for one of them and dropped for none,
+    /// unless it recorded its command's group: that one is kept for the
+    /// gate's sweep to expire on the worker.
     #[test]
     fn a_restart_keeps_a_worker_hosts_hold_whose_guard_still_runs() {
         let text = crate::config::testing::text("yard.db")
@@ -2199,7 +2217,12 @@ mod tests {
         };
         let running = hold("running", 1, Some(i64::from(std::process::id())));
         let gone = hold("gone", 2, None);
-        for held in [&running, &gone] {
+        // A command group is recorded but its guard is not named: what is
+        // left of it, if anything, is the worker's to set aside, so the hold
+        // stays, with its end, for the gate's sweep to expire on the worker
+        // (D-848-5).
+        let legacy = hold("legacy", 3, Some(4_000_000));
+        for held in [&running, &gone, &legacy] {
             store.keep_slot_hold(held).unwrap();
         }
         let shared = Shared::new(8);
@@ -2218,6 +2241,21 @@ mod tests {
         let slots = shared.slots(&host);
         assert_eq!(slots.number(&gone.key), None);
         assert_eq!(slots.number(&running.key), Some(1));
+        assert_eq!(slots.number(&legacy.key), Some(3));
+        let kept = store.slot_holds(&host).unwrap();
+        let kept_legacy = kept.iter().find(|held| held.key == legacy.key).unwrap();
+        assert_eq!(
+            kept_legacy.until_ms,
+            Some(1),
+            "a restart moved a deadline on"
+        );
+        let expired = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "slot.expired" && event.payload["key"] == legacy.key)
+            .count();
+        assert_eq!(expired, 0, "expired without asking the worker");
     }
 
     /// A hold whose guard is found running is kept as claimed, with no

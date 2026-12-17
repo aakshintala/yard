@@ -19,7 +19,9 @@ use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
 
 use gate::Gated;
+mod settings;
 use hold::HoldMerges;
+use settings::Settings;
 
 use super::*;
 
@@ -84,7 +86,8 @@ pub fn run_pass_on(
         pass: Some((ports.store, ticket)),
         red_main_holds: &red_main_holds,
     };
-    let repo = ports.store.ticket(ticket)?.repo;
+    let row = ports.store.ticket(ticket)?;
+    let repo = row.repo.clone();
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
         gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
@@ -128,6 +131,17 @@ pub fn run_pass_on(
         spend_factor: config.limits.spend_factor,
         paused: &paused,
     };
+    // The hosts this ticket may be marked for, as `yard ticket mark` reads
+    // them, for a diagnosis that names one (review-rounds.md, section 2c).
+    // They depend on which workers are connected and what each lists, which
+    // change during a pass, so they are read again on every use.
+    let hosts = Settings {
+        config,
+        live,
+        shared,
+        row: &row,
+    };
+    let read_hosts = || hosts.read();
     let started = Arc::new(config.clone());
     let now = Fresh::new(live, ports.store, started.clone());
     let fresh = || now.get();
@@ -142,6 +156,7 @@ pub fn run_pass_on(
         repo: repo.clone(),
         config: started.clone(),
         fresh: live.is_some().then_some(&fresh),
+        hosts: Some(&read_hosts),
     };
     conductor.run(ticket)
 }
@@ -414,15 +429,19 @@ pub(super) fn restore_run_holds(
     // still be running the command: yardd's restart does not free its slot.
     // A check keeps the number it was given, so it keeps its checkout. A hold
     // whose guard has not claimed it keeps its deadline. One past its
-    // deadline or its end is dropped unless its guard is still running: one
+    // deadline or its end is dropped unless its guard is still running (one
     // found by its key in `guards`, or, on a host yardd runs, by the pid it
-    // claimed with. An unclaimed hold whose guard is found running stays
+    // claimed with) or, past its end, it recorded its command's group
+    // (below). An unclaimed hold whose guard is found running stays
     // unclaimed: the guard has not started its command, so the 30 seconds
     // between build starts run from its real claim, which checks the CPU
     // guard as any first claim does (repos.md section 5). One whose deadline
     // passed while yardd was down gets a fresh one, as the guard is alive.
     // A claimed hold whose command is gone, or past its end with its guard
-    // running, is freed by the first tick's sweep (t-848).
+    // running, is freed by the first tick's sweep (t-848). One past its end
+    // that recorded its command's group is expired on its host, which sets
+    // its directory aside if a process of the group is left: now on a host
+    // yardd runs, by the gate's sweep on a worker's (D-848-5).
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
@@ -434,13 +453,36 @@ pub(super) fn restore_run_holds(
                 || slot::guard_runs(config, host, hold);
             let runs = seen || guards.is_none();
             if !runs && (overdue || ended) {
-                // One past its deadline is recorded as expired, as the gate's
-                // sweep does: nothing of it runs, so nothing is left to kill.
-                match ended {
-                    true => store.slot_expired(hold, Some(&[]), None)?,
-                    false => store.drop_slot_hold(&hold.key)?,
+                // A claimed hold that names its command's group may have left
+                // a process of it that its guard file cannot vouch for (an
+                // earlier release's, with no identity): its host sets the
+                // directory aside before the slot is given again (D-848-5).
+                // Here yardd does that now; a worker host's hold is kept with
+                // its end for the gate's sweep, which asks the worker and
+                // keeps the hold until it confirms.
+                let named = ended && hold.claim_by_ms.is_none() && hold.guard_pid.is_some();
+                if !named {
+                    // Nothing of it runs, so nothing is left to kill: one past
+                    // its deadline is recorded as expired, as the sweep does.
+                    match ended {
+                        true => store.slot_expired(hold, Some(&[]), None)?,
+                        false => store.drop_slot_hold(&hold.key)?,
+                    }
+                    continue;
                 }
-                continue;
+                let here = slot::runs_here(config, host);
+                if let Some(left) = here
+                    .then(|| slot::expire_here(config, hold))
+                    .flatten()
+                    .filter(|left| !left.busy)
+                {
+                    let aside = left
+                        .set_aside
+                        .as_ref()
+                        .map(|path| path.display().to_string());
+                    store.slot_expired(hold, Some(&left.survivors), aside.as_deref())?;
+                    continue;
+                }
             }
             if runs && overdue {
                 let within = i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX);

@@ -25,6 +25,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -175,6 +176,7 @@ fn repaired_to_done(
     };
     let mut conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -952,6 +954,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1095,6 +1098,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1143,6 +1147,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1193,6 +1198,7 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1248,6 +1254,7 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

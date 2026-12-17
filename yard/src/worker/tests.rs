@@ -281,6 +281,7 @@ fn check_order(lane: &Path) -> Order {
         check: Some(CheckOrder {
             builds: None,
             build_threads: None,
+            split: None,
             check: "touch ran; sleep 30".to_string(),
             check_tests: None,
             base_branch: "main".to_string(),

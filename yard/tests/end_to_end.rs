@@ -25,8 +25,12 @@ mod ci_wait;
 mod close_and_reruns;
 #[path = "end_to_end/close_issue.rs"]
 mod close_issue;
+#[path = "end_to_end/diagnose_hosts.rs"]
+mod diagnose_hosts;
 #[path = "end_to_end/fix_cancel.rs"]
 mod fix_cancel;
+#[path = "end_to_end/fix_ci.rs"]
+mod fix_ci;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
 #[path = "../src/testing/hermetic.rs"]
@@ -67,6 +71,8 @@ mod rewritten;
 mod ruled_parks;
 #[path = "end_to_end/saved_work.rs"]
 mod saved_work;
+#[path = "end_to_end/split_receipts.rs"]
+mod split_receipts;
 #[path = "end_to_end/verify_and_close.rs"]
 mod verify_and_close;
 #[path = "end_to_end/world.rs"]

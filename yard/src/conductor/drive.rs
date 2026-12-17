@@ -17,7 +17,7 @@ use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;
-use super::pipeline::{Brief, Node, NodeType, Pipeline, Session};
+use super::pipeline::{Brief, FIX_CI_NODE, Node, NodeType, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
     Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
@@ -67,6 +67,7 @@ mod conditions;
 mod dispatch;
 mod filing;
 mod fix_cancel;
+mod fix_ci;
 mod forms;
 mod generated;
 mod merging;
@@ -80,8 +81,26 @@ mod strays;
 use amend::*;
 pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
+pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
+
+/// The hosts a ticket may be marked for and the OS each reports: what the
+/// diagnose step reads when a diagnosis names a host (review-rounds.md,
+/// section 2c). They depend on which workers are connected and what each
+/// lists, which change during a pass, so the conductor reads them again on
+/// each use and never holds them with the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostFacts {
+    /// Each host in `[hosts]` and why the ticket may not be marked for it,
+    /// `None` when it may, as `yard ticket mark` refuses. A host not here
+    /// is not in `[hosts]`.
+    pub marks: std::collections::BTreeMap<String, Option<String>>,
+    /// Each host in `[hosts]` and the OS its worker reports, `None` for a
+    /// host not heard from yet or too old to say: the diagnose brief's
+    /// Hosts section names it.
+    pub kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
+}
 
 pub struct Conductor<'a> {
     pub store: &'a Store,
@@ -103,9 +122,17 @@ pub struct Conductor<'a> {
     /// during the pass; `None` where `config` is all there is.
     #[allow(clippy::type_complexity)]
     pub fresh: Option<&'a dyn Fn() -> Arc<crate::config::Config>>,
+    /// The hosts the ticket may be marked for, read again on each use;
+    /// `None` where no host is known (a direct run, most tests).
+    pub hosts: Option<&'a dyn Fn() -> HostFacts>,
 }
 
 impl Conductor<'_> {
+    /// The hosts the ticket may be marked for, as they stand now.
+    pub fn host_facts(&self) -> HostFacts {
+        self.hosts.map(|read| read()).unwrap_or_default()
+    }
+
     /// The repo's settings in force now: after a reload, the new file's.
     pub fn settings(&self) -> Settings<'_> {
         match self.fresh {
@@ -666,17 +693,25 @@ impl Conductor<'_> {
             }
             // Position is pure, so the window is judged here, against the
             // record the park is written to: a PR with no check is a wait until
-            // the window since the push has run out.
+            // the window since the push has run out. A ticket in an overlap
+            // wait shows that wait and runs no window, and merges main when
+            // the wait ends (t-991). At the merge step there is no window.
             let position = match derived.position {
                 Position::Wait {
-                    step: Step::WaitCi,
+                    step: step @ (Step::WaitCi | Step::Merge),
                     on: Wait::Pr(PrWait::NoChecks { mergeable }),
-                } => match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                    Some(report) => {
-                        return Ok(Report {
-                            outcome: Outcome::Park(report),
-                            alerts,
-                        });
+                } => match self.overlap_holds(ticket.id, step)? {
+                    Some(position) => position,
+                    None if step == Step::WaitCi => {
+                        match self.park_ci_missing(ticket.id, &facts, mergeable)? {
+                            Some(report) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Park(report),
+                                    alerts,
+                                });
+                            }
+                            None => derived.position,
+                        }
                     }
                     None => derived.position,
                 },

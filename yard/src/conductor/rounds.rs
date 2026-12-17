@@ -31,6 +31,14 @@ impl Limit {
         reason: super::step::ParkReason::RoundLimit,
     };
 
+    /// The default `fix_ci` node's limit: every round counts, a blocked
+    /// one too (ci-throughput.md, section 3).
+    pub const FIX_CI: Limit = Limit {
+        alert: Some(3),
+        park: 5,
+        reason: super::step::ParkReason::CiFailed,
+    };
+
     /// About to start `round` under this limit.
     pub fn starting(self, round: u32, acknowledged: bool) -> Rounds {
         Rounds {

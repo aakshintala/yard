@@ -3,6 +3,84 @@
 use super::*;
 
 impl Conductor<'_> {
+    /// [`Self::step`]'s `Diagnose` arm, in its own frame.
+    pub(super) fn diagnose_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let brief = self.with_earlier(brief, facts)?;
+        let brief = self.with_hosts(brief);
+        let (job, result) =
+            self.step_job(at, JobKind::Diagnose, worktree, brief, Vec::new(), None)?;
+        let JobOutput::Diagnosis(mut verdict) = result.output else {
+            return Err(unusable(step, JobKind::Diagnose, result));
+        };
+        // A test the diagnosis wrote is read from the worktree, so a
+        // build on another host has it (review-rounds.md, 2e).
+        if let Diagnosis::Confirmed {
+            written: true,
+            test_patch,
+            ..
+        } = &mut verdict
+        {
+            let diff = self.git.worktree_diff(worktree)?;
+            let lines = diff.lines().count();
+            let fault = match lines {
+                0 => Some("said it wrote a test, and the worktree's diff is empty".to_string()),
+                n if n > TEST_PATCH_LINES => Some(format!(
+                    "said it wrote one test, and the worktree's diff is {n} lines, \
+                         more than {TEST_PATCH_LINES}"
+                )),
+                _ => None,
+            };
+            if let Some(fault) = fault {
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!("the diagnose job {fault}"),
+                    logs: vec![result.log],
+                }));
+            }
+            // The test must reach the wip ref, or a build on another
+            // host starts without it.
+            if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
+                let error = failed["error"].as_str().unwrap_or_default();
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!(
+                        "the diagnose job wrote a test, and saving the worktree failed: {error}"
+                    ),
+                    logs: vec![result.log],
+                }));
+            }
+            *test_patch = Some(diff);
+        }
+        let host = match &verdict {
+            Diagnosis::Confirmed {
+                local: false,
+                host: Some(host),
+                ..
+            } => Some(host.clone()),
+            _ => None,
+        };
+        let diagnosed = |host_refused| Event::Diagnosed {
+            job,
+            report: result.log.clone(),
+            verdict: Some(verdict.clone()),
+            host_refused,
+            node: self.job_node(ticket, facts, step, Brief::Diagnose),
+        };
+        if let Some(host) = host {
+            return self.mark_diagnosed(ticket, &host, diagnosed);
+        }
+        Ok(self.append(ticket.id, &diagnosed(None))?)
+    }
+
     /// [`Self::step`]'s `Build` arm, in its own frame (t-470).
     pub(super) fn build_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun {
@@ -93,6 +171,29 @@ impl Conductor<'_> {
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
         let commit = need(&facts.head, "a commit")?;
+        // The diagnosis named a host whose local check proves the fix: a
+        // check anywhere else proves nothing, so a mark a role changed or
+        // cleared since, or a pass running on another host, parks the
+        // ticket for a ruling on its proof.
+        if let Some(host) = &facts.proof_host {
+            let marked = self.store.ticket(ticket.id)?.host_mark;
+            if marked.as_deref() != Some(host.as_str()) || self.host != *host {
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::NoCiJob,
+                    seen: format!(
+                        "the diagnosis proves the fix by the local check on host {host}, and \
+                         the ticket is {} while this pass runs on host {}",
+                        match &marked {
+                            Some(mark) => format!("marked host:{mark}"),
+                            None => "not marked for any host".to_string(),
+                        },
+                        self.host
+                    ),
+                    logs: Vec::new(),
+                }));
+            }
+        }
         // The head's job is sent back to repair a failed check.
         if let Some(failure) = facts.check_failed.as_ref() {
             let authors = authors.to_vec();
@@ -301,11 +402,16 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, step, worktree)? {
             return Ok(());
         }
-        // Main is in the branch: a check no rerun can help goes to yardd's
-        // own CI fix round, or parks (repos.md section 2).
+        // Main is in the branch: a check no rerun can help goes to its
+        // `fix_ci` job, else to yardd's own CI fix round, or parks
+        // (repos.md section 2).
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         // A repo that turned reruns off sends a failed check to the fix
@@ -315,6 +421,10 @@ impl Conductor<'_> {
                 "failed checks, not rerun (rerun_failed_checks is off): {}",
                 failed_names(pr).join(", ")
             );
+            self.note_cache_suspect(ticket, facts, pr)?;
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
@@ -341,9 +451,66 @@ impl Conductor<'_> {
                     "CI failed on {}; {RERUN_REFUSED}: {reason}",
                     failed_names(pr).join(", ")
                 );
+                self.note_cache_suspect(ticket, facts, pr)?;
+                if self.ci_failed(ticket, facts, pr)? {
+                    return Ok(());
+                }
                 self.ci_fix_or_park(ticket, facts, pr, seen, Some(reason))
             }
         }
+    }
+
+    /// A CI failure that stood after the rerun, the merge of main and its
+    /// repair: on a pipeline whose `wait_ci` `fail` leads to a `fix_ci`
+    /// job, record `wait_ci.failed` with the failed checks main's own red
+    /// does not name, and say so; the next pass starts the job
+    /// (ci-throughput.md, section 3). `false`: the caller parks as before.
+    fn ci_failed(&self, ticket: &Ticket, facts: &Facts, pr: Option<&PrRead>) -> Result<bool, Halt> {
+        if !self.shape(ticket).pipeline.fixes_ci() {
+            return Ok(false);
+        }
+        let commit = need(&facts.pushed, "a pushed commit")?.clone();
+        let failed = failed_names(pr);
+        // A repo with `ci_verdict` has had each test judged against main's
+        // failures already: its unforgiven tests are the new failures, and
+        // a failed check stays one, whatever main's own red names.
+        let verdict = self.settings().ci_verdict().is_some();
+        let new = match verdict {
+            true => self
+                .last_verdict(ticket.id, &commit)?
+                .map(|posted| posted.new)
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
+        // The ticket marked to fix main fixes main's failures too.
+        let red = match ticket.fixes_main || verdict {
+            true => None,
+            false => self.main_read(ticket)?.0,
+        };
+        let mut checks: Vec<String> = Vec::new();
+        for name in failed {
+            let mains = red
+                .as_ref()
+                .is_some_and(|red| red.failed.iter().any(|known| known == name));
+            if !mains && !checks.iter().any(|known| known == name) {
+                checks.push(name.to_string());
+            }
+        }
+        // Every failure is main's own: the red main waits, not a fix.
+        if checks.is_empty() {
+            return Ok(false);
+        }
+        let rerun_failed = facts.flake_rerun.as_ref() == Some(&commit);
+        self.append(
+            ticket.id,
+            &Event::CiFailed {
+                commit,
+                checks,
+                rerun_failed,
+                new,
+            },
+        )?;
+        Ok(true)
     }
 
     /// [`Self::step`]'s `MergeMain` arm, in its own frame (t-470).
@@ -810,6 +977,17 @@ impl Conductor<'_> {
     /// [`Self::step`]'s `Fix` arm, in its own frame (t-470).
     pub(super) fn fix_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun { ticket, facts, .. } = at;
+        // A CI failure the `wait_ci` `fail` edge sent on: the `fix_ci` job.
+        let shape = self.shape(ticket);
+        if facts.fix_owed != Some(ParkReason::WorkflowEdit)
+            && let Some(failure) = &facts.ci_failure
+            && shape
+                .pipeline
+                .job_due(shape, facts, Step::Fix)
+                .is_some_and(|node| node.kind == NodeType::Job(Brief::FixCi))
+        {
+            return self.fix_ci_step(at, brief, failure);
+        }
         let worktree = need(&facts.worktree, "a worktree")?;
         // A red main's fix sends only what leaves main red to a fix: a
         // pass that stopped after a review, or a mark set since, defers the

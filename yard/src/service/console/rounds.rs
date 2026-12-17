@@ -36,11 +36,11 @@ pub fn days(query: &str) -> Option<i64> {
 }
 
 /// `GET /api/rounds` over the last `days` days: `tickets`, `per_ticket[]`
-/// (`{rounds, tickets}`, buckets `0` to `4+`), `by_cause[]` (`{cause, rounds,
+/// (`{rounds, tickets}`, buckets `0` to `4+`), `fix_ci_rounds`, `by_cause[]` (`{cause, rounds,
 /// share}`, most rounds first) and `description_notes[]`, each `{filer,
 /// notes}`, most notes first, and `park_moves[]`, each `{reason, from, to,
 /// moves}`, most moves first; `parks[]` (`{reason, count, median_secs,
-/// p90_secs, repeat_share}`, most parks first), `waits[]` (`{condition,
+/// p90_secs, repeat_share, total_secs}`, most parks first), `waits[]` (`{condition,
 /// opened, open_secs, peak_tickets}`, longest open first), `waits_from` (ms:
 /// where the wait record starts for this window) and `unassisted`
 /// (`{count, total}`); `held[]` (`{reason, host, tickets, total_secs,
@@ -74,6 +74,7 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
                 "median_secs": p.median_secs,
                 "p90_secs": p.p90_secs,
                 "repeat_share": p.repeat_share,
+                "total_secs": p.total_secs,
             })
         })
         .collect();
@@ -131,6 +132,7 @@ pub fn report(store: &Store, days: i64) -> Result<Value, StoreError> {
     Ok(json!({
         "tickets": rounds.tickets,
         "per_ticket": per_ticket,
+        "fix_ci_rounds": rounds.fix_ci_rounds,
         "by_cause": by_cause,
         "description_notes": notes,
         "park_moves": park_moves,

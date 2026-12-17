@@ -1,45 +1,39 @@
 home "" 0 28 899 706 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 42 823 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 76 867 12 bg=#e0e0e0 ink=#806000
-home-list "" 0 96 899 638 bg=#e0e0e0 ink=#202020
-needs-you "" 12 100 875 194 bg=#e0e0e0 ink=#202020
-needs-recorded "" 12 104 875 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 28 112 843 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 62 148 735 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 62 170 735 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 807 159 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 62 198 738 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 62 220 738 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 810 209 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 62 248 738 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 62 270 738 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 810 259 61 12 bg=#e0e0e0 ink=#808080
-- "Roles" 0 294 899 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 335 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 339 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 373 835 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 411 835 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 449 835 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 487 835 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 516 899 32 bg=#e0e0e0 ink=#808080
-- "#" 16 556 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 556 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 560 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 592 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 592 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 596 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 628 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 628 820 20 bg=#e0e0e0 ink=#202020
-- "1" 878 632 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 664 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 664 835 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 700 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 700 835 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 736 22 20 under the bar
-- "Flaky tests" 48 736 835 20 under the bar
-- "Yard" 0 764 899 32 under the bar
-home-system "" 0 796 899 36 under the bar label="System"
-- "System" 16 804 867 20 empty
+home-list "" 0 28 899 706 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 35 61 34 bg=#e0e0e0 ink=#202020
+home-health "" 85 45 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 88 46 10 12 bg=#008020 ink=#e0e0e0
+home-settings "" 839 30 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Channels" 0 82 899 32 bg=#e0e0e0 ink=#808080
+- "#" 16 122 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 122 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 126 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 158 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 158 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 162 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 194 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 194 820 20 bg=#e0e0e0 ink=#202020
+- "1" 878 198 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 230 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 230 835 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 266 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 266 835 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 302 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 302 835 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 330 899 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 371 835 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 409 835 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 447 835 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 485 835 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 523 835 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 552 899 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 584 899 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 592 848 20 bg=#e0e0e0 ink=#202020
+- "11" 874 596 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 620 899 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 628 867 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 656 899 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 664 867 20 bg=#e0e0e0 ink=#202020
 home-new "" 831 674 52 52 bg=#e0e0e0 ink=#202020 label="New thread"
 - "+" 852 690 9 21 bg=#e0e0e0 ink=#202020
 home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060
