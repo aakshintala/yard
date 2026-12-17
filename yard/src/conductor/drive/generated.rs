@@ -43,7 +43,9 @@ impl Conductor<'_> {
     /// with no repair job: the merge, its generated files already main's
     /// copy, is committed, then the entries' commands run on this host in
     /// order, joined by `&&`, as one check job and what they write is
-    /// committed as "regenerate <globs> after merging main". The job, state and log returned are that job's,
+    /// committed as "regenerate <globs> after merging main", its body naming
+    /// each file it changes that is not main's copy ([`regenerate_message`]).
+    /// The job, state and log returned are that job's,
     /// with why it failed; the caller judges the head as it judges a repair
     /// job's. A pass that died after the merge commit runs the commands again
     /// on it. `regenerates` is not empty.
@@ -123,9 +125,52 @@ impl Conductor<'_> {
             return Ok((job, state, result.log, Some(why)));
         }
         if self.git.changed(worktree)? {
-            let message = format!("regenerate {globs} after merging main");
-            self.git.commit(worktree, &message)?;
+            // Compared with main's copy, not the branch's from before the
+            // merge, which was drawn on an older base (D-910-1).
+            let differ = self.git.differ_from(worktree, main)?;
+            self.git
+                .commit(worktree, &regenerate_message(&globs, &differ))?;
         }
         Ok((job, state, result.log, None))
+    }
+}
+
+/// The regenerate commit's message: "regenerate <globs> after merging main",
+/// then the files it changes that differ from main's copy, drawings the
+/// branch's code changed, which review must look at (D-910-1).
+pub(super) fn regenerate_message(globs: &str, differ: &[String]) -> String {
+    let title = format!("regenerate {globs} after merging main");
+    if differ.is_empty() {
+        return format!("{title}\n\nEvery file it changes is main's copy.");
+    }
+    let files: Vec<String> = differ.iter().map(|path| format!("- {path}")).collect();
+    format!(
+        "{title}\n\nThese differ from main's copy: the branch's code draws them.\n{}",
+        files.join("\n")
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::regenerate_message;
+
+    #[test]
+    fn the_message_lists_the_files_that_differ_from_main_after_merging_main() {
+        let differ = vec![
+            "app/screens/home.txt".to_string(),
+            "app/screens/thread.txt".to_string(),
+        ];
+        assert_eq!(
+            regenerate_message("app/screens/*.txt", &differ),
+            "regenerate app/screens/*.txt after merging main\n\n\
+             These differ from main's copy: the branch's code draws them.\n\
+             - app/screens/home.txt\n\
+             - app/screens/thread.txt"
+        );
+        assert_eq!(
+            regenerate_message("app/screens/*.txt", &[]),
+            "regenerate app/screens/*.txt after merging main\n\n\
+             Every file it changes is main's copy."
+        );
     }
 }
