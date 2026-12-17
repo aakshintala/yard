@@ -7,40 +7,38 @@ ticket-block "" 16 81 358 132 bg=#e0e0e0 ink=#202020
 - "Waiting on answers to its questions. Since 2 Dec 10:40." 50 135 312 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 159 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 159 47 20 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 229 358 168 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 229 358 100 bg=#e0e0e0 ink=#202020
 - "State" 28 241 96 20 bg=#e0e0e0 ink=#606060
 - "●" 136 241 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked" 154 241 43 20 bg=#e0e0e0 ink=#202020
-- "Threads" 28 269 96 60 bg=#e0e0e0 ink=#606060
-- "t-49 stopped in questions: The builder has questions before it can go on" 136 269 226 60 bg=#e0e0e0 ink=#202020 label="t-49 stopped in questions: The builder has questions before it can go on"
-- "Filed" 28 337 96 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 136 337 226 20 bg=#e0e0e0 ink=#202020
-- "Issue #5290" 28 365 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
-- "Activity" 16 425 51 21 bg=#e0e0e0 ink=#202020
-- "4 steps, 0 failures" 75 430 299 12 bg=#e0e0e0 ink=#606060
-- "Expand all" 28 456 64 20 bg=#e0e0e0 ink=#202020
-- "✓" 16 490 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Filed" 36 490 30 20 bg=#e0e0e0 ink=#202020
-- "Filed" 73 494 138 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40 – 2 Dec 10:40" 219 494 138 12 bg=#e0e0e0 ink=#808080
-- "▸" 365 490 9 20 bg=#e0e0e0 ink=#808080
-- "●" 16 528 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Build" 36 528 31 20 bg=#e0e0e0 ink=#202020
-- "Parked: waiting on answers to its questions" 75 526 212 24 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 295 532 62 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 528 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 10:40" 40 562 62 20 bg=#e0e0e0 ink=#808080
-- "Claimed on box" 110 562 264 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 40 586 62 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1 found" 110 586 264 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 40 610 62 40 bg=#e0e0e0 ink=#808080
-- "Parked: waiting on answers to its questions" 110 610 264 40 bg=#e0e0e0 ink=#202020
-- "Sessions" 16 678 60 21 bg=#e0e0e0 ink=#202020
-- "2" 84 683 290 12 bg=#e0e0e0 ink=#606060
-- "Review review" 16 713 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 717 234 12 bg=#e0e0e0 ink=#606060
-- "Build" 16 753 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 757 292 12 bg=#e0e0e0 ink=#606060
+- "Filed" 28 269 96 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 136 269 226 20 bg=#e0e0e0 ink=#202020
+- "Issue #5290" 28 297 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
+- "Activity" 16 357 51 21 bg=#e0e0e0 ink=#202020
+- "4 steps, 0 failures" 75 362 299 12 bg=#e0e0e0 ink=#606060
+- "Expand all" 28 388 64 20 bg=#e0e0e0 ink=#202020
+- "✓" 16 422 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Filed" 36 422 30 20 bg=#e0e0e0 ink=#202020
+- "Filed" 73 426 138 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40 – 2 Dec 10:40" 219 426 138 12 bg=#e0e0e0 ink=#808080
+- "▸" 365 422 9 20 bg=#e0e0e0 ink=#808080
+- "●" 16 460 12 20 bg=#e0e0e0 ink=#806000 label="parked"
+- "Build" 36 460 31 20 bg=#e0e0e0 ink=#202020
+- "Parked: waiting on answers to its questions" 75 458 212 24 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 295 464 62 12 bg=#e0e0e0 ink=#808080
+- "▾" 365 460 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 10:40" 40 494 62 20 bg=#e0e0e0 ink=#808080
+- "Claimed on box" 110 494 264 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 40 518 62 20 bg=#e0e0e0 ink=#808080
+- "Questions: 1 found" 110 518 264 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 40 542 62 40 bg=#e0e0e0 ink=#808080
+- "Parked: waiting on answers to its questions" 110 542 264 40 bg=#e0e0e0 ink=#202020
+- "Sessions" 16 610 60 21 bg=#e0e0e0 ink=#202020
+- "2" 84 615 290 12 bg=#e0e0e0 ink=#606060
+- "Review review" 16 645 88 20 bg=#e0e0e0 ink=#202020
+- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 112 649 234 12 bg=#e0e0e0 ink=#606060
+- "Build" 16 685 30 20 bg=#e0e0e0 ink=#202020
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 54 689 292 12 bg=#e0e0e0 ink=#606060
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

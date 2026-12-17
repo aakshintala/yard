@@ -285,6 +285,8 @@ fn answer_opens_the_question_else_the_newest_thread_else_the_takers_direct_conve
     let fake = Arc::new(Fake::console());
     let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == "t-49").unwrap().1).unwrap();
     d["question"] = Value::Null;
+    // A park opens no thread now: this one is a thread an old park opened.
+    d["threads"] = json!([{"place": "General", "title": "t-49 stopped in questions", "topic": 1}]);
     fake.serve("/api/tickets/t-49", d.to_string());
     let mut rt = opened(&fake, PHONE, "t-49");
     click(&mut rt, "ticket-answer");

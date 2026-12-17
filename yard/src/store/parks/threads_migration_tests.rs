@@ -8,7 +8,7 @@ use crate::store::{NewPost, OWNER, PostKind, Store};
 fn migrate(store: &Store) {
     let (_, sql) = crate::store::MIGRATIONS
         .iter()
-        .find(|(name, _)| *name == "202612171200_park_threads")
+        .find(|(name, _)| *name == "202612171300_park_threads")
         .unwrap();
     store
         .conn
