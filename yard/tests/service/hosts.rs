@@ -98,7 +98,7 @@ fn a_host_whose_worker_drops_holds_its_tickets_in_one_condition_alerted_once() {
 
     let _again = fake_worker(&world.shared, "far-host", &["example/widgets"]);
     world.tick();
-    assert_eq!(waits(&world, PostKind::Note), Vec::<String>::new());
+    assert_eq!(waits(&world, PostKind::Post), Vec::<String>::new());
     let status = world.ask(&["status"]).value;
     assert_eq!(status["conditions"], json!([]));
 }

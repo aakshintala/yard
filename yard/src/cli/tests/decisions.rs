@@ -86,7 +86,7 @@ fn a_read_records_the_readers_first_pick_up_and_a_second_changes_nothing() {
     let world = World::new("board-pick-up");
     world
         .yard(&[
-            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
         ])
         .unwrap();
     world.yard(&["read", "--for", "flywheel"]).unwrap();
@@ -104,7 +104,7 @@ fn a_read_for_a_role_by_another_caller_records_no_pick_up_by_that_role() {
     let world = World::new("board-pick-up-other");
     world
         .yard(&[
-            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
         ])
         .unwrap();
     world
@@ -122,7 +122,7 @@ fn a_read_by_id_or_topic_records_a_pick_up_by_the_calling_role_only() {
     let world = World::new("board-pick-up-id");
     world
         .yard(&[
-            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
         ])
         .unwrap();
     world.yard(&["read", "--id", "1"]).unwrap();
@@ -147,7 +147,7 @@ fn a_reply_with_a_question_mark_that_does_not_tag_the_owner_says_so_and_still_po
         .insert("flywheel".to_string(), crate::config::Role::default());
     world
         .yard(&[
-            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
         ])
         .unwrap();
     let reply = [
@@ -155,7 +155,7 @@ fn a_reply_with_a_question_mark_that_does_not_tag_the_owner_says_so_and_still_po
         "--from",
         "flywheel",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         "1",
     ];
@@ -187,7 +187,7 @@ fn a_read_by_id_prints_the_body_as_stored_with_no_newline_added() {
     let world = World::new("board-raw");
     world
         .yard(&[
-            "post", "--from", "owner", "--to", "all", "--kind", "note", "--text", "hello\n",
+            "post", "--from", "owner", "--to", "all", "--kind", "post", "--text", "hello\n",
         ])
         .unwrap();
     let body = world.yard(&["read", "--id", "1"]).unwrap();
@@ -409,10 +409,8 @@ fn a_decision_in_the_millisecond_of_the_activations_seen_at_is_guarded() {
                     "decision",
                     "--ticket",
                     "t-1",
-                    "--headline",
-                    "Rule on the ticket",
                     "--text",
-                    text,
+                    &format!("Rule on the ticket\n{text}"),
                 ],
             )
             .unwrap();
@@ -456,8 +454,6 @@ fn a_repo_decision_in_the_millisecond_of_the_activations_seen_at_is_guarded() {
             "post",
             "--from",
             role,
-            "--headline",
-            "Rule for the repo",
             "--kind",
             "decision",
             "--reach",
@@ -495,7 +491,7 @@ fn a_decision_recorded_while_the_brief_is_built_is_guarded_once_the_activation_r
     let mut world = parked_on_questions("guard-brief-time");
     world.activate_flywheel();
     let note = world.value(&[
-        "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+        "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
     ]);
     let subject = crate::store::Subject::parse(&format!("post:{}", note["id"])).unwrap();
     let store = Store::open(&world.config.database, world.clock.clone())
@@ -614,11 +610,9 @@ fn a_ratified_decision_is_never_listed_as_an_owners_answer() {
             "--from",
             "flywheel",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &decision,
-            "--headline",
-            "Ratified for this repo",
             "--text",
             &ratify,
         ])

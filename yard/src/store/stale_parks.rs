@@ -259,7 +259,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".into(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: Some(id),
                 reply_to: Some(topic),
                 body: "looking at the log".into(),
@@ -444,7 +444,7 @@ mod tests {
                     if counter.fetch_add(1, Ordering::SeqCst) + 1 == fire_at {
                         let wrote = other.execute(
                             "INSERT INTO posts (at, sender, addressee, kind, reply_to, body, topic, ticket)
-                             VALUES (?1, 'flywheel', 'owner', 'reply', ?2, 'on it', ?2, ?3)",
+                             VALUES (?1, 'flywheel', 'owner', 'post', ?2, 'on it', ?2, ?3)",
                             rusqlite::params![at, topic, id.0],
                         );
                         if wrote.is_ok() {
@@ -505,10 +505,10 @@ mod tests {
             thread
                 .replies
                 .iter()
-                .all(|post| post.kind != PostKind::Closed),
-            "resolving closes nothing"
+                .all(|post| post.kind != PostKind::Post || post.sender != "yardd"),
+            "resolving writes only its event"
         );
-        assert!(thread.open, "the thread stays open");
+        assert!(!thread.open, "the resolved thread is settled");
         assert!(
             thread.needs(OWNER).is_none(),
             "nothing on it needs the owner"
@@ -612,7 +612,7 @@ mod tests {
                 .new_post(&NewPost {
                     sender: sender.into(),
                     addressee: None,
-                    kind: PostKind::Reply,
+                    kind: PostKind::Post,
                     ticket: Some(id),
                     reply_to: Some(alert),
                     body: "still here".into(),
@@ -646,7 +646,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".into(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: Some(id),
                 reply_to: Some(topic),
                 body: "looking at the log".into(),
