@@ -57,7 +57,7 @@ pub fn admission(
     // wait with them. The admission lock keeps two admissions from both
     // taking the last lane.
     let _admitting = shared.admission();
-    if let Some(refused) = refused(&shared.lock(), config, shared, None, id) {
+    if let Some(refused) = refused(&shared.lock(), config, shared, None, None, id) {
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
@@ -103,7 +103,14 @@ pub fn admission(
         }));
     }
     let judged = (!local).then_some(host.as_str());
-    if let Some(refused) = refused(&shared.lock(), config, shared, judged, id) {
+    if let Some(refused) = refused(
+        &shared.lock(),
+        config,
+        shared,
+        judged,
+        Some(&ticket.repo),
+        id,
+    ) {
         return Ok(Err(refused));
     }
     // The close in force: a request neither the close's own park nor the
@@ -236,7 +243,7 @@ pub fn admission(
     }
     let mut state = shared.lock();
     // Paused or a worker gone while the store was read.
-    if let Some(refused) = refused(&state, config, shared, judged, id) {
+    if let Some(refused) = refused(&state, config, shared, judged, Some(&ticket.repo), id) {
         return Ok(Err(refused));
     }
     state.running.insert(id);
@@ -507,7 +514,8 @@ pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreEr
     Ok(parked)
 }
 
-/// Why `state` refuses a pass over `id`: launching is paused, one runs, a
+/// Why `state` refuses a pass over `id`: launching is paused, globally or
+/// for its `repo` when that is known, one runs, a
 /// job of it has not stopped, `host` is not in `[hosts]`, or `host`'s worker
 /// is not connected or has not registered.
 fn refused(
@@ -515,10 +523,13 @@ fn refused(
     config: &Config,
     shared: &Shared,
     host: Option<&str>,
+    repo: Option<&str>,
     id: TicketId,
 ) -> Option<Refusal> {
     if state.paused {
         Some(Refusal::Paused)
+    } else if let Some(repo) = repo.filter(|repo| state.paused_repos.contains_key(*repo)) {
+        Some(Refusal::RepoPaused(repo.to_string()))
     } else if state.running.contains(&id) {
         Some(Refusal::PassRunning(id))
     } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {
