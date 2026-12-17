@@ -70,6 +70,7 @@ pub struct FakeGitHub {
     /// The `within` of each bounded PR read, oldest first.
     read_limits: RefCell<Vec<std::time::Duration>>,
     die_after_rerun: Cell<bool>,
+    rerun_again: Cell<bool>,
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
@@ -189,6 +190,7 @@ impl FakeGitHub {
             read_clock: RefCell::new(None),
             read_limits: RefCell::new(Vec::new()),
             die_after_rerun: Cell::new(false),
+            rerun_again: Cell::new(false),
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
@@ -683,6 +685,12 @@ impl FakeGitHub {
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
         self.die_after_rerun.set(true);
+    }
+
+    /// Let `rerun_failed` rerun the failed checks of a commit it already
+    /// reran, as GitHub does for a run on an attempt past its first.
+    pub fn rerun_commits_again(&self) {
+        self.rerun_again.set(true);
     }
 
     /// Make the next `create_issue` file the issue and then fail, as a pass
@@ -1187,7 +1195,7 @@ impl GitHub for FakeGitHub {
         }
         let mut runs = Vec::new();
         let mut rerun = false;
-        let first = !self.reruns.borrow().contains(commit);
+        let first = self.rerun_again.get() || !self.reruns.borrow().contains(commit);
         if self
             .extra_runs
             .borrow()

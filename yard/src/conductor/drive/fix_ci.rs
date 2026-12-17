@@ -188,11 +188,15 @@ impl Conductor<'_> {
         // none seen parks, and the park lets the next pass ask afresh.
         if facts.flake_asked.as_ref() == Some(commit) {
             let Reruns { runs, tests } = github.past_reruns(&ticket.repo, commit)?;
-            let before = &facts.flake_asked_runs;
+            // No baseline (an ask recorded before `runs` existed) leaves
+            // nothing provably newer: it parks.
+            let before = facts.flake_asked_runs.as_deref();
             let newer = |now: &RunAttempt| {
-                !before
-                    .iter()
-                    .any(|then| then.run == now.run && then.attempt >= now.attempt)
+                before.is_some_and(|before| {
+                    !before
+                        .iter()
+                        .any(|then| then.run == now.run && then.attempt >= now.attempt)
+                })
             };
             let runs: Vec<RunAttempt> = runs.into_iter().filter(newer).collect();
             if !runs.is_empty() {
@@ -208,7 +212,7 @@ impl Conductor<'_> {
             let lifted = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,
-                runs: Vec::new(),
+                runs: None,
             };
             self.append_all(ticket.id, &[lifted])?;
             return Err(Halt::Park(ParkReport {
@@ -227,7 +231,7 @@ impl Conductor<'_> {
         let asked = Event::FlakeRerunAsked {
             commit: commit.clone(),
             declined: false,
-            runs: before,
+            runs: Some(before),
         };
         self.append_all(ticket.id, &[asked])?;
         // An error says nothing of whether the request was taken: it stays
@@ -237,7 +241,7 @@ impl Conductor<'_> {
             let declined = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,
-                runs: Vec::new(),
+                runs: None,
             };
             self.append_all(ticket.id, &[declined])?;
         }
