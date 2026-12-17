@@ -25,6 +25,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(super) mod mention;
 pub(crate) mod rail;
 mod post_link;
 
@@ -104,6 +105,8 @@ pub struct Thread {
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
     quoting: Option<u64>,
+    /// The role list the Mac reply's `@` has open (`mention.rs`).
+    mention: Option<mention::Mention>,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
@@ -338,6 +341,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         rail_open: false,
         find,
         quoting: None,
+        mention: None,
         goto,
         lit: None,
         cards,
@@ -710,6 +714,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
         return;
     };
     let draft = rich::to_markdown(&t.draft);
+    let tags = rich::tags(&t.draft);
     let words = draft.trim().to_owned();
     let pick = t.cards.pick.clone();
     if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
@@ -770,7 +775,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 &sent,
                 &up.all(),
             )),
-            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting)),
+            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting, &tags)),
         };
         (up, wrote)
     };
@@ -961,6 +966,7 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
         return;
     };
     if t.draft.is_rich() {
+        mention::follow(t, &t.before.clone());
         rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()));
     }
     t.before = t.draft.text.clone();
@@ -1320,13 +1326,13 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
     out
 }
 
-/// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
+/// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
     let field = TextArea::new(&t.draft)
-        .auto_grow(2, 8)
+        .auto_grow(2, 64)
         .width(None)
         .placeholder(bar::placeholder(t, device.phone))
         .label("Reply")
@@ -1339,7 +1345,7 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         });
     let field = match device.phone {
         true => super::phone_box::area(field, to, device),
-        false => mac_box::area(field, to),
+        false => mac_box::area(field, to, 2, device),
     };
     let field = field.build(k).key("reply");
     let mut out = col()
@@ -1370,6 +1376,9 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     }
     if let Some(line) = quoted(t, k) {
         out = out.child(line);
+    }
+    if !device.phone {
+        out = out.children(mention::panel(t, k));
     }
     let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
@@ -1489,7 +1498,7 @@ pub(crate) mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
+        KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
         texts, until,
     };
 
@@ -2472,19 +2481,31 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn the_reply_box_grows_to_eight_lines() {
+    /// The reply's height with `n` lines in it, in a window of `size`.
+    fn reply_height(size: (f32, f32), n: usize) -> f32 {
         let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, crate::ui_tests::MAC, 10);
-        let one = rect(&rt, "reply")[3];
-        rt.update(|st, _| {
+        let mut rt = opened(&fake, size, 10);
+        rt.update(move |st, _| {
             if let Screen::Thread(t) = st.top_mut() {
-                t.draft = TextEdit::new("line\n".repeat(20));
+                t.draft = TextEdit::new("line\n".repeat(n));
             }
         });
-        rt.frame(1.0 / 60.0);
-        let tall = rect(&rt, "reply")[3];
-        assert!(tall > one * 2.5 && tall < one * 6.0, "{one} then {tall}");
+        (0..90).map(|_| rt.frame(1.0 / 60.0)).for_each(drop);
+        rect(&rt, "reply")[3]
+    }
+
+    #[test]
+    fn the_reply_box_grows_to_forty_percent_of_the_window_then_scrolls() {
+        let (h, tall_h) = (MAC.1, 1400.0);
+        let eight = reply_height(MAC, 8);
+        let twenty = reply_height(MAC, 20);
+        let sixty = reply_height(MAC, 60);
+        // Past eight lines it still grows, to the share of the window's height and no further.
+        assert!(twenty > eight + 20.0, "{eight} then {twenty}");
+        assert!(sixty <= h * 0.4 + 0.5 && sixty > h * 0.4 - 20.0, "{sixty}");
+        // A taller window lets it grow taller.
+        let taller = reply_height((MAC.0, tall_h), 60);
+        assert!(taller <= tall_h * 0.4 + 0.5 && taller > sixty + 100.0, "{taller}");
     }
 
     #[test]

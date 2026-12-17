@@ -51,6 +51,22 @@ fn listish(b: Block) -> bool {
     b.is_list() || b == Block::Quote
 }
 
+/// The roles the box's pills name, once each, in the order they stand: the tags a reply is sent
+/// with (console-api.md: a tag comes from a pick, never from a name in the text).
+pub fn tags(edit: &TextEdit) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if edit.is_rich() {
+        for m in edit.marks() {
+            if let Mark::Pill(id) = &m.mark
+                && !out.contains(id)
+            {
+                out.push(id.clone());
+            }
+        }
+    }
+    out
+}
+
 /// The Markdown the box holds: `**`, `_`, `~~`, `[text](url)`, `- `, `1. `, `> `, backticks, a
 /// fence and `@role`. Markdown characters typed as plain text are escaped; code is not.
 pub fn to_markdown(edit: &TextEdit) -> String {
@@ -65,12 +81,23 @@ pub fn to_markdown(edit: &TextEdit) -> String {
     while i < spans.len() {
         let b = block_at(edit, i);
         if b == Block::Code {
-            out.push("```".into());
+            let start = i;
             while i < spans.len() && block_at(edit, i) == Block::Code {
-                out.push(text[spans[i].0..spans[i].1].to_owned());
                 i += 1;
             }
-            out.push("```".into());
+            let code: Vec<&str> = spans[start..i].iter().map(|&(s, e)| &text[s..e]).collect();
+            // A fence longer than any line of backticks in the code, so none of them closes it.
+            let run = code
+                .iter()
+                .map(|l| l.trim())
+                .filter(|l| l.chars().all(|c| c == '`'))
+                .map(str::len)
+                .max()
+                .unwrap_or(0);
+            let fence = "`".repeat((run + 1).max(3));
+            out.push(fence.clone());
+            out.extend(code.into_iter().map(str::to_owned));
+            out.push(fence);
             continue;
         }
         let (s, e) = spans[i];
@@ -295,8 +322,24 @@ fn escape(seg: &str, before: Option<char>, after: Option<char>, start: bool) -> 
     out
 }
 
+/// The length of the fence a line opens a code block with: three backticks or more, then
+/// nothing with a backtick in it.
+fn fence_len(line: &str) -> Option<usize> {
+    let n = line.len() - line.trim_start_matches('`').len();
+    (n >= 3 && !line[n..].contains('`')).then_some(n)
+}
+
 fn fence(line: &str) -> bool {
-    line.trim_end() == "```" || (line.starts_with("```") && !line[3..].contains('`'))
+    fence_len(line).is_some()
+}
+
+/// Whether `line` ends a code block opened with `n` backticks: up to three spaces, then at least
+/// `n` backticks and nothing else.
+fn closes(line: &str, n: usize) -> bool {
+    let line = line.trim_end();
+    let lead = line.len() - line.trim_start_matches(' ').len();
+    let rest = &line[lead..];
+    lead <= 3 && rest.len() >= n && rest.chars().all(|c| c == '`')
 }
 
 /// The block a Markdown line is and the rest of it.
@@ -346,9 +389,9 @@ pub fn from_markdown(md: &str, roles: &[String]) -> TextEdit {
     let mut after_list = false;
     while i < lines.len() {
         let l = lines[i];
-        if fence(l) {
+        if let Some(n) = fence_len(l) {
             i += 1;
-            while i < lines.len() && lines[i].trim_end() != "```" {
+            while i < lines.len() && !closes(lines[i], n) {
                 push(lines[i], Vec::new(), Block::Code);
                 i += 1;
             }
@@ -593,7 +636,20 @@ fn link(s: &str, i: usize) -> Option<(&str, String, usize)> {
         j += 1;
     };
     let rest = s.get(close + 1..)?.strip_prefix('(')?;
-    let end = rest.find(')')?;
+    // The url ends at the `)` that closes the `(` it follows: a pair inside it is part of it.
+    let mut depth = 0usize;
+    let end = rest.bytes().position(|c| match c {
+        b'(' => {
+            depth += 1;
+            false
+        }
+        b')' if depth == 0 => true,
+        b')' => {
+            depth -= 1;
+            false
+        }
+        _ => false,
+    })?;
     let url = &rest[..end];
     if url.contains(char::is_whitespace) {
         return None;
@@ -938,17 +994,20 @@ pub fn apply_link(edit: &mut TextEdit, form: &LinkForm) {
     if url.is_empty() {
         return;
     }
-    let words = match form.text.text.trim() {
-        "" => url,
+    // The Text as typed: a space at its edge stays in the box, outside the link.
+    let words = match form.text.text.as_str() {
+        t if t.trim().is_empty() => url,
         t => t,
     };
+    let lead = words.len() - words.trim_start().len();
+    let end = words.trim_end().len();
     let (a, b) = form.range;
     edit.undo_group(|e| {
         if e.text.get(a..b) != Some(words) {
             e.set_selection(a, b);
             e.insert(words);
         }
-        e.set_selection(a, a + words.len());
+        e.set_selection(a + lead, a + end);
         e.set_link(Some(url));
         e.set_caret(a + words.len());
     });
@@ -1263,6 +1322,56 @@ mod tests {
             to_markdown(&e),
             "go [https://example.com](https://example.com)"
         );
+    }
+
+    #[test]
+    fn a_code_block_holding_a_fence_is_written_with_a_longer_one_and_read_back_whole() {
+        for body in ["```", "a\n```\nb", "````\nx\n```", "``` js", "  ```"] {
+            let edit = from_markdown(&format!("`````\n{body}\n`````"), &roles());
+            assert_eq!(edit.text, body, "read with a five-backtick fence");
+            let md = to_markdown(&edit);
+            let fence = md.lines().next().unwrap();
+            assert!(
+                fence.chars().all(|c| c == '`') && fence.len() >= 3,
+                "{md:?}"
+            );
+            let again = from_markdown(&md, &roles());
+            assert_eq!(again.text, body, "round trip of {md:?}");
+            assert_eq!(to_markdown(&again), md);
+        }
+        // A line of backticks in the code needs a fence longer than it.
+        let edit = from_markdown("````\n```\ncode\n```\n````\nafter", &roles());
+        assert_eq!(edit.text, "```\ncode\n```\nafter");
+        assert_eq!(to_markdown(&edit), "````\n```\ncode\n```\n````\nafter");
+    }
+
+    #[test]
+    fn a_link_url_with_balanced_parentheses_is_read_whole() {
+        let e = from_markdown("see [docs](https://example.com/a_(b)) now", &roles());
+        assert_eq!(e.text, "see docs now");
+        // Written back, the parentheses are encoded, which reads back whole too.
+        assert_eq!(
+            to_markdown(&e),
+            "see [docs](https://example.com/a_%28b%29) now"
+        );
+        round("[docs](https://example.com/a_%28b%29)");
+        let nested = from_markdown(
+            "[x](https://example.com/a_(b_(c))) and [y](https://example.com/z)",
+            &roles(),
+        );
+        assert_eq!(nested.text, "x and y");
+    }
+
+    #[test]
+    fn a_link_keeps_the_edge_spaces_of_the_selection_outside_it() {
+        let mut e = from_markdown("a docs b", &roles());
+        e.set_selection(1, 7);
+        let mut form = link_form(&e);
+        assert_eq!(form.text.text, " docs ");
+        form.url = TextEdit::new("https://example.com");
+        apply_link(&mut e, &form);
+        assert_eq!(e.text, "a docs b", "the spaces stay in the box");
+        assert_eq!(to_markdown(&e), "a [docs](https://example.com) b");
     }
 
     #[test]

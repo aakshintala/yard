@@ -616,6 +616,10 @@ pub(super) fn changed(st: &mut State) {
 }
 
 fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // On iPhone Tab is still the way to the rows' Copy buttons; only the Mac's box picks with it.
+    if st.device.phone && ev.key == rune::Key::Tab {
+        return false;
+    }
     let Some(c) = find(st) else {
         return false;
     };
@@ -1091,8 +1095,10 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     }
     let (sending, checking) = (c.sending, c.checking());
     let field = mac_box::area(
-        compose::area(&c.draft, sending, &c.draft.empty_text(), hooks).auto_grow(1, 8),
+        compose::area(&c.draft, sending, &c.draft.empty_text(), hooks),
         Target::NewThread,
+        1,
+        device,
     )
     .build(k)
     .key("compose-text");
@@ -1140,7 +1146,7 @@ pub(crate) mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
+        KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
         runtime, texts, until,
     };
 
@@ -1332,6 +1338,48 @@ pub(crate) mod tests {
         });
         assert_eq!(thread, Some(75));
         assert_eq!(read(&mut rt, State::depth), 3);
+    }
+
+    #[test]
+    fn the_mac_new_thread_box_grows_to_forty_percent_of_the_window_then_scrolls() {
+        let height = |size: (f32, f32), n: usize| {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, "channel-identities");
+            rt.update(move |st, _| {
+                if let Some(e) = draft(st) {
+                    *e = TextEdit::new("line\n".repeat(n));
+                }
+            });
+            for _ in 0..90 {
+                rt.frame(1.0 / 60.0);
+            }
+            rect(&rt, "compose-text")[3]
+        };
+        let (eight, twenty, sixty) = (height(MAC, 8), height(MAC, 20), height(MAC, 60));
+        assert!(twenty > eight + 20.0, "{eight} then {twenty}");
+        assert!(sixty <= MAC.1 * 0.4 + 0.5 && sixty > MAC.1 * 0.4 - 20.0, "{sixty}");
+        let taller = height((MAC.0, 1400.0), 60);
+        assert!(taller <= 1400.0 * 0.4 + 0.5 && taller > sixty + 100.0, "{taller}");
+    }
+
+    #[test]
+    fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, "channel-identities");
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "@sur");
+        assert!(has(&rt, "compose-panel") && has(&rt, "choice-surveyor"));
+        press(&mut rt, Key::Tab);
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "compose-panel"));
+        let text = channel(&mut rt, |c| c.draft.text().to_owned());
+        assert_eq!(text, "@surveyor ");
+        // Tab with the panel shut goes on to Send, as it does in plain text.
+        typed(&mut rt, "look");
+        press(&mut rt, Key::Tab);
+        let on_send = rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("compose-send"));
+        assert!(on_send, "the next Tab moves to Send");
     }
 
     #[test]

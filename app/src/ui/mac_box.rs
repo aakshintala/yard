@@ -9,7 +9,7 @@ use rune_kit::{Popover, TextInput};
 
 use super::attach::{self, Target};
 use super::rich::{self, Format, LinkForm, Tab};
-use super::{Device, State, channel, home, icons, thread};
+use super::{Device, State, channel, icons, thread};
 
 /// The prefs key that keeps whether the formatting row is shown.
 const FORMATTING: &str = "box:formatting";
@@ -138,11 +138,6 @@ fn send(st: &mut State, to: Target) {
     }
 }
 
-/// The roles a pasted `@name` becomes a pill for.
-fn roles(st: &mut State) -> Vec<String> {
-    thread::roles(home::nav(st))
-}
-
 /// The parts the screen builds: the field, Send, and whether it is sending.
 pub struct Parts<'a> {
     pub to: Target,
@@ -152,10 +147,19 @@ pub struct Parts<'a> {
     pub sending: bool,
 }
 
+/// The tallest the field grows, as a share of the window's height (app.md, The box on the Mac).
+const TALLEST: f32 = 0.4;
+
 /// The field drawn plain inside the box, its keys read first. The new-thread box reads them in
-/// its own preview (`channel`), after its `@` panel.
-pub fn area(field: TextArea, to: Target) -> TextArea {
-    let field = field.plain();
+/// its own preview (`channel`), after its `@` panel. It grows with its text up to 40% of the
+/// window's height, then scrolls; the caller gives its fewest lines.
+pub fn area(field: TextArea, to: Target, lines: usize, device: &Device) -> TextArea {
+    let mut field = field.plain().auto_grow(lines, 1000);
+    // The cap is on the text inside the field's padding of 8 points a side. The window's size
+    // is known once it has been drawn.
+    if device.pane[1] > 0.0 {
+        field = field.max_height(device.pane[1] * TALLEST - 16.0);
+    }
     match to {
         Target::Reply(_) => field
             .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| key(st, to, ev, tx)),
@@ -278,6 +282,11 @@ fn format(st: &mut State, to: Target, f: Format, tx: &mut Tx) {
 
 /// The @ control: types `@`, which opens the role list where the box has one.
 fn mention(st: &mut State, to: Target, tx: &mut Tx) {
+    if let Target::Reply(id) = to {
+        thread::mention::open(st, id);
+        tx.focus(field_key(to), true);
+        return;
+    }
     let Some(edit) = edit(st, to) else {
         return;
     };
@@ -290,6 +299,25 @@ fn mention(st: &mut State, to: Target, tx: &mut Tx) {
 pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
         return false;
+    }
+    // Command-Shift-V is not Rune's paste: the field never sees it. The box asks for the
+    // clipboard itself and takes what arrives as plain text (`paste`).
+    st.plain = None;
+    let m = ev.mods;
+    let v = match &ev.key {
+        Key::Command(c) => c.eq_ignore_ascii_case(&'v'),
+        Key::Text(t) => t.eq_ignore_ascii_case("v"),
+        _ => false,
+    };
+    if v && m.cmd && m.shift && !m.alt && !m.ctrl {
+        st.plain = Some(to);
+        tx.request_paste();
+        return true;
+    }
+    if let Target::Reply(id) = to
+        && thread::mention::key(st, id, ev)
+    {
+        return true;
     }
     if let Some(f) = Format::of(ev) {
         format(st, to, f, tx);
@@ -344,15 +372,22 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
 /// plain text is read into the box's formatting.
 pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
+    let plain = st.plain.take() == Some(to);
     if st.device.phone || c.text().is_empty() {
         return false;
     }
-    let roles = roles(st);
     let Some(edit) = edit(st, to) else {
         return false;
     };
+    if plain {
+        // Command-Shift-V: the text as it stands, with no link, Markdown or style read from it.
+        edit.insert(c.text());
+        changed(st, to);
+        return true;
+    }
+    // No roles: a pasted name stays plain text and tags nobody (console-api.md).
     let taken = rich::paste_url(edit, c.text())
-        || (!c.is_rich() && rich::paste_markdown(edit, c.text(), &roles));
+        || (!c.is_rich() && rich::paste_markdown(edit, c.text(), &[]));
     if taken {
         changed(st, to);
     }
@@ -484,6 +519,7 @@ mod tests {
     use super::super::thread::tests::opened;
     use super::*;
     use crate::fixtures::Fake;
+    use crate::ui::home;
     use crate::ui_tests::{KEPT, MAC, has, press};
 
     fn frame(rt: &mut Runtime<State>) {
@@ -713,5 +749,295 @@ mod tests {
         rt.paste_content(ClipboardContent::new("https://x.io"));
         frame(&mut rt);
         assert_eq!(markdown(&mut rt), "[the docs](https://x.io)");
+    }
+
+    fn roles_of(rt: &mut Runtime<State>) -> Vec<String> {
+        let nav = home::nav(&mut rt.state).expect("the nav").clone();
+        crate::ui::compose::Names::of(&nav).roles
+    }
+
+    fn sent_tags(fake: &Fake) -> Vec<serde_json::Value> {
+        fake.written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with("/api/topics/10/reply"))
+            .map(|(_, _, body)| {
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()["tags"].clone()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn typing_at_in_a_reply_opens_the_roles_and_a_pick_is_a_pill_the_reply_tags() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let roles = roles_of(&mut rt);
+        assert!(roles.len() > 1, "{roles:?}");
+        let role = roles[0].clone();
+        let first: String = role.chars().take(1).collect();
+        type_reply(&mut rt, "hi @");
+        assert!(has(&rt, "reply-panel"), "typing @ opens the list");
+        assert!(roles.iter().all(|r| has(&rt, &format!("reply-choice-{r}"))));
+        press(&mut rt, Key::Text(first.clone()));
+        for r in &roles {
+            let shown = r.to_lowercase().starts_with(&first.to_lowercase());
+            assert_eq!(has(&rt, &format!("reply-choice-{r}")), shown, "{r}");
+        }
+        press(&mut rt, Key::Enter);
+        assert!(!has(&rt, "reply-panel"), "a pick closes the list");
+        assert_eq!(
+            markdown(&mut rt),
+            format!("hi @{} ", roles_marked(&roles, &first))
+        );
+        let tags = rich::tags(thread::draft(&mut rt.state, 10));
+        assert_eq!(tags.len(), 1, "one pill: {tags:?}");
+        // Sent, the reply tags the role the pill names.
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        press(&mut rt, Key::Enter);
+        crate::ui_tests::until(&mut rt, |_| !sent_tags(&fake).is_empty());
+        assert_eq!(sent_tags(&fake), [serde_json::json!(tags)]);
+    }
+
+    /// The first role the list marks for what is typed after `@`.
+    fn roles_marked(roles: &[String], typed: &str) -> String {
+        roles
+            .iter()
+            .find(|r| r.to_lowercase().starts_with(&typed.to_lowercase()))
+            .cloned()
+            .unwrap()
+    }
+
+    #[test]
+    fn the_reply_roles_take_tab_and_a_click_and_escape_closes_them() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let roles = roles_of(&mut rt);
+        type_reply(&mut rt, "@");
+        press(&mut rt, Key::Down);
+        press(&mut rt, Key::Tab);
+        assert!(!has(&rt, "reply-panel"));
+        assert!(
+            focus_in(&rt, "reply"),
+            "Tab picked, it did not move focus: {:?}",
+            focused(&rt)
+        );
+        assert_eq!(markdown(&mut rt), format!("@{} ", roles[1]));
+        assert_eq!(
+            rich::tags(thread::draft(&mut rt.state, 10)),
+            [roles[1].clone()]
+        );
+        // The @ control opens the list; a click on a row picks it; Escape closes the list.
+        rt.click("reply-at");
+        frame(&mut rt);
+        assert!(has(&rt, "reply-panel"), "the @ control opens the list");
+        press(&mut rt, Key::Escape);
+        assert!(!has(&rt, "reply-panel"), "Escape closes it");
+        rt.click("reply-at");
+        frame(&mut rt);
+        rt.click(&format!("reply-choice-{}", roles[2]));
+        frame(&mut rt);
+        assert!(!has(&rt, "reply-panel"));
+        assert_eq!(
+            rich::tags(thread::draft(&mut rt.state, 10)),
+            [roles[1].clone(), roles[2].clone()]
+        );
+        // A name no role has says so, and Return closes the list without picking.
+        rt.click("reply-at");
+        frame(&mut rt);
+        press(&mut rt, Key::Text("z".into()));
+        press(&mut rt, Key::Text("q".into()));
+        assert!(has(&rt, "reply-panel") && !has(&rt, &format!("reply-choice-{}", roles[0])));
+        press(&mut rt, Key::Enter);
+        assert!(!has(&rt, "reply-panel"));
+        assert_eq!(rich::tags(thread::draft(&mut rt.state, 10)).len(), 2);
+    }
+
+    fn paste_in(rt: &mut Runtime<State>, content: ClipboardContent) {
+        rt.paste_content(content);
+        frame(rt);
+    }
+
+    #[test]
+    fn command_shift_v_pastes_the_text_as_it_stands() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "a ");
+        // The plain paste converts: Markdown copied as text becomes bold.
+        paste_in(&mut rt, ClipboardContent::new("**bold**"));
+        assert_eq!(markdown(&mut rt), "a **bold**");
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "a bold");
+        // Command-Shift-V asks for the clipboard, and what comes back goes in as typed.
+        rt.update(|st, _| thread::draft(st, 10).set_selection(0, 6));
+        plain_paste(&mut rt, "**bold** https://x.io");
+        assert_eq!(
+            thread::draft(&mut rt.state, 10).text,
+            "**bold** https://x.io"
+        );
+        assert_eq!(markdown(&mut rt), "\\*\\*bold\\*\\* https://x.io");
+        assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
+        assert_eq!(rt.state.plain, None, "one paste only");
+        // A URL pasted plain over a selection is not turned into a link either.
+        select_all(&mut rt);
+        plain_paste(&mut rt, "https://x.io");
+        assert_eq!(markdown(&mut rt), "https://x.io");
+        select_all(&mut rt);
+        paste_in(&mut rt, ClipboardContent::new("https://y.io"));
+        assert_eq!(markdown(&mut rt), "[https://x.io](https://y.io)");
+    }
+
+    /// Command-Shift-V: the box asks for the clipboard, and what comes back is the answer.
+    fn plain_paste(rt: &mut Runtime<State>, text: &str) {
+        let both = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        chord(rt, Key::Text("v".into()), both);
+        assert_eq!(rt.state.plain, Some(Target::Reply(10)));
+        let asked = rt.take_paste_requests();
+        assert_eq!(asked.len(), 1, "one request for the clipboard");
+        assert!(rt.complete_paste(asked[0].id, Some(ClipboardContent::new(text))));
+        frame(rt);
+    }
+
+    #[test]
+    fn a_pasted_role_name_stays_text_and_tags_nobody() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let role = roles_of(&mut rt)[0].clone();
+        type_reply(&mut rt, "ask ");
+        paste_in(&mut rt, ClipboardContent::new(format!("@{role} please")));
+        assert_eq!(
+            thread::draft(&mut rt.state, 10).text,
+            format!("ask @{role} please")
+        );
+        assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
+    }
+
+    #[test]
+    fn pasted_rich_text_keeps_bold_italic_strike_links_lists_quotes_and_code_only() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "x");
+        select_all(&mut rt);
+        let html = concat!(
+            "<p><b>bold</b> <i>it</i> <s>gone</s> <u>under</u> ",
+            "<span style=\"color:red;font-family:Comic Sans MS;font-size:30px\">plain</span> ",
+            "<a href=\"https://x.io\">site</a> <code>c</code></p>",
+            "<ul><li>one</li><li>two</li></ul><blockquote>quoted</blockquote>",
+        );
+        paste_in(&mut rt, ClipboardContent::new("fallback").with_html(html));
+        let md = markdown(&mut rt);
+        for want in [
+            "**bold**",
+            "_it_",
+            "~~gone~~",
+            "[site](https://x.io)",
+            "`c`",
+            "- one",
+            "- two",
+            "> quoted",
+        ] {
+            assert!(md.contains(want), "{want} in {md:?}");
+        }
+        assert!(md.contains("under") && md.contains("plain"), "{md:?}");
+        assert!(
+            !md.contains("<u>") && !md.contains("color") && !md.contains("Comic"),
+            "{md:?}"
+        );
+        let edit = thread::draft(&mut rt.state, 10);
+        let kinds: Vec<_> = edit
+            .marks()
+            .iter()
+            .map(|m| format!("{:?}", m.mark))
+            .collect();
+        assert!(
+            kinds.iter().all(
+                |k| ["Bold", "Italic", "Strike", "Code"].contains(&k.as_str())
+                    || k.starts_with("Link")
+            ),
+            "only the kept marks: {kinds:?}"
+        );
+    }
+
+    #[test]
+    fn rich_text_pasted_into_a_code_block_is_plain_text() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "```");
+        paste_in(
+            &mut rt,
+            ClipboardContent::new("let a = 1;").with_html("<p><b>let</b> <i>a</i> = 1;</p>"),
+        );
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "let a = 1;");
+        assert!(edit.marks().is_empty(), "{:?}", edit.marks());
+        assert_eq!(edit.blocks(), &[rune::Block::Code]);
+    }
+
+    /// The thread drawn with one post saying `text`, as the pixels of its screen.
+    fn drawn_post(text: &str) -> (u32, u32, Vec<u8>) {
+        let fake = Arc::new(Fake::console());
+        let body = serde_json::json!({"id": 500, "title": "T", "state": "open",
+            "members": ["design", "surveyor"],
+            "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
+                "kind": "reply", "text": text}]});
+        fake.serve("/api/topics/500", body.to_string());
+        let mut rt = opened(&fake, crate::ui_tests::MAC, 500);
+        rt.capture_subtree_pixels("kit-root")
+            .expect("the thread renders with no window")
+            .to_rgba()
+            .expect("the render has pixels")
+    }
+
+    /// app.md, What the box shows is what the thread draws: for each formatting row and a
+    /// pill, the Markdown the box sends, drawn as a post, is the drawing of that Markdown
+    /// as written, and differs from the same words with no formatting.
+    #[test]
+    fn what_the_box_sends_is_drawn_in_the_thread_as_the_box_shows_it() {
+        let roles = vec!["surveyor".to_owned()];
+        // (what is typed, the same words with the formatting off)
+        let rows = [
+            ("a **b** c", "a b c"),
+            ("a _b_ c", "a b c"),
+            ("a ~~b~~ c", "a b c"),
+            ("a `b` c", "a b c"),
+            ("a [b](https://x.io) c", "a b c"),
+            ("- a\n- b", "a\nb"),
+            ("1. a\n2. b", "a\nb"),
+            ("> a", "a"),
+            ("```\na\n```", "a"),
+            ("@surveyor hi", "surveyor hi"),
+        ];
+        for (md, plain) in rows {
+            let edit = rich::from_markdown(md, &roles);
+            let sent = rich::to_markdown(&edit);
+            assert_eq!(sent, md, "the box writes back what was typed");
+            let (_, _, sent_px) = drawn_post(&sent);
+            let (_, _, typed_px) = drawn_post(md);
+            assert!(
+                sent_px == typed_px,
+                "{md:?}: the sent post draws as the typed text does"
+            );
+            let (_, _, plain_px) = drawn_post(plain);
+            assert!(
+                sent_px != plain_px,
+                "{md:?}: the formatting shows in the thread"
+            );
+        }
+        // A pill is a role's name; its counterpart in the thread is the role link.
+        let sent = rich::to_markdown(&rich::from_markdown("@surveyor hi", &roles));
+        let fake = Arc::new(Fake::console());
+        let body = serde_json::json!({"id": 500, "title": "T", "state": "open",
+            "members": ["design", "surveyor"],
+            "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
+                "kind": "reply", "text": sent}]});
+        fake.serve("/api/topics/500", body.to_string());
+        let rt = opened(&fake, crate::ui_tests::MAC, 500);
+        assert!(
+            rt.elements().iter().any(|e| {
+                e.role == "link" && e.text.as_deref().is_some_and(|t| t.contains("@surveyor"))
+            }),
+            "the pill is drawn as a link to the role"
+        );
     }
 }

@@ -560,7 +560,7 @@ impl Draft {
         self.put(named, panel.at..end);
     }
 
-    /// A key while the panel is open: Escape closes it, Enter picks the marked row, Up and Down
+    /// A key while the panel is open: Escape closes it, Enter and Tab pick the marked row, Up and Down
     /// move the mark. Returns whether the key was the panel's.
     pub fn key(&mut self, names: &Names, ev: &KeyEvent) -> bool {
         let rows = self.choices(names);
@@ -572,10 +572,15 @@ impl Draft {
             Key::Escape => self.panel = None,
             Key::Down if n > 0 => panel.marked = (panel.marked + 1) % n,
             Key::Up if n > 0 => panel.marked = (panel.marked + n - 1) % n,
-            Key::Enter => match rows.get(panel.marked.min(n.saturating_sub(1))) {
-                Some(c) => self.pick(c.named.clone()),
-                None => self.panel = None,
-            },
+            // Tab picks as Return does; Shift-Tab is still the way back through the controls.
+            Key::Enter | Key::Tab
+                if !(ev.mods.shift || ev.mods.cmd || ev.mods.alt || ev.mods.ctrl) =>
+            {
+                match rows.get(panel.marked.min(n.saturating_sub(1))) {
+                    Some(c) => self.pick(c.named.clone()),
+                    None => self.panel = None,
+                }
+            }
             _ => return false,
         }
         true

@@ -376,7 +376,7 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     assert!(unread(), "a role's reply leaves the thread unread");
     thread::seen(fetch, origin, id, note).unwrap();
     assert!(!unread(), "the owner's last look clears it");
-    thread::reply(fetch, origin, id, "Thanks.", &[], Some(note)).unwrap();
+    thread::reply(fetch, origin, id, "Thanks.", &[], Some(note), &[]).unwrap();
     let read = thread::get(fetch, origin, id).unwrap();
     let last = read.posts.last().unwrap();
     assert_eq!(
