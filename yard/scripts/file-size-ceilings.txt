@@ -1553,8 +1553,8 @@
 1826 yard/src/cli/slot_run.rs
 # t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard tests (a still-marked guard with an exited command, D-848-4) and the worker-host tests stay beside the deadline code they cover
 2185 yard/src/service/slot.rs
-# t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its round-trip test follows, on top of main's growth
-1630 yard/src/worker/protocol.rs
+# t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its job without a group, and its round-trip test follows, on top of main's growth
+1636 yard/src/worker/protocol.rs
 # t-848 (review fixes): the runner passes the hold's start to expiry, on top of main's growth
 1864 yard/src/worker/runner.rs
 # t-859: the review order names the wip ref; a later merge of main grew remote.rs again
@@ -1682,8 +1682,8 @@
 # t-446: merge of main, and the worker's test-threads entries kept in order after the repo's (1911 lines)
 # t-978: grew 1911 -> 1919 lines
 1919 yard/src/worker/runner.rs
-# t-848: grew 1919 -> 1942 lines: the merge of main and the guard names the worker reports with when they were heard
-1942 yard/src/worker/runner.rs
+# t-848: grew 1919 -> 1945 lines: the merge of main, the guard names the worker reports with when they were heard, and the expiry naming its hold's job
+1945 yard/src/worker/runner.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
