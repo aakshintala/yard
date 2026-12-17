@@ -1188,7 +1188,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if tick::carries(p) && !ticked {
         said = said.child(tick::own_line(t, p, k));
     }
-    post_link::dress(t, p.id, out.child(main.child(said.children(tick::said(t, p, k)))), k)
+    post_link::dress(t, p.id, out.child(main.child(said.children(tick::saids(t, p, k)))), k)
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.

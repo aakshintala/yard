@@ -6,9 +6,9 @@ use rune::{El, InlineBox, icon, row, text};
 use rune_kit::markdown::{Block, Dialect, parse_with};
 use rune_kit::{InlineBoxItem, InlineDecorations, Kit, Markdown, TextRole};
 
-use super::{Thread, hm, toggle};
+use super::{Read, Thread, hm, toggle};
 use crate::client::thread::Post;
-use crate::ui::{State, home};
+use crate::ui::{State, cards, home};
 
 /// What stands in the source for the tick until the Markdown's text hook draws it there: the
 /// first private-use character the post does not carry, so the post's own text is never taken
@@ -124,6 +124,18 @@ pub fn said(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
             .wrap()
             .key(format!("tick-said-{}", p.id))
     })
+}
+
+/// The words of the ticks a post draws under it: its own, and the one on an owner's answer
+/// folded into its question card, which has no post to draw them under.
+pub fn saids(t: &Thread, p: &Post, k: &Kit) -> Vec<El> {
+    let folded = match (&t.read, &p.question) {
+        (Read::Ready(thread), Some(q)) => cards::answer_of(p, q, &thread.posts)
+            .filter(|a| a.opt.is_some() && a.post.sender == "owner")
+            .and_then(|a| said(t, a.post, k)),
+        _ => None,
+    };
+    said(t, p, k).into_iter().chain(folded).collect()
 }
 
 /// Whether a key is a tick the drawings keep: the posts the thread-tick screens and tests draw.
@@ -344,6 +356,41 @@ mod tests {
         let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tick-said-801"));
         assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
         assert!(!has(&rt, "post-copy-link"), "the post's own menu stays shut");
+    }
+
+    /// The words of the tick on an owner's answer folded into its question card (iPhone's
+    /// long press), which has no post of its own to draw them under.
+    #[test]
+    fn a_long_press_on_the_tick_of_a_folded_answer_shows_and_hides_its_words() {
+        let question = serde_json::json!({"id": 831, "at": AT, "sender": "design", "kind": "question",
+            "text": "Ship it now?", "to": "owner", "answered": 832, "picked_up": [],
+            "picked_up_by_all": false, "files": [], "question": {"context": [], "recommendation": "",
+            "options": [{"key": "A", "label": "Now", "recommended": false, "for": [], "against": []}]}});
+        let mut answer = owner_post(832, 1, "A. Now", false);
+        answer["kind"] = "answer".into();
+        let thread = serde_json::json!({"id": 800, "title": "The rollout", "state": "open",
+            "kind": "note", "to": "design", "members": ["owner", "design"],
+            "posts": [question, answer]});
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/800", thread.to_string());
+        let mut rt = opened(&fake, PHONE, 800);
+        let press = |rt: &mut Runtime<State>| {
+            let [x, y, w, h] = rect(rt, "tick-832");
+            let (x, y) = (x + w / 2.0, y + h / 2.0);
+            rt.touch(1, rune::TouchPhase::Started, x, y, 10.0);
+            for i in 1..=45 {
+                rt.touch(1, rune::TouchPhase::Moved, x, y, 10.0 + f64::from(i) / 60.0);
+                rt.frame(1.0 / 60.0);
+            }
+            rt.touch(1, rune::TouchPhase::Ended, x, y, 10.8);
+            rt.frame(1.0 / 60.0);
+        };
+        assert!(!has(&rt, "tick-said-832"));
+        press(&mut rt);
+        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tick-said-832"));
+        assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
+        press(&mut rt);
+        assert!(!has(&rt, "tick-said-832"));
     }
 
     /// A thread of the owner's posts that end in other things than plain text.
