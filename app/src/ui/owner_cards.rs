@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{ButtonVariant, Kit};
 
 use super::channel::{self, Place};
 use super::thread::{Read, Thread};
@@ -155,7 +155,10 @@ fn effect(words: String, k: &Kit) -> El {
 /// past the post's side.
 fn control(label: String, key: String, press: impl Fn(&mut State) + 'static, k: &Kit) -> El {
     row().min_w(0.0).child(
-        super::wrapping(label, k, |b| b.variant(ButtonVariant::Outline).on_press(press)).key(key),
+        super::wrapping(label, k, |b| {
+            b.variant(ButtonVariant::Outline).on_press(press)
+        })
+        .key(key),
     )
 }
 
