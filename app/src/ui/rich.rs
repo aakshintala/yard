@@ -343,9 +343,15 @@ fn escape(seg: &str, before: Option<char>, after: Option<char>, start: bool) -> 
     let lead = out.len() - out.trim_start_matches(' ').len();
     let rest = &out[lead..];
     let spaced = |n: usize| rest[n..].is_empty() || rest[n..].starts_with(' ');
+    // A line of only `-` or `=` is a heading underline under a text line, and `---` a rule.
+    let rule = rest
+        .chars()
+        .next()
+        .is_some_and(|c| (c == '-' || c == '=') && rest.trim_end().chars().all(|d| d == c));
     if rest.starts_with('>')
         || (rest.starts_with('#') && (spaced(1) || rest[1..].starts_with('#')))
         || ((rest.starts_with('-') || rest.starts_with('+')) && spaced(1))
+        || rule
     {
         out.insert(lead, '\\');
     } else {
@@ -1155,6 +1161,21 @@ mod tests {
     fn round(md: &str) {
         let edit = from_markdown(md, &roles());
         assert_eq!(to_markdown(&edit), md, "box text {:?}", edit.text);
+    }
+
+    #[test]
+    fn plain_text_that_markdown_reads_as_a_rule_or_heading_is_escaped() {
+        for (typed, md) in [
+            ("---", "\\---"),
+            ("text\n---", "text\n\\---"),
+            ("===", "\\==="),
+            ("-", "\\-"),
+            ("a-b\n--", "a-b\n\\--"),
+        ] {
+            let edit = rich(TextEdit::new(typed));
+            assert_eq!(to_markdown(&edit), md);
+            assert_eq!(from_markdown(md, &roles()).text, typed);
+        }
     }
 
     #[test]

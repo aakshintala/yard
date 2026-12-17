@@ -227,6 +227,7 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
         let mut fmt = row()
             .key(format!("{p}-formatting"))
             .w_full()
+            .flex_wrap()
             .gap(0.0)
             .items_center();
         for f in Format::ALL {
@@ -249,6 +250,7 @@ pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
     let controls = row()
         .key(format!("{p}-controls"))
         .w_full()
+        .flex_wrap()
         .items_center()
         .child(attach::button(to, sending, k))
         .child(
@@ -326,21 +328,25 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
         return false;
     }
-    // Command-Shift-V is not Rune's paste: the field never sees it. The box asks for the
-    // clipboard itself and takes what arrives as plain text (`paste`). Other keys that come
-    // before the clipboard's answer leave it armed; an ordinary Command-V disarms it.
+    // Command-Shift-V is not Rune's paste: the field never sees it. The box reads the clipboard
+    // itself, once per press, and puts its text in as it stands: no Markdown, link or style is
+    // read from it, and a clipboard with no text puts in nothing.
     let m = ev.mods;
     let v = match &ev.key {
         Key::Command(c) => c.eq_ignore_ascii_case(&'v'),
         Key::Text(t) => t.eq_ignore_ascii_case("v"),
         _ => false,
     };
-    if v && m.cmd && !m.shift {
-        st.plain = None;
-    }
     if v && m.cmd && m.shift && !m.alt && !m.ctrl {
-        st.plain = Some(to);
-        tx.request_paste();
+        tx.read_clipboard(move |st: &mut State, c, _| {
+            if st.device.phone || c.text().is_empty() {
+                return;
+            }
+            if let Some(edit) = edit(st, to) {
+                edit.insert(c.text());
+                changed(st, to);
+            }
+        });
         return true;
     }
     if let Target::Reply(id) = to
@@ -401,19 +407,12 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
 /// plain text is read into the box's formatting.
 pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
-    let plain = st.plain.take() == Some(to);
     if st.device.phone || c.text().is_empty() {
         return false;
     }
     let Some(edit) = edit(st, to) else {
         return false;
     };
-    if plain {
-        // Command-Shift-V: the text as it stands, with no link, Markdown or style read from it.
-        edit.insert(c.text());
-        changed(st, to);
-        return true;
-    }
     // No roles: a pasted name stays plain text and tags nobody (console-api.md).
     let taken = rich::paste_url(edit, c.text())
         || (!c.is_rich() && rich::paste_markdown(edit, c.text(), &[]));
@@ -549,7 +548,7 @@ mod tests {
     use super::*;
     use crate::fixtures::Fake;
     use crate::ui::home;
-    use crate::ui_tests::{KEPT, MAC, has, press};
+    use crate::ui_tests::{KEPT, MAC, has, press, texts};
 
     fn frame(rt: &mut Runtime<State>) {
         rt.frame(1.0 / 60.0);
@@ -826,6 +825,24 @@ mod tests {
         assert_eq!(sent_tags(&fake), [serde_json::json!(tags)]);
     }
 
+    #[test]
+    fn at_typed_over_a_selection_opens_the_roles_and_a_pick_is_a_pill() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let roles = roles_of(&mut rt);
+        type_reply(&mut rt, "say hello there");
+        rt.update(|st, _| thread::draft(st, 10).set_selection(4, 9));
+        frame(&mut rt);
+        press(&mut rt, Key::Text("@".into()));
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "say @ there");
+        assert!(has(&rt, "reply-panel"), "@ over a selection opens the list");
+        press(&mut rt, Key::Enter);
+        assert!(!has(&rt, "reply-panel"));
+        let tags = rich::tags(thread::draft(&mut rt.state, 10));
+        assert_eq!(tags.len(), 1, "one pill: {tags:?}");
+        assert!(markdown(&mut rt).starts_with(&format!("say @{}", roles[0])));
+    }
+
     /// The first role the list marks for what is typed after `@`.
     fn roles_marked(roles: &[String], typed: &str) -> String {
         roles
@@ -885,84 +902,94 @@ mod tests {
         frame(rt);
     }
 
-    #[test]
-    fn command_shift_v_pastes_the_text_as_it_stands() {
+    /// Command-Shift-V with `clip` on the clipboard: the box reads it and puts its text in.
+    fn plain_paste(rt: &mut Runtime<State>, clip: &rune::clipboard::MemoryClipboard, text: &str) {
+        clip.set_content(ClipboardContent::new(text));
+        chord(rt, Key::Text("v".into()), cmd_shift());
+        frame(rt);
+    }
+
+    fn cmd_shift() -> Mods {
+        Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        }
+    }
+
+    /// A reply box on the Mac, with a clipboard of its own.
+    fn with_clipboard() -> (Runtime<State>, rune::clipboard::MemoryClipboard) {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, 10);
+        let clip = rune::clipboard::memory();
+        rt.use_clipboard(&clip);
+        (rt, clip)
+    }
+
+    #[test]
+    fn command_shift_v_pastes_the_text_as_it_stands() {
+        let (mut rt, clip) = with_clipboard();
         type_reply(&mut rt, "a ");
         // The plain paste converts: Markdown copied as text becomes bold.
         paste_in(&mut rt, ClipboardContent::new("**bold**"));
         assert_eq!(markdown(&mut rt), "a **bold**");
         assert_eq!(thread::draft(&mut rt.state, 10).text, "a bold");
-        // Command-Shift-V asks for the clipboard, and what comes back goes in as typed.
+        // Command-Shift-V reads the clipboard, and what it holds goes in as typed.
         rt.update(|st, _| thread::draft(st, 10).set_selection(0, 6));
-        plain_paste(&mut rt, "**bold** https://x.io");
+        plain_paste(&mut rt, &clip, "**bold** https://x.io");
         assert_eq!(
             thread::draft(&mut rt.state, 10).text,
             "**bold** https://x.io"
         );
         assert_eq!(markdown(&mut rt), "\\*\\*bold\\*\\* https://x.io");
         assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
-        assert_eq!(rt.state.plain, None, "one paste only");
         // A URL pasted plain over a selection is not turned into a link either.
         select_all(&mut rt);
-        plain_paste(&mut rt, "https://x.io");
+        plain_paste(&mut rt, &clip, "https://x.io");
         assert_eq!(markdown(&mut rt), "https://x.io");
         select_all(&mut rt);
         paste_in(&mut rt, ClipboardContent::new("https://y.io"));
         assert_eq!(markdown(&mut rt), "[https://x.io](https://y.io)");
     }
 
-    /// Command-Shift-V: the box asks for the clipboard, and what comes back is the answer.
-    fn plain_paste(rt: &mut Runtime<State>, text: &str) {
-        let both = Mods {
-            cmd: true,
-            shift: true,
-            ..Mods::default()
-        };
-        chord(rt, Key::Text("v".into()), both);
-        assert_eq!(rt.state.plain, Some(Target::Reply(10)));
-        let asked = rt.take_paste_requests();
-        assert_eq!(asked.len(), 1, "one request for the clipboard");
-        assert!(rt.complete_paste(asked[0].id, Some(ClipboardContent::new(text))));
-        frame(rt);
+    /// An image on the clipboard and no text: Command-Shift-V puts in no text and attaches
+    /// nothing, and a clipboard with nothing in it leaves nothing armed for the next paste.
+    #[test]
+    fn command_shift_v_with_no_text_puts_in_nothing_and_arms_nothing() {
+        let (mut rt, clip) = with_clipboard();
+        type_reply(&mut rt, "a ");
+        let png = crate::pictures::tests::picture(4, 4, false, ::image::ImageFormat::Png);
+        let image = rune::ClipboardImage::from_png(png).unwrap();
+        clip.set_content(ClipboardContent::new("").with_image(image));
+        chord(&mut rt, Key::Text("v".into()), cmd_shift());
+        frame(&mut rt);
+        assert!(!has(&rt, "chip-name-0"), "the image is not attached");
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "a ");
+        clip.set_content(ClipboardContent::new(""));
+        chord(&mut rt, Key::Text("v".into()), cmd_shift());
+        frame(&mut rt);
+        // The next paste, from the context menu, is read as Markdown.
+        paste_in(&mut rt, ClipboardContent::new("**bold**"));
+        assert_eq!(markdown(&mut rt), "a **bold**");
     }
 
+    /// Two presses before the first read answers: each one puts in its own text, as typed.
     #[test]
-    fn a_key_before_the_clipboard_answers_leaves_command_shift_v_plain() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, MAC, 10);
+    fn two_command_shift_v_presses_in_a_row_both_paste_plain() {
+        let (mut rt, clip) = with_clipboard();
         type_reply(&mut rt, "a ");
-        let both = Mods {
-            cmd: true,
-            shift: true,
-            ..Mods::default()
-        };
-        chord(&mut rt, Key::Text("v".into()), both);
-        let asked = rt.take_paste_requests();
-        assert_eq!(asked.len(), 1);
-        // A slow clipboard: Rune holds keys behind the read for half a second, then lets them
-        // through, and the reply comes after them.
-        press(&mut rt, Key::Text("b".into()));
+        clip.set_content(ClipboardContent::new("**x**"));
+        for _ in 0..2 {
+            rt.key(KeyEvent {
+                key: Key::Text("v".into()),
+                mods: cmd_shift(),
+            });
+        }
         rt.frame(0.6);
-        assert_eq!(
-            rt.state.plain,
-            Some(Target::Reply(10)),
-            "the key leaves it armed"
-        );
-        assert!(rt.complete_paste(asked[0].id, Some(ClipboardContent::new("**x**"))));
         frame(&mut rt);
-        assert_eq!(thread::draft(&mut rt.state, 10).text, "a b**x**");
-        assert_eq!(markdown(&mut rt), "a b\\*\\*x\\*\\*");
-        // An ordinary Command-V in between disarms it: the paste after it is read as Markdown.
-        chord(&mut rt, Key::Text("v".into()), both);
-        let _ = rt.take_paste_requests();
-        let cmd = Mods {
-            cmd: true,
-            ..Mods::default()
-        };
-        chord(&mut rt, Key::Text("v".into()), cmd);
-        assert_eq!(rt.state.plain, None);
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "a **x****x**");
+        assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
+        assert_eq!(markdown(&mut rt), "a \\*\\*x\\*\\*\\*\\*x\\*\\*");
     }
 
     #[test]
@@ -1235,6 +1262,24 @@ mod tests {
                     "{md:?}: the thread draws it as the box does, not as plain words"
                 ),
             }
+        }
+    }
+
+    /// Plain `---` in the box is three hyphens in the thread, not a rule or a heading.
+    #[test]
+    fn plain_dashes_typed_in_the_box_are_dashes_in_the_thread() {
+        for typed in ["---", "text\n---", "text\n===", "-"] {
+            let sent = rich::to_markdown(&rich::rich(TextEdit::new(typed)));
+            let (mut rt, _, _) = box_and_post(&sent);
+            // The box held the same words: empty it, so the texts left are the post's.
+            rt.update(|st, _| *thread::draft(st, 500) = TextEdit::new(""));
+            frame(&mut rt);
+            let shown = texts(&rt);
+            let last = typed.rsplit('\n').next().unwrap();
+            assert!(
+                shown.iter().any(|t| t.contains(last)),
+                "{typed:?} sent as {sent:?}: the thread draws {shown:?}"
+            );
         }
     }
 

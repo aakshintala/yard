@@ -238,8 +238,6 @@ pub struct State {
     link: Option<(attach::Target, rich::LinkForm)>,
     /// Where the Mac box's caret was last drawn, in window points: the link popover opens there.
     link_at: Cell<Option<[f32; 4]>>,
-    /// The Mac box that Command-Shift-V asked the clipboard for: its paste goes in as plain text.
-    plain: Option<attach::Target>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
@@ -307,7 +305,6 @@ impl State {
             formatting: mac_box::kept(&prefs),
             link: None,
             link_at: Cell::new(None),
-            plain: None,
             width: Cell::new(0.0),
             menu: None,
             closed: false,

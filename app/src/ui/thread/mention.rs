@@ -43,9 +43,13 @@ fn choices(t: &Thread, q: &str) -> Vec<String> {
 /// closes once the caret is out of the name.
 pub(super) fn follow(t: &mut Thread, before: &str) {
     let edit = &t.draft;
+    // A typed `@` is the one character just before the caret that the text gained: the rest is
+    // what `before` held outside a selection the `@` replaced, or all of it.
     let typed = edit.range().0 == edit.range().1
-        && edit.text.len() == before.len() + 1
         && edit.text[..edit.focus].ends_with('@')
+        && before.starts_with(&edit.text[..edit.focus - 1])
+        && before.ends_with(&edit.text[edit.focus..])
+        && before.len() >= edit.text.len() - 1
         && !edit.text[..edit.focus - 1]
             .chars()
             .next_back()
