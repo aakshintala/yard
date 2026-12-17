@@ -128,6 +128,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             file_flake_tickets: true,
             ci_verdict: None,
             close_issue: Default::default(),
+            overlap_wait: std::time::Duration::from_secs(240 * 60),
             limits: Default::default(),
         },
     };

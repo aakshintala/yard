@@ -28,15 +28,19 @@ fn old_rows(store: &Store) {
         .unwrap();
 }
 
+/// Applies `post_kinds` and the migration that mends it for parks (t-942),
+/// as a store at the build before both meets them.
 fn migrate(store: &Store) {
-    let (_, sql) = crate::store::MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == "202612161300_post_kinds")
-        .unwrap();
-    store
-        .conn
-        .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
-        .unwrap();
+    for migration in ["202612161300_post_kinds", "202612171200_closed_parks"] {
+        let (_, sql) = crate::store::MIGRATIONS
+            .iter()
+            .find(|(name, _)| *name == migration)
+            .unwrap();
+        store
+            .conn
+            .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
+            .unwrap();
+    }
 }
 
 fn kind(store: &Store, id: i64) -> String {
@@ -133,4 +137,113 @@ fn an_old_closed_post_is_not_found_by_search() {
         .unwrap();
     assert_eq!(found, 0);
     assert_eq!(kind(&store, 10), "closed");
+}
+
+#[test]
+fn a_park_closed_before_the_migration_is_not_open_after_it() {
+    let (store, _) = store();
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE posts ADD COLUMN headline TEXT;
+             PRAGMA ignore_check_constraints = ON;
+             INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body)
+             VALUES (1, 5, 'yardd', 'all', 'park', NULL, NULL, 'Parked'),
+                    (2, 6, 'yardd', 'all', 'closed', 1, 1, 'Unparked');
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+    migrate(&store);
+    assert!(
+        !store.topic(1).unwrap().open,
+        "a closed park reads open again"
+    );
+}
+
+/// The open park topics as reads before `post_kinds` decided them: a
+/// `closed` row not reopened since closed the thread.
+fn open_parks_before(store: &Store) -> Vec<i64> {
+    store
+        .conn
+        .prepare(
+            "SELECT r.id FROM posts r
+             WHERE r.kind = 'park'
+               AND NOT EXISTS (
+                   SELECT 1 FROM posts c
+                   WHERE c.topic = r.id
+                     AND (c.kind = 'closed' OR (c.kind = 'answer' AND NOT EXISTS
+                          (SELECT 1 FROM posts q WHERE q.id = c.reply_to
+                             AND q.kind = 'question' AND q.topic IS NOT NULL)))
+                     AND NOT EXISTS (
+                         SELECT 1 FROM posts o
+                         WHERE o.topic = c.topic AND o.kind = 'event'
+                           AND o.reply_to = c.id AND o.id > c.id
+                           AND (o.body IN ('The owner reopened this thread',
+                                           'The owner unarchived this thread')
+                                OR o.body LIKE '% reopened this thread: %')))
+             ORDER BY r.id",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+/// The migration check of t-942: the parks open after the migration are
+/// the parks open before it, whatever closes and reopens their threads had.
+#[test]
+fn the_open_parks_are_the_same_across_the_migration() {
+    let (store, _) = store();
+    let mut topics = Vec::new();
+    for title in ["Closed", "Reopened", "Open", "Closed again"] {
+        let id = crate::store::testing::ticket(&store, title, &[]).id;
+        let payload =
+            serde_json::json!({"step": "check", "reason": "ci_failed", "seen": "red", "logs": []});
+        store.append_event(id, "parked", &payload).unwrap();
+        topics.push(store.open_park(id).unwrap().unwrap().id);
+    }
+    let [closed, reopened, open, again] = topics[..] else {
+        unreachable!()
+    };
+    let close = |id: i64, topic: i64| {
+        format!(
+            "INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body)
+             VALUES ({id}, {id}, 'yardd', 'all', 'closed', {topic}, {topic}, 'Unparked');"
+        )
+    };
+    let reopen = |id: i64, topic: i64, closed: i64| {
+        format!(
+            "INSERT INTO posts (id, at, sender, addressee, kind, reply_to, topic, body)
+             VALUES ({id}, {id}, 'owner', 'all', 'event', {closed}, {topic},
+                     'The owner reopened this thread');"
+        )
+    };
+    store
+        .conn
+        .execute_batch(&format!(
+            "ALTER TABLE posts ADD COLUMN headline TEXT;
+             PRAGMA ignore_check_constraints = ON;
+             {} {} {} {} {} {}
+             PRAGMA ignore_check_constraints = OFF;",
+            close(1001, closed),
+            close(1002, reopened),
+            reopen(1003, reopened, 1002),
+            close(1004, again),
+            reopen(1005, again, 1004),
+            close(1006, again),
+        ))
+        .unwrap();
+    let before = open_parks_before(&store);
+    assert_eq!(before, vec![reopened, open]);
+    migrate(&store);
+    let after: Vec<i64> = store
+        .parks()
+        .unwrap()
+        .iter()
+        .map(|park| park.topic)
+        .collect();
+    assert_eq!(after, before, "the open parks changed across the migration");
+    let settled = store.topic(again).unwrap().settled_by.unwrap();
+    assert_eq!(settled.at, Timestamp(1006), "settled at its last close");
 }

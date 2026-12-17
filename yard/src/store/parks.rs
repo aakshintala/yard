@@ -1361,11 +1361,26 @@ impl Store {
     /// taker. A closed ticket is parked no more, nor is one whose newest
     /// topic is resolved, whatever an older topic an old store left open.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
+        self.parks_where("1", params![])
+    }
+
+    /// The park whose topic is `topic`, if that topic is still open: one
+    /// keyed read, not a scan of every park.
+    pub(crate) fn park_at(&self, topic: i64) -> Result<Option<Park>, StoreError> {
+        Ok(self.parks_where("r.id = ?1", params![topic])?.pop())
+    }
+
+    /// The parks of the open `park` topics whose root `r` matches `filter`.
+    fn parks_where(
+        &self,
+        filter: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Park>, StoreError> {
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM posts r
-                 WHERE r.kind = 'park'
+                 WHERE r.kind = 'park' AND ({filter})
                    AND r.ticket IN (SELECT t.id FROM tickets t WHERE t.state = 'open')
                    AND r.id = (SELECT MAX(n.id) FROM posts n
                                WHERE n.kind = 'park' AND n.ticket = r.ticket)
@@ -1373,7 +1388,7 @@ impl Store {
                                    WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.ticket"
             ))?
-            .query_map(params![], row_post)?
+            .query_map(values, row_post)?
             .collect::<Result<_, _>>()?;
         let mut parks: Vec<Park> = Vec::new();
         for root in roots {

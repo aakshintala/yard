@@ -95,6 +95,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/thread/rail.rs` | The thread's rail: Waiting on you, Decisions, the tickets it made and mentioned, and the threads it continues; a panel under the bar's glyph from 900 points, and the first line of the ⋯ sheet under 900 |
 | `src/ui/thread/post_link.rs` | A thread opened at a post by its `#<n>`, scrolled to it and marked for 2 seconds, and the post's menu with Copy link: a right-click on the Mac, a long press on iPhone |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
+| `src/ui/thread/tick.rs` | The tick on the owner's post: a check after the last word, or on a line of its own after a block, grey then blue, its words on hover and a long press |
 | `src/main.rs` | Parses the app's own flags, exiting 2 on a bad one, and starts the app with `ui::start`, which opens the prefs the flags name |
 | `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`, read as OS strings; an empty `--data-dir` is an error; every other argument is Rune's |
 | `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden (a window hide, not Command-H), minimised, or the longest channel that scrolls, foot to its real top (every older page read) and back, said only once the state is seen, or exit 3 when no list scrolls; the window calls go through its `Window` trait so a test records them |

@@ -25,6 +25,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
 
@@ -96,6 +97,8 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Ticks whose words a long press has opened.
+    ticks: HashSet<u64>,
     /// Its rail's panel is dropped under the bar (`rail.rs`).
     rail_open: bool,
     /// The find bar's words, while it is open.
@@ -331,6 +334,7 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        ticks: HashSet::new(),
         rail_open: false,
         find,
         quoting: None,
@@ -1043,7 +1047,8 @@ fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>,
         .collect()
 }
 
-fn body(t: &Thread, p: &Post, k: &Kit) -> El {
+/// The post's text, and whether its tick went after its last word.
+fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     let open = t.more.contains(&p.id);
     let shown = match cut(&p.text) {
         Some(head) if !open => head,
@@ -1057,15 +1062,25 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         shown,
         &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
     );
-    let markdown = Markdown::new(&shown)
+    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
+        .then(|| tick::after_last_word(&shown))
+        .flatten();
+    let (shown, ticked) = match ticked {
+        Some((s, mark)) => (s, Some(mark)),
+        None => (shown, None),
+    };
+    let mut markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(links::press)
-        .build(k);
+        .on_link_tx(links::press);
+    if let Some(mark) = ticked {
+        markdown = tick::hook(markdown, t, p, k, mark);
+    }
+    let markdown = markdown.build(k);
     let mut out = col()
         .w_full()
         .min_w(0.0)
@@ -1107,27 +1122,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
             );
         }
     }
-    out
+    (out, ticked.is_some())
 }
 
-/// The tick on the owner's post: grey once stored, filled blue once every role that owes has
-/// picked it up, and named in words either way.
-pub(super) fn tick_mark(p: &Post, k: &Kit) -> El {
-    let label = if p.picked_up.is_empty() {
-        "Sent".to_owned()
-    } else {
-        p.picked_up
-            .iter()
-            .map(|u| format!("Picked up by {}, {}", home::name(&u.role), hm(u.at)))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let all = p.picked_up_by_all;
-    let ink = if all { k.c.white } else { k.c.text_faint };
-    let mark = el().w(22.0).h(22.0).center();
-    let mark = if all { mark.radius(11.0).fill(k.c.info.icon) } else { mark }
-        .child(super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, ink));
-    mark.key(format!("tick-{}", p.id)).role("image").label(label)
+/// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
+/// the same bare check as under a post (`tick.rs`).
+pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
+    tick::glyph(t, p, k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1144,7 +1145,6 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                 .align(Align::Center),
         );
     }
-    let owner = p.sender == "owner";
     let mut out = row().key(key).w_full().gap(10.0).pt(if grouped { 2.0 } else { 10.0 });
     let side = el().w(28.0);
     out = match grouped {
@@ -1163,7 +1163,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     };
     let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
     if !grouped {
-        let mut head = row()
+        let head = row()
             .gap(6.0)
             .center_y()
             .child(
@@ -1172,14 +1172,11 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                     .color(k.c.text_base),
             )
             .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if owner {
-            head = head.child(tick_mark(p, k));
-        }
         main = main.child(head);
     }
-    let mut said = match (&t.read, &p.question, &p.permission) {
-        (Read::Ready(thread), Some(q), _) => cards::question(t, thread, p, q, k),
-        (_, None, Some(perm)) => cards::permission(t, p, perm, k),
+    let (mut said, ticked) = match (&t.read, &p.question, &p.permission) {
+        (Read::Ready(thread), Some(q), _) => (cards::question(t, thread, p, q, k), false),
+        (_, None, Some(perm)) => (cards::permission(t, p, perm, k), false),
         _ => body(t, p, k),
     };
     if let Some(c) = super::owner_cards::controls(t, p, k) {
@@ -1188,11 +1185,10 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if let Some(files) = image::on_post(&t.origin, &p.files, k) {
         said = said.child(files);
     }
-    let mut text_row = row().w_full().gap(6.0).child(said.grow(1.0));
-    if grouped && owner {
-        text_row = text_row.child(tick_mark(p, k));
+    if tick::carries(p) && !ticked {
+        said = said.child(tick::own_line(t, p, k));
     }
-    post_link::dress(t, p.id, out.child(main.child(text_row)), k)
+    post_link::dress(t, p.id, out.child(main.child(said.children(tick::saids(t, p, k)))), k)
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.
