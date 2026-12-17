@@ -389,6 +389,8 @@ fn the_review_runner_and_lanes_cannot_reach_the_review_token_and_lanes_cannot_re
         repo: "owner/name".to_string(),
         commit: yard::types::CommitSha(head),
         base_branch: "main".to_string(),
+        wip_ref: None,
+        published: false,
         fetch_token: None,
         nonce: None,
     };

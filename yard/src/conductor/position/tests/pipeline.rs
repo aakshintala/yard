@@ -81,7 +81,11 @@ fn a_record_written_before_node_events_folds_to_the_same_position() {
         })
         .collect();
     let events = read(&old);
-    let derived = position(TicketKind::Task.into(), &events, None);
+    let derived = position(
+        Shape::from(TicketKind::Task).on(publish_first()),
+        &events,
+        None,
+    );
     assert_eq!(derived.position, Position::Run(Step::Verify));
     assert_eq!(derived.rounds, Rounds::during(1));
     // Written now, with `node` and `outcome`, the record folds the same.
@@ -92,7 +96,12 @@ fn a_record_written_before_node_events_folds_to_the_same_position() {
     assert_eq!(read(&marked), events);
     // Each prefix of the old record is where today's order puts it.
     let steps: Vec<Step> = (1..=old.len())
-        .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+        .map(|n| {
+            next_step(
+                Shape::from(TicketKind::Task).on(publish_first()),
+                &Facts::fold(&read(&old[..n])),
+            )
+        })
         .collect();
     assert_eq!(
         steps,
@@ -881,10 +890,11 @@ fn a_job_node_renamed_with_its_brief_kept_is_gone() {
 }
 
 /// A ticket placed at the repair, whose repair job ended done and whose
-/// check then passed, goes on to publish: the placement is not read again
-/// as a reason to run the check.
+/// check then passed, goes on to review (a ticket never pushed is reviewed
+/// before its first push): the placement is not read again as a reason to
+/// run the check.
 #[test]
-fn a_ticket_placed_at_repair_moves_on_to_publish_once_its_check_passes() {
+fn a_ticket_placed_at_repair_moves_on_to_review_once_its_check_passes() {
     let mut events = built_to("c1");
     events.push(Event::TicketPlaced {
         node: "repair".to_string(),
@@ -901,7 +911,7 @@ fn a_ticket_placed_at_repair_moves_on_to_publish_once_its_check_passes() {
         commit: sha("c2"),
         receipt: None,
     });
-    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Push);
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Review);
 }
 
 /// t-898: a ticket placed at the fix, whose fix ended and was verified,

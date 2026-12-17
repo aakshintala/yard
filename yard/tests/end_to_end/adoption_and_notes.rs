@@ -252,7 +252,7 @@ fn adoption_refused(world: &World, ticket: TicketId, why: &str) {
 
 #[test]
 fn an_adopted_hand_push_is_checked_waits_on_ci_is_reviewed_and_merges() {
-    let world = World::new();
+    let world = World::publish_first();
     // A role commits c2 on top of the pushed c1 in the lane's worktree and
     // pushes it.
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -427,7 +427,7 @@ fn a_head_moved_park_handed_to_another_taker_is_still_adopted() {
 
 #[test]
 fn a_review_left_behind_on_the_old_head_is_not_recorded_on_an_adopted_head() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
@@ -538,7 +538,7 @@ fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_record_moves() {
 
 #[test]
 fn a_verify_left_behind_before_an_adoption_does_not_close_the_adopted_heads_findings() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
     // The fix c2 is pushed; CI has not been read on it yet.
@@ -688,7 +688,7 @@ fn parked_ci_failed(world: &World) -> TicketId {
 
 #[test]
 fn an_unpark_after_a_commit_in_the_worktree_checks_and_pushes_the_new_head() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_ci_failed(&world);
     // A role commits the repair in the lane's worktree and unparks.
     let worktree = world.worktree(ticket);
@@ -718,7 +718,7 @@ fn an_unpark_after_a_commit_in_the_worktree_checks_and_pushes_the_new_head() {
 
 #[test]
 fn a_tier_set_after_the_unpark_does_not_park_ci_failed_on_the_old_head() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_ci_failed(&world);
     let worktree = world.worktree(ticket);
     let repair = world.git.commit(&worktree, "repair").unwrap();
@@ -805,7 +805,7 @@ fn unparked_after_a_merge_by_hand(
     resolve: fn(&FakeGit, CommitSha),
     set_tier: bool,
 ) -> (usize, String) {
-    let world = World::new();
+    let world = World::publish_first();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],

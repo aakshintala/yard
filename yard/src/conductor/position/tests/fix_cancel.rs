@@ -35,15 +35,15 @@ fn a_later_attempt_ended_cancelled_is_no_verdict() {
     // Recorded at attempt 1; the run was rerun before the cancel landed, so
     // GitHub cancelled attempt 2.
     let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
-    assert_eq!(at(&events, Some(&failed(1, "cancelled"))), WAITS);
-    assert_eq!(at(&events, Some(&failed(2, "cancelled"))), WAITS);
-    assert_eq!(at(&events, Some(&failed(3, "cancelled"))), WAITS);
+    assert_eq!(at_published(&events, Some(&failed(1, "cancelled"))), WAITS);
+    assert_eq!(at_published(&events, Some(&failed(2, "cancelled"))), WAITS);
+    assert_eq!(at_published(&events, Some(&failed(3, "cancelled"))), WAITS);
 }
 
 #[test]
 fn an_attempt_before_the_one_cancelled_still_waits() {
     let events = cancelled_for_fix(json!({"run": 0, "attempt": 2, "for": "t-2"}));
-    assert_eq!(at(&events, Some(&failed(1, "failure"))), WAITS);
+    assert_eq!(at_published(&events, Some(&failed(1, "failure"))), WAITS);
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn a_failure_at_or_after_the_attempt_cancelled_is_judged() {
     let events = cancelled_for_fix(json!({"run": 0, "attempt": 1, "for": "t-2"}));
     for attempt in [1, 2] {
         assert_eq!(
-            at(&events, Some(&failed(attempt, "failure"))),
+            at_published(&events, Some(&failed(attempt, "failure"))),
             Position::Run(Step::RerunCi),
             "attempt {attempt}"
         );
@@ -62,7 +62,7 @@ fn a_failure_at_or_after_the_attempt_cancelled_is_judged() {
 fn another_run_cancelled_is_judged() {
     let events = cancelled_for_fix(json!({"run": 9, "attempt": 1, "for": "t-2"}));
     assert_eq!(
-        at(&events, Some(&failed(1, "cancelled"))),
+        at_published(&events, Some(&failed(1, "cancelled"))),
         Position::Run(Step::RerunCi)
     );
 }
@@ -79,9 +79,12 @@ fn an_event_without_an_attempt_hides_any_cancelled_attempt_and_no_failure() {
         }]
     );
     for attempt in [1, 2] {
-        assert_eq!(at(&events, Some(&failed(attempt, "cancelled"))), WAITS);
         assert_eq!(
-            at(&events, Some(&failed(attempt, "failure"))),
+            at_published(&events, Some(&failed(attempt, "cancelled"))),
+            WAITS
+        );
+        assert_eq!(
+            at_published(&events, Some(&failed(attempt, "failure"))),
             Position::Run(Step::RerunCi)
         );
     }
