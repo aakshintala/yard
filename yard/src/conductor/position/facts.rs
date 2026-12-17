@@ -227,7 +227,7 @@ pub struct Facts {
     pub merge_repair: Option<MergeRepair>,
     /// Every merge of main a fix job finished, oldest first, with the
     /// measure of its resolution. There is no cap: every conflict is sent to
-    /// a repair.
+    /// a repair, once no overlapping ticket ahead holds it.
     pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,

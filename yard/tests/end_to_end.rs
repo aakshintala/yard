@@ -206,6 +206,7 @@ impl World {
                 file_flake_tickets: true,
                 ci_verdict: None,
                 close_issue: Default::default(),
+                overlap_wait: std::time::Duration::from_secs(240 * 60),
                 limits: Default::default(),
             },
         }
@@ -420,13 +421,14 @@ use adoption_and_notes::{description_is, hand_pushed, posts_on};
 mod merge_repairs;
 use merge_repairs::{EditAtPick, file_world};
 
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
 mod merge_generated;
-
-#[path = "end_to_end/fix_cancel.rs"]
-mod fix_cancel;
+#[path = "end_to_end/merge_overlap.rs"]
+mod merge_overlap;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
@@ -436,7 +438,6 @@ mod fix_ci;
 
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
-
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;
 use merge_lock::{

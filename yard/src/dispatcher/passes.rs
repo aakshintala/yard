@@ -346,8 +346,11 @@ fn record_wait(
             return Ok(());
         }
         // A `no_model` wait gives its lane up (models.md section 4), and so
-        // does a `dispatch_stopped` one (amendment 2026-12-11).
+        // does a `dispatch_stopped` one (amendment 2026-12-11) and an
+        // overlap wait (conductor-holes.md section 4).
+        let overlap = waiting.cause.as_deref() == Some(super::waits::OVERLAP);
         let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
+            && !overlap
             && store.is_claimed(id)?
             && takes_lane(&store, id)?;
         store.wait_set(id, &waiting.holding(holds))?;

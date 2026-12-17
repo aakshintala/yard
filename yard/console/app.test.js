@@ -717,7 +717,7 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.doesNotMatch(html, /Show the detail/);
   assert.match(html, /id="post-38"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "the owner's quote");
   assert.match(html, /id="post-37"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "a role's quote");
-  assert.match(html, /tagged flywheel and coordinator</);
+  assert.match(html, /, to flywheel, coordinator</, "a post shows its tags as to a, b");
   assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<section class="question done folded"/);
   await page.click({ dataset: { unfold: "34" } });
   const open = page.el("#posts").innerHTML;

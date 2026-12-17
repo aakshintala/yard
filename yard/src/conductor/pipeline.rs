@@ -880,12 +880,7 @@ impl Pipeline {
                 None
             }
         };
-        let all_read = self
-            .nodes
-            .iter()
-            .filter(|node| matches!(node.kind, NodeType::Review(_)))
-            .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
-            .all(|node| facts.reviewed_nodes.contains(&node.name));
+        let all_read = self.all_read(facts);
         let reviewed = || {
             if !all_read || !facts.resolution.is_empty() {
                 Some(Step::Review)
@@ -903,6 +898,26 @@ impl Pipeline {
             published().or_else(reviewed)
         };
         step.unwrap_or(Step::Merge)
+    }
+
+    /// Whether every `review` node the head is due has read it.
+    fn all_read(&self, facts: &Facts) -> bool {
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
+            .all(|node| facts.reviewed_nodes.contains(&node.name))
+    }
+
+    /// Whether the ticket has passed every review node: each has read the
+    /// head, any fix is verified and no finding is open, as the merge guard
+    /// reads them. An overlap wait's order reads it (conductor-holes.md
+    /// section 4, "Overlap waits for the ticket ahead").
+    pub fn reviews_passed(&self, facts: &Facts) -> bool {
+        self.all_read(facts)
+            && facts.resolution.is_empty()
+            && !facts.fix_unverified
+            && facts.open_findings.is_empty()
     }
 
     /// Whether the walk can come to a `review` node before any `publish`
