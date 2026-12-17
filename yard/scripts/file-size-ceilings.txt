@@ -933,3 +933,11 @@
 2473 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
 1971 yard/src/cli/tests/board.rs
+# t-233: after merging main again, yard stats pipeline's lines sit on top of main's growth
+2322 yard/src/cli.rs
+# t-233: after merging main again, yard stats pipeline's lines sit on top of main's growth
+2275 yard/src/service/authz.rs
+# t-233: after merging main again, the stats pipeline route's one line sits on top of main's growth
+3431 yard/src/service/server.rs
+# t-233: after merging main again, the pipeline_stats module line sits on top of main's growth
+1655 yard/src/store/mod.rs
