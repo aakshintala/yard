@@ -1,0 +1,119 @@
+//! A channel's or a role's page as a whole: the unread count its read
+//! carries and Mark all read, `POST /api/seen?in=` (console-api.md, A
+//! channel and a role's page, New replies).
+
+use serde_json::{Value, json};
+
+use super::{Thread, threads};
+use crate::store::{OWNER, Store, StoreError};
+
+/// The page a read or `POST /api/seen?in=` names.
+pub enum Channel {
+    /// A piece of work or a stream, by its slug.
+    Work(String),
+    /// General: no channel and not Direct.
+    General,
+    /// A role's page: its Direct threads with the owner and its standing
+    /// topic.
+    Role(String),
+}
+
+impl Channel {
+    /// The page `in=` names: a work slug, `general` or `role:<name>`.
+    pub fn of(name: &str) -> Channel {
+        match (name, name.strip_prefix("role:")) {
+            (_, Some(role)) => Channel::Role(role.to_string()),
+            ("general", None) => Channel::General,
+            _ => Channel::Work(name.to_string()),
+        }
+    }
+}
+
+/// Which threads are on a page: `None` when the channel or role does not
+/// exist.
+struct On {
+    roles: Vec<String>,
+    channel: Channel,
+    standing: Option<i64>,
+}
+
+impl On {
+    fn of(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<On>, StoreError> {
+        let standing = match &channel {
+            Channel::Work(slug) => match store.work(slug) {
+                Ok(_) => None,
+                Err(StoreError::Board(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            },
+            Channel::General => None,
+            Channel::Role(role) if roles.contains(&role.as_str()) => store.standing_topic(role)?,
+            Channel::Role(_) => return Ok(None),
+        };
+        Ok(Some(On {
+            roles: roles.iter().map(|role| role.to_string()).collect(),
+            channel,
+            standing,
+        }))
+    }
+
+    /// Whether `thread` is on the page, as its read lists it.
+    fn holds(&self, thread: &Thread) -> bool {
+        match &self.channel {
+            Channel::Work(slug) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
+            Channel::General => {
+                let roles: Vec<&str> = self.roles.iter().map(String::as_str).collect();
+                thread.work.is_none() && !thread.direct(&roles)
+            }
+            Channel::Role(role) => {
+                thread.direct_with(role) || Some(thread.topic.root.id) == self.standing
+            }
+        }
+    }
+}
+
+/// `unread: {count, oldest}` over every thread on the page among `all`, not
+/// the page of rows returned: `count` the threads the owner is subscribed
+/// to that are unread by the rule the rows use, `oldest` the smallest root
+/// id of them, or null. A channel that does not exist has none.
+pub(super) fn unread(
+    store: &Store,
+    roles: &[&str],
+    channel: Channel,
+    all: &[Thread],
+) -> Result<Value, StoreError> {
+    let Some(on) = On::of(store, roles, channel)? else {
+        return Ok(json!({ "count": 0, "oldest": null }));
+    };
+    let unread: Vec<i64> = all
+        .iter()
+        .filter(|thread| on.holds(thread) && thread.unread())
+        .map(|thread| thread.topic.root.id)
+        .collect();
+    Ok(json!({
+        "count": unread.len(),
+        "oldest": unread.iter().min(),
+    }))
+}
+
+/// `POST /api/seen?in=`: move the `reads` row of every thread on the page
+/// the owner is subscribed to to its newest post. The number marked is the
+/// threads whose row moved: those unread, or whose row was behind their
+/// newest post; so a repeat marks none. `None` for no such channel or role.
+pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<usize>, StoreError> {
+    let Some(on) = On::of(store, roles, channel)? else {
+        return Ok(None);
+    };
+    let mut marked = 0;
+    for thread in threads(store)? {
+        if !on.holds(&thread) || !thread.subscribed(OWNER) {
+            continue;
+        }
+        let newest = thread.last().id;
+        let behind = thread.read.is_none_or(|(post, _)| post < newest);
+        if behind || thread.unread() {
+            store.mark_read(thread.topic.root.id, newest)?;
+            marked += 1;
+        }
+    }
+    Ok(Some(marked))
+}
