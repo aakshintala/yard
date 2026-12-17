@@ -146,7 +146,7 @@ impl Trigger {
             }
             Trigger::TopicClosed(root) => {
                 post.topic == Some(*root)
-                    && matches!(post.kind, PostKind::Answer | PostKind::Closed)
+                    && (post.kind == PostKind::Answer || super::resolves(post))
             }
             _ => false,
         }
@@ -551,7 +551,7 @@ impl Store {
             Trigger::TopicClosed(id) => {
                 let root = self.topic(id)?;
                 if !root.open {
-                    return Err(StoreError::TopicClosed(root.root.id));
+                    return Err(StoreError::Settled(root.root.id));
                 }
                 // Only the owner, or idle close, closes a topic the owner
                 // started: nothing a role does waits on a close the owner
@@ -694,7 +694,7 @@ impl Store {
             params![
                 commitment.role,
                 commitment.id.to_string(),
-                format!("{}: %", commitment.name())
+                format!("%\n\n{}: %", commitment.name())
             ],
             |row| row.get(0),
         )?)
@@ -947,7 +947,7 @@ impl Store {
     /// mark a one-shot commitment fired; a repeating one stays open, and an
     /// `every:` one moves `fire_at` to its next time after now. The `due`
     /// post is matched against no commitment, so a fire cannot fire another
-    /// (section 2a). The body is `C-<id>: <text>`, then the trigger, then
+    /// (section 2a). The body is a headline line, a blank line, `C-<id>: <text>`, then the trigger, then
     /// `matched`. None, writing nothing, when the commitment is no longer
     /// open.
     fn fire(
@@ -970,20 +970,22 @@ impl Store {
             // due post is about the one the matching post is about.
             ticket: commitment.ticket.or(about),
             reply_to: None,
-            body: format!(
-                "{}: {}\ntrigger: {}\n{matched}",
-                commitment.name(),
-                commitment.text,
-                commitment.trigger
+            body: super::headed(
+                &format!(
+                    "{} has owed a reply here for {}",
+                    commitment.role,
+                    age_words(at.0 - commitment.created_at.0)
+                ),
+                &format!(
+                    "{}: {}\ntrigger: {}\n{matched}",
+                    commitment.name(),
+                    commitment.text,
+                    commitment.trigger
+                ),
             ),
             topic: None,
             tags: Vec::new(),
             decision: None,
-            headline: Some(super::posts::fit_headline(&format!(
-                "{} has owed a reply here for {}",
-                commitment.role,
-                age_words(at.0 - commitment.created_at.0)
-            ))),
             detail: None,
             card: None,
             card_text: None,
@@ -1054,6 +1056,13 @@ mod tests {
             .unwrap()
     }
 
+    /// A due post's text under its headline line and the blank line.
+    fn below(post: &Post) -> &str {
+        post.body
+            .split_once("\n\n")
+            .map_or(&post.body[..], |(_, rest)| rest)
+    }
+
     fn count(store: &Store) -> i64 {
         store
             .conn
@@ -1088,8 +1097,12 @@ mod tests {
             "ticket:*:new",
             "post",
             "post:nonsense",
-            "post:note:x",
-            "post:note:t-4:x",
+            "post:post:x",
+            "post:post:t-4:x",
+            // The older kinds are `post` now, and no post is `closed`.
+            "post:note",
+            "post:reply:t-4",
+            "post:closed:4",
             "topic:x:closed",
             "topic:0:closed",
             "topic:5",
@@ -1160,7 +1173,7 @@ mod tests {
             assert_eq!(post.sender, "yardd");
             assert_eq!(post.ticket, Some(id));
             assert_eq!(
-                post.body,
+                below(post),
                 format!(
                     "C-{}: look\ntrigger: ticket:{id}:{suffix}\nevent: {name}",
                     added.id
@@ -1189,8 +1202,8 @@ mod tests {
         assert_eq!(due(&store, "surveyor").len(), 1);
         assert_eq!(due(&store, "flywheel").len(), 1);
         assert_eq!(
-            due(&store, "surveyor")[0].headline.as_deref(),
-            Some("surveyor has owed a reply here for 1 minute")
+            due(&store, "surveyor")[0].headline(),
+            "surveyor has owed a reply here for 1 minute"
         );
         for c in [a, b] {
             assert_eq!(
@@ -1249,14 +1262,10 @@ mod tests {
             .unwrap();
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 2);
-        assert!(posts[0].body.starts_with(&parked_one.name()));
-        assert!(
-            posts[0]
-                .body
-                .ends_with("ticket closed before ticket:t-1:parked")
-        );
-        assert!(posts[1].body.starts_with(&closed.name()));
-        assert!(posts[1].body.ends_with("event: after_merge.done"));
+        assert!(below(&posts[0]).starts_with(&parked_one.name()));
+        assert!(below(&posts[0]).ends_with("ticket closed before ticket:t-1:parked"));
+        assert!(below(&posts[1]).starts_with(&closed.name()));
+        assert!(below(&posts[1]).ends_with("event: after_merge.done"));
 
         // A finish whose event is another leaves no `closed` commitment open.
         let two = ticket(&store, "two", &[]).id;
@@ -1274,11 +1283,7 @@ mod tests {
             .unwrap();
         let posts = due(&store, "flywheel");
         assert_eq!(posts.len(), 1);
-        assert!(
-            posts[0]
-                .body
-                .ends_with(&format!("ticket closed before ticket:{two}:closed"))
-        );
+        assert!(below(&posts[0]).ends_with(&format!("ticket closed before ticket:{two}:closed")));
     }
 
     #[test]
@@ -1395,9 +1400,9 @@ mod tests {
     fn post_topic_and_time_triggers_parse_to_their_forms() {
         let t4 = Some(TicketId(4));
         for (written, parsed) in [
-            ("post:note", Trigger::Post(PostKind::Note, None)),
+            ("post:post", Trigger::Post(PostKind::Post, None)),
             ("post:question:t-4", Trigger::Post(PostKind::Question, t4)),
-            ("post:closed:4", Trigger::Post(PostKind::Closed, t4)),
+            ("post:alert:4", Trigger::Post(PostKind::Alert, t4)),
             ("topic:7:closed", Trigger::TopicClosed(7)),
             ("at:1970-01-01T00:01Z", Trigger::At(Timestamp(60_000))),
             (
@@ -1455,7 +1460,7 @@ mod tests {
             .new_post(&crate::store::NewPost {
                 sender: from.into(),
                 addressee: Some(to.into()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket,
                 reply_to: None,
                 body: "hi".into(),
@@ -1469,10 +1474,10 @@ mod tests {
         let id = ticket(&store, "one", &[]).id;
         let other = ticket(&store, "two", &[]).id;
         let any = store
-            .add_commitment("surveyor", "post:note", "a", CAP)
+            .add_commitment("surveyor", "post:post", "a", CAP)
             .unwrap();
         let on = store
-            .add_commitment("surveyor", &format!("post:note:{id}"), "b", CAP)
+            .add_commitment("surveyor", &format!("post:post:{id}"), "b", CAP)
             .unwrap();
         assert_eq!(on.ticket, Some(id));
 
@@ -1496,8 +1501,8 @@ mod tests {
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
         assert_eq!(
-            posts[0].body,
-            format!("C-{}: a\ntrigger: post:note\npost: {}", any.id, first.id)
+            below(&posts[0]),
+            format!("C-{}: a\ntrigger: post:post\npost: {}", any.id, first.id)
         );
         assert_eq!(posts[0].ticket, Some(other));
         assert_eq!(posts[0].at, first.at);
@@ -1519,18 +1524,14 @@ mod tests {
         let (store, _) = store();
         let id = ticket(&store, "one", &[]).id;
         store
-            .add_commitment("surveyor", &format!("post:report:{id}"), "x", CAP)
+            .add_commitment("surveyor", &format!("post:post:{id}"), "x", CAP)
             .unwrap();
         store.close_ticket(id).unwrap();
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
-        assert!(
-            posts[0]
-                .body
-                .ends_with(&format!("ticket closed before post:report:{id}"))
-        );
+        assert!(below(&posts[0]).ends_with(&format!("ticket closed before post:post:{id}")));
         assert!(matches!(
-            store.add_commitment("surveyor", &format!("post:report:{id}"), "x", CAP),
+            store.add_commitment("surveyor", &format!("post:post:{id}"), "x", CAP),
             Err(StoreError::Closed(t)) if t == id
         ));
     }
@@ -1543,7 +1544,7 @@ mod tests {
             .new_post(&crate::store::NewPost {
                 sender: "owner".into(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(root.id),
                 body: "ok".into(),
@@ -1555,14 +1556,16 @@ mod tests {
             .add_commitment("surveyor", &format!("topic:{}:closed", reply.id), "x", CAP)
             .unwrap();
         assert_eq!(added.trigger, format!("topic:{}:closed", root.id));
-        store.close_topic(other.id, "owner", None).unwrap();
+        store.resolve_topic(other.id, "yardd", None).unwrap();
         assert!(due(&store, "surveyor").is_empty());
 
-        let closed = store.close_topic(reply.id, "owner", Some("done")).unwrap();
+        let closed = store
+            .resolve_topic(reply.id, "yardd", Some("done"))
+            .unwrap();
         let posts = due(&store, "surveyor");
         assert_eq!(posts.len(), 1);
         assert_eq!(
-            posts[0].body,
+            below(&posts[0]),
             format!(
                 "C-{}: x\ntrigger: topic:{}:closed\npost: {}",
                 added.id, root.id, closed.id
@@ -1576,7 +1579,7 @@ mod tests {
                 ..crate::store::NewPost {
                     sender: "flywheel".into(),
                     addressee: Some("owner".into()),
-                    kind: PostKind::Note,
+                    kind: PostKind::Post,
                     ticket: None,
                     reply_to: None,
                     body: "?".into(),
@@ -1624,8 +1627,9 @@ mod tests {
             .add_commitment("switchyard", &format!("topic:{}:closed", root.id), "x", CAP)
             .unwrap();
         let body = r#"{"topic":"t","keep_list":false,"title":"?","context":[],"options":[],"recommendation":"r"}"#;
+        // A question inside a thread, as one written before t-695 stands.
         let question = store
-            .new_post(&crate::store::NewPost {
+            .insert_old_post(&crate::store::NewPost {
                 sender: "flywheel".into(),
                 addressee: Some("surveyor".into()),
                 kind: PostKind::Question,
@@ -1662,13 +1666,13 @@ mod tests {
                 body: "x".into(),
             })
             .unwrap();
-        store.close_topic(root.id, "owner", None).unwrap();
+        store.resolve_topic(root.id, "yardd", None).unwrap();
         let refusals = [
             store.add_commitment("surveyor", &format!("topic:{}:closed", root.id), "x", CAP),
             store.add_commitment("surveyor", &format!("topic:{}:closed", alert.id), "x", CAP),
             store.add_commitment("surveyor", "topic:99:closed", "x", CAP),
         ];
-        assert!(matches!(&refusals[0], Err(StoreError::TopicClosed(id)) if *id == root.id));
+        assert!(matches!(&refusals[0], Err(StoreError::Settled(id)) if *id == root.id));
         assert!(matches!(&refusals[1], Err(StoreError::NotInTopic(_))));
         assert!(matches!(&refusals[2], Err(StoreError::NoPost(99))));
         assert_eq!(count(&store), 0);
@@ -1691,7 +1695,7 @@ mod tests {
         let fired = store.fire_due().unwrap();
         assert_eq!(fired.len(), 1);
         assert_eq!(
-            fired[0].body,
+            below(&fired[0]),
             format!(
                 "C-{}: a\ntrigger: at:1970-01-01T00:06Z\ntime: 1970-01-01T00:06Z",
                 sooner.id
@@ -1734,7 +1738,7 @@ mod tests {
     fn a_post_to_all_fires_the_senders_own_post_trigger() {
         let (store, _) = store();
         let added = store
-            .add_commitment("surveyor", "post:note", "x", CAP)
+            .add_commitment("surveyor", "post:post", "x", CAP)
             .unwrap();
         let own = note(&store, "surveyor", "all", None);
         let posts = due(&store, "surveyor");
@@ -1774,7 +1778,7 @@ mod tests {
             .append_event(id, "merge.done", &json!({"pr": 1, "commit": "c"}))
             .unwrap();
         let [post] = due(&store, "surveyor").try_into().unwrap();
-        assert!(post.body.starts_with(&merged.name()));
+        assert!(below(&post).starts_with(&merged.name()));
         let old = store.commitments(Some("surveyor"), &[CommitmentState::Open]);
         assert_eq!(old.unwrap().len(), 1);
     }
@@ -1794,7 +1798,7 @@ mod tests {
             "ticket:*:merged",
             "ticket:*:parked",
             "ticket:*:parked:questions",
-            "post:note",
+            "post:post",
             "every:1h",
             "every:2d",
         ] {
@@ -1805,7 +1809,7 @@ mod tests {
         let id = ticket(&store, "one", &[]).id;
         for (trigger, says) in [
             (format!("ticket:{id}:merged"), REPEAT_FORMS),
-            (format!("post:note:{id}"), REPEAT_FORMS),
+            (format!("post:post:{id}"), REPEAT_FORMS),
             ("topic:1:closed".to_string(), REPEAT_FORMS),
             ("at:2099-01-01T00:00Z".to_string(), REPEAT_FORMS),
             ("in:2h".to_string(), REPEAT_FORMS),
@@ -1847,14 +1851,14 @@ mod tests {
     fn the_eleventh_repeating_commitment_is_refused_naming_the_ten() {
         let (store, _) = store();
         for _ in 0..REPEAT_MAX {
-            repeat(&store, "surveyor", "post:note").unwrap();
+            repeat(&store, "surveyor", "post:post").unwrap();
         }
         // One-shot ones and another role's do not count toward the ten.
         store
             .add_commitment("surveyor", "post:alert", "x", CAP)
             .unwrap();
-        repeat(&store, "flywheel", "post:note").unwrap();
-        let error = repeat(&store, "surveyor", "post:note").unwrap_err();
+        repeat(&store, "flywheel", "post:post").unwrap();
+        let error = repeat(&store, "surveyor", "post:post").unwrap_err();
         let text = error.to_string();
         assert!(text.contains("the most a role may hold (10)"), "{text}");
         assert!(
@@ -1866,7 +1870,7 @@ mod tests {
         store
             .close_commitment(3, CommitmentState::Dropped, Some("noise"))
             .unwrap();
-        repeat(&store, "surveyor", "post:note").unwrap();
+        repeat(&store, "surveyor", "post:post").unwrap();
     }
 
     #[test]
@@ -1874,7 +1878,7 @@ mod tests {
         let (store, _) = store();
         let parks = repeat(&store, "surveyor", "ticket:*:parked:ci_failed").unwrap();
         let news = repeat(&store, "surveyor", "ticket:*:new").unwrap();
-        let notes = repeat(&store, "surveyor", "post:note").unwrap();
+        let notes = repeat(&store, "surveyor", "post:post").unwrap();
         let one = ticket(&store, "one", &[]).id;
         let two = ticket(&store, "two", &[]).id;
         store
@@ -1895,7 +1899,7 @@ mod tests {
         let bodies: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
         assert_eq!(posts.len(), 7, "{bodies:#?}");
         assert_eq!(
-            posts[0].body,
+            below(&posts[0]),
             format!(
                 "C-{}: look\ntrigger: ticket:*:new\nnew ticket: {one}",
                 news.id
@@ -1957,7 +1961,7 @@ mod tests {
     #[test]
     fn commitment_tokens_sum_the_activations_its_fires_started() {
         let (store, _) = store();
-        let added = repeat(&store, "surveyor", "post:note").unwrap();
+        let added = repeat(&store, "surveyor", "post:post").unwrap();
         let insert = |role: &str, subject: &str, usage: [Option<i64>; 4]| {
             store
                 .conn

@@ -339,7 +339,7 @@ impl Server {
                     store.new_post(&crate::store::NewPost {
                         sender: name.clone(),
                         addressee: Some(paused_by.clone()),
-                        kind: crate::store::PostKind::Report,
+                        kind: crate::store::PostKind::Post,
                         ticket: None,
                         reply_to: None,
                         body: format!(

@@ -22,16 +22,14 @@ fn thread(world: &World) -> String {
         "decision",
         "--ticket",
         &ticket,
-        "--headline",
-        "Threads leave yard as documents",
         "--text",
-        "Ship the export.\n\nIt prints Markdown.",
+        "Threads leave yard as documents\nShip the export.\n\nIt prints Markdown.",
     ]);
     post(&[
         "--from",
         "flywheel",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--text",
@@ -169,7 +167,7 @@ fn export_topic_renders_a_question_and_marks_the_answer() {
             "--from",
             "owner",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &question,
             "--text",
@@ -216,11 +214,9 @@ fn export_topic_keeps_trailing_whitespace_of_a_body_and_a_detail() {
             "--to",
             "flywheel",
             "--kind",
-            "note",
-            "--headline",
-            "Spaces",
+            "post",
             "--text",
-            "line  \n\n",
+            "Spaces\nline  \n\n",
         ])
         .unwrap()
         .text;
@@ -232,7 +228,8 @@ fn export_topic_keeps_trailing_whitespace_of_a_body_and_a_detail() {
     );
     let text = world.yard(&["export", "--topic", &root]).unwrap().text;
     assert!(text.contains("\nline  \n\n\n\n## yardd"), "{text:?}");
-    assert!(text.contains("\nbody\t\n\n\n\n<details>"), "{text:?}");
+    // yardd writes its headline line above a trimmed body.
+    assert!(text.contains("\nRed\n\nbody\n\n<details>"), "{text:?}");
     assert!(text.contains("\n\ndetail  \n\n\n</details>"), "{text:?}");
 }
 
@@ -307,11 +304,9 @@ fn export_topic_marks_the_newest_replacement_that_stands() {
             "--from",
             "flywheel",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &major,
-            "--headline",
-            "Ratified",
             "--text",
             &format!("RATIFIED P-{major}"),
         ])

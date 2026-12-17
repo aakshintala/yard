@@ -10,7 +10,7 @@ fn notes_on(world: &World, ticket: TicketId) -> Vec<String> {
     let posts = world.store.posts_since(Timestamp(0)).unwrap();
     posts
         .into_iter()
-        .filter(|post| post.ticket == Some(ticket) && post.kind == PostKind::Note)
+        .filter(|post| post.ticket == Some(ticket) && post.kind == PostKind::Post)
         .map(|post| post.body)
         .collect()
 }
