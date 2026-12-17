@@ -1727,7 +1727,8 @@
 # t-937: the slug general is reserved for General (D-937-2), after merging main
 2001 yard/docs/design/console-api.md
 # t-697: the owner-park row test and the merge of main
-1951 app/src/ui_tests.rs
+# t-697: grew 1951 -> 1952 lines
+1952 app/src/ui_tests.rs
 # t-697: Needs you lists the parks the owner takes, after the merge of main
 1955 yard/src/service/console/topics.rs
 # t-697: a moved park wakes its new taker, with its test
