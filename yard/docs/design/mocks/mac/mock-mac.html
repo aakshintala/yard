@@ -403,6 +403,10 @@ function richWire(b) {
   ed.onkeydown = e => { const k = e.key.toLowerCase(), c = e.metaKey;
     if (menu && (e.key === "Enter" || e.key === "Tab")) { e.preventDefault(); menu.querySelector(".sel")?.click(); return; }
     if (menu && e.key === "Escape") { closeMenu(); return; }
+    if (e.key === "Tab" && !c) { const n = getSelection().anchorNode, el = n && (n.nodeType === 1 ? n : n.parentElement);
+      if (el && el.closest("pre")) { e.preventDefault(); document.execCommand("insertText", false, "\t"); return; }
+      if (el && el.closest("li")) { e.preventDefault(); document.execCommand(e.shiftKey ? "outdent" : "indent"); return; }
+      if (!e.shiftKey) { e.preventDefault(); b.querySelector(".send")?.focus(); return; } }
     if (e.key === "Enter" && !e.shiftKey && !c) { e.preventDefault(); const m = boxMd(ed).replace(/\u200b/g, ""); if (m.trim()) { b.querySelector(".hint").textContent = "Sent (mock): " + m.split("\n")[0].slice(0, 80); ed.innerHTML = ""; upd(); } return; }
     const map = c && !e.shiftKey && !e.altKey ? { b: "bold", i: "italic", e: "code" }[k] : c && e.shiftKey && !e.altKey ? { x: "strike", u: "link", "7": "ol", "&": "ol", "8": "ul", "*": "ul", "9": "quote", "(": "quote" }[k] : c && e.shiftKey && e.altKey && e.code === "KeyC" ? "block" : null;
     if (map) { e.preventDefault(); fmt(map); upd(); } };

@@ -357,7 +357,7 @@ The box is one rounded rectangle (radius 10, hairline border, the sheet colour) 
 | Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: Send as the up arrow, dimmed while the box holds no text and no file |
 
 - Aa's choice is kept in the app's settings. The formatting row is shown at first.
-- Shortcuts: Command-B, Command-I, Command-Shift-X (strikethrough), Command-Shift-U (link, with the selection as its text; Command-K stays search), Command-Shift-7 and Command-Shift-8 (numbered and bulleted list), Command-Shift-9 (quote), Command-E (code), Command-Option-Shift-C (code block). Return sends; Shift-Return starts a new line, and inside a list a new item.
+- Shortcuts: Command-B, Command-I, Command-Shift-X (strikethrough), Command-Shift-U (link, with the selection as its text; Command-K stays search), Command-Shift-7 and Command-Shift-8 (numbered and bulleted list), Command-Shift-9 (quote), Command-E (code), Command-Option-Shift-C (code block). Return sends; Shift-Return starts a new line, and inside a list a new item. Tab moves focus from the text to Send, and Shift-Tab from the text back through the box's controls, as in any Mac form; Tab never inserts a character in plain text. The exceptions: inside a list item, Tab and Shift-Tab indent and outdent the item; inside a code block, Tab inserts a tab; with the @ list open, Tab picks the highlighted role.
 - Typed Markdown becomes formatting as it is typed: `**x**`, `_x_`, `~~x~~` and `` `x` `` when their closing mark is typed; `- `, `1. ` and `> ` at a line's start; three backticks on an empty line starts a code block. Command-Z right after undoes the conversion and keeps the typed characters.
 - The emoji button opens the system's character picker (the one Control-Command-Space opens) at the caret.
 - @ opens a list of the roles the nav names, filtered as more is typed. Picking one, or typing `@role` and a space, puts the role in the text as a pill: one unit the caret steps over and Delete removes whole. A pill does what `@role` text does today (console-api.md, the composer): the post also goes to that role.
@@ -366,7 +366,7 @@ The box is one rounded rectangle (radius 10, hairline border, the sheet colour) 
 - The draft is saved as the Markdown it would send, and read back through the same conversion, so a draft and its sent post never differ.
 - What the box shows is what the thread draws: a post just sent renders with the same marks it had in the box. A case where they differ is a bug, and the app's tests hold one round trip (box to Markdown to box, and box to Markdown to the thread's drawing) for every row of the formatting row and for a pill.
 - Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
-- Every control has a VoiceOver label, its tooltip text, and is reachable by Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
+- Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
 - Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row.
 
 ## Search in the app
