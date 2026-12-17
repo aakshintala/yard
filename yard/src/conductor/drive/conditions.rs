@@ -37,6 +37,11 @@ impl Conductor<'_> {
                 .condition_hold(&format!("main:{repo}"), ticket.id)?;
         }
         self.track_quota(ticket.id, outcome)?;
+        // A run cancelled for a red main's fix is asked for again once the
+        // fix's jobs have started (ci-throughput.md, section 6).
+        if let Err(error) = self.requeue_for_fix(ticket) {
+            eprintln!("yardd: requeuing the runs of {}: {error}", ticket.id);
+        }
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
@@ -194,6 +199,18 @@ impl Conductor<'_> {
             queued_now,
             matches!(outcome, Outcome::Wait { .. }),
         )?;
+        // A red main's fix that waits for runners may free them.
+        if let Some(since) = since {
+            let needed = pending
+                .iter()
+                .filter(|check| {
+                    check.queued && (required.is_empty() || required.contains(&check.name))
+                })
+                .count();
+            if let Err(error) = self.cancel_for_fix(ticket, since, needed) {
+                eprintln!("yardd: cancelling runs for {}: {error}", ticket.id);
+            }
+        }
         match since {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
                 self.store.condition_hold(&queued, ticket.id)?;
@@ -471,15 +488,18 @@ impl Conductor<'_> {
         // An `environment` park comes from the findings only when it is
         // not a blocked job's: a fix waits on no job while such a finding is
         // open, and a blocked verify parks at `verify`.
-        let from_findings = matches!(
+        // The round limit of yardd's own CI fix round is the rerun step's,
+        // not the findings'.
+        let from_findings = (matches!(
             report.reason,
             ParkReason::RoundLimit
                 | ParkReason::Surveyor
                 | ParkReason::FindingStuck
                 | ParkReason::SpecGap
-        ) || (report.reason == ParkReason::Environment
-            && report.step == Step::Fix
-            && !facts.environment_findings().is_empty());
+        ) && report.step != Step::RerunCi)
+            || (report.reason == ParkReason::Environment
+                && report.step == Step::Fix
+                && !facts.environment_findings().is_empty());
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {

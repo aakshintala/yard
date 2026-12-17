@@ -42,9 +42,8 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 side-settings "" 8 692 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
 - "⚙" 20 694 9 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
-back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
-- "t-44" 379 46 705 12 bg=#e0e0e0 ink=#606060
+back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-44" 368 46 716 12 bg=#e0e0e0 ink=#606060
 - "Replay a Mac lane's events after a network break" 324 76 512 42 bg=#e0e0e0 ink=#202020
 ticket-block "" 324 130 512 58 bg=#e0e0e0 ink=#202020
 - "◉" 336 142 9 34 bg=#e0e0e0 ink=#202020 label="Running"

@@ -256,6 +256,12 @@ pub fn wip_ref(branch: &str) -> String {
     format!("refs/yard/wip/{branch}")
 }
 
+/// The ref a `workflow_edit` park's head is kept under in yardd's own clone
+/// of the repo, never on the remote (parks.md section 3b, D-816-1).
+pub fn parked_ref(branch: &str) -> String {
+    format!("refs/yard/parked/{branch}")
+}
+
 /// The ref a closed ticket's work is kept under on the remote.
 pub fn closed_ref(ticket: TicketId) -> String {
     format!("refs/yard/closed/{ticket}")
@@ -283,6 +289,13 @@ pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 /// a saved commit from an ordinary one that happens to carry it: a commit is
 /// a save only with this line too, and exactly one parent.
 pub const WIP_TRAILER: &str = "Yard-Wip: saved";
+
+/// The ceilings file of the file-size ratchet, from the repo root.
+pub const CEILINGS_FILE: &str = "yard/scripts/file-size-ceilings.txt";
+
+/// The script that lowers ceilings above their files' sizes after a merge
+/// of main (t-896), from the repo root.
+pub const CLAMP_SCRIPT: &str = "yard/scripts/file-size-clamp.sh";
 
 /// The message of the commit yard adds on top of a repair job's commits
 /// when it renumbers the branch's migrations over them (t-802): a subject,
@@ -321,6 +334,11 @@ pub trait Git {
     /// branch this host kept from an earlier stay is reset to it, so the
     /// work given up does not come back. Never starts from main. A worktree
     /// a call before made is found again.
+    ///
+    /// A worktree it makes is clean: when the start is saved uncommitted
+    /// work, it checks out the save's parent and keeps the save aside for
+    /// [`Git::restore_saved`], so a step of yardd's (a merge of main at
+    /// `wait_ci`) never runs git over it (parks.md section 3, t-747).
     fn locate(
         &self,
         repo: &str,
@@ -329,6 +347,24 @@ pub trait Git {
         branch: Option<&str>,
         start: &Start,
     ) -> Result<Located, PortError>;
+
+    /// Lay the saved uncommitted work a [`Git::locate`] kept aside over the
+    /// worktree as uncommitted changes, at the start of a job. Its change
+    /// against its parent is merged onto the head as it is now, which a
+    /// merge of main may have moved; a file both changed keeps git's
+    /// conflict markers. Returns the save laid, `None` when none was kept.
+    fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError>;
+
+    /// The save of uncommitted work the ticket's [`wip_ref`] holds when it
+    /// is not in the history of `head`, the head being merged or closed:
+    /// work no later step used. `None` when the ref is gone, holds an
+    /// ordinary commit, or `head` holds it. Found by repo and ticket.
+    fn unused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.
@@ -411,6 +447,19 @@ pub trait Git {
         &self,
         worktree: &Worktree,
         head: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError>;
+
+    /// When `merge`, a merge commit, is the head or below it, the worktree
+    /// is clean, the merge changed [`CEILINGS_FILE`] from its first parent
+    /// and the tree has [`CLAMP_SCRIPT`]: run the script with the merge's
+    /// second parent, main, and record the entries it lowered (t-896): the
+    /// merge amended when it is the head, a commit on top of the job's
+    /// commits otherwise. The new head, or `None`, with nothing changed,
+    /// when it lowered nothing, failed, or changed any other file.
+    fn clamp_ceilings(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError>;
 
     /// Drop a merge left in progress, if any: the worktree is back at its head.
@@ -709,7 +758,9 @@ pub trait Git {
     /// branch, on the remote branch `branch`, from the repo's clone and with
     /// no worktree (move.md section 8). Never forces: a branch that holds
     /// `saved` already is left alone and gives false, and one that has moved
-    /// past it on another path fails. True when it pushed.
+    /// past it on another path fails. A branch whose head is beside `saved`
+    /// (the same first parent) gets a merge of the two, as a worktree's push
+    /// does (parks.md, "A head beside the remote head"). True when it pushed.
     fn push_saved(
         &self,
         _repo: &str,
@@ -721,6 +772,37 @@ pub trait Git {
             port: "git",
             message: "this git adapter cannot push a saved head".to_string(),
         })
+    }
+
+    /// Keep `commit`, the head of a push held `workflow_edit`, in yardd's
+    /// own clone of `repo` as [`parked_ref`] of `branch`, so a role pushes
+    /// it from yardd's host and never needs the lane's (parks.md section 3b,
+    /// D-816-1). A lane host's worker sends it as a bundle over its
+    /// connection; nothing is pushed anywhere. Returns the path of yardd's
+    /// clone, where the ref is.
+    fn save_parked(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _commit: &CommitSha,
+        _branch: &str,
+    ) -> Result<PathBuf, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot keep {ticket}'s parked head"),
+        })
+    }
+
+    /// Delete [`parked_ref`] of `branch` from yardd's own clone of `repo`;
+    /// with `commit`, only while the ref holds it. A ref or clone already
+    /// gone is deleted with success.
+    fn delete_parked(
+        &self,
+        _repo: &str,
+        _branch: &str,
+        _commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 
     /// `yard park bundle` (parks.md section 3b): the commit `outgoing` names

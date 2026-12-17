@@ -4,13 +4,14 @@
 //! chip shows its upload's progress; a failed upload keeps the post unsent and its chip offers
 //! the error and Retry.
 
+use super::icons::{CLOSE, PLUS, RETRY, glyph};
 use crate::ui::Fit as _;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use rune::{AppHandle, ClipboardContent, El, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::Kit;
 use serde::{Deserialize, Serialize};
 
 use super::{State, channel, thread};
@@ -69,6 +70,20 @@ pub struct Attached {
 const FRESH_MS: i64 = 30 * 60 * 1000;
 
 impl Attached {
+    /// Tests only: a file of three bytes held in memory.
+    #[cfg(test)]
+    pub(crate) fn held(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            size: 3,
+            kept: name.into(),
+            id: None,
+            at: 0,
+            bytes: Some(Arc::new(b"abc".to_vec())),
+            up: Arc::default(),
+        }
+    }
+
     /// Whether its id, if it has one, is still one Yard holds, `now` being the time of the send.
     fn fresh(&self, now: i64) -> Option<u64> {
         self.id.filter(|_| (0..FRESH_MS).contains(&(now - self.at)))
@@ -547,8 +562,7 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
             );
         if failed && !sending {
             chip = chip.child(
-                Button::new("Retry")
-                    .variant(ButtonVariant::Ghost)
+                glyph(&RETRY, "Retry")
                     .on_press(move |st: &mut State| send(st, to))
                     .build(k)
                     .key(format!("chip-retry-{i}")),
@@ -557,11 +571,9 @@ pub fn chips(list: &[Attached], to: Target, sending: bool, k: &Kit) -> Option<El
         if !sending {
             let kept = a.kept.clone();
             chip = chip.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                glyph(&CLOSE, format!("Remove {}", a.name))
                     .on_press(move |st: &mut State| remove(st, to, &kept))
                     .build(k)
-                    .label(format!("Remove {}", a.name))
                     .key(format!("chip-remove-{i}")),
             );
         }
@@ -579,8 +591,7 @@ pub(super) fn send(st: &mut State, to: Target) {
 
 /// The Mac's button that attaches. iPhone's box has + and its menu instead (`phone_box`).
 pub fn button(to: Target, sending: bool, k: &Kit) -> El {
-    let button = Button::new("Attach")
-        .variant(ButtonVariant::Ghost)
+    let button = glyph(&PLUS, "Attach")
         .disabled(sending)
         .on_press(move |st: &mut State, tx: &mut Tx| pick(st, to, From::Files, tx))
         .build(k)
@@ -669,5 +680,74 @@ mod tests {
         // A reused id keeps the time it was given; a new one takes the send's.
         assert_eq!((files[1].id, files[1].at), (Some(8), now - 1000));
         assert_eq!((files[0].id, files[0].at), (Some(101), now));
+    }
+
+    /// `--data-dir`, through the path `main` takes it (the flags give the prefs, the app starts
+    /// on them): a settings write, a picture and an attached file land under the directory, no
+    /// path the state holds is in the default directory, and no credential is kept.
+    #[test]
+    fn a_data_dir_copy_writes_only_under_its_directory() {
+        use crate::ui::{APP_ID, home};
+        use crate::ui_tests::{KEPT, PHONE, device_for, home_settled, runtime_args, until};
+        use rune::prefs::Prefs;
+
+        let dir = std::env::temp_dir().join(format!("yard-app-data-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The seed step 4 copies in: the console's address.
+        Prefs::at(dir.join("prefs.json"))
+            .set("origin", KEPT)
+            .unwrap();
+        let default = Prefs::open(APP_ID)
+            .path()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+
+        let fake = Arc::new(crate::fixtures::Fake::console());
+        let arg = dir.to_str().unwrap();
+        let mut rt = runtime_args(&fake, &["--data-dir", arg], device_for(PHONE), PHONE);
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, tx| {
+            channel::open(
+                st,
+                channel::Place::Channel(crate::client::topics::Channel::General, "General".into()),
+            );
+            add(
+                st,
+                Target::NewThread,
+                vec![("a.txt".into(), b"hi".to_vec())],
+                tx,
+            );
+            let hash = crate::pictures::sha256_hex(b"png");
+            crate::pictures::keep(st.pictures.as_ref().unwrap(), &hash, b"png");
+        });
+        let (held, kept) = {
+            let mut out = None;
+            rt.update(|st, _| {
+                out = Some((
+                    [
+                        st.prefs.path().map(Path::to_path_buf),
+                        st.pictures.clone(),
+                        st.attached.clone(),
+                    ],
+                    st.keep_session,
+                ))
+            });
+            out.unwrap()
+        };
+        assert!(!kept, "a --data-dir copy keeps no session");
+        for path in held {
+            let path = path.expect("every file the app writes has a place");
+            assert!(path.starts_with(&dir), "{path:?} is outside {dir:?}");
+            assert!(default.as_ref().is_none_or(|d| !path.starts_with(d)));
+        }
+        let files = |sub: &str| std::fs::read_dir(dir.join(sub)).unwrap().count();
+        assert_eq!((files("attached"), files("pictures")), (1, 1));
+        let prefs = std::fs::read_to_string(dir.join("prefs.json")).unwrap();
+        assert!(
+            prefs.contains("a.txt"),
+            "the draft's file is in the prefs: {prefs}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

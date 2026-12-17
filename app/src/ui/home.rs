@@ -435,15 +435,16 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
         .child(el().grow(1.0));
     if phone {
         top = top.child(
-            Button::new("⚙")
-                .variant(ButtonVariant::Ghost)
+            super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
                 .on_press(super::settings::open)
                 .build(k)
-                .label("Settings")
                 .key("home-settings"),
         );
     }
-    col().w_full().px(16.0).pt(12.0).pb(8.0).child(top)
+    // The gear's 44 point target is taller than the title's line: its padding comes off the top,
+    // so the title stays where it was.
+    let pt = if phone { 2.0 } else { 12.0 };
+    col().w_full().px(16.0).pt(pt).pb(8.0).child(top)
 }
 
 /// A row that opens what it names.
@@ -558,6 +559,10 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         _ => return,
     };
     let _ = st.prefs.set(PLACE, &kept);
+    // A place the owner opened before the launch open fired is the place: it is not replaced.
+    if let Some(home) = find(st) {
+        home.opened = true;
+    }
 }
 
 /// From 900 points, with nothing open beside the left column: opens the place the owner last had

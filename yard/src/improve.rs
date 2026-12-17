@@ -290,7 +290,6 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             reply_to: None,
             reach: None,
             tags,
-            cc,
             text,
             ..
         }) => {
@@ -308,7 +307,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 && store
                     .charter_edit_of(text.as_deref().unwrap_or(stdin))
                     .is_some();
-            if (report || to_owner || charter_edit) && only_owner(tags) && only_owner(cc) {
+            if (report || to_owner || charter_edit) && only_owner(tags) {
                 return None;
             }
             return Some(

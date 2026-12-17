@@ -65,7 +65,8 @@ target/debug/yard-app --tree tree.json
 | `src/profile.rs` | The development profile in the app's own bundle, and the day it ends |
 | `src/ui.rs` | The About sheet, the list of screens, the choice of which to draw, and the stack of open ones on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back` returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`, `open_thread`) |
 | `src/ui/<screen>.rs` | One screen each: the address field, Home, Needs you, a channel or a role's page (`channel.rs`), Search, Settings and the screens its rows open (`section.rs`, `setting.rs`, `passkey.rs`, `answers.rs` for "Answers recorded for you" with the confirm card, and `act.rs` for the stopping controls, which send nothing until Confirm), Your picture, System (`system.rs`), and the stub that stands for a screen not built yet |
-| `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes; `tickets.rs`, the Tickets list with its tabs, filter and menus |
+| `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page, opened at a decision when a `D-<t>-<n>` asks, and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes; `tickets.rs`, the Tickets list with its tabs, filter and menus |
+| `src/ui/links.rs`, `no_post.rs` | Links in a post (app.md): each reference a post names, matched outside code and links and opened where its thing lives, and the "No post #<n>" page |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
 | `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
@@ -79,13 +80,18 @@ target/debug/yard-app --tree tree.json
 | `src/ui/mac.rs` | The Mac's own: the menu bar and its keys, the commands they run (next and previous thread, next that needs you, new thread, reply), the Needs you count on the Dock icon, read while the window is closed, and the window's kept size and place |
 | `src/ui/split.rs` | The Mac's column widths: the left column and the thread, the boundaries that drag them, the widths kept on the device, and whether the thread fits beside the channel |
 | `src/ui/thread/bar.rs` | The thread's bar: Back, "Thread" and its place, which opens it; no title |
+| `src/ui/thread/rail.rs` | The thread's rail: Waiting on you, Decisions, the tickets it made and mentioned, and the threads it continues; a panel under the bar's glyph from 900 points, and the first line of the ⋯ sheet under 900 |
+| `src/ui/thread/post_link.rs` | A thread opened at a post by its `#<n>`, scrolled to it and marked for 2 seconds, and the post's menu with Copy link: a right-click on the Mac, a long press on iPhone |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
-| `src/main.rs` | Starts the app |
+| `src/main.rs` | Parses the app's own flags, exiting 2 on a bad one, and starts the app with `ui::start`, which opens the prefs the flags name |
+| `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`, read as OS strings; an empty `--data-dir` is an error; every other argument is Rune's |
+| `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden (a window hide, not Command-H), minimised, or the longest channel that scrolls, foot to its real top (every older page read) and back, said only once the state is seen, or exit 3 when no list scrolls; the window calls go through its `Window` trait so a test records them |
 | `src/fixtures.rs` | Tests only: a fake console serving the console's fixtures (`yard/console/fixtures/`), and the list of reads it serves |
 | `src/fixtures/<read>.rs` | Tests only: one read's fixtures and the path it answers |
 | `src/ui_tests.rs` | Every screen rendered with no window and compared with its kept drawing |
 | `src/access_tests.rs` | Tests only: each screen's accessibility tree walked for unnamed controls, and the screen drawn at three text sizes, scrolled from top to foot at each, for clipped controls and texts |
 | `src/access_walk.rs` | Tests only: the walk of an accessibility tree for a control with no name or no role, shared with `tests/text_scale.rs` |
+| `tests/flags.rs` | The binary run with a bad `--measure-state`, a flag with no value, or a flag followed by another flag (`--data-dir --measure-state scrolling`), or an empty `--data-dir`: it exits 2; a non-UTF-8 directory does not panic |
 | `src/live_tests.rs` | Tests only: `yardd` built from `../yard` into `target/yard-live` and started on a store `yard/examples/app_store.rs` sets up; the client's writes read back, and Home, the Mac's left column, a channel, a thread and a question card redrawn when the store changes under it |
 | `tests/text_scale.rs` | The binary run with Rune's `--text-scale` flag at the same three sizes: the flag reaches the drawing, and the tree has no unnamed control |
 | `tests/window/` | `run.sh`: the Mac's two boundaries dragged in a real window with Rune's `--window-script` against `serve.py`, a console on plain HTTP that serves the fixtures, then the app opened again on the kept widths. Run by hand on the Mac after `cargo build`; not part of `cargo test` |

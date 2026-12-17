@@ -3,7 +3,7 @@
 //! main column until a place is picked. An inbox replaces it later.
 
 use rune::{El, ScrollSpec, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Kit};
 
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Dismissing};
@@ -95,11 +95,7 @@ fn screen(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit, back: bool) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar.child(

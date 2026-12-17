@@ -2,11 +2,10 @@ home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 profile-warning "" 16 8 163 24 bg=#e0e0e0 ink=#806000 label="Profile ends in 14 days"
 - "Profile ends in 14 days" 28 10 139 20 bg=#e0e0e0 ink=#806000
 home-list "" 0 32 390 746 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 44 61 34 bg=#e0e0e0 ink=#202020
-home-health "" 85 54 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
-- "✓" 88 55 10 12 bg=#008020 ink=#e0e0e0
-home-settings "" 341 49 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "⚙" 353 51 9 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 39 61 34 bg=#e0e0e0 ink=#202020
+home-health "" 85 49 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 88 50 10 12 bg=#008020 ink=#e0e0e0
+home-settings "" 330 34 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Channels" 0 86 390 32 bg=#e0e0e0 ink=#808080
 - "#" 16 126 22 20 bg=#e0e0e0 ink=#808080
 - "General" 48 126 311 20 bg=#e0e0e0 ink=#202020

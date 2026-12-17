@@ -254,7 +254,20 @@ order.md section 3's "A running ticket is never stopped or held for another" sta
 
 When a `fixes_main` ticket's CI job has waited for a runner for more than `[repos.<name>] fix_cancel_after_secs` (default 60), yard cancels other PRs' runs to free runners, least finished first, as many as the fix's waiting jobs need. It never cancels one that has run past `fix_cancel_max_fraction` (default 0.5) of its workflow's median duration, nor one of another `fixes_main` ticket. Today runners free within seconds, so this rarely fires.
 
-A cancelled run gives no verdict, so it is no failure: no fix round, no rerun count, no `ci_failed`. yard reruns it once the fix's jobs have all started, and records `ci.cancelled_for_fix` {`run`, `for`} and `ci.requeued`.
+A cancelled run gives no verdict, so it is no failure: no fix round, no rerun count, no `ci_failed`. yard reruns it once the fix's jobs have all started, and records `ci.cancelled_for_fix` {`run`, `attempt`, `for`, `saved_secs`} and `ci.requeued`.
+
+### Decided while building (t-863)
+
+- The `evicted` park is switchyard's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
+- Only runs of an open yard ticket's branch are cancelled, and only one whose workflow has a median from its recent successful runs. A run yard cannot place on that scale is never cancelled.
+- Cancels already made for the fix in its current queued stretch count toward what it needs, so one stretch never cancels more runs than the fix has waiting jobs.
+- `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main.
+- Measure 8 reads from the record: `ci.cancelled_for_fix` carries `saved_secs`, the median less the time the run had run (the most the fix could have waited for that runner). An eviction's saved time is from its `ticket.evicted` to the `unparked` that a freed lane ended, which is when the fix would otherwise have had a lane. The weekly report of section 7 is not built for any measure yet.
+
+### Decided while building (t-913)
+
+- GitHub cancels a run by its id, on whichever attempt is current, so the `attempt` yard records can be older than the one it cancelled when the run was rerun between the list and the cancel. The read decides, not the cancel: a failed check of that run that ended `cancelled` at the recorded attempt or any later one is no verdict, and one before the recorded attempt waits as before. A later attempt that passed or failed is read as any result is, so a real rerun's failure is never hidden (D-913-1).
+- An old `ci.cancelled_for_fix` without `attempt` makes any attempt of that run that ended `cancelled` no verdict.
 
 ## 7. Measures
 

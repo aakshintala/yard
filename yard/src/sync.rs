@@ -697,7 +697,6 @@ fn triage_topic(
             body,
         },
         &[],
-        &[],
         Some(headline),
     )?;
     Ok(post.id)

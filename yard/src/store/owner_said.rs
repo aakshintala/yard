@@ -296,9 +296,11 @@ impl Store {
                         body: format!("The owner said: \"{}\"", said.text),
                     },
                     &[],
-                    &[],
                     Some(title),
                 )?;
+                // The thread holds the owner's words to confirm: the owner
+                // is subscribed, so its record reaches them.
+                self.subscribe(root.id, super::OWNER)?;
                 titled = OwnerSaid {
                     topic: Some(root.id),
                     ..said.clone()
@@ -937,7 +939,6 @@ impl Store {
                 ),
             },
             &[],
-            &[],
             Some(RETRACTED_HEADLINE),
         )?;
         if let Some(topic) = decision.topic {
@@ -1132,7 +1133,11 @@ mod tests {
         );
 
         let asked = question(&store, Some(id));
-        let owes = store.topic(asked).unwrap().owes;
+        let waits = store
+            .topic(asked)
+            .unwrap()
+            .needs("owner")
+            .map(|post| post.id);
         let decision = store
             .record_owner_said(&said(None, Some(asked), store.now()))
             .unwrap();
@@ -1140,14 +1145,28 @@ mod tests {
             events_in(&store, asked),
             ["surveyor recorded your answer: \"Yes, install it.\""]
         );
-        assert_eq!(store.topic(asked).unwrap().owes, owes);
+        assert_eq!(
+            store
+                .topic(asked)
+                .unwrap()
+                .needs("owner")
+                .map(|post| post.id),
+            waits
+        );
 
         store.retract_decision(&decision.name(), "owner").unwrap();
         assert_eq!(
             events_in(&store, asked)[1..],
             ["You retracted the answer surveyor recorded"]
         );
-        assert_eq!(store.topic(asked).unwrap().owes, owes);
+        assert_eq!(
+            store
+                .topic(asked)
+                .unwrap()
+                .needs("owner")
+                .map(|post| post.id),
+            waits
+        );
     }
 
     /// `yard answer --owner-said` with a topic writes the same `event`.

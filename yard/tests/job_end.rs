@@ -150,6 +150,7 @@ impl World {
                 environment_hints: Vec::new(),
                 docs: Default::default(),
                 merge: Default::default(),
+                fix_cancel: Default::default(),
                 receipt_days: 0,
                 pipelines: Default::default(),
                 merge_lock_lease: std::time::Duration::from_secs(60),
@@ -157,6 +158,7 @@ impl World {
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
                 pr_template: Default::default(),
+                subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                     .join("briefs")
                     .into(),

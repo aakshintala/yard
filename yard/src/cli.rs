@@ -221,6 +221,11 @@ pub enum Command {
     Approve(ApproveArgs),
 
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
+    ///
+    /// An unpark of a `job_failed` park at the check runs the check again
+    /// with no repair job: the repair's park limit is spent. To get a
+    /// repair after a ruling, run `yard ticket place <ticket> repair
+    /// --decision <id>` first, then unpark.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -1902,6 +1907,26 @@ pub fn execute_store_on(
             let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
             let text = event.body.clone();
             Output::new(event, text)
+        }
+        Command::Topic {
+            command: TopicCommand::Subscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.subscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": true }),
+                format!("{by} subscribed to topic {root}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Unsubscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.unsubscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": false }),
+                format!("{by} unsubscribed from topic {root}"),
+            )
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },

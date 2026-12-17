@@ -1,11 +1,10 @@
 home "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 home-list "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 12 61 34 bg=#e0e0e0 ink=#202020
-home-health "" 85 22 50 14 bg=#e0e0e0 ink=#a04040 label="Yard down"
-- "!" 91 23 3 12 bg=#a04040 ink=#e0e0e0
-- "Down" 105 23 30 12 bg=#e0e0e0 ink=#a04040
-home-settings "" 341 17 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "⚙" 353 19 9 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 7 61 34 bg=#e0e0e0 ink=#202020
+home-health "" 85 17 50 14 bg=#e0e0e0 ink=#a04040 label="Yard down"
+- "!" 91 18 3 12 bg=#a04040 ink=#e0e0e0
+- "Down" 105 18 30 12 bg=#e0e0e0 ink=#a04040
+home-settings "" 330 2 44 44 bg=#e0e0e0 ink=#202020 label="Settings"
 home-error "Could not reach Yard at https://yard.example.ts.net" 16 62 358 20 bg=#e0e0e0 ink=#202020
 try-again "" 16 94 82 24 bg=#e0e0e0 ink=#202020 label="Try again"
 - "Try again" 28 96 58 20 bg=#e0e0e0 ink=#202020

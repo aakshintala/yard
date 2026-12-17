@@ -45,24 +45,22 @@ main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "General" 316 36 868 21 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 868 12 bg=#e0e0e0 ink=#808080
-channel-list "" 300 77 900 674 bg=#e0e0e0 ink=#202020
-- "2 Dec" 735 567 30 12 bg=#e0e0e0 ink=#808080
-- "Y" 346 599 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 374 591 28 20 bg=#e0e0e0 ink=#202020
-- "needs you" 416 595 55 12 bg=#e0e0e0 ink=#806000
-- "12:58" 485 595 28 12 bg=#e0e0e0 ink=#808080
-- "The failing check is the socket test on Linux. It started with the merge at 15:37." 374 615 790 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 374 641 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 13:00" 446 641 82 12 bg=#e0e0e0 ink=#808080
-mark-owner "" 336 671 28 28 bg=#e0e0e0 ink=#202020
-- "Y" 346 679 8 12 bg=#e0e0e0 ink=#202020
-- "You" 374 671 24 20 bg=#e0e0e0 ink=#202020
-- "12:30" 406 675 28 12 bg=#e0e0e0 ink=#808080
-- "Nothing has merged since noon. What's stuck?" 374 695 790 20 bg=#e0e0e0 ink=#202020
-- "1 reply" 386 721 34 12 bg=#e0e0e0 ink=#202020
-- "Last reply 12:48" 448 721 83 12 bg=#e0e0e0 ink=#808080
-compose "" 332 755 836 34 bg=#e0e0e0 ink=#202020
-- "Attach" 344 761 41 20 bg=#e0e0e0 ink=#202020
-compose-text "" 405 755 700 34 bg=#e0e0e0 ink=#808080
-compose-send "" 1112 759 56 24 bg=#e0e0e0 ink=#a0a0a0 label="Send"
-- "Send" 1124 761 32 20 bg=#e0e0e0 ink=#a0a0a0
+channel-list "" 300 77 900 663 bg=#e0e0e0 ink=#202020
+- "2 Dec" 735 556 30 12 bg=#e0e0e0 ink=#808080
+- "Y" 346 588 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 374 580 28 20 bg=#e0e0e0 ink=#202020
+- "needs you" 416 584 55 12 bg=#e0e0e0 ink=#806000
+- "12:58" 485 584 28 12 bg=#e0e0e0 ink=#808080
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 374 604 790 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 374 630 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 13:00" 446 630 82 12 bg=#e0e0e0 ink=#808080
+mark-owner "" 336 660 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 346 668 8 12 bg=#e0e0e0 ink=#202020
+- "You" 374 660 24 20 bg=#e0e0e0 ink=#202020
+- "12:30" 406 664 28 12 bg=#e0e0e0 ink=#808080
+- "Nothing has merged since noon. What's stuck?" 374 684 790 20 bg=#e0e0e0 ink=#202020
+- "1 reply" 386 710 34 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:48" 448 710 83 12 bg=#e0e0e0 ink=#808080
+compose "" 332 744 836 44 bg=#e0e0e0 ink=#202020
+compose-text "" 384 749 732 34 bg=#e0e0e0 ink=#808080
+compose-send "" 1124 744 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

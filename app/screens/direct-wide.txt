@@ -1,0 +1,70 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 659 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 3"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "3" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 8 772 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
+- "⚙" 20 774 9 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+- "Coordinator" 316 36 868 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread" 316 57 868 12 bg=#e0e0e0 ink=#808080
+channel-list "" 300 77 900 663 bg=#e0e0e0 ink=#202020
+- "2 Dec" 735 449 30 12 bg=#e0e0e0 ink=#808080
+- "Coordinator" 374 473 74 20 bg=#e0e0e0 ink=#202020
+- "12:21" 456 477 26 12 bg=#e0e0e0 ink=#808080
+- "About two hours. The ticket is ready and ninth in line." 374 497 790 22 bg=#e0e0e0 ink=#202020
+mark-owner "" 336 535 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 346 543 8 12 bg=#e0e0e0 ink=#202020
+- "You" 374 535 24 20 bg=#e0e0e0 ink=#202020
+- "12:22" 406 539 28 12 bg=#e0e0e0 ink=#808080
+- "Thanks. Tell me when it starts." 374 559 790 22 bg=#e0e0e0 ink=#202020
+mark-owner "" 336 598 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 346 606 8 12 bg=#e0e0e0 ink=#202020
+- "You" 374 598 24 20 bg=#e0e0e0 ink=#202020
+- "12:24" 406 602 28 12 bg=#e0e0e0 ink=#808080
+- "Why is the prompt shown twice?" 374 622 790 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 386 648 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:50" 459 648 83 12 bg=#e0e0e0 ink=#808080
+- "Coordinator" 374 678 74 20 bg=#e0e0e0 ink=#202020
+- "12:26" 456 682 28 12 bg=#e0e0e0 ink=#808080
+- "It started." 374 702 790 22 bg=#e0e0e0 ink=#202020
+compose "" 332 744 836 44 bg=#e0e0e0 ink=#202020
+compose-text "" 384 749 732 34 bg=#e0e0e0 ink=#808080
+compose-send "" 1124 744 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

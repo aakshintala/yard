@@ -203,6 +203,15 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     settled(&mut rt);
     out.push(("ticket-sheet", rt));
     let mut rt = home_ready(size);
+    rt.update(|st, _| {
+        crate::ui::push(
+            st,
+            Screen::NoPost(crate::ui::no_post::NoPost { post: 9999 }),
+        )
+    });
+    settled(&mut rt);
+    out.push(("no-post", rt));
+    let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::tickets::open(st));
     until(&mut rt, crate::ui::tickets::settled);
     settled(&mut rt);
@@ -316,7 +325,7 @@ fn no_screen_draws_anything_in_the_band() {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(shown.len(), 21, "every Screen variant: {shown:?}");
+            assert_eq!(shown.len(), 22, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -340,6 +349,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Sheet(_) => "sheet",
                     Screen::Ticket(_) => "ticket",
                     Screen::TicketSheet(_) => "ticket-sheet",
+                    Screen::NoPost(_) => "no-post",
                     Screen::Tickets(_) => "tickets",
                 });
                 // From 900 points Home is the left column, with General open beside it.
@@ -379,8 +389,8 @@ fn the_phone_has_no_band() {
         assert_eq!(y, 0.0, "{name}");
         match name {
             "image" => assert_eq!(rect(&rt, "image-bar")[1], 0.0),
-            // The large title (t-786) starts 2 points higher than the old one did before t-430.
-            "home" => assert_eq!(rect(&rt, "home-title")[1].round(), 12.0, "the large title"),
+            // The large title (t-786) is centred on the gear's 44 point target, 2 points down.
+            "home" => assert_eq!(rect(&rt, "home-title")[1].round(), 7.0, "the large title"),
             _ => {}
         }
         layout.push_str(&layout_of(name, &rt));

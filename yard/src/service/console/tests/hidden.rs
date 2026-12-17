@@ -41,7 +41,6 @@ fn placed(world: &World, work: &str, kind: PostKind, body: &str) -> i64 {
                 body: body.to_string(),
             },
             &[],
-            &[],
             Some(work),
             None,
         )

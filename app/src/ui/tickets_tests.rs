@@ -191,6 +191,7 @@ fn the_menus_fold_into_filters_under_920_and_the_tabs_under_760() {
     // On the phone the tabs are one menu and the filter a search button.
     let mut rt = listed(PHONE);
     assert!(has(&rt, "tickets-tab") && has(&rt, "tickets-find"));
+    crate::ui::icons::assert_glyph(&rt, "tickets-find", "Filter tickets");
     assert!(!has(&rt, "tickets-tab-open") && !has(&rt, "tickets-filter"));
     pick(&mut rt, "tickets-tab", "tab", 3);
     assert_eq!(on_top(&mut rt, |t| t.tab), Some(Tab::Done));
@@ -220,6 +221,7 @@ fn a_row_opens_the_ticket_page_below_900_and_back_returns_to_the_list() {
     click(&mut rt, "tickets-row-t-55");
     until(&mut rt, |st| ticket_ready(st, "t-55"));
     assert!(!has(&rt, "ticket-close"));
+    crate::ui::icons::assert_glyph(&rt, "back", "Back");
     click(&mut rt, "back");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
 }
@@ -231,6 +233,7 @@ fn from_900_a_row_opens_a_card_beside_the_list_that_closes_or_opens_as_a_page() 
     until(&mut rt, |st| ticket_ready(st, "t-55"));
     // The list stays drawn beside the card.
     assert!(has(&rt, "card") && has(&rt, "ticket-close") && has(&rt, "ticket-page"));
+    crate::ui::icons::assert_glyph(&rt, "ticket-close", "Close");
     assert!(has(&rt, "tickets-row-t-55"), "{:?}", texts(&rt));
     assert!(!has(&rt, "back"));
     // Another row replaces the card.

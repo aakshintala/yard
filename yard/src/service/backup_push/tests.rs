@@ -389,7 +389,7 @@ fn a_deadline_stops_what_the_command_started_and_does_not_wait_on_its_pipes() {
         crate::testing::command("sh")
             .arg("-c")
             .arg("sleep 30 & echo $! > /dev/null; echo done"),
-        Instant::now() + Duration::from_secs(1),
+        Instant::now() + Duration::from_millis(300),
         1,
     );
     assert!(started.elapsed() < Duration::from_secs(5), "{out:?}");

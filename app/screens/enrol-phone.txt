@@ -1,33 +1,31 @@
 thread "" 0 0 390 778 bg=#c0c0c0 ink=#202020
 thread-bar "" 0 0 390 48 bg=#c0c0c0 ink=#202020
-back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
-thread-heading "Thread" 79 14 48 21 bg=#c0c0c0 ink=#202020
-thread-place "#identities" 134 14 64 20 bg=#c0c0c0 ink=#404040 label="#identities"
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
+thread-place "#identities" 124 14 64 20 bg=#c0c0c0 ink=#404040 label="#identities"
+thread-actions "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
 thread-posts "" 0 48 390 658 bg=#c0c0c0 ink=#202020
-thread-top "" 16 -1803 358 16 empty
-- "Wed 2 Dec 2026" 151 -1775 88 12 empty
-mark-owner "" 16 -1747 28 28 empty
-- "Y" 26 -1739 8 12 empty
-- "You" 54 -1747 24 20 empty
-- "11:10" 84 -1743 24 12 empty
-- "✓" 115 -1746 11 18 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -1725 320 45 empty
-- "Surveyor put this in Identities and added design." 16 -1675 358 12 empty
-- "Design" 54 -1647 43 20 empty
-- "11:14" 103 -1643 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -1625 320 112 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -1501 320 90 empty
-- "a diagram" 54 -1387 66 22 empty
-- ", run it or open it." 54 -1341 320 22 empty
-- "PDF" 64 -763 35 22 empty
-- "rollout-plan.pdf" 109 -762 95 20 empty
-- "182.0 KB" 214 -758 46 12 empty
-mark-owner "" 16 -721 28 28 empty
-- "Y" 26 -713 8 12 empty
-- "You" 54 -721 24 20 empty
-- "11:21" 84 -717 23 12 empty
-- "✓" 115 -720 11 18 empty
+thread-top "" 16 -1807 358 16 empty
+- "Wed 2 Dec 2026" 151 -1779 88 12 empty
+mark-owner "" 16 -1751 28 28 empty
+- "Y" 26 -1743 8 12 empty
+- "You" 54 -1750 24 20 empty
+- "11:10" 84 -1746 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 54 -1727 320 45 empty
+- "Surveyor put this in Identities and added design." 16 -1677 358 12 empty
+- "Design" 54 -1649 43 20 empty
+- "11:14" 103 -1645 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -1627 320 112 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 54 -1503 320 90 empty
+- "a diagram" 54 -1389 66 22 empty
+- ", run it or open it." 54 -1343 320 22 empty
+- "PDF" 64 -765 35 22 empty
+- "rollout-plan.pdf" 109 -764 95 20 empty
+- "182.0 KB" 214 -760 46 12 empty
+mark-owner "" 16 -723 28 28 empty
+- "Y" 26 -715 8 12 empty
+- "You" 54 -722 24 20 empty
+- "11:21" 84 -718 23 12 empty
 - "Yes, drop the \u{2066}per-answer\u{2069} touch." 54 -699 320 22 empty
 - "HTML" 64 -665 46 22 empty
 - "timeline.html" 120 -664 78 20 empty
@@ -100,8 +98,9 @@ bar-search "" 285 786 90 44 bg=#c0c0c0 ink=#404040 label="Search"
 - "abcde-12345" 40 450 310 16 bg=#e0e0e0 ink=#202020 label="Code"
 - "Enrol" 44 486 32 20 bg=#e0e0e0 ink=#202020
 - "Cancel" 108 486 43 20 bg=#e0e0e0 ink=#202020
-- "https://example.invalid/x.png" 90 -1478 192 23 empty label="https://example.invalid/x.png"
-- "run it" 62 -1341 34 23 empty label="run it"
-- "open it" 117 -1341 45 23 empty label="open it"
+- "https://example.invalid/x.png" 90 -1480 192 23 empty label="https://example.invalid/x.png"
+- "run it" 62 -1343 34 23 empty label="run it"
+- "open it" 117 -1343 45 23 empty label="open it"
 - "https://example.com/pull/118" 141 -183 190 23 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 54 19 178 23 bg=#c0c0c0 ink=#202020 label="https://example.com/notes"
+- "#12" 264 19 23 23 bg=#c0c0c0 ink=#c0c0c0 label="#12"

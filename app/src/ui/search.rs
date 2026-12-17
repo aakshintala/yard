@@ -731,11 +731,9 @@ fn chips(s: &Search, k: &Kit) -> El {
         );
         if set.is_some() {
             one = one.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                super::icons::glyph(&super::icons::CLOSE, format!("Clear {}", chip.title()))
                     .on_press(move |st: &mut State| choose(st, chip, None))
                     .build(k)
-                    .label(format!("Clear {}", chip.title()))
                     .key(format!("chip-{}-clear", chip.name())),
             );
         }
@@ -931,7 +929,9 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .label(label.clone())
                 .on_press(move |st: &mut State| choose(st, chip, value.clone()))
                 .child(text(label).font(k.ty.ui).color(k.c.text_base).grow(1.0))
-                .children(checked.then(|| text("✓").font(k.ty.ui).color(k.c.text_base))),
+                .children(checked.then(|| {
+                    super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)
+                })),
         );
     }
     Dialog::new(format!("picker-{name}"), chip.title())
@@ -1919,6 +1919,7 @@ mod tests {
         rt.click("pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
+        crate::ui::icons::assert_glyph(&rt, "chip-kind-clear", "Clear Kind");
         rt.click("chip-kind-clear");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));

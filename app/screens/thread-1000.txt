@@ -44,42 +44,41 @@ side-settings "" 8 772 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 668 12 bg=#e0e0e0 ink=#202020
-channel-list "" 300 77 700 674 bg=#e0e0e0 ink=#202020
-mark-owner "" 316 671 28 28 bg=#e0e0e0 ink=#e0e0e0
-compose "" 312 755 676 34 bg=#e0e0e0 ink=#202020
-compose-text "" 385 755 540 34 bg=#e0e0e0 ink=#808080
-compose-send "" 932 759 56 24 bg=#e0e0e0 ink=#e0e0e0 label="Send"
+channel-list "" 300 77 700 663 bg=#e0e0e0 ink=#202020
+mark-owner "" 316 660 28 28 bg=#e0e0e0 ink=#e0e0e0
+compose "" 312 744 676 44 bg=#e0e0e0 ink=#202020
+compose-text "" 364 749 572 34 bg=#e0e0e0 ink=#808080
+compose-send "" 944 744 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
-back "" 316 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 328 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 379 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 434 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 368 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 424 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-rail "" 933 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 979 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 300 76 700 652 bg=#e0e0e0 ink=#202020
-thread-top "" 316 -1541 668 16 empty
-- "Wed 2 Dec 2026" 606 -1513 88 12 empty
-mark-owner "" 316 -1485 28 28 empty
-- "Y" 326 -1477 8 12 empty
-- "You" 354 -1485 24 20 empty
-- "11:10" 384 -1481 24 12 empty
-- "✓" 415 -1484 11 18 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 354 -1463 630 22 empty
-- "Surveyor put this in Identities and added design." 316 -1435 668 12 empty
-- "Design" 354 -1407 43 20 empty
-- "11:14" 403 -1403 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 354 -1385 630 67 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 354 -1305 630 45 empty
-- "a diagram" 354 -1237 66 22 empty
-- ", run it or open it." 354 -1190 630 22 empty
-- "PDF" 364 -448 35 22 empty
-- "rollout-plan.pdf" 409 -447 95 20 empty
-- "182.0 KB" 514 -443 46 12 empty
-mark-owner "" 316 -406 28 28 empty
-- "Y" 326 -398 8 12 empty
-- "You" 354 -406 24 20 empty
-- "11:21" 384 -402 23 12 empty
-- "✓" 415 -405 11 18 empty
+thread-top "" 316 -1545 668 16 empty
+- "Wed 2 Dec 2026" 606 -1517 88 12 empty
+mark-owner "" 316 -1489 28 28 empty
+- "Y" 326 -1481 8 12 empty
+- "You" 354 -1488 24 20 empty
+- "11:10" 384 -1484 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 354 -1465 630 22 empty
+- "Surveyor put this in Identities and added design." 316 -1437 668 12 empty
+- "Design" 354 -1409 43 20 empty
+- "11:14" 403 -1405 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 354 -1387 630 67 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 354 -1307 630 45 empty
+- "a diagram" 354 -1239 66 22 empty
+- ", run it or open it." 354 -1192 630 22 empty
+- "PDF" 364 -450 35 22 empty
+- "rollout-plan.pdf" 409 -449 95 20 empty
+- "182.0 KB" 514 -445 46 12 empty
+mark-owner "" 316 -408 28 28 empty
+- "Y" 326 -400 8 12 empty
+- "You" 354 -407 24 20 empty
+- "11:21" 384 -403 23 12 empty
 - "Yes, drop the \u{2066}per-answer\u{2069} touch." 354 -384 630 22 empty
 - "HTML" 364 -349 46 22 empty
 - "timeline.html" 420 -348 78 20 empty
@@ -135,12 +134,11 @@ question-18 "" 354 324 630 392 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 394 596 578 22 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 378 634 582 20 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 378 676 582 20 bg=#e0e0e0 ink=#202020
-- "Attach" 328 757 41 20 bg=#e0e0e0 ink=#202020
-reply "" 389 741 532 51 bg=#e0e0e0 ink=#808080
-send "" 928 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 940 743 32 20 bg=#e0e0e0 ink=#808080
-- "https://example.invalid/x.png" 600 -1305 192 23 empty label="https://example.invalid/x.png"
-- "run it" 362 -1190 34 23 empty label="run it"
-- "open it" 417 -1190 45 23 empty label="open it"
+reply "" 368 741 564 51 bg=#e0e0e0 ink=#808080
+send "" 940 741 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+- "https://example.invalid/x.png" 600 -1307 192 23 empty label="https://example.invalid/x.png"
+- "run it" 362 -1192 34 23 empty label="run it"
+- "open it" 417 -1192 45 23 empty label="open it"
 - "https://example.com/pull/118" 441 110 190 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 545 245 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
+- "#12" 755 245 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

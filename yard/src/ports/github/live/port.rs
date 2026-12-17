@@ -269,7 +269,8 @@ impl GitHub for LiveGitHub {
     }
 
     /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
-    /// the head moved and 405 when the PR cannot be merged.
+    /// the head moved and 405 when the PR cannot be merged, and 403 naming a
+    /// workflow when the PR changes one and the App lacks `workflows` (t-909).
     fn merge(
         &self,
         repo: &str,
@@ -303,6 +304,10 @@ impl GitHub for LiveGitHub {
                 message: message(),
             }),
             405 => Err(PortError::NotMergeable {
+                port: "github",
+                message: message(),
+            }),
+            403 if refuses_workflow(&answer.message()) => Err(PortError::WorkflowRefused {
                 port: "github",
                 message: message(),
             }),
@@ -456,11 +461,13 @@ impl GitHub for LiveGitHub {
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         let runs = self.ci_runs(repo, commit)?;
-        let job_failed = |job: &Job| failed_conclusion(&job.status, job.conclusion.as_deref());
         for run in &runs {
             if run.run_attempt == 1
-                && run.status != "completed"
-                && self.jobs(repo, run.id, 1)?.iter().any(job_failed)
+                && !finished(&run.status, run.conclusion.as_deref())
+                && self
+                    .jobs(repo, run.id, 1)?
+                    .iter()
+                    .any(|job| job.failed(false))
             {
                 return Ok(Rerun::NotYet);
             }
@@ -534,7 +541,7 @@ impl GitHub for LiveGitHub {
                 continue;
             }
             for job in self.jobs(repo, run.id, run.run_attempt)? {
-                if !failed_conclusion(&job.status, job.conclusion.as_deref()) {
+                if !job.failed(true) {
                     continue;
                 }
                 let answer = self.call(
@@ -951,6 +958,18 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
+    fn active_runs(&self, repo: &str) -> Result<Vec<super::super::ActiveRun>, PortError> {
+        self.in_progress_runs(repo)
+    }
+
+    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        self.cancel_current_attempt(repo, run)
+    }
+
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.act_on_run(repo, run, "rerun")
+    }
+
     fn workflow_runs(
         &self,
         repo: &str,
@@ -1081,4 +1100,13 @@ impl GitHub for LiveGitHub {
     fn held_tokens(&self) -> Vec<String> {
         self.cache.held(self.clock.now())
     }
+}
+
+/// Whether a 403's `message` is GitHub refusing a change to a workflow file
+/// for want of the `workflows` permission: "refusing to allow a GitHub App to
+/// create or update workflow `<path>` without `workflows` permission".
+fn refuses_workflow(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("create or update workflow")
+        && message.contains("without `workflows` permission")
 }
