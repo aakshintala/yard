@@ -1489,7 +1489,8 @@
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
-1925 app/src/ui_tests.rs
+# t-697: a park the owner takes is a row in Needs you, with its test
+1949 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
 # t-697: grew 5343 -> 5353 lines: the park tests promote a park's notice to an old park thread, as before this ticket

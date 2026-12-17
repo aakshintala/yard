@@ -3,7 +3,7 @@
 
 use crate::store::search::SearchFilter;
 use crate::store::testing::{store, ticket};
-use crate::store::{NewPost, OWNER, PostKind, Store};
+use crate::store::{NewPost, OWNER, PostKind, Store, StoreError};
 
 fn migrate(store: &Store) {
     let (_, sql) = crate::store::MIGRATIONS
@@ -66,4 +66,39 @@ fn an_old_park_thread_loses_its_subscribers_and_stays_readable_and_searchable() 
         !subscribers.contains(&"flywheel".to_string()),
         "{subscribers:?}"
     );
+}
+
+/// The old park threads stay stored and actionable after the migration:
+/// no one but `yardd` resolves one, and a taker's reply subscribes the taker
+/// (the coverage `only_yardd_resolves_a_park_topic` gave park threads).
+#[test]
+fn an_old_park_thread_is_resolved_by_no_one_but_yardd_and_a_reply_subscribes() {
+    let (store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    let root = store
+        .old_park_thread(id, OWNER, &["flywheel"], "stopped in ci: ci red")
+        .unwrap();
+    migrate(&store);
+    for by in ["flywheel", OWNER] {
+        let error = store.resolve_topic(root, by, None).unwrap_err();
+        assert!(matches!(error, StoreError::Board(_)), "{error}");
+        assert!(
+            error.to_string().contains("a thread never closes"),
+            "{error}"
+        );
+    }
+    assert!(store.topic(root).unwrap().open);
+    store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: Some(id),
+            reply_to: Some(root),
+            body: "looking".to_string(),
+        })
+        .unwrap();
+    assert!(store.topic(root).unwrap().is_subscribed("flywheel"));
+    store.resolve_topic(root, "yardd", Some("done")).unwrap();
+    assert!(!store.topic(root).unwrap().open);
 }
