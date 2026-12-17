@@ -796,10 +796,11 @@ impl LiveJobRunner {
     /// Split `tests`, the failed tests of a check, by what its rerun under
     /// `rerun` shows: `(passed, still failed)`. A test passed only when the
     /// rerun names it so, and not as failed:
-    /// - a console test (a name with a space): the whole console suite
+    /// - with `test_report`, the rerun's report lists it passed, a name with
+    ///   a space as any other (a missing or unreadable report passes none);
+    /// - else a console test (a name with a space): the whole console suite
     ///   reruns, so it passed when the rerun exited 0 (`exited_ok`) and its
     ///   log names no failure of it;
-    /// - else, with `test_report`, the rerun's report lists it passed;
     /// - else the rerun's log has a line the repo's `passed_test_pattern`
     ///   reads it from (default: libtest's `test <name> ... ok`).
     pub(super) fn passed_in(
@@ -820,10 +821,10 @@ impl LiveJobRunner {
         };
         Ok(tests.into_iter().partition(|test| {
             !failed_again.contains(test)
-                && if test.contains(' ') {
-                    exited_ok
-                } else if let Some(report) = &report {
+                && if let Some(report) = &report {
                     report.passes(test)
+                } else if test.contains(' ') {
+                    exited_ok
                 } else {
                     named.contains(test)
                 }

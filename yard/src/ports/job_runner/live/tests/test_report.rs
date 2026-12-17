@@ -189,6 +189,37 @@ fn a_successful_targeted_rerun_flakes_only_what_its_report_shows_passing() {
     }
 }
 
+/// With `test_report` set, the report names a pass even for a JUnit name
+/// with a space: a clean exit whose report skips it, omits it or cannot be
+/// read leaves it failed (t-864, D-864-10; finding 4362).
+#[test]
+fn a_junit_name_with_a_space_passes_only_when_the_report_shows_it_passing() {
+    let first = write_report(&junit(&["draws the card"], &[]));
+    let cases = [
+        ("space-passes", junit(&[], &["draws the card"]), vec!["draws the card"], vec![]),
+        (
+            "space-skipped",
+            "<testsuites><testsuite><testcase name=\"draws the card\"><skipped/></testcase></testsuite></testsuites>\n".to_string(),
+            vec![],
+            vec!["draws the card"],
+        ),
+        ("space-omitted", junit(&[], &["other"]), vec![], vec!["draws the card"]),
+        ("space-unreadable", "garbage\n".to_string(), vec![], vec!["draws the card"]),
+    ];
+    for (name, rerun, flaky_want, failed_want) in cases {
+        let script = format!(
+            "if [ ! -e .ran ]; then touch .ran\n{first}exit 101; fi\n{}exit 0\n",
+            write_report(&rerun)
+        );
+        let (_, output) = report_check_with(name, &script, None, true);
+        let JobOutput::Check { failed, flaky, .. } = output else {
+            panic!("expected a check");
+        };
+        assert_eq!(failed, failed_want, "{name}");
+        assert_eq!(flaky, flaky_want, "{name}");
+    }
+}
+
 /// A rerun by name that passes without running a failed test (a
 /// `check_tests` that matches none of it, as one for another directory of
 /// the repo does) does not show it passing: it stays failed and the check
