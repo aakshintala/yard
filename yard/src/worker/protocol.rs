@@ -22,7 +22,7 @@ pub const VERSION: &str = env!("YARD_VERSION");
 /// with any change to a message either side sends: a new message or call, a
 /// new required field, a changed meaning (t-719): the test in
 /// `protocol/fingerprint.rs` fails until it is raised, and regenerates it in
-/// `protocol/version.rs`.
+/// `protocol/version.rs` and its history in `protocol/history.rs`.
 pub use version::PROTOCOL;
 mod version;
 

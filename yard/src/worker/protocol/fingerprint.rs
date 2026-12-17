@@ -4,13 +4,14 @@
 //! changes the fingerprint, and the test fails until `PROTOCOL` is raised and
 //! the new pair recorded. A change to a comment changes nothing.
 //!
-//! The record is generated (t-839, `docs/design/worker.md` section 2): this
-//! file's `HISTORY` and `PROTOCOL`, alone in `version.rs`. From `yard/`,
-//! `UPDATE_PROTOCOL=1 cargo test -q fingerprint` appends `(last + 1, the
-//! fingerprint)` to `HISTORY` and writes that number to `version.rs` when the
-//! messages differ from the last entry, and changes nothing when they match.
-//! A merge of main takes main's two files and runs it, so the number rises
-//! at most once over main's.
+//! The record is generated (t-839, `docs/design/worker.md` section 2):
+//! `HISTORY`, alone in `history.rs` (t-945), and `PROTOCOL`, alone in
+//! `version.rs`. From `yard/`, `UPDATE_PROTOCOL=1 cargo test -q fingerprint`
+//! appends `(last + 1, the fingerprint)` to `history.rs` and writes that
+//! number to `version.rs` when the messages differ from the last entry, and
+//! changes nothing when they match; it writes no other file. A merge of main
+//! takes main's two files and runs it (yard's repo lists both under
+//! `generated`), so the number rises at most once over main's.
 //!
 //! Types a message carries from another module (an order, a job's output,
 //! a git start) are in it too: from the names this module's code uses, the
@@ -25,31 +26,11 @@ use super::PROTOCOL;
 
 /// Each protocol number and the fingerprint of the messages it names, oldest
 /// first. A change to the messages appends `(PROTOCOL + 1, its fingerprint)`
-/// and raises `PROTOCOL` to match, both by the regenerate command above; an
+/// to `history.rs`, which holds nothing but the list, and raises `PROTOCOL`
+/// to match, both by the regenerate command above; an
 /// entry is never edited once a build that speaks it has been deployed (protocol 1 was re-recorded when main merged in
 /// before its first deploy, and again when the guard learned wire-trait impls).
-const HISTORY: &[(u32, u64)] = &[
-    (1, 0x6796_3fe3_ce9b_f937),
-    (2, 0x11ad_0285_14e7_113b),
-    (3, 0xd109_e5ef_927e_7449),
-    (4, 0xc1a6_fce4_cc15_2366),
-    (5, 0x0fe5_b8a7_8a80_b116),
-    (6, 0x1521_b936_face_5609),
-    (7, 0x7fc0_dde1_891f_4585),
-    (8, 0x4623_18fb_aa25_0357),
-    (9, 0x785b_de5a_3abe_822c),
-    (10, 0xc2bb_7839_ab39_4168),
-    (11, 0xbf75_aa36_460f_8577),
-    (12, 0xc1b8_d472_1049_9567),
-    (13, 0x22dd_a8b5_4c57_f3d7),
-    (14, 0xcf5a_0712_b10c_a3cc),
-    (15, 0x46f9_c8ea_01fe_725f),
-    (16, 0x1e27_5e3a_f2a4_34c5),
-    (17, 0x5d14_7347_388f_b6e4),
-    (18, 0x7ea6_d1dd_89e7_2bab),
-    (19, 0x1c3f_3590_b9b1_3e5c),
-    (20, 0x3678_6cac_0f18_74c7),
-];
+const HISTORY: &[(u32, u64)] = include!("history.rs");
 
 /// `source` up to its test module (a `#[cfg(test)]` before a `mod`).
 fn before_tests(source: &str) -> &str {
@@ -284,14 +265,12 @@ fn without_comment(line: &str) -> &str {
     line
 }
 
-/// The entries of `HISTORY` in `source`, this file's text.
+/// The entries of `HISTORY` in `source`, `history.rs`'s text.
 fn recorded(source: &str) -> Vec<(u32, u64)> {
-    let mut lines = source
-        .lines()
-        .skip_while(|line| !line.starts_with("const HISTORY"));
+    let mut lines = source.lines().skip_while(|line| line.trim() != "&[");
     lines.next();
     lines
-        .take_while(|line| line.trim() != "];")
+        .take_while(|line| line.trim() != "]")
         .map(|line| {
             let entry = line.trim().trim_start_matches('(').trim_end_matches("),");
             let (number, print) = entry
@@ -318,8 +297,8 @@ fn version_file(number: u32) -> String {
     format!("pub const PROTOCOL: u32 = {number};\n")
 }
 
-/// This file's text and `version.rs`'s for messages whose fingerprint is
-/// `now`, given this file's text `source`: unchanged when the last entry of
+/// `history.rs`'s text and `version.rs`'s for messages whose fingerprint is
+/// `now`, given `history.rs`'s text `source`: unchanged when the last entry of
 /// `HISTORY` has `now`; else with `(last + 1, now)` appended, even when an
 /// older entry has `now` (a revert), since numbers only go up.
 fn regenerate(source: &str, now: u64) -> (String, String) {
@@ -327,23 +306,20 @@ fn regenerate(source: &str, now: u64) -> (String, String) {
     if print == now {
         return (source.to_string(), version_file(last));
     }
-    let start = source
-        .find("\nconst HISTORY")
-        .expect("HISTORY in the source");
-    let end = start + source[start..].find("\n];").expect("HISTORY's end");
+    let end = source.rfind("\n]").expect("HISTORY's end");
     let entry = format!("\n    ({}, {}),", last + 1, hex(now));
     let text = format!("{}{entry}{}", &source[..end], &source[end..]);
     (text, version_file(last + 1))
 }
 
-/// What `UPDATE_PROTOCOL=1` does: regenerate `fingerprint.rs` and
-/// `version.rs` in `dir` for messages whose fingerprint is `now`. A changed
-/// file is written beside itself and renamed over, so an interruption leaves
-/// each file whole; if it comes between the two renames, `fingerprint.rs` is
+/// What `UPDATE_PROTOCOL=1` does: regenerate `history.rs` and `version.rs`
+/// in `dir`, and no other file, for messages whose fingerprint is `now`. A
+/// changed file is written beside itself and renamed over, so an interruption
+/// leaves each file whole; if it comes between the two renames, `history.rs` is
 /// new and `version.rs` old, and the next run, seeing the messages match the
 /// last entry, writes `version.rs` again.
 fn write_record(dir: &std::path::Path, now: u64) {
-    let (this, version) = (dir.join("fingerprint.rs"), dir.join("version.rs"));
+    let (this, version) = (dir.join("history.rs"), dir.join("version.rs"));
     let (text, number) = regenerate(&std::fs::read_to_string(&this).unwrap(), now);
     let mut staged = Vec::new();
     for (path, new) in [(this, text), (version, number)] {
@@ -399,14 +375,14 @@ fn the_protocol_history_rises() {
         assert_ne!(pair[0].1, pair[1].1, "{pair:?}");
     }
     assert_eq!(
-        recorded(include_str!("fingerprint.rs")),
+        recorded(include_str!("history.rs")),
         HISTORY,
         "the regenerate command reads HISTORY as it is compiled"
     );
 }
 
-/// The text of a record at protocol 2: this file's shape, cut short.
-const RECORD: &str = "//! doc\n\nconst HISTORY: &[(u32, u64)] = &[\n    (1, 0x0000_0000_0000_0011),\n    (2, 0x0000_0000_0000_0022),\n];\n\nfn rest() {}\n";
+/// The text of a record at protocol 2: `history.rs`'s shape, cut short.
+const RECORD: &str = "&[\n    (1, 0x0000_0000_0000_0011),\n    (2, 0x0000_0000_0000_0022),\n]\n";
 
 /// Unchanged messages leave both files as they are.
 #[test]
@@ -414,7 +390,7 @@ fn regenerating_unchanged_messages_changes_nothing() {
     let (text, version) = regenerate(RECORD, 0x22);
     assert_eq!(text, RECORD);
     assert_eq!(version, version_file(2));
-    let real = include_str!("fingerprint.rs");
+    let real = include_str!("history.rs");
     let &(last, print) = recorded(real).last().unwrap();
     assert_eq!(
         regenerate(real, print),
@@ -430,7 +406,7 @@ fn regenerating_changed_messages_appends_one_entry() {
     let (text, version) = regenerate(RECORD, 0xabcd_0123_4567_89ef);
     assert_eq!(
         text,
-        RECORD.replace("0022),\n];", "0022),\n    (3, 0xabcd_0123_4567_89ef),\n];")
+        RECORD.replace("0022),\n]", "0022),\n    (3, 0xabcd_0123_4567_89ef),\n]")
     );
     assert_eq!(version, "pub const PROTOCOL: u32 = 3;\n");
     assert_eq!(
@@ -551,10 +527,7 @@ fn the_fingerprint_follows_a_wire_trait_impl() {
 #[test]
 fn writing_the_record_updates_both_files_and_only_when_the_messages_changed() {
     let dir = crate::testing::TempDir::new("fingerprint", "record");
-    let (this, version) = (
-        dir.path().join("fingerprint.rs"),
-        dir.path().join("version.rs"),
-    );
+    let (this, version) = (dir.path().join("history.rs"), dir.path().join("version.rs"));
     std::fs::write(&this, RECORD).unwrap();
     std::fs::write(&version, version_file(2)).unwrap();
 
@@ -566,7 +539,7 @@ fn writing_the_record_updates_both_files_and_only_when_the_messages_changed() {
     let after = std::fs::read_to_string(&this).unwrap();
     assert_eq!(
         after,
-        RECORD.replace("0022),\n];", "0022),\n    (3, 0x0000_0000_0000_0099),\n];")
+        RECORD.replace("0022),\n]", "0022),\n    (3, 0x0000_0000_0000_0099),\n]")
     );
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
 
@@ -593,10 +566,7 @@ fn only_the_opt_in_records_and_it_leaves_no_staged_file() {
         names
     };
     let dir = crate::testing::TempDir::new("fingerprint", "entry");
-    let (this, version) = (
-        dir.path().join("fingerprint.rs"),
-        dir.path().join("version.rs"),
-    );
+    let (this, version) = (dir.path().join("history.rs"), dir.path().join("version.rs"));
     std::fs::write(&this, &old).unwrap();
     std::fs::write(&version, version_file(2)).unwrap();
     for switch in [None, Some("0"), Some("")] {
@@ -610,7 +580,7 @@ fn only_the_opt_in_records_and_it_leaves_no_staged_file() {
         Some(&(3, now))
     );
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
-    assert_eq!(names(dir.path()), ["fingerprint.rs", "version.rs"]);
+    assert_eq!(names(dir.path()), ["history.rs", "version.rs"]);
     // Unchanged messages: a second run, and a run on a record already at `now`.
     let (done, number) = (
         std::fs::read_to_string(&this).unwrap(),
@@ -623,22 +593,52 @@ fn only_the_opt_in_records_and_it_leaves_no_staged_file() {
     assert!(record_if_asked(Some("1"), dir.path()));
     assert_eq!(std::fs::read_to_string(&this).unwrap(), same);
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(2));
-    assert_eq!(names(dir.path()), ["fingerprint.rs", "version.rs"]);
+    assert_eq!(names(dir.path()), ["history.rs", "version.rs"]);
 }
 
-/// An interruption between the two renames leaves `fingerprint.rs` new and
+/// An interruption between the two renames leaves `history.rs` new and
 /// `version.rs` old; the next run repairs `version.rs`.
 #[test]
 fn a_run_after_an_interruption_between_the_renames_repairs_version_rs() {
     let dir = crate::testing::TempDir::new("fingerprint", "half");
-    let (this, version) = (
-        dir.path().join("fingerprint.rs"),
-        dir.path().join("version.rs"),
-    );
+    let (this, version) = (dir.path().join("history.rs"), dir.path().join("version.rs"));
     let (text, _) = regenerate(RECORD, 0x99);
     std::fs::write(&this, &text).unwrap();
     std::fs::write(&version, version_file(2)).unwrap();
     write_record(dir.path(), 0x99);
     assert_eq!(std::fs::read_to_string(&this).unwrap(), text);
     assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(3));
+}
+
+/// A merge of main takes main's `history.rs` (at 3, for other messages) over
+/// the branch's, which also raised to 3; the branch's `version.rs` says 3.
+/// Regenerating appends exactly one entry, sets `version.rs` to it, and
+/// writes no other file: a code file beside them stays as it was.
+#[test]
+fn regenerating_on_mains_history_appends_one_entry_and_sets_version_rs() {
+    let dir = crate::testing::TempDir::new("fingerprint", "merge");
+    let (history, version, code) = (
+        dir.path().join("history.rs"),
+        dir.path().join("version.rs"),
+        dir.path().join("fingerprint.rs"),
+    );
+    let (main, _) = regenerate(RECORD, 0x33);
+    std::fs::write(&history, &main).unwrap();
+    std::fs::write(&version, version_file(3)).unwrap();
+    std::fs::write(&code, "fn branch_change() {}\n").unwrap();
+    write_record(dir.path(), 0x44);
+    let merged = std::fs::read_to_string(&history).unwrap();
+    assert_eq!(
+        merged,
+        main.replace("0033),\n]", "0033),\n    (4, 0x0000_0000_0000_0044),\n]")
+    );
+    assert_eq!(
+        recorded(&merged),
+        [(1, 0x11), (2, 0x22), (3, 0x33), (4, 0x44)]
+    );
+    assert_eq!(std::fs::read_to_string(&version).unwrap(), version_file(4));
+    assert_eq!(
+        std::fs::read_to_string(&code).unwrap(),
+        "fn branch_change() {}\n"
+    );
 }
