@@ -92,6 +92,50 @@ fn main_holds_reads_main_as_it_is_now() {
     assert!(holds("src/new.rs", &["fn g()"]));
 }
 
+/// t-978: `main_dir` reads main's directory as it is now, not the branch's
+/// nor main as the lane last fetched it; `dir_at` reads the branch's commit.
+/// Only the regular files directly in the directory are read.
+#[test]
+fn main_dir_reads_main_as_it_is_now_and_dir_at_reads_the_commit() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "scripts/q/a::one", "t-1\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "scripts/q/b::two", "t-2\n");
+    let head = sandbox.git.commit(&worktree, "t-7: entry").unwrap();
+    // The branch moves on after the sighting: `head` still reads as it was.
+    sandbox.write(&worktree.path, "scripts/q/c::three", "t-5\n");
+    let later = sandbox.git.commit(&worktree, "t-7: entry again").unwrap();
+    sandbox.push_to_main("second", "scripts/q/d::four", "t-3\nwhy\n");
+    sandbox.push_to_main("nested", "scripts/q/sub/deep", "t-9\n");
+    let entry = |name: &str, text: &str| (name.to_string(), text.to_string());
+    let main = |dir: &str| sandbox.git.main_dir(&worktree, dir).unwrap();
+    assert_eq!(
+        main("scripts/q"),
+        [entry("a::one", "t-1\n"), entry("d::four", "t-3\nwhy\n")]
+    );
+    assert!(main("scripts/gone").is_empty());
+    let dir = |commit: &CommitSha| sandbox.git.dir_at(&worktree, commit, "scripts/q").unwrap();
+    assert_eq!(
+        dir(&head),
+        [entry("a::one", "t-1\n"), entry("b::two", "t-2\n")]
+    );
+    assert_eq!(
+        dir(&later),
+        [
+            entry("a::one", "t-1\n"),
+            entry("b::two", "t-2\n"),
+            entry("c::three", "t-5\n")
+        ]
+    );
+    let unknown = CommitSha("0".repeat(40));
+    assert!(
+        sandbox
+            .git
+            .dir_at(&worktree, &unknown, "scripts/q")
+            .is_err()
+    );
+}
+
 #[test]
 fn on_main_keeps_only_the_paths_main_has_whatever_the_branch_holds() {
     let sandbox = Sandbox::new();
