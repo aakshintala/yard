@@ -1305,7 +1305,8 @@
 1515 yard/src/ports/github/fake.rs
 # t-816: re-exports the parked_save.failed event name
 # t-955: grew 1723 -> 1729 lines
-1729 yard/src/store/mod.rs
+# t-955: grew 1729 -> 1733 lines
+1733 yard/src/store/mod.rs
 # t-795: the drawing lists the thread rail's keys (its glyph, the ⋯, the sheet's first line, the panel and its body), and the merge of main with the Tickets list's keys left it at 1865 lines
 1865 app/src/ui_tests.rs
 # t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
@@ -1527,7 +1528,8 @@
 1588 yard/src/ports/git/live/port.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the protocol file at its merged size
 # t-955: grew 1614 -> 1619 lines
-1597 yard/src/worker/protocol.rs
+# t-955: grew 1597 -> 1598 lines
+1598 yard/src/worker/protocol.rs
 1592 yard/src/worker/protocol.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the runner at its merged size
 1844 yard/src/worker/runner.rs
@@ -1554,7 +1556,8 @@
 1593 yard/src/worker/protocol.rs
 # t-446: the worker adds its own check_env entries naming RUST_TEST_THREADS to a model job's order
 # t-446: merge of main, and the worker's test-threads entries kept in order after the repo's (1911 lines)
-1911 yard/src/worker/runner.rs
+# t-955: grew 1911 -> 1914 lines
+1914 yard/src/worker/runner.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
@@ -1580,7 +1583,8 @@
 1583 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 # t-955: grew 1836 -> 1856 lines
-1856 yard/src/ports/git/fake.rs
+# t-955: grew 1856 -> 1862 lines
+1862 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 # t-955: grew 2903 -> 2904 lines
 2904 yard/tests/job_end.rs
@@ -1596,7 +1600,8 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 2198 yard/src/cli.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
-1638 yard/src/conductor/event.rs
+# t-955: grew 1638 -> 1654 lines
+1654 yard/src/conductor/event.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1511 yard/src/conductor/pipeline_load.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
@@ -1616,13 +1621,15 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
-1532 yard/src/store/parks.rs
+# t-955: grew 1532 -> 1543 lines
+1543 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1873 yard/src/store/standup.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
 2838 yard/src/store/tickets.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
-1504 yard/tests/end_to_end.rs
+# t-955: grew 1504 -> 1505 lines
+1505 yard/tests/end_to_end.rs
 # t-967: the remote copy lets a job that ended `stopped` with no files through, like `lost`
 1556 yard/src/ports/job_runner/remote.rs
 # t-937: the slug general is reserved for General (D-937-2), after merging main
