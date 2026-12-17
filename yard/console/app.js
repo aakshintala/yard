@@ -1450,7 +1450,7 @@ function postHtml(p, ctx, prev) {
   if (p.kind === "closed") return `<p class="event" id="post-${esc(p.id)}">${p.sender === OWNER ? "You marked this thread done" : `${esc(nameOf(p.sender))} marked this thread done`} at ${when(p.at)}.${p.text ? ` “${esc(p.text)}”` : ""}${p.sender === OWNER ? tickHtml(p) : ""}</p>`;
   const q = quotes(p, ctx), cont = inRun(p, prev), own = p.sender === OWNER;
   const quote = quoteHtml(q);
-  const tagged = p.tags.length ? `tagged ${andList(p.tags.map(esc))}` : "";
+  const tagged = p.tags.length ? `to ${p.tags.map(esc).join(", ")}` : "";
   const name = `${esc(nameOf(p.sender))}${p.kind === "answer" ? " answered" : ""}`;
   const who = `<div class="who">${cont ? SR(name) : `<b>${name}</b>`} <time>${when(p.at)}</time>${own ? tickHtml(p) : ""}${tagged ? `<span class="tags">, ${tagged}</span>` : ""}</div>`;
   let text;

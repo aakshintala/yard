@@ -3,14 +3,11 @@ use std::sync::Arc;
 use rune::Runtime;
 use serde_json::{Value, json};
 
-use super::super::needs::Needs;
 use super::super::thread::{Read, open};
 use super::*;
 use crate::fixtures::Fake;
 use crate::fixtures::thread::THREADS;
-use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until,
-};
+use crate::ui_tests::{KEPT, WIDE, compare, has, home_settled, kept, read, runtime, texts, until};
 
 /// Tall enough that the card's controls and the reply box are all in sight.
 const TALL: (f32, f32) = (390.0, 1400.0);
@@ -36,9 +33,10 @@ fn park(offer: &str) -> impl FnOnce(&mut Value) {
 
 fn settled(st: &State) -> bool {
     match st.top() {
-        Screen::Thread(t) => !matches!(t.read, Read::Loading) && t.idle() && !t.owner.sending,
+        Screen::Thread(t) => {
+            !matches!(t.read, Read::Loading) && t.idle() && t.owner.dismiss != Header::Sending
+        }
         Screen::TicketSheet(s) => !s.busy,
-        Screen::Needs(n) => !n.dismiss.sending,
         _ => true,
     }
 }
@@ -154,12 +152,14 @@ fn a_park_that_cannot_simply_continue_offers_only_hand_to_a_role() {
 }
 
 #[test]
-fn an_alert_card_carries_dismiss_last_and_sends_it_in_one_write() {
+fn an_alert_card_carries_dismiss_in_its_header_and_sends_it_in_one_write() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL);
-    assert!(has(&rt, "dismiss-60") && shows(&rt, DISMISS));
+    assert!(has(&rt, "dismiss-60") && shows(&rt, "Dismiss"));
+    assert!(!has(&rt, "owner-line-60"), "no line explains it");
     assert!(!has(&rt, "continue-60") && !has(&rt, "hand-60"));
     compare(&mut rt, "card-alert");
+    compare(&mut opened(&fake, WIDE), "card-alert-mac");
     fake.answer_writes(
         200,
         r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
@@ -169,8 +169,8 @@ fn an_alert_card_carries_dismiss_last_and_sends_it_in_one_write() {
         sent(&fake, "/api/needs-you/dismiss"),
         [json!({"topics": [60]})]
     );
-    assert!(shows(&rt, "Dismissed 1 alerts"));
-    // Once the thread shows the owner dismissed it, Dismiss is gone.
+    assert!(shows(&rt, "Dismissed"), "{:?}", texts(&rt));
+    // Once the thread shows the owner dismissed it, the header says so and sends nothing.
     serve(&fake, |t| {
         let mut event = t["posts"][0].clone();
         event["id"] = 99.into();
@@ -179,12 +179,16 @@ fn an_alert_card_carries_dismiss_last_and_sends_it_in_one_write() {
         event["text"] = DISMISSED.into();
         t["posts"].as_array_mut().unwrap().push(event);
     });
-    let rt = opened(&fake, TALL);
-    assert!(!has(&rt, "dismiss-60"));
+    let mut rt = opened(&fake, TALL);
+    assert!(shows(&rt, "Dismissed"));
+    rt.click("dismiss-60");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, settled);
+    assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
 }
 
 #[test]
-fn a_dismiss_the_console_refuses_says_so_on_the_card() {
+fn a_dismiss_the_console_refuses_says_so_in_the_header_until_the_next_tap() {
     let fake = Arc::new(Fake::console());
     let mut rt = opened(&fake, TALL);
     fake.answer_writes(
@@ -192,11 +196,70 @@ fn a_dismiss_the_console_refuses_says_so_on_the_card() {
         r#"{"ok":false,"error":"topic 60 is not an alert to the owner"}"#,
     );
     click(&mut rt, "dismiss-60");
-    assert!(
-        has(&rt, "owner-line-60") && shows(&rt, "Not sent"),
-        "{:?}",
-        texts(&rt)
+    assert!(shows(&rt, "Not sent"), "{:?}", texts(&rt));
+    click(&mut rt, "dismiss-60");
+    assert!(!shows(&rt, "Not sent") && shows(&rt, "Dismiss"));
+    assert_eq!(
+        sent(&fake, "/api/needs-you/dismiss").len(),
+        1,
+        "the tap only clears it"
     );
+}
+
+#[test]
+fn a_dismiss_out_reads_dismissing_and_a_second_tap_sends_nothing() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL);
+    fake.hold_writes();
+    rt.click("dismiss-60");
+    until(&mut rt, |_| {
+        sent(&fake, "/api/needs-you/dismiss").len() == 1
+    });
+    assert!(shows(&rt, "Dismissing"), "{:?}", texts(&rt));
+    rt.click("dismiss-60");
+    rt.frame(1.0 / 60.0);
+    assert!(!shows(&rt, "Dismissed"), "yardd has not answered");
+    fake.answer_writes(
+        200,
+        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
+    );
+    fake.release_writes();
+    until(&mut rt, settled);
+    assert!(shows(&rt, "Dismissed"), "{:?}", texts(&rt));
+    assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
+}
+
+/// The thread as the console writes it once the owner dismissed it.
+fn dismissed_event(t: &mut Value) {
+    let mut event = t["posts"][0].clone();
+    event["id"] = 99.into();
+    event["sender"] = "owner".into();
+    event["kind"] = "event".into();
+    event["text"] = DISMISSED.into();
+    t["posts"].as_array_mut().unwrap().push(event);
+}
+
+#[test]
+fn a_read_that_shows_the_dismissal_before_the_write_answers_keeps_dismissing_and_a_refusal() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL);
+    fake.hold_writes();
+    rt.click("dismiss-60");
+    until(&mut rt, |_| {
+        sent(&fake, "/api/needs-you/dismiss").len() == 1
+    });
+    serve(&fake, dismissed_event);
+    rt.update(|st, _| super::super::thread::refresh(st, 60));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if !t.reading),
+    );
+    assert!(shows(&rt, "Dismissing"), "{:?}", texts(&rt));
+    assert!(!shows(&rt, "Dismissed"), "yardd has not answered");
+    fake.answer_writes(400, r#"{"ok":false,"error":"down"}"#);
+    fake.release_writes();
+    until(&mut rt, settled);
+    assert!(shows(&rt, "Not sent"), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -234,85 +297,6 @@ fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
     assert!(!has(&rt, "ask-60"));
 }
 
-/// Home read, with Needs you opened over it on the phone.
-fn needs(fake: &Arc<Fake>) -> Runtime<State> {
-    let mut rt = home(fake, PHONE);
-    rt.update(|st, _| {
-        let Some(Screen::Home(h)) = st
-            .screens
-            .iter()
-            .map(|(_, s)| s)
-            .find(|s| matches!(s, Screen::Home(_)))
-        else {
-            return;
-        };
-        let home::Read::Ready(lists) = &h.read else {
-            return;
-        };
-        let (owed, nav) = (lists.needs.clone().unwrap().topics, lists.nav.clone());
-        super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
-    });
-    until(&mut rt, settled);
-    rt
-}
-
-#[test]
-fn needs_you_dismisses_every_alert_it_shows_after_asking() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = needs(&fake);
-    assert!(has(&rt, "dismiss-alerts") && has(&rt, "dismiss-215"));
-    assert!(
-        !has(&rt, "dismiss-2") && !has(&rt, "dismiss-1"),
-        "a question has no Dismiss"
-    );
-    click(&mut rt, "dismiss-alerts");
-    assert!(shows(
-        &rt,
-        "Take 1 alert out of Needs you? Questions and stops stay."
-    ));
-    assert!(
-        sent(&fake, "/api/needs-you/dismiss").is_empty(),
-        "nothing goes until it is answered"
-    );
-    compare(&mut rt, "needs-dismiss");
-    click(&mut rt, "dismiss-alerts-cancel");
-    assert!(!has(&rt, "dismiss-alerts-ask"));
-    fake.answer_writes(
-        200,
-        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
-    );
-    click(&mut rt, "dismiss-alerts");
-    click(&mut rt, "dismiss-alerts-confirm");
-    until(&mut rt, home_settled);
-    assert_eq!(
-        sent(&fake, "/api/needs-you/dismiss"),
-        [json!({"topics": [215]})]
-    );
-    assert!(shows(&rt, "Dismissed 1 alerts"));
-}
-
-#[test]
-fn an_alerts_own_dismiss_in_needs_you_sends_it_alone() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = needs(&fake);
-    click(&mut rt, "dismiss-215");
-    assert_eq!(
-        sent(&fake, "/api/needs-you/dismiss"),
-        [json!({"topics": [215]})]
-    );
-    // On the Mac, the main column draws Needs you from Home's read, with the same controls.
-    let fake = Arc::new(Fake::console());
-    let mut rt = home(&fake, WIDE);
-    assert!(has(&rt, "needs") && has(&rt, "dismiss-alerts"));
-    click(&mut rt, "dismiss-alerts");
-    click(&mut rt, "dismiss-alerts-confirm");
-    until(&mut rt, home_settled);
-    assert_eq!(
-        sent(&fake, "/api/needs-you/dismiss"),
-        [json!({"topics": [215]})]
-    );
-}
-
 #[test]
 fn a_held_push_offers_send_back_with_a_required_ruling() {
     let fake = Arc::new(Fake::console());
@@ -331,156 +315,4 @@ fn a_held_push_offers_send_back_with_a_required_ruling() {
         [json!({"note": "edit it by hand"})]
     );
     assert!(shows(&rt, "Sent t-38 back"));
-}
-
-#[test]
-fn a_dismiss_question_lapses_when_the_alerts_change() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = needs(&fake);
-    click(&mut rt, "dismiss-alerts");
-    rt.update(|st, _| {
-        if let Some(id) = dismissing_id(st) {
-            // The alerts went from the list while the question waited, then another came.
-            dismissing_at(st, id).unwrap().asking = Some(vec![999]);
-        }
-    });
-    rt.frame(1.0 / 60.0);
-    assert!(
-        !has(&rt, "dismiss-alerts-ask"),
-        "a stale question is not asked"
-    );
-    assert!(has(&rt, "dismiss-alerts"));
-    click(&mut rt, "dismiss-alerts");
-    assert!(
-        has(&rt, "dismiss-alerts-ask"),
-        "a fresh question can be asked"
-    );
-}
-
-#[test]
-fn a_dismiss_lands_on_the_screen_that_sent_it() {
-    let fake = Arc::new(Fake::console());
-    fake.answer_writes(
-        200,
-        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
-    );
-    let mut rt = needs(&fake);
-    let id = read(&mut rt, dismissing_id).unwrap();
-    // Press Dismiss, and leave Needs you before the answer comes.
-    rt.click("dismiss-215");
-    rt.update(|st, _| super::super::back(st));
-    until(&mut rt, home_settled);
-    until(&mut rt, |st| {
-        !fake.written().is_empty()
-            && !st
-                .screens
-                .iter()
-                .any(|(_, s)| matches!(s, Screen::Needs(_)))
-    });
-    assert_eq!(
-        sent(&fake, "/api/needs-you/dismiss"),
-        [json!({"topics": [215]})]
-    );
-    let line = read(&mut rt, |st| {
-        st.screens.iter().find_map(|(_, s)| match s {
-            Screen::Home(h) => Some(h.dismiss.line.clone()),
-            _ => None,
-        })
-    });
-    assert_eq!(line, Some(None), "the answer is not Home's: {id} sent it");
-}
-
-/// Opens Needs you again from Home's read.
-fn reopen(rt: &mut Runtime<State>) {
-    rt.update(|st, _| {
-        let Some(Screen::Home(h)) = st.screens.iter().map(|(_, s)| s).next() else {
-            return;
-        };
-        let home::Read::Ready(lists) = &h.read else {
-            return;
-        };
-        let (owed, nav) = (lists.needs.clone().unwrap().topics, lists.nav.clone());
-        super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
-    });
-}
-
-/// Presses Dismiss with the write held, and leaves Needs you once the write is out: the dismiss
-/// is pending and no Needs you is open.
-fn dismiss_and_leave(fake: &Arc<Fake>, rt: &mut Runtime<State>) {
-    fake.hold_writes();
-    rt.click("dismiss-215");
-    until(rt, |_| !fake.written().is_empty());
-    rt.update(|st, _| super::super::back(st));
-    until(rt, |st| {
-        !st.nav.entries().iter().any(|i| {
-            st.screens
-                .iter()
-                .any(|(j, s)| i == j && matches!(s, Screen::Needs(_)))
-        })
-    });
-    assert!(read(rt, |st| st.needs_out), "the dismiss is still pending");
-}
-
-fn needs_shows(rt: &mut Runtime<State>) -> Option<(bool, Option<String>)> {
-    read(rt, |st| match st.top() {
-        Screen::Needs(n) => Some((n.dismiss.sending, n.dismiss.line.clone())),
-        _ => None,
-    })
-}
-
-#[test]
-fn a_dismiss_finished_after_leaving_shows_its_result_on_return() {
-    let fake = Arc::new(Fake::console());
-    fake.answer_writes(
-        200,
-        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
-    );
-    let mut rt = needs(&fake);
-    dismiss_and_leave(&fake, &mut rt);
-    // The answer lands while no Needs you is open.
-    fake.release_writes();
-    until(&mut rt, |st| !st.needs_out);
-    until(&mut rt, home_settled);
-    reopen(&mut rt);
-    until(&mut rt, settled);
-    assert_eq!(
-        needs_shows(&mut rt),
-        Some((false, Some("Dismissed 1 alerts".into())))
-    );
-    assert!(has(&rt, "dismiss-215"));
-    assert!(
-        shows(&rt, "Dismissed 1 alerts"),
-        "the result is shown: {:?}",
-        texts(&rt)
-    );
-}
-
-#[test]
-fn a_dismiss_finished_after_returning_lands_on_the_screen_open_by_then() {
-    let fake = Arc::new(Fake::console());
-    fake.answer_writes(
-        200,
-        r#"{"ok":true,"text":"Dismissed 1 alerts","dismissed":1}"#,
-    );
-    let mut rt = needs(&fake);
-    dismiss_and_leave(&fake, &mut rt);
-    // Back in Needs you before the answer: it is sending, and sends no second dismiss.
-    reopen(&mut rt);
-    rt.frame(1.0 / 60.0);
-    assert_eq!(
-        needs_shows(&mut rt),
-        Some((true, Some("Sending".into()))),
-        "the dismiss still out is in the new screen"
-    );
-    rt.click("dismiss-215");
-    assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
-    fake.release_writes();
-    until(&mut rt, |st| !st.needs_out);
-    until(&mut rt, settled);
-    assert_eq!(
-        needs_shows(&mut rt),
-        Some((false, Some("Dismissed 1 alerts".into())))
-    );
-    assert!(read(&mut rt, |st| st.needs_said.is_none()));
-    assert!(shows(&rt, "Dismissed 1 alerts"), "{:?}", texts(&rt));
 }

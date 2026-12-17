@@ -459,7 +459,9 @@ impl Store {
         if !tags.is_empty() {
             if post.topic.is_none() && !self.is_root(&post)? {
                 return Err(StoreError::Board(
-                    "--tag is valid only on a topic root or a reply".into(),
+                    "more than one --to, or --to on a reply, is valid only on a topic root \
+                     or a reply"
+                        .into(),
                 ));
             }
             for name in tags {
@@ -638,13 +640,13 @@ impl Store {
         let by = post.sender.as_str();
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name}: only a role or the owner may"
+                "{by} may not tag {name}: only a role or the owner may name it in --to"
             )));
         }
         self.check_known(name)?;
         if by != OWNER && self.routing.unbudgeted.iter().any(|role| role == name) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name}: role {name} starts activations and has no \
+                "{by} may not tag {name} with --to: role {name} starts activations and has no \
                  max_tokens_per_day; set max_tokens_per_day in [roles.{name}]"
             )));
         }

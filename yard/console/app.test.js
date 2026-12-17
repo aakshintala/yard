@@ -717,7 +717,7 @@ test("a thread draws each kind of post: whole text, events, a quote, tags and co
   assert.doesNotMatch(html, /Show the detail/);
   assert.match(html, /id="post-38"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "the owner's quote");
   assert.match(html, /id="post-37"[^]*?<button type="button" class="quote" data-goquote="32"[^>]*>Flywheel: The box can take the queue/, "a role's quote");
-  assert.match(html, /tagged flywheel and coordinator</);
+  assert.match(html, /, to flywheel, coordinator</, "a post shows its tags as to a, b");
   assert.match(html, /<b>Flywheel<\/b> <time>[^<]*<\/time>[^]*?<section class="question done folded"/);
   await page.click({ dataset: { unfold: "34" } });
   const open = page.el("#posts").innerHTML;
@@ -1457,8 +1457,8 @@ test("System's Workers card gives a host's worker token one line and a refused w
   assert.match(soon.el("#thread").innerHTML, /<dt>Mac, worker token<\/dt><dd class="">Worker token expires in 3 days<\/dd>/);
   assert.doesNotMatch(soon.el("#thread").innerHTML, /Box, worker token|worker refused/, "a token with more than 7 days left, or a worker that registered, says nothing");
   assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "not_issued" }; })).el("#thread").innerHTML, /<dd class="">Worker token not issued<\/dd>/);
-  const why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
-  assert.match((await systemAt(j => { j.hosts[1].worker.refused = why; })).el("#thread").innerHTML, new RegExp(`<dt>Mac, worker refused</dt><dd class="bad">${why}</dd>`));
+  const why = "worker build 170a8577 (0.1.0+170a8577aaaa) is not yardd's 1232c6ff (0.1.0+1232c6ffbbbb): upgrade the worker";
+  assert.ok((await systemAt(j => { j.hosts[1].worker.refused = why; })).el("#thread").innerHTML.includes(`<dt>Mac, worker refused</dt><dd class="bad">${why.replace("'", "&#39;")}</dd>`));
   assert.match((await systemAt(j => { j.hosts[1].worker_token = { state: "expired" }; })).el("#thread").innerHTML, /<dd class="bad">Worker token expired<\/dd>/);
 });
 
