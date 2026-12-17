@@ -410,7 +410,10 @@ pub(super) fn assert_outlived_or_reran(lane: &Lane, key: &str) -> crate::store::
     }
     assert_eq!(job.state, Some(JobState::Failed), "{job:?}");
     let lost = exit_marker(&job).trim() == "lost"
-        || job.log.as_deref().is_some_and(|log| log.starts_with("lost"));
+        || job
+            .log
+            .as_deref()
+            .is_some_and(|log| log.starts_with("lost"));
     assert!(lost, "{key} failed but not as lost: {job:?}");
     let rerun = jobs[at + 1..]
         .iter()
