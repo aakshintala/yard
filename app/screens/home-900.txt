@@ -47,6 +47,7 @@ channel "" 300 28 600 772 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 568 12 bg=#e0e0e0 ink=#808080
 channel-list "" 300 77 600 582 bg=#e0e0e0 ink=#202020
 - "2 Dec" 585 475 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 525 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 326 507 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 354 499 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 396 503 55 12 bg=#e0e0e0 ink=#806000
@@ -54,6 +55,7 @@ channel-list "" 300 77 600 582 bg=#e0e0e0 ink=#202020
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 354 523 530 20 bg=#e0e0e0 ink=#202020
 - "2 replies" 354 549 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 13:00" 426 549 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 605 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 316 579 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 326 587 8 12 bg=#e0e0e0 ink=#202020
 - "You" 354 579 24 20 bg=#e0e0e0 ink=#202020
