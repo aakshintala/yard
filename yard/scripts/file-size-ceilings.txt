@@ -98,6 +98,7 @@
 5343 yard/src/activations.rs
 4836 yard/src/brief.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 640 yard/src/conductor/position.rs
@@ -142,6 +143,7 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -151,6 +153,7 @@
 # t-644: after merging main (origin/main grew the file too)
 # t-644: after merging main (D-644-4)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -159,6 +162,7 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -170,6 +174,7 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -860,6 +865,7 @@
 1499 yard/tests/end_to_end.rs
 1462 yard/tests/end_to_end.rs
 # t-565: after merging main (main grew it after this ticket's read-back change)
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -870,6 +876,7 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 516 yard/tests/service.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -892,6 +899,7 @@
 5343 yard/src/activations.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field (the new test lives in src/cli/tests/red_main_verify.rs), and a merge of main
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -930,6 +938,7 @@
 1499 yard/tests/end_to_end.rs
 1462 yard/tests/end_to_end.rs
 # t-682: the conflict-repair report ends with the ticket's whole title, and the main_red brief note asks for a summary
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -949,10 +958,12 @@
 # t-682: blocked and question forms in these tests carry the now-required summary
 2786 yard/tests/job_end.rs
 # t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
 2673 yard/src/ports/github/live.rs
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 # t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
@@ -1013,6 +1024,7 @@
 # t-659: parse_with's deserialize moves into a boxed, non-inlined read_config to keep its frame under clippy's stack threshold (D-659-3)
 347 yard/src/config.rs
 # t-682: merged with main; the conflict-repair report's whole title and the main_red note's summary add these lines on top of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -1030,6 +1042,7 @@
 # t-682: merged with main; the required summary in these tests' blocked and question forms adds these lines on top of main
 2791 yard/tests/job_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth; t-682 raised to the head count (D-682-3)
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -1044,7 +1057,9 @@
 1499 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
 1462 yard/tests/end_to_end.rs
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1499 yard/tests/end_to_end.rs
 1162 yard/src/conductor/drive.rs
@@ -1222,6 +1237,7 @@
 # t-181: the wait of a check kept across takes that ran out (F-3244), with its test
 392 yard/src/service/gate.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -1306,6 +1322,7 @@
 # t-530: job result event literals gain their `node` field
 1964 yard/tests/position_fold.rs
 # t-530: the conductor writes the job node's name into each job result and records a build's node when it is sent and reads it back on a reattached job, with the merge of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -1343,6 +1360,7 @@
 # t-745: the quick_check guard at start: its module, its error and its two calls in main
 755 yard/src/service/mod.rs
 # t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # t-702: the fold skips check.file_size_only and takes check.ceilings_raised as the new head, not a passed check
 640 yard/src/conductor/position.rs
@@ -1368,6 +1386,7 @@
 # t-745: Store::bare, so a read-only open builds a Store without migrating
 1652 yard/src/store/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 640 yard/src/conductor/position.rs
@@ -1407,6 +1426,7 @@
 # t-554: after merging main, the notes field and module sit on top of main's growth
 2314 yard/src/cli/tests/parks.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -1495,6 +1515,7 @@
 # t-181: the test of the System tab's builds table; the split tickets cut it after this lands (D-181-3)
 6302 yard/console/app.test.js
 # t-181: the conductor reports a check's measures; the split tickets cut it after this lands (D-181-3)
+# t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
@@ -2190,3 +2211,5 @@
 1231 yard/src/worker/tests.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 679 yard/src/conductor/position.rs
+# t-823: the HostFacts struct, its Conductor field and reader
+1195 yard/src/conductor/drive.rs
