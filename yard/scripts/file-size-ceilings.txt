@@ -2111,3 +2111,9 @@
 2022 yard/src/cli/slot_run.rs
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
+# t-994: fix_ci.rerun_asked records each failed run's attempt for the flake rerun's replay
+1720 yard/src/conductor/event.rs
+# t-994: the fake reruns a run past attempt 1 only for rerun_failed_jobs, and can fail before a rerun
+1858 yard/src/ports/github/fake.rs
+# t-994: the port gains failed_runs and rerun_failed_jobs for fix_ci's flake rerun
+1648 yard/src/ports/github/mod.rs

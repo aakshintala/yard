@@ -8,9 +8,9 @@ use std::cell::{Cell, RefCell};
 
 use super::{
     ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog,
-    GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr,
-    PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, RunJob, Squash,
-    WorkflowRun,
+    FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable,
+    NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
+    RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -70,6 +70,7 @@ pub struct FakeGitHub {
     /// The `within` of each bounded PR read, oldest first.
     read_limits: RefCell<Vec<std::time::Duration>>,
     die_after_rerun: Cell<bool>,
+    fail_before_rerun: Cell<bool>,
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
@@ -189,6 +190,7 @@ impl FakeGitHub {
             read_clock: RefCell::new(None),
             read_limits: RefCell::new(Vec::new()),
             die_after_rerun: Cell::new(false),
+            fail_before_rerun: Cell::new(false),
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
@@ -480,7 +482,9 @@ impl FakeGitHub {
         }
     }
 
-    /// Make the next `rerun_failed` answer `answer` and do nothing else.
+    /// Make the next `rerun_failed` or `rerun_failed_jobs` answer `answer`
+    /// and do nothing else; a `NotYet` is answered by the next
+    /// `failed_runs` too, as [`FailedRuns::NotDone`].
     pub fn answer_next_rerun(&self, answer: Rerun) {
         self.next_rerun.replace(Some(answer));
     }
@@ -683,6 +687,12 @@ impl FakeGitHub {
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
         self.die_after_rerun.set(true);
+    }
+
+    /// Make the next `rerun_failed_jobs` fail having asked for nothing, as
+    /// a pass that died after recording its ask and before sending it.
+    pub fn fail_before_next_rerun(&self) {
+        self.fail_before_rerun.set(true);
     }
 
     /// Make the next `create_issue` file the issue and then fail, as a pass
@@ -1178,9 +1188,9 @@ impl GitHub for FakeGitHub {
         Ok(())
     }
 
-    /// Reruns once per commit: the failed checks on PRs at `commit` go back
-    /// to pending on their run's next attempt. Every call reports the runs
-    /// rerun on `commit`.
+    /// Reruns once per commit, as the live port does: the failed checks on
+    /// PRs at `commit` still on their run's first attempt go back to pending
+    /// on its next. Every call reports the runs rerun on `commit`.
     fn rerun_failed(&self, _repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         if let Some(answer) = self.next_rerun.take() {
             return Ok(answer);
@@ -1213,7 +1223,7 @@ impl GitHub for FakeGitHub {
                 let Some(run) = check.run.as_mut() else {
                     continue;
                 };
-                if first && check.state == CheckState::Failed {
+                if first && check.state == CheckState::Failed && run.attempt == 1 {
                     check.state = CheckState::Pending;
                     run.attempt += 1;
                     rerun = true;
@@ -1226,6 +1236,82 @@ impl GitHub for FakeGitHub {
         if rerun {
             self.reruns.borrow_mut().push(commit.clone());
         }
+        if self.die_after_rerun.replace(false) {
+            return Err(failed(format!("the pass died after rerunning {commit}")));
+        }
+        let tests = self.failed_tests.borrow();
+        let found = tests.iter().find(|(on, _)| on == commit);
+        let tests = found.map(|(_, tests)| tests.clone()).unwrap_or_default();
+        Ok(Rerun::Requested { runs, tests })
+    }
+
+    /// The runs of the failed checks on PRs at `commit` and its added
+    /// failed runs, each at its attempt; `NotDone` while an added run has
+    /// not completed. Changes nothing.
+    fn failed_runs(&self, _repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
+        if matches!(*self.next_rerun.borrow(), Some(Rerun::NotYet)) {
+            self.next_rerun.take();
+            return Ok(FailedRuns::NotDone);
+        }
+        let extra = self.extra_runs.borrow();
+        let on = extra.iter().filter(|(on, _, _)| on == commit);
+        if on.clone().any(|(_, _, finished)| !finished) {
+            return Ok(FailedRuns::NotDone);
+        }
+        let mut runs: Vec<RunAttempt> = on.map(|(_, run, _)| *run).collect();
+        for pr in self.prs.borrow().iter().filter(|pr| pr.head == *commit) {
+            for check in pr.checks.iter().filter(|c| c.state == CheckState::Failed) {
+                let run = check.run.unwrap_or(RunAttempt { run: 1, attempt: 1 });
+                if !runs.contains(&run) {
+                    runs.push(run);
+                }
+            }
+        }
+        Ok(FailedRuns::Done(runs))
+    }
+
+    /// Reruns each of `runs` at its attempt, as often as asked: its failed
+    /// checks on PRs at `commit` go back to pending on its next attempt.
+    /// `commit` is listed in [`FakeGitHub::reruns`] once per call.
+    fn rerun_failed_jobs(
+        &self,
+        _repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        if let Some(answer) = self.next_rerun.take() {
+            return Ok(answer);
+        }
+        if self.fail_before_rerun.replace(false) {
+            return Err(failed(format!("the pass died before rerunning {commit}")));
+        }
+        let asked = |run: &RunAttempt| runs.iter().any(|r| r.run == run.run);
+        for (on, run, _) in self.extra_runs.borrow_mut().iter_mut() {
+            if on == commit && asked(run) {
+                run.attempt += 1;
+            }
+        }
+        for pr in self.prs.borrow_mut().iter_mut() {
+            if pr.head != *commit {
+                continue;
+            }
+            for check in pr.checks.iter_mut() {
+                if check.state != CheckState::Failed {
+                    continue;
+                }
+                let run = check.run.get_or_insert(RunAttempt { run: 1, attempt: 1 });
+                if asked(run) {
+                    check.state = CheckState::Pending;
+                    run.attempt += 1;
+                }
+            }
+        }
+        let after = runs.iter().map(|run| RunAttempt {
+            run: run.run,
+            attempt: run.attempt + 1,
+        });
+        let runs = after.collect();
+        self.reruns.borrow_mut().push(commit.clone());
         if self.die_after_rerun.replace(false) {
             return Err(failed(format!("the pass died after rerunning {commit}")));
         }
