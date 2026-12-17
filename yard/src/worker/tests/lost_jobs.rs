@@ -464,5 +464,8 @@ fn a_job_a_cancel_stopped_before_it_started_is_collected_through_a_real_worker()
     for key in &keys {
         let row = rows.iter().find(|row| &row.key == key).unwrap();
         assert!(row.state.is_some(), "{key} still running");
+        // Ended with the worker's exit: yardd's copy of it says `stopped`.
+        let mark = runner.policy.state().join(key).join("exit");
+        assert_eq!(fs::read_to_string(mark).unwrap(), "stopped", "{key}");
     }
 }

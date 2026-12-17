@@ -892,6 +892,28 @@ fn a_remote_job_ended_stopped_with_no_files_and_no_local_dir_is_collected() {
     assert_eq!(exit, "stopped");
 }
 
+/// t-920: a job its worker ended with an exit other than `stopped` or `lost`
+/// (a code, a signal) and no files, and no local dir, is collected too, and
+/// its copy of `exit` is the worker's. Before t-920 each was an error.
+#[test]
+fn a_remote_job_ended_with_any_other_exit_and_no_files_is_collected_with_that_exit() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-other-exits");
+    for (n, exit) in ["1", "137", "failed", "timeout"].into_iter().enumerate() {
+        let mut ended = t849_ended(Vec::new());
+        ended.exit = exit.to_string();
+        let sub = dir.join(n.to_string());
+        std::fs::create_dir_all(&sub).unwrap();
+        let runner = t849_runner(&sub, ended, "x");
+        let key = "t-1-build-1000-1";
+        let result = runner.result(&JobHandle(key.to_string()));
+        assert!(result.is_ok(), "{exit}: {:?}", result.err());
+        let mark = runner.policy.state().join(key).join("exit");
+        assert_eq!(std::fs::read_to_string(mark).unwrap(), exit);
+    }
+}
+
 /// t-920: a check, a fix and a questions job its worker ended `stopped` with
 /// no files are each collected, and read again the same way: no pass after
 /// the first errors on them.
