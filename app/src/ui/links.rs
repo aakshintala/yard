@@ -83,6 +83,13 @@ impl Target<'_> {
     }
 }
 
+/// A role's link in a post draws as the pill the reply box shows for it (D-938-3), and stays a
+/// link to the role.
+pub fn pill(url: &str) -> Option<(rune::PillStyle, Option<rune::Pixels>)> {
+    url.starts_with(ROLE)
+        .then(|| (rune::PillStyle::new(), None))
+}
+
 /// A press on a link in a post: a reference opens its thing in the app; a web link opens in the
 /// system browser, anything else refused there.
 pub fn press(st: &mut State, url: &str, tx: &mut Tx) {

@@ -107,3 +107,19 @@ pub fn pick_files(
         }
     }
 }
+
+/// Sends the application `orderFrontCharacterPalette:`, the Edit menu's Emoji & Symbols.
+pub fn character_palette() {
+    let Some(class) = AnyClass::get(c"NSApplication") else {
+        return;
+    };
+    // SAFETY: `sharedApplication` returns the app's one NSApplication, and
+    // `orderFrontCharacterPalette:` takes any sender, here none.
+    unsafe {
+        let app: Option<Retained<AnyObject>> = msg_send![class, sharedApplication];
+        if let Some(app) = app {
+            let none: Option<&AnyObject> = None;
+            let _: () = msg_send![&*app, orderFrontCharacterPalette: none];
+        }
+    }
+}
