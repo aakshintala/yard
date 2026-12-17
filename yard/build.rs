@@ -2,6 +2,9 @@
 //! so adding a migration is adding a file and no shared line. Sets
 //! `YARD_VERSION`, the version `yardd` and a worker compare: the package
 //! version and the commit built, so two builds of different commits differ.
+//!
+//! Edit it for: Nothing: there is no list to edit (see the Migrations section
+//! of `docs/contracts.md`).
 
 #[path = "src/testing/build_env_allow.rs"]
 mod build_env_allow;

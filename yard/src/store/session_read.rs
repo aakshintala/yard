@@ -14,6 +14,9 @@
 //! may not read is refused, and so is a `--ticket` filter naming a ticket
 //! a job may not read; a list or search without one leaves unreadable runs
 //! out (D-222-1).
+//!
+//! Edit it for: What the session log shows and to whom
+//! (`docs/design/harness.md`, section 3).
 
 use rusqlite::{OptionalExtension, named_params};
 use serde::Serialize;

@@ -13,7 +13,7 @@
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
 # the build-script test binaries, the console check, the eval unit tests, and
-# the app's check or its live tests. Tests in quarantine.txt are skipped.
+# the app's check or its live tests. Tests in scripts/quarantine/ are skipped.
 #
 # Every part runs even when one before it failed, so one run names every
 # failure, except that no test runs when the test targets did not build. Each
