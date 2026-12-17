@@ -1,6 +1,7 @@
 //! The verdict's rules, one test each, against artifacts of the shape
 //! D-858-1 names: `junit.xml` from nextest's `ci` profile and
-//! `binaries.json` from `cargo nextest list --list-type binaries-only`.
+//! `binaries.json` from `cargo nextest list`, in its full shape and the
+//! older binaries-only one.
 
 use super::*;
 
@@ -457,5 +458,78 @@ fn a_listed_binary_cancelled_with_no_suite_fails_beside_a_forgiven_failure() {
         new.iter()
             .any(|n| n.contains("binary ntx::later has no result")),
         "{new:?}"
+    );
+}
+
+/// `binaries.json` in nextest's full listing: each suite (binary-id, its
+/// tests as (name, whether the filter matches it)).
+fn full_list(suites: &[(&str, &[(&str, bool)])]) -> String {
+    let entries: Vec<String> = suites
+        .iter()
+        .map(|(id, cases)| {
+            let cases: Vec<String> = cases
+                .iter()
+                .map(|(name, matches)| {
+                    let filter = match matches {
+                        true => r#"{"status": "matches"}"#,
+                        false => r#"{"status": "mismatch", "reason": "expression"}"#,
+                    };
+                    format!(r#""{name}": {{"kind": "test", "ignored": false, "filter-match": {filter}}}"#)
+                })
+                .collect();
+            format!(
+                r#""{id}": {{"binary-id": "{id}", "kind": "test", "status": "listed", "testcases": {{{}}}}}"#,
+                cases.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        r#"{{"rust-build-meta": {{}}, "test-count": 1, "rust-suites": {{{}}}}}"#,
+        entries.join(", ")
+    )
+}
+
+#[test]
+fn the_full_listing_expects_only_binaries_with_a_test_the_filter_matches() {
+    let list = full_list(&[
+        ("yard", &[("a", true), ("quarantined", false)]),
+        ("yard::bin/yard", &[]),
+        ("yard::filtered", &[("only", false)]),
+    ]);
+    assert_eq!(parse_binaries(&list).unwrap(), ["yard"]);
+}
+
+#[test]
+fn a_test_less_binary_on_the_full_listing_does_not_fail_a_forgiven_head() {
+    // The job failed only in a test main fails too: the binary with no
+    // tests, which has no testsuite, is not "has no result" (t-950).
+    let report = junit(&[("yard", &[("store::tests::slow", Outcome::Failed)])]);
+    let list = full_list(&[
+        ("yard", &[("store::tests::slow", true)]),
+        ("yard::bin/yard", &[]),
+    ]);
+    let head = run("failure", "failure", Some((report, list)));
+    let main = [id("yard", "store::tests::slow")];
+    assert_eq!(
+        verdict(&[head], &main, &[]),
+        Verdict::Success {
+            forgiven: vec![id("yard", "store::tests::slow")]
+        }
+    );
+}
+
+#[test]
+fn a_passed_job_vouches_for_binaries_it_did_not_report() {
+    // PR #1916: every check passed, but the binaries-only list named
+    // `yard::bin/yard`, which has no tests and so no testsuite (t-950).
+    let report = junit(&[("yard", &[("store::tests::fast", Outcome::Passed)])]);
+    let head = run(
+        "success",
+        "success",
+        Some((report, binaries(&["yard", "yard::bin/yard"]))),
+    );
+    assert_eq!(
+        verdict(&[head], &[], &[]),
+        Verdict::Success { forgiven: vec![] }
     );
 }
