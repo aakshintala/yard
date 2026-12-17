@@ -178,6 +178,11 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if due.is_empty() {
         return false;
     }
+    // Each thread with the marker of its last post, to put back exactly what was read here.
+    let marked: Vec<(u64, i64)> = due
+        .iter()
+        .filter_map(|id| c.rows.iter().find(|r| r.id == *id).map(|r| (r.id, r.last_at)))
+        .collect();
     for &id in &due {
         c.read_row(id);
     }
@@ -185,22 +190,24 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         c.dwell.remove(id);
     }
     let (origin, place, reads) = (c.origin.clone(), c.place.clone(), c.reads);
-    for id in due {
+    for (id, last_at) in marked {
         let (origin, place) = (origin.clone(), place.clone());
         // The root is the thread's only post, and has the thread's id.
         let work = move |fetch: &dyn crate::client::Fetch| {
             crate::client::thread::seen(fetch, &origin, id, id)
         };
-        // A tell that fails leaves the thread unread, so its count and the pill come back,
-        // unless a read of the channel has landed since and said what the console holds. A read
-        // that started and failed has said nothing.
+        // A tell that fails leaves the thread unread: its flag comes back, and the count with it,
+        // unless a read of the channel has landed since: its count is the console's, and has the
+        // thread in it. A thread that has a newer post since is as that read left it.
         crate::ui::run(st, work, move |st, answer, _| {
             if answer.is_err()
-                && let Some(c) = find(st).filter(|c| c.place == place && c.reads == reads)
-                && let Some(r) = c.rows.iter_mut().find(|r| r.id == id && !r.unread)
+                && let Some(c) = find(st).filter(|c| c.place == place)
+                && let Some(r) = c.rows.iter_mut().find(|r| r.id == id && !r.unread && r.last_at == last_at)
             {
                 r.unread = true;
-                c.count += 1;
+                if c.reads == reads {
+                    c.count += 1;
+                }
             }
         });
     }
@@ -246,16 +253,14 @@ pub(super) fn read_all(st: &mut State) {
                 r.unread = false;
                 cleared += 1;
             }
-            // A read of the channel that landed since says what the console holds, a thread that
-            // gained a post on a page not loaded among it: only what was cleared here leaves it.
-            // The read that follows settles the rest.
+            // A read of the channel that landed since has the console's count, a thread that gained
+            // a post among it, and the rows it left unread were counted there: nothing leaves it
+            // here. The read that follows settles it.
             if open.reads == reads {
                 open.count = open.count.saturating_sub(cleared + beyond);
                 if open.count == 0 {
                     open.oldest = None;
                 }
-            } else {
-                open.count = open.count.saturating_sub(cleared);
             }
             open.seek = None;
             load(st, None);

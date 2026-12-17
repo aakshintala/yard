@@ -371,8 +371,13 @@ fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen().len() < 12))
     });
     assert_eq!(channel(&mut rt, Channel::unseen), vec![12], "the thread with the new post stays unread");
-    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    // The count is the console's once the read after the answer lands.
+    fake.serve(EVAL, page(false));
     fake.release_reads();
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1))
+    });
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]
@@ -446,6 +451,82 @@ fn mark_all_read_keeps_an_unread_thread_on_a_page_not_loaded_when_a_refresh_land
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)));
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+}
+
+#[test]
+fn mark_all_read_does_not_hide_a_new_reply_when_a_refresh_leaves_stale_rows_behind() {
+    let fake = Arc::new(Fake::console());
+    // 35 unread threads, all loaded: the newest page holds 6..35, an older one 1..5.
+    let all = many(35);
+    fake.serve(EVAL, crate::fixtures::topics::page(&all, "work=eval"));
+    fake.serve(&format!("{EVAL}&before=6"), crate::fixtures::topics::page(&all, "work=eval&before=6"));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.update(|st, _| load(st, Some(6)));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+    });
+    // What the console holds once it has marked the channel, but for thread 35, which gained a reply.
+    let mut after: Value = serde_json::from_str(&all).unwrap();
+    for t in after["topics"].as_array_mut().unwrap() {
+        t["unread"] = (t["id"] == 35).into();
+    }
+    let after = crate::fixtures::topics::page(&after.to_string(), "work=eval");
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    // A refresh lands before the answer: rows 1..5 are not on its page, and stay as they were.
+    fake.serve(EVAL, after);
+    rt.update(|st, _| load(st, None));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1 && c.oldest == Some(35)))
+    });
+    let before = newest_asked(&fake);
+    fake.hold_reads(EVAL);
+    fake.release_writes();
+    until(&mut rt, |_| newest_asked(&fake) > before);
+    assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(35)), "not taken twice from the count");
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    fake.release_reads();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(35)));
+}
+
+#[test]
+fn a_failed_tell_is_undone_though_a_refresh_landed_that_leaves_the_thread_behind() {
+    let (fake, mut rt) = eval_with(|t| {
+        t["unread"] = (t["id"] == 12).into();
+        if t["id"] == 12 {
+            t["replies"] = 0.into();
+        }
+    });
+    fake.hold_writes();
+    rt.frame(1.1);
+    until(&mut rt, |_| !seen_sent(&fake).is_empty());
+    assert_eq!(channel(&mut rt, Channel::unread), 0, "read at once, before the answer");
+    // A refresh lands whose page starts after thread 12: it keeps the row as it is, and says the
+    // console still counts it.
+    let mut newer: Value = serde_json::from_str(&many(13)).unwrap();
+    let thread = newer["topics"][12].clone();
+    let mut thread = thread;
+    thread["unread"] = false.into();
+    newer = json!({"topics": [thread], "next_before": null, "unread": {"count": 1, "oldest": 12}});
+    fake.serve(EVAL, newer.to_string());
+    rt.update(|st, _| load(st, None));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1 && c.unseen().is_empty()))
+    });
+    fake.answer_writes(500, "{}");
+    fake.release_writes();
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen() == vec![12]))
+    });
+    assert_eq!(channel(&mut rt, Channel::unread), 1, "the console's count, not counted twice");
     assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
