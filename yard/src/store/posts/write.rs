@@ -166,6 +166,13 @@ impl Store {
         files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
+        // The owner's leading blank lines carry nothing: dropped, so the
+        // first non-blank line is the headline (D-996-1, 2).
+        let owners = (new.sender == OWNER).then(|| NewPost {
+            body: without_leading_blank_lines(&new.body).to_string(),
+            ..new.clone()
+        });
+        let new = owners.as_ref().unwrap_or(new);
         // A removed role's name is no addressee (roles.md, Amendment
         // 2026-12-09); checked before the standing rewrite clears it.
         if let Some(addressee) = &new.addressee
@@ -209,9 +216,13 @@ impl Store {
             return Err(StoreError::BlankPost);
         }
         // The first line is the headline (console-api.md, Headlines);
-        // `yardd`'s templates fit theirs, so only another writer's is held
-        // to it. A post of files alone has none.
-        if new.sender != super::super::commitments::YARDD && !new.body.trim().is_empty() {
+        // `yardd`'s templates fit theirs, and the owner's is fitted on read
+        // (D-996-1), so only a role's or a lane's is held to it. A post of
+        // files alone has none.
+        if new.sender != super::super::commitments::YARDD
+            && new.sender != OWNER
+            && !new.body.trim().is_empty()
+        {
             check_headline(new.kind, &new.body).map_err(StoreError::Board)?;
         }
         self.check_lane_note(new, tags)?;
@@ -610,5 +621,21 @@ impl Store {
                 "{name} is not a configured role or owner"
             ))),
         }
+    }
+}
+
+/// `body` from its first line that is not blank; the whole of it when every
+/// line is blank.
+fn without_leading_blank_lines(body: &str) -> &str {
+    let mut rest = body;
+    while let Some((line, after)) = rest.split_once('\n') {
+        if !line.trim().is_empty() {
+            break;
+        }
+        rest = after;
+    }
+    match rest.trim().is_empty() {
+        true => body,
+        false => rest,
     }
 }

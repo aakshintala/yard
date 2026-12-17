@@ -28,7 +28,6 @@ fn a_posts_first_line_is_its_headline() {
     assert_eq!(made.headline(), "First line.");
     assert_eq!(made.body, LONG, "the body is kept whole");
     assert_eq!(store.post(made.id).unwrap().headline(), "First line.");
-    // The owner's posts are held to the same rule.
     let owner = store
         .new_post(&note("owner", "surveyor", "Merge it"))
         .unwrap();
@@ -43,14 +42,10 @@ fn a_posts_first_line_is_its_headline() {
 #[test]
 fn a_first_line_over_140_bytes_or_blank_is_refused_and_nothing_is_written() {
     let (store, _clock) = store();
-    for sender in ["surveyor", "owner", "lane-t-3"] {
-        let to = if sender == "owner" {
-            "surveyor"
-        } else {
-            "owner"
-        };
+    // Roles and lanes are held to it; the owner's are fitted instead.
+    for sender in ["surveyor", "lane-t-3"] {
         let long = format!("{}\nThe rest.", "x".repeat(141));
-        refused(store.new_post(&note(sender, to, &long)), "140 bytes");
+        refused(store.new_post(&note(sender, "owner", &long)), "140 bytes");
     }
     // 141 bytes in 47 characters: counted in bytes, over.
     refused(
@@ -142,4 +137,53 @@ fn a_resolution_is_an_event_whose_headline_is_its_text() {
             .headline(),
         "Resolved"
     );
+}
+
+#[test]
+fn an_owners_post_with_a_300_byte_first_line_is_stored_not_refused() {
+    let (store, _clock) = store();
+    let long = format!("{}\nThe rest.", "x".repeat(300));
+    let made = store
+        .new_post(&note("owner", "surveyor", &long))
+        .expect("the owner's post is never refused for its headline");
+    assert_eq!(made.body, long);
+    assert_eq!(made.headline(), fit_headline(&"x".repeat(300)));
+}
+
+#[test]
+fn an_owners_leading_blank_lines_are_dropped_so_the_first_non_blank_line_heads_it() {
+    let (store, _clock) = store();
+    let made = store
+        .new_post(&note(
+            "owner",
+            "surveyor",
+            "\n  \nMerge it\n\nThen tell me.\n\n",
+        ))
+        .unwrap();
+    assert_eq!(made.body, "Merge it\n\nThen tell me.\n\n");
+    assert_eq!(made.headline(), "Merge it");
+    assert_eq!(store.post(made.id).unwrap().headline(), "Merge it");
+}
+
+#[test]
+fn a_long_question_title_is_fitted_on_read() {
+    // The owner writes no questions (a question is a root to the owner), so
+    // a long title is read here from a role's question rewritten in hand.
+    let (store, _clock) = store();
+    let body = |title: &str| {
+        serde_json::json!({
+            "topic": "t", "keep_list": false, "title": title,
+            "context": [], "options": [], "recommendation": "r"
+        })
+        .to_string()
+    };
+    let mut made = store
+        .new_post(&NewPost {
+            kind: PostKind::Question,
+            ..note("surveyor", "owner", &body("Short"))
+        })
+        .unwrap();
+    let title = "q".repeat(200);
+    made.body = body(&title);
+    assert_eq!(made.headline(), fit_headline(&title));
 }
