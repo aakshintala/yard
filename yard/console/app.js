@@ -172,7 +172,7 @@ async function refresh() {
     do {
       again = false;
       [...ticketIds].filter(([, known]) => known === false).forEach(([id]) => askTicket(id));   // not awaited: a stalled ticket endpoint must not hold up the polls below
-      const names = new Set(["nav", listSource()]);
+      const names = new Set(["nav", listSource(), ...(state.view === "inbox" ? ["needs-you"] : [])]);
       openSources().forEach(n => names.add(n));
       systemSources().forEach(n => names.add(n));
       const changed = await Promise.all([...names].map(load).concat(marksFile ? [] : [loadMarks()]));
@@ -576,6 +576,7 @@ function sortRows(ts) {
     rest: ts.filter(t => !owed(t)).sort(by)
   };
 }
+const parkRows = () => (((data["needs-you"] || {}).topics) || []).filter(t => t.kind === "park" && t.ticket).map(p => `<div class="trow" data-row="park-${esc(p.ticket)}"><button type="button" class="t ask" data-open="t" data-id="${esc(p.ticket)}"><span class="title">${esc(p.title)}</span><time>${when(p.since)}</time><span class="last"><span class="needs-tag">Needs you.</span> ${esc(p.ticket)} parked: ${esc(p.reason)}</span></button></div>`).join("");   // a park the owner takes opens no thread: only /api/needs-you lists it, and its row opens the ticket
 const subhead = text => `<header class="sub"><h2>${text}</h2></header>`;
 function listHtml() {
   const v = state.view, name = listSource(), d = data[name];
@@ -586,14 +587,13 @@ function listHtml() {
   if (w && w.kind === "stream") h += `<p class="scope">${w.open} open, kept by ${esc(w.keeper)}. Roles handle these without you. A thread shows under Needs you only when one asks you something.</p>`;
   else if (w) h += `<p class="scope">${esc(w.scope)}</p>`;
   if (v === "all") h += `<p class="scope">Every thread, yours or not, finished channels included. A thread you're not in is read-only until you write in it.</p>`;
-  if (!d) return h + failed(name);
-  const g = sortRows(listTopics(name, d)), inWork = !!w;
+  if (!d) return h + failed(name); const g = sortRows(listTopics(name, d)), inWork = !!w;
   if (v !== "inbox" && g.needs.length) h += subhead("Needs you");
   // An answer a role recorded in the owner's name that waits to be confirmed needs the owner too; it is confirmed on System.
-  const waiting = v === "inbox" && data.nav ? Number(data.nav.pending_answers) || 0 : 0;
+  const waiting = v === "inbox" && data.nav ? Number(data.nav.pending_answers) || 0 : 0, parks = v === "inbox" ? parkRows() : "";
   if (waiting) h += `<p class="scope"><a href="#system">${waiting === 1 ? "An answer a role recorded in your name waits" : `${waiting} answers roles recorded in your name wait`} for you to confirm.</a></p>`;
-  h += g.needs.map(t => threadRow(t, inWork)).join("");
-  if (v === "inbox" && !g.needs.length && !waiting) h += `<p class="empty">Nothing needs you.</p>`;
+  h += parks + g.needs.map(t => threadRow(t, inWork)).join("");
+  if (v === "inbox" && !g.needs.length && !parks && !waiting) h += `<p class="empty">Nothing needs you.</p>`;
   if (g.rest.length) h += (v === "inbox" || g.needs.length ? subhead("Yours, nothing needed") : "") + g.rest.map(t => threadRow(t, inWork)).join("");
   if (!d.topics.length && v !== "inbox") h += `<p class="empty">No threads here yet.${w ? ` Start one with New thread, or ${TRIAGE} will place one here when it fits.` : ""}</p>`;
   return h + listOlderButton(name, d);

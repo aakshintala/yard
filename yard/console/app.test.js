@@ -2905,6 +2905,19 @@ test("at 1280px the left column holds Inbox with its count, Channels, Direct, th
   assert.equal(page.run("state.view"), "inbox", "#needs opens Inbox too");
 });
 
+test("a park the owner takes is a row in Inbox that opens the ticket, and Inbox does not say nothing needs you while one is owed", async () => {
+  const page = await at("#inbox");
+  const park = { kind: "park", ticket: "t-7", title: "Fix the <b>park</b>", reason: "needs a ruling", since: Date.now() - 3600000 };
+  page.run(`data["topics?state=open"] = { topics: [], next_before: null }; data.nav.pending_answers = 0; data["needs-you"] = { topics: [], alerts: [] }; render()`);
+  assert.match(page.el("#list").innerHTML, /Nothing needs you\./, "no park, no thread: nothing is owed");
+  page.run(`data["needs-you"] = { topics: [${JSON.stringify(park)}], alerts: [] }; render()`);
+  const html = page.el("#list").innerHTML;
+  assert.doesNotMatch(html, /Nothing needs you\./);
+  assert.match(html, /data-open="t" data-id="t-7"/, "its row opens the ticket's page");
+  assert.match(html, /t-7 parked: needs a ruling/);
+  assert.match(html, /Fix the &lt;b&gt;park&lt;\/b&gt;/, "the title is escaped");
+});
+
 test("every row's count is the threads that need the owner and its name is bold while one is unread; a role's row draws a session dot and its activity with no words", async () => {
   const page = await at("#inbox");
   page.run(`Object.assign(data.nav.works[0], { needs_you: 0, unread: 0, open: 7 });
