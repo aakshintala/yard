@@ -1577,20 +1577,20 @@ fn a_pull_past_the_top_reads_again() {
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
 /// to the paths in `failing`.
-struct Console {
+pub(crate) struct Console {
     edit: fn(&str, &mut serde_json::Value),
     failing: Mutex<Vec<&'static str>>,
 }
 
 impl Console {
-    fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
+    pub(crate) fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
         Arc::new(Console {
             edit,
             failing: Mutex::default(),
         })
     }
 
-    fn fail(&self, paths: &[&'static str]) {
+    pub(crate) fn fail(&self, paths: &[&'static str]) {
         *self.failing.lock().unwrap() = paths.to_vec();
     }
 }
@@ -1618,7 +1618,7 @@ impl Fetch for Console {
     }
 }
 
-fn unedited(_: &str, _: &mut serde_json::Value) {}
+pub(crate) fn unedited(_: &str, _: &mut serde_json::Value) {}
 
 /// Home over `fetch`, read once.
 fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
@@ -1724,6 +1724,27 @@ fn the_tickets_row_counts_open_tickets_and_keeps_the_last_count() {
     console.fail(&["/api/tickets"]);
     reread(&mut rt);
     assert_eq!(open_count(&mut rt), Some(open));
+    // The count is also kept when the other of its two reads fails.
+    console.fail(&[]);
+    reread(&mut rt);
+    console.fail(&["/api/system"]);
+    reread(&mut rt);
+    assert_eq!(open_count(&mut rt), Some(open));
+}
+
+fn nav_owes_eleven(url: &str, body: &mut serde_json::Value) {
+    if url.ends_with("/api/nav") {
+        body["needs_you"] = 11.into();
+    }
+}
+
+#[test]
+fn the_inbox_count_is_the_navs_needs_you_not_the_topic_rows() {
+    // Needs you lists fewer topics than `nav.needs_you`, which also counts what else is owed.
+    let console = Console::new(nav_owes_eleven);
+    let rt = home_over(&console, WIDE);
+    let t = texts(&rt);
+    assert!(t.contains(&"11".to_owned()), "{t:?}");
 }
 
 fn on_the_address_screen_rt() -> Runtime<State> {

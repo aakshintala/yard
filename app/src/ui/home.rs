@@ -613,6 +613,11 @@ pub(super) fn open_kept(st: &mut State) -> bool {
     match kept.as_str() {
         "system" => super::system::open(st),
         "inbox" if lists.needs.is_some() => open_needs(st),
+        // Its read failed: show General for now, and keep Inbox as the place to open next time.
+        "inbox" => {
+            channel::open(st, general);
+            let _ = st.prefs.set(PLACE, &kept);
+        }
         "tickets" => super::tickets::open(st),
         "reports" => open_stub("Reports".into())(st),
         _ => channel::open(st, place.unwrap_or(general)),
@@ -1069,7 +1074,9 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let health = health_of(home);
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => {
-            let owed = lists.needs.as_ref().map_or(lists.nav.needs_you as usize, |n| n.topics.len());
+            // The count is `nav.needs_you`: every Needs-you entry and the answers on their way
+            // (console-api.md, "Inbox"), not the topic rows alone.
+            let owed = lists.nav.needs_you as usize;
             let label = match owed {
                 0 => "Inbox".to_owned(),
                 n => format!("Inbox, {n}"),
@@ -1231,6 +1238,29 @@ mod tests {
                 assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()), "{kept_as}");
             }
         }
+    }
+
+    #[test]
+    fn a_failed_needs_you_read_keeps_inbox_as_the_place_to_open() {
+        use crate::ui_tests::{Console, unedited};
+        let console = Console::new(unedited);
+        console.fail(&["/api/needs-you"]);
+        let mut prefs = kept(KEPT);
+        prefs.set(PLACE, "inbox").unwrap();
+        let mut rt = crate::ui_tests::headless(
+            super::super::app(
+                Arc::clone(&console) as _,
+                prefs,
+                crate::ui_tests::device(MAC, crate::profile::Profile::None),
+            ),
+            MAC,
+        );
+        rt.frame(0.0);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        until(&mut rt, |st| st.depth() > 1);
+        assert_eq!(place(&mut rt), "General");
+        assert_eq!(kept_place(&mut rt).as_deref(), Some("inbox"));
     }
 
     #[test]
