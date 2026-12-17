@@ -80,7 +80,7 @@ form-18 "" 66 1708 296 472 bg=#e0e0e0 ink=#202020
 - "Machine" 66 1963 78 11 bg=#e0e0e0 ink=#808080
 - "The box" 90 1982 50 20 bg=#e0e0e0 ink=#606060
 - "The Mac" 90 2014 54 20 bg=#e0e0e0 ink=#606060
-- "Machines to restart" 66 2044 100 12 bg=#e0e0e0 ink=#606060
+- "Machines to restart" 66 2044 296 12 bg=#e0e0e0 ink=#606060
 - "The box" 94 2062 50 24 bg=#e0e0e0 ink=#202020
 - "The Mac" 94 2092 54 24 bg=#e0e0e0 ink=#202020
 - "Schedule it" 78 2128 69 20 bg=#e0e0e0 ink=#808080
