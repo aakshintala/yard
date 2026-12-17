@@ -185,6 +185,29 @@ fn the_fallback_reads_the_old_list_file_a_branch_cut_before_the_directory_holds(
     assert_eq!(noted(&world, fixing).len(), 2);
 }
 
+/// F-4420: main still keeps the old file `quarantine.txt` and has listed a
+/// test since the branch was cut; the branch's own list lacks it. Main's file
+/// is read before the branch's, so the sighting is noted on the listed ticket.
+#[test]
+fn a_main_that_still_keeps_the_old_list_file_quarantines_a_test_only_main_lists() {
+    let world = World::new();
+    let fixing = listed(&world);
+    let main_old = format!("# Flaky tests\n\nwidgets::other t-1\n{FLAKY} {fixing}\n");
+    world.git.set_main_dir(
+        "yard/scripts",
+        &[("quarantine.txt", &main_old), ("check.sh", "#!/bin/sh\n")],
+    );
+    let branch_old = "# Flaky tests\n\nwidgets::other t-1\n";
+    world
+        .git
+        .set_branch_dir("yard/scripts", &[("quarantine.txt", branch_old)]);
+
+    sight_twice(&world);
+
+    assert!(flake_tickets(&world).is_empty());
+    assert_eq!(noted(&world, fixing).len(), 2);
+}
+
 /// F-4416: with `file_flake_tickets = false` a sighting of a test main
 /// quarantines is still noted on the listed ticket; nothing is filed.
 #[test]

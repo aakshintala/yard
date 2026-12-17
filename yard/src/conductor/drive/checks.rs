@@ -138,12 +138,13 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Each test the quarantine directory names, with its ticket, as main
-    /// holds the directory now: a branch cut before an entry landed still
-    /// runs the test, and its flake is main's listed ticket's, not a new one
-    /// (t-978). When main's directory cannot be read or is empty, the
-    /// branch's own at `commit` (D-978-3); when neither can, or the ticket has
-    /// no worktree, none.
+    /// Each test main's quarantine names, with its ticket, as main holds it
+    /// now: a branch cut before an entry landed still runs the test, and its
+    /// flake is main's listed ticket's, not a new one (t-978). Main's
+    /// directory first, then main's old file `quarantine.txt` (a main that has
+    /// not moved to the directory yet). When main cannot be read or lists
+    /// nothing, the branch's own at `commit`, directory then old file
+    /// (D-978-3); when none can, or the ticket has no worktree, none.
     fn quarantined(
         &self,
         ticket: TicketId,
@@ -152,34 +153,28 @@ impl Conductor<'_> {
         let Some(worktree) = self.worktree_of(ticket)? else {
             return Ok(Vec::new());
         };
-        let entries = match self.git.main_dir(&worktree, QUARANTINE_DIR) {
-            Ok(entries) if !entries.is_empty() => entries,
-            // Main has no entries, or its read failed: the branch's own.
-            _ => {
-                let own = self
-                    .git
-                    .dir_at(&worktree, commit, QUARANTINE_DIR)
-                    .unwrap_or_default();
-                if own.is_empty() {
-                    return Ok(self.old_list_at(&worktree, commit));
-                }
-                own
-            }
-        };
-        Ok(quarantine_entries(&entries))
-    }
-
-    /// The branch's quarantine list in its old form, the file
-    /// `yard/scripts/quarantine.txt` (a line a test and its ticket), at
-    /// `commit`: a branch cut before the list became a directory still holds
-    /// it (D-978-3). It is read as a file of its directory; none when it, or
-    /// the directory, cannot be read.
-    fn old_list_at(&self, worktree: &Worktree, commit: &CommitSha) -> Vec<(String, TicketId)> {
-        let (dir, name) = OLD_QUARANTINE_LIST;
-        let files = self.git.dir_at(worktree, commit, dir).unwrap_or_default();
-        let text = files.iter().find(|(file, _)| file == name);
-        text.map(|(_, text)| old_quarantine_lines(text))
-            .unwrap_or_default()
+        let main = self
+            .git
+            .main_dir(&worktree, QUARANTINE_DIR)
+            .unwrap_or_default();
+        if !main.is_empty() {
+            return Ok(quarantine_entries(&main));
+        }
+        let (dir, _) = OLD_QUARANTINE_LIST;
+        let main_old = self.git.main_dir(&worktree, dir).unwrap_or_default();
+        let old = old_list_in(&main_old);
+        if !old.is_empty() {
+            return Ok(old);
+        }
+        let own = self
+            .git
+            .dir_at(&worktree, commit, QUARANTINE_DIR)
+            .unwrap_or_default();
+        if !own.is_empty() {
+            return Ok(quarantine_entries(&own));
+        }
+        let own_old = self.git.dir_at(&worktree, commit, dir).unwrap_or_default();
+        Ok(old_list_in(&own_old))
     }
 
     /// What the repair brief says of each failed test with an open flake
@@ -890,6 +885,15 @@ impl Conductor<'_> {
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }
+}
+
+/// The old-form list (`quarantine.txt`, a line a test and its ticket) among
+/// the files of `yard/scripts`; none when the file is not there.
+fn old_list_in(files: &[DirFile]) -> Vec<(String, TicketId)> {
+    let (_, name) = OLD_QUARANTINE_LIST;
+    let text = files.iter().find(|(file, _)| file == name);
+    text.map(|(_, text)| old_quarantine_lines(text))
+        .unwrap_or_default()
 }
 
 /// The `(test, ticket)` of each entry file of the quarantine directory: the
