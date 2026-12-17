@@ -212,7 +212,7 @@ impl Conductor<'_> {
         // pass the check with its sightings lost.
         let flakes = Self::local_flakes(ticket, state, &result);
         // The repo's `flake = fail`: the pass on rerun fails the check.
-        if !flakes.is_empty() && self.config().flake == FlakePolicy::Fail {
+        if !flakes.is_empty() && self.settings().flake() == FlakePolicy::Fail {
             return self.rerun_pass_failed(ticket, facts, job, commit, result);
         }
         let event = Event::Checked {
@@ -255,7 +255,7 @@ impl Conductor<'_> {
         // A repo with `ci_verdict` has no such wait: its verdict already
         // forgave what fails on main, test by test.
         if !ticket.fixes_main
-            && self.config().ci_verdict.is_none()
+            && self.settings().ci_verdict().is_none()
             && let Some(PrRead::Ready(snapshot)) = pr
         {
             let failed: Vec<&str> = snapshot
@@ -310,7 +310,7 @@ impl Conductor<'_> {
         }
         // A repo that turned reruns off sends a failed check to the fix
         // round with no rerun (repos.md section 2).
-        if !self.config().rerun_failed_checks {
+        if !self.settings().rerun_failed_checks() {
             let seen = format!(
                 "failed checks, not rerun (rerun_failed_checks is off): {}",
                 failed_names(pr).join(", ")
@@ -647,7 +647,7 @@ impl Conductor<'_> {
         {
             return Ok(0);
         }
-        let max = self.config().title_max;
+        let max = self.settings().title_max();
         let deferred: Vec<(FindingId, NewTicket)> = open
             .iter()
             .filter(|finding| !finding.blocks_main && !finding.unasked)
@@ -726,8 +726,8 @@ impl Conductor<'_> {
             }
         }
         let role = self
-            .config()
-            .second_review
+            .settings()
+            .second_review()
             .as_ref()
             .map_or_else(String::new, |gate| gate.role.clone());
         let none_left = |step| {
@@ -1018,7 +1018,7 @@ impl Conductor<'_> {
              Each title in `titles` is at most {} characters.",
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
-            self.config().title_max,
+            self.settings().title_max(),
         );
         // A verify of a red main's fix may mark a new finding that leaves
         // main red, as a review may (t-683).
@@ -1130,7 +1130,7 @@ impl Conductor<'_> {
         // A title key that names no pre-existing finding and no
         // `elsewhere` string is ignored, and the verify's event
         // records it (descriptions.md, section 7).
-        let max = self.config().title_max;
+        let max = self.settings().title_max();
         let stray: Vec<&str> = titles
             .keys()
             .filter(|key| match title_key(key) {

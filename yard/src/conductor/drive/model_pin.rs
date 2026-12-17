@@ -24,7 +24,7 @@ impl Conductor<'_> {
         }
         if kind != JobKind::Check {
             spec.docs = self.docs(spec.ticket, kind)?;
-            let view = self.store.quota_view(&self.config.quota)?;
+            let view = self.store.quota_view(&self.started().quota())?;
             spec.quota = if !self
                 .store
                 .jobs(spec.ticket)?

@@ -26,7 +26,7 @@ fn conflict_in(world: &World, paths: &[&str]) {
 }
 
 fn run_generated(world: &World, ticket: TicketId) -> Report {
-    world.run_with(ticket, |config| config.generated = screens())
+    world.run_with(ticket, |repo| repo.generated = screens())
 }
 
 /// [`run_generated`] with the fake worktree tracking changes, as live git
@@ -49,7 +49,7 @@ fn run_regenerating(world: &World, ticket: TicketId) -> Report {
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.generated = screens();
+    conductor.repo_mut().generated = screens();
     conductor.run(ticket).unwrap()
 }
 
@@ -253,7 +253,7 @@ fn the_conflict_is_recorded_before_main_s_copy_is_taken() {
     world.git.fail_next_take_main();
 
     let mut conductor = world.conductor("lane-a");
-    conductor.config.generated = screens();
+    conductor.repo_mut().generated = screens();
     assert!(conductor.run(ticket).is_err());
 
     // The pass stopped at take_main, yet the row naming the generated path is
@@ -293,7 +293,7 @@ fn two_entries_run_as_one_job_in_order_and_commit_once() {
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.generated = vec![
+    conductor.repo_mut().generated = vec![
         Generated {
             paths: Glob::parse("app/screens/*.txt").unwrap(),
             regenerate: "first".to_string(),
@@ -359,7 +359,7 @@ fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.generated = vec![Generated {
+    conductor.repo_mut().generated = vec![Generated {
         paths: Glob::parse(SCREENS).unwrap(),
         regenerate: command.to_string(),
     }];

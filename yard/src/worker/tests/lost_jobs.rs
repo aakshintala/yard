@@ -391,3 +391,81 @@ fn a_job_stop_on_a_job_the_host_does_not_have_ends_it_in_the_store() {
     assert_eq!(row.state, Some(JobState::Failed));
     assert!(store.unfinished_jobs(ticket).unwrap().is_empty());
 }
+
+/// t-920: a check, a fix and a questions job a cancel took before their
+/// supervisors started (a lock of `STOPPED`, an `exit` of `stopped`, no other
+/// file) are collected through a real worker: the stop of the ticket's jobs ends each in the store, twice.
+#[test]
+fn a_job_a_cancel_stopped_before_it_started_is_collected_through_a_real_worker() {
+    let dir = temp_dir("stopped-no-files");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let (ticket, run) = placed_ticket(&store);
+    store
+        .claim(ticket, "lane-host", Duration::from_secs(600))
+        .unwrap();
+    let wconfig = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let mut keys = Vec::new();
+    for (kind, name) in [
+        (JobKind::Check, "check"),
+        (JobKind::Fix, "fix"),
+        (JobKind::Questions, "questions"),
+    ] {
+        let job = store.new_job(run, ticket, kind).unwrap();
+        store.set_job_handle(job.id, &job.key).unwrap();
+        let at = wconfig.state.join(&job.key);
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("kind"), name).unwrap();
+        fs::write(at.join("lock"), STOPPED).unwrap();
+        fs::write(at.join("exit"), "stopped").unwrap();
+        keys.push(job.key);
+    }
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    // The ticket's stop, as a pass makes it, over the real worker's
+    // connection: it stops each job and collects its result, which has no
+    // files. Before t-920 that read failed and left each job `running`.
+    fs::create_dir_all(dir.join("yardd-side")).unwrap();
+    let runner = crate::ports::job_runner::remote::RemoteJobRunner {
+        workers: shared.workers.clone(),
+        host: "lane-host".to_string(),
+        lane_token: crate::ports::job_runner::remote::no_lane_token(),
+        policy: crate::ports::job_runner::live::LiveJobRunner::new(
+            // yardd's own jobs dir, apart from the worker's: no local dir
+            // for the job exists, as on the host that ran into it.
+            worker_config(&dir.join("yardd-side"), "127.0.0.1:1", RIGHT).live(),
+        ),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    for pass in 0..2 {
+        crate::service::pass::stop_jobs(&store, "lane-host", &shared, &runner, ticket, None)
+            .unwrap();
+        assert!(
+            shared.lock().unstopped.is_empty(),
+            "pass {pass}: {:?}",
+            shared.lock().unstopped
+        );
+        assert!(
+            store.unfinished_jobs(ticket).unwrap().is_empty(),
+            "pass {pass}"
+        );
+    }
+    let rows = store.jobs(ticket).unwrap();
+    for key in &keys {
+        let row = rows.iter().find(|row| &row.key == key).unwrap();
+        assert!(row.state.is_some(), "{key} still running");
+        // Ended with the worker's exit: yardd's copy of it says `stopped`.
+        let mark = runner.policy.state().join(key).join("exit");
+        assert_eq!(fs::read_to_string(mark).unwrap(), "stopped", "{key}");
+    }
+}

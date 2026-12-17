@@ -17,14 +17,18 @@ pub mod pipeline_load;
 mod position;
 pub mod review_gate;
 pub(crate) mod rounds;
+pub mod settings;
 mod step;
 mod supersede;
 mod verdict;
 mod workflow_edit;
 
+#[cfg(test)]
+pub(crate) mod settings_tests;
+
 pub use adopt::adopt;
 pub use drive::{
-    Conductor, ConductorError, Config, EXISTING_WORK_BRIEF, Report, checks_queued, ends_by_form,
+    Conductor, ConductorError, EXISTING_WORK_BRIEF, Report, checks_queued, ends_by_form,
     ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};

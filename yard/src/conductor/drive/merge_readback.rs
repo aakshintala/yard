@@ -69,7 +69,7 @@ impl Conductor<'_> {
     ) -> Result<CommitSha, Halt> {
         match merged {
             Err(PortError::LockLost { .. }) => {
-                let lease = self.config().merge_lock_lease;
+                let lease = self.settings().merge_lock_lease();
                 Err(merge_lock_wait(&ticket.repo, ticket.id, lease))
             }
             Err(PortError::NotMergeable { message, .. }) => {
@@ -105,7 +105,7 @@ impl Conductor<'_> {
         head: &CommitSha,
         message: &str,
     ) -> ParkReport {
-        let method = self.config.merge_method.as_str();
+        let method = self.started().merge_method().as_str();
         ParkReport {
             step: Step::Merge,
             reason: ParkReason::MergeWorkflow,
@@ -229,15 +229,14 @@ impl Conductor<'_> {
 
     /// Renew the merge lock and the ticket's claim now.
     fn renew_holding(&self, ticket: &Ticket, lock: &MergeLock<'_>) -> Result<(), Halt> {
-        let config = self.config();
+        let lease = self.settings().lease();
         if !lock.renew()? {
             eprintln!(
                 "yardd: {}'s merge lock on {} could not be renewed during the read-back",
                 ticket.id, ticket.repo
             );
         }
-        self.store
-            .renew_claim(ticket.id, &config.holder, config.lease)?;
+        self.store.renew_claim(ticket.id, &self.holder, lease)?;
         Ok(())
     }
 
@@ -250,8 +249,8 @@ impl Conductor<'_> {
         lock: &MergeLock<'_>,
         wait: Duration,
     ) -> Result<(), Halt> {
-        let config = self.config();
-        let step = (lock.lease.min(config.lease) / 3).max(Duration::from_millis(1));
+        let lease = self.settings().lease();
+        let step = (lock.lease.min(lease) / 3).max(Duration::from_millis(1));
         let mut left = wait;
         while !left.is_zero() {
             let now = step.min(left);
@@ -263,8 +262,7 @@ impl Conductor<'_> {
                     ticket.id, ticket.repo
                 );
             }
-            self.store
-                .renew_claim(ticket.id, &config.holder, config.lease)?;
+            self.store.renew_claim(ticket.id, &self.holder, lease)?;
         }
         Ok(())
     }
