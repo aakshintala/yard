@@ -368,7 +368,7 @@ pub(in crate::ports::job_runner) struct Left {
     pub running: Vec<i32>,
     /// Orphans of this user that began while the check ran and whose
     /// environment the host would not show, so they could not be told from
-    /// the check's own.
+    /// the check's own. Always empty on Linux while orphans are adopted ([`may_be_the_checks`]).
     pub unread: Vec<i32>,
 }
 
@@ -431,7 +431,11 @@ pub(in crate::ports::job_runner) fn adopt_orphans() {
     #[cfg(target_os = "linux")]
     // SAFETY: prctl with this option takes plain integers.
     unsafe {
-        libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
+        // A host may refuse the call (a seccomp policy): then orphans still
+        // go to init and the scan keeps its guess ([`may_be_the_checks`]).
+        if libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) == 0 {
+            SUBREAPER.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
     }
     ADOPTING.store(true, std::sync::atomic::Ordering::SeqCst);
 }
@@ -439,6 +443,9 @@ pub(in crate::ports::job_runner) fn adopt_orphans() {
 /// Whether this process called [`adopt_orphans`]: only then are the ended
 /// children found in a group orphans it adopted, and not its own to wait for.
 static ADOPTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the host accepted the subreaper call of [`adopt_orphans`].
+static SUBREAPER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Reap the ended members of process group `pgid` that this process adopted
 /// (Linux, after [`adopt_orphans`]). A group counts as alive while a zombie
@@ -539,8 +546,8 @@ fn process_table() -> Result<Vec<Row>, PortError> {
 }
 
 /// The live processes of this user, zombies and this one left out, whose
-/// environment holds the entry `mark`; and, with `since`, those orphaned to
-/// init that began within `since` of now and whose environment cannot be read.
+/// environment holds the entry `mark`; and, with `since`, those whose
+/// environment cannot be read that may be the check's ([`may_be_the_checks`]).
 fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), PortError> {
     let out = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,uid=,stat=,etime="])
@@ -556,6 +563,21 @@ fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), 
     let me = (unsafe { libc::getuid() }).to_string();
     let own = std::process::id() as i32;
     let text = String::from_utf8_lossy(&out.stdout);
+    let adopted = SUBREAPER.load(std::sync::atomic::Ordering::SeqCst);
+    Ok(scan(&text, &me, own, mark, since, adopted, environ))
+}
+
+/// [`marked`] over the text of a `ps` listing, `environ` reading a process's
+/// environment.
+fn scan(
+    text: &str,
+    me: &str,
+    own: i32,
+    mark: &[u8],
+    since: Option<Duration>,
+    adopted: bool,
+    environ: impl Fn(i32) -> Option<Vec<u8>>,
+) -> (Vec<i32>, Vec<i32>) {
     let (mut found, mut unread) = (Vec::new(), Vec::new());
     for line in text.lines() {
         let mut fields = line.split_whitespace();
@@ -574,18 +596,28 @@ fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), 
         match environ(pid) {
             Some(env) if env.split(|b| *b == 0).any(|e| e == mark) => found.push(pid),
             Some(_) => {}
-            None => {
-                // One second of slack: `ps` gives the age in whole seconds.
-                let young = since
-                    .zip(etime_secs(age))
-                    .is_some_and(|(since, age)| age <= since.as_secs() + 1);
-                if ppid == 1 && young {
-                    unread.push(pid);
-                }
-            }
+            None if may_be_the_checks(ppid, age, since, adopted) => unread.push(pid),
+            None => {}
         }
     }
-    Ok((found, unread))
+    (found, unread)
+}
+
+/// Whether a process whose environment could not be read may still be one
+/// the check left: an orphan of init that began within `since` of now, `ps`
+/// giving its parent `ppid` and its age `age`. Never on Linux once the check's
+/// supervisor adopts its orphans (`adopted`) ([`adopt_orphans`]), so none of them is
+/// handed to init, and an unread environment there is mostly a process that
+/// ended between `ps` and the read, often another check's or test's (t-995).
+fn may_be_the_checks(ppid: i32, age: &str, since: Option<Duration>, adopted: bool) -> bool {
+    if cfg!(target_os = "linux") && adopted {
+        return false;
+    }
+    // One second of slack: `ps` gives the age in whole seconds.
+    let young = since
+        .zip(etime_secs(age))
+        .is_some_and(|(since, age)| age <= since.as_secs() + 1);
+    ppid == 1 && young
 }
 
 /// The seconds in a `ps` elapsed time, `[[dd-]hh:]mm:ss`.
@@ -725,6 +757,46 @@ mod tree_tests {
         assert_eq!(etime_secs("01:02:03"), Some(3723));
         assert_eq!(etime_secs("2-01:02:03"), Some(2 * 86_400 + 3723));
         assert_eq!(etime_secs("x"), None);
+    }
+
+    /// t-995: on Linux a young orphan of init whose environment cannot be
+    /// read is not the check's (its supervisor adopts the check's orphans):
+    /// it is most often another test's process that ended mid-scan. Elsewhere
+    /// it may be, and is told; an old one or one with a parent never is.
+    #[test]
+    fn an_unread_orphan_counts_for_the_check_only_off_linux() {
+        let ran = Some(Duration::from_secs(5));
+        assert_eq!(
+            may_be_the_checks(1, "00:03", ran, true),
+            !cfg!(target_os = "linux")
+        );
+        // Without the subreaper the guess stays on every host.
+        assert!(may_be_the_checks(1, "00:03", ran, false));
+        assert!(!may_be_the_checks(1, "00:30", ran, true));
+        assert!(!may_be_the_checks(42, "00:03", ran, false));
+        assert!(!may_be_the_checks(1, "00:03", None, false));
+    }
+
+    /// t-995: the scan, given an unrelated young orphan of init whose
+    /// environment is unread, lists none as the check's once adopting.
+    #[test]
+    fn the_scan_leaves_an_unrelated_unread_orphan_out() {
+        let ps = "100 1 7 S 00:02\n200 1 7 S 00:02\n300 50 7 S 00:02\n";
+        let mark = b"YARD_CHECK_ID=x";
+        let env = |pid: i32| (pid == 100).then(|| b"A=1\0YARD_CHECK_ID=x\0".to_vec());
+        let ran = Some(Duration::from_secs(5));
+        let (found, unread) = scan(ps, "7", 1, mark, ran, true, env);
+        assert_eq!(found, vec![100]);
+        assert_eq!(
+            unread,
+            if cfg!(target_os = "linux") {
+                vec![]
+            } else {
+                vec![200]
+            }
+        );
+        let (_, unread) = scan(ps, "7", 1, mark, ran, false, env);
+        assert_eq!(unread, vec![200]);
     }
 
     #[test]
