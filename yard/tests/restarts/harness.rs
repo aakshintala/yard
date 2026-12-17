@@ -27,6 +27,8 @@ pub const REPO: &str = "example/widgets";
 pub struct Yard {
     pub root: hermetic::TempDir,
     pub config: yard::config::Config,
+    /// The config text without its `[console]` listen address.
+    text: String,
     listen: String,
     url: String,
     daemon: Option<Child>,
@@ -138,12 +140,6 @@ impl Yard {
             fs::create_dir_all(root.join(sub)).unwrap();
         }
         hermetic::no_rustc_wrapper(&root);
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let listen = format!("127.0.0.1:{port}");
         let briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
         // One host that runs in yardd: no worker, so no worker token and no
         // listener for one, as yardd_start.rs. A tick a second, so a case
@@ -168,19 +164,32 @@ impl Yard {
                 "briefs = \"briefs\"",
                 &format!("briefs = {:?}", briefs.display().to_string()),
             );
-        let text = edit(format!("{text}\n[console]\nlisten = \"{listen}\"\n"));
-        fs::write(root.join("yard.toml"), &text).unwrap();
-        let config = yard::config::Config::parse(&text, &root).unwrap();
-        let url = config.job_api_url().unwrap();
+        let text = edit(text);
+        let listen = free_address();
+        let (config, url) = Self::write_config(&root, &text, &listen);
         Yard {
             root,
             config,
+            text,
             listen,
             url,
             daemon: None,
             started_at: 0,
             lanes: std::cell::Cell::new(0),
         }
+    }
+
+    /// Write `yard.toml` with `listen` as the console's address.
+    fn write_config(
+        root: &hermetic::TempDir,
+        text: &str,
+        listen: &str,
+    ) -> (yard::config::Config, String) {
+        let text = format!("{text}\n[console]\nlisten = \"{listen}\"\n");
+        fs::write(root.join("yard.toml"), &text).unwrap();
+        let config = yard::config::Config::parse(&text, root).unwrap();
+        let url = config.job_api_url().unwrap();
+        (config, url)
     }
 
     /// yardd's log: its stderr, across every start.
@@ -194,8 +203,29 @@ impl Yard {
     }
 
     /// [`Yard::start`] with `env` set on yardd.
+    ///
+    /// The address is picked just before yardd binds it, and a port another
+    /// process took in between makes yardd exit at start: the start then
+    /// picks a new address and tries again.
     pub fn start_with(&mut self, env: &[(&str, &std::path::Path)]) {
         assert!(self.daemon.is_none(), "yardd already runs");
+        let mut last = String::new();
+        for attempt in 0..5 {
+            if attempt > 0 {
+                self.listen = free_address();
+                (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
+            }
+            match self.try_start(env) {
+                Ok(()) => return,
+                Err(why) => last = why,
+            }
+        }
+        panic!("yardd did not start in 5 tries: {last}");
+    }
+
+    /// One start of yardd on the current address; the error is why it did
+    /// not come up.
+    fn try_start(&mut self, env: &[(&str, &std::path::Path)]) -> Result<(), String> {
         let log = fs::OpenOptions::new()
             .create(true)
             .append(true)
@@ -215,9 +245,22 @@ impl Yard {
             .unwrap();
         self.daemon = Some(child);
         let deadline = Instant::now() + Duration::from_secs(60);
-        while std::net::TcpStream::connect(&self.listen).is_err() {
+        let mut connected = false;
+        loop {
             if let Some(status) = self.daemon.as_mut().unwrap().try_wait().unwrap() {
-                panic!("yardd exited at start ({status}):\n{}", self.log());
+                self.daemon = None;
+                return Err(format!("yardd exited at start ({status}):\n{}", self.log()));
+            }
+            if connected {
+                // Someone else's service on the port answers as well as
+                // yardd does: yardd still running a moment after the first
+                // answer means it holds the port.
+                return Ok(());
+            }
+            if std::net::TcpStream::connect(&self.listen).is_ok() {
+                connected = true;
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
             }
             assert!(Instant::now() < deadline, "yardd's API never listened");
             std::thread::sleep(Duration::from_millis(50));
@@ -392,4 +435,15 @@ impl Drop for Yard {
             let _ = child.wait();
         }
     }
+}
+
+/// An address on loopback no one listens on now. Another process may take it
+/// before yardd does; `Yard::start_with` tries another then.
+fn free_address() -> String {
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    format!("127.0.0.1:{port}")
 }
