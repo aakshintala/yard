@@ -450,7 +450,11 @@ pub fn expire_slot(
             // itself: its copy, if it is one, is cut by the set-aside.
             None if kill => {
                 cut = true;
-                None
+                // The hung holder keeps its flock on the old file: unlink it,
+                // so the slot's next build locks a new one instead of waiting
+                // on a holder that never ends.
+                let _ = fs::remove_file(lock_path(cache, slot));
+                lock_slot(cache, slot, std::time::Duration::ZERO)?
             }
             None => {
                 return Ok(Expired {
@@ -1507,11 +1511,11 @@ mod tests {
         let aside = left.set_aside.clone().expect("the directory was kept");
         assert!(aside.join("old").exists());
         assert!(!first.exists());
-        drop(lock);
-
-        paths.make(None).unwrap();
+        // The hung holder still has its lock: the next build is not kept out.
+        paths.make_waiting(None, SHORT).unwrap();
         assert_ne!(paths.slot_dir, first);
         assert!(!paths.slot_dir.join("old").exists());
+        drop(lock);
     }
 
     /// A guard that copies back past the hold's deadline loses the slot at

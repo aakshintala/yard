@@ -307,6 +307,18 @@ fn enter_copy_back(
     group: Option<u32>,
     job: &str,
 ) -> Result<slots::SlotLock, String> {
+    enter_copy_back_naming(paths, group, job, |lock| {
+        lock.note_holder(&paths.cache, paths.slot)
+    })
+}
+
+/// [`enter_copy_back`], with `name` as the way the guard names itself.
+fn enter_copy_back_naming(
+    paths: &SlotPaths,
+    group: Option<u32>,
+    job: &str,
+    name: impl FnOnce(&mut slots::SlotLock) -> std::io::Result<()>,
+) -> Result<slots::SlotLock, String> {
     let group = group.ok_or("the command never started")?;
     let mut lock = slots::lock_slot(&paths.cache, paths.slot, COPY_LOCK_WAIT)
         .map_err(|error| format!("locking the slot: {error}"))?
@@ -315,8 +327,7 @@ fn enter_copy_back(
     // at the hold's deadline instead of waiting for it (D-848-5).
     // A guard that cannot name itself does not copy back: nothing could stop
     // its copy at the deadline, which sets the directory aside under it.
-    lock.note_holder(&paths.cache, paths.slot)
-        .map_err(|error| format!("naming the copy-back in the slot's lock: {error}"))?;
+    name(&mut lock).map_err(|error| format!("naming the copy-back in the slot's lock: {error}"))?;
     if !slots::marked_by(&paths.slot_dir, group, job) {
         return Err(format!(
             "the slot's hold was expired and {} is not this build's",
@@ -1646,6 +1657,39 @@ mod tests {
         ];
         let (code, _) = steps_run_in(&mut caller_command(), Claimed::Taken, Ok(env), false);
         assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn a_copy_back_that_cannot_name_itself_fails_the_build_and_frees_the_slot() {
+        let root = crate::testing::TempDir::new("slot", "unnamed-copy");
+        let lane = copy_lane(&root);
+        let worktrees = root.join("worktrees");
+        let mut paths = SlotPaths::new(&worktrees, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let copy = copy::SlotCopy::prepare(&lane, &paths.slot_dir, true).unwrap();
+        std::fs::write(paths.slot_dir.join("src/sub/f.txt"), "built\n").unwrap();
+        std::fs::write(paths.slot_dir.join("src/sub/new.txt"), "new\n").unwrap();
+        slots::mark_group(&paths.slot_dir, 4242, "j").unwrap();
+        let hold = copy::Hold::default();
+        hold.set(Some(copy));
+
+        hold.copy_back(|| {
+            enter_copy_back_naming(&paths, Some(4242), "j", |_| {
+                Err(std::io::Error::other("no identity"))
+            })
+        });
+
+        assert_eq!(hold.code(0), 1);
+        assert_eq!(
+            std::fs::read_to_string(lane.join("sub/f.txt")).unwrap(),
+            "plain\n"
+        );
+        assert!(!lane.join("sub/new.txt").exists());
+        assert!(
+            slots::lock_slot(&paths.cache, 1, Duration::ZERO)
+                .unwrap()
+                .is_some()
+        );
     }
 
     #[test]

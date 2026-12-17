@@ -1867,3 +1867,7 @@
 1802 yard/src/ports/job_runner/slots.rs
 # t-984: the restart tests check that an ended hold with a recorded group is expired on its host, or kept for the gate's sweep on a worker's
 2495 yard/src/service/slot.rs
+# t-984: the guard-entry test for a copy-back that cannot name itself, and its injectable naming step
+2022 yard/src/cli/slot_run.rs
+# t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
+1806 yard/src/ports/job_runner/slots.rs
