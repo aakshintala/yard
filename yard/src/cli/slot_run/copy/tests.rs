@@ -371,3 +371,22 @@ fn a_copy_back_the_slot_refuses_changes_nothing_and_fails_the_command() {
     assert!(lane.join("notes.txt").exists());
     assert_eq!(hold.code(0), 1);
 }
+
+#[test]
+fn a_copy_set_aside_during_the_copy_back_deletes_nothing_and_fails() {
+    let root = TempDir::new("slot-copy", "cut");
+    let lane = lane(&root);
+    let slot_dir = root.join("cache/slot-1");
+    let copy = SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    let aside = root.join("cache/slot-1.expired");
+    // Expiry renames the copy after the first file's stamp was read.
+    let cut = std::cell::Cell::new(false);
+    let result = copy.copy_back_with(|| {
+        if !cut.replace(true) {
+            fs::rename(&slot_dir, &aside).unwrap();
+        }
+    });
+    assert!(result.is_err());
+    assert!(lane.join("src/lib.rs").exists());
+    assert!(lane.join("notes.txt").exists());
+}
