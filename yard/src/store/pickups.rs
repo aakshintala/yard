@@ -122,7 +122,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "Look.".to_string(),
@@ -138,7 +138,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".to_string(),
                 addressee: Some("surveyor".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "Mine.".to_string(),

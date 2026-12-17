@@ -102,7 +102,7 @@ fn the_hidden_write_stores_the_flag_and_refuses_general_and_an_unknown_work() {
 fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_needs_you() {
     let (world, _phone) = enrolled_with("hidden-counts", false);
     open_work(&world, "eval");
-    placed(&world, "eval", PostKind::Note, "An update");
+    placed(&world, "eval", PostKind::Post, "An update");
     let asked = placed(&world, "eval", PostKind::Question, "Ship it?");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
@@ -132,7 +132,7 @@ fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_
         "{needs}"
     );
     // A new post in it does not show it again.
-    placed(&world, "eval", PostKind::Note, "Another update");
+    placed(&world, "eval", PostKind::Post, "Another update");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
         (&row(&nav, "eval")["hidden"], &row(&nav, "eval")["unread"]),
