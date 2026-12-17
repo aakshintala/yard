@@ -615,8 +615,8 @@ pub enum Event {
     /// (`source` `local`, with `job`). A sighting with neither `host` nor
     /// `source` is CI's. `test` is a test's name, `job:<workflow>/<job>` for a
     /// failed CI job whose log names no test or could not be had, or
-    /// `check:<owner>/<repo>` for a local check whose rerun ran the whole check
-    /// (no `check_tests`, or no failed test read) and passed.
+    /// `check:<owner>/<repo>` for a local check whose first run read no failed
+    /// test and whose whole-check rerun passed.
     #[serde(rename = "flake.seen")]
     FlakeSeen {
         test: String,
