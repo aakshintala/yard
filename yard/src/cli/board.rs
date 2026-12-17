@@ -88,9 +88,11 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
+    let (addressee, tags, deprecated) = recipients(*kind, to, tags)?;
+    let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
-        addressee: to.clone(),
+        addressee,
         kind: *kind,
         ticket: *ticket,
         reply_to: *reply_to,
@@ -162,6 +164,7 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    notes.extend(deprecated);
     notes.extend(plain_text_layout(&post.body));
     // A reply that asks the owner something tags the owner
     // (console-api.md): a question mark is not always a question, so
@@ -176,7 +179,7 @@ pub(super) fn post_command(
         notes.push(
             "this reply holds a question mark and does not tag the owner, so the \
              owner is not notified of it; if it asks the owner anything, post it \
-             with --tag owner"
+             with --to owner"
                 .to_string(),
         );
     }
@@ -185,6 +188,52 @@ pub(super) fn post_command(
         notes,
         ..Output::new(post, text)?
     })
+}
+
+/// The addressee and tags a post's `--to` names come to (console-api.md,
+/// "Recipients"), with the line `--tag` prints while it is deprecated.
+/// On a reply every name is a tag; on an answer the one name, if any, is
+/// the addressee; on any other post one name is its addressee, and with
+/// several the first is the addressee for older readers and every one is
+/// a tag, so each is subscribed and the tag rules hold for each. `all`
+/// stands alone.
+pub(super) fn recipients(
+    kind: PostKind,
+    to: &[String],
+    tagged: &[String],
+) -> Result<(Option<String>, Vec<String>, Option<String>), CliError> {
+    let deprecated = (!tagged.is_empty()).then(|| {
+        "--tag is deprecated and will be refused in the next release: \
+         name each recipient with --to"
+            .to_string()
+    });
+    let mut names: Vec<String> = Vec::new();
+    for name in to.iter().chain(tagged) {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    if names.len() > 1 && names.iter().any(|name| name == "all") {
+        return Err(CliError::Usage(
+            "--to all stands alone: it names every name, so takes no other".into(),
+        ));
+    }
+    let (addressee, tags) = match kind {
+        PostKind::Reply => (None, names),
+        // `--tag` on an answer stays a tag, as it was.
+        PostKind::Answer => match to {
+            [] => (None, tagged.to_vec()),
+            [one] => (Some(one.clone()), tagged.to_vec()),
+            _ => {
+                return Err(CliError::Usage(
+                    "an answer goes to its question's writer: give one --to or none".into(),
+                ));
+            }
+        },
+        _ if to.len() > 1 => (names.first().cloned(), names),
+        _ => (to.first().cloned(), tagged.to_vec()),
+    };
+    Ok((addressee, tags, deprecated))
 }
 
 pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {

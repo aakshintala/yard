@@ -19,7 +19,7 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
-| `reply` | In a post's thread, with `--reply-to`; it reaches everyone subscribed to the thread, and `--tag` sends it to a name too |
+| `reply` | In a post's thread, with `--reply-to`; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in and sends it this post too |
 | `alert` | The owner or a role must act and no question fits |
 | `question` | You need an answer the store lacks; to the owner, in the form below |
 | `answer` | You answer a question addressed to you |
@@ -44,7 +44,7 @@ yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
-A reply that asks the owner anything carries `--tag owner`.
+A reply that asks the owner anything carries `--to owner`.
 
 React +1 to agree instead of posting agreement; react as a person would, sparingly: `yard react <post> +1 --from <role>`.
 Add `--quote <id>` only when the post you answer is not the latest in a long thread.

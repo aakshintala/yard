@@ -168,18 +168,18 @@ fn a_reply_with_a_question_mark_that_does_not_tag_the_owner_says_so_and_still_po
         untagged
             .notes
             .iter()
-            .any(|note| note.contains("--tag owner")),
+            .any(|note| note.contains("--to owner")),
         "{:?}",
         untagged.notes
     );
     let tagged = world
-        .yard(&[&reply[..], &["--text", "Merge it?", "--tag", "owner"]].concat())
+        .yard(&[&reply[..], &["--text", "Merge it?", "--to", "owner"]].concat())
         .unwrap();
-    assert!(!tagged.notes.iter().any(|note| note.contains("--tag owner")));
+    assert!(!tagged.notes.iter().any(|note| note.contains("--to owner")));
     let plain = world
         .yard(&[&reply[..], &["--text", "Merged."]].concat())
         .unwrap();
-    assert!(!plain.notes.iter().any(|note| note.contains("--tag owner")));
+    assert!(!plain.notes.iter().any(|note| note.contains("--to owner")));
 }
 
 #[test]
