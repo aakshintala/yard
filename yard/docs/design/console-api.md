@@ -784,7 +784,7 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
 
 ### Who gets a post
 
@@ -805,9 +805,16 @@ A role's alert escalates to the owner after `owner_after_minutes`.
 
 ### Tags
 
-`yard post --tag <name>` tags a configured role or `owner`. A tag subscribes one who is not subscribed, so it gets this post and the rest. A tag is how to bring someone in, never needed to get an answer from a subscriber. `--tag` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). `--tag` is valid only on a thread's root or a reply; on a post that belongs to no thread it is refused. Tags have no count limit of their own.
+One flag names a post's recipients: `yard post --to <name>`, repeatable.
 
-A role that wants the owner to see a thread tags the owner.
+- On a thread's root each name is an addressee and is subscribed. With several, `posts.addressee` holds the first, for older readers, and `posts.tags` holds every one, so each is a tag and the rules below hold for each. `all` stands alone.
+- On a reply each name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag is how to bring someone in, never needed to get an answer from a subscriber.
+- On an answer `--to` is unchanged: the question's writer, or omitted.
+- `--tag <name>`, the older flag, is taken as `--to` for one release with a line on stderr saying it is deprecated, then refused.
+
+A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
+
+A role that wants the owner to see a thread names the owner in `--to`.
 
 ### Needs you
 

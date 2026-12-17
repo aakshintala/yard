@@ -39,9 +39,9 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 749 21 bg=#e0e0e0 ink=#202020
-dismiss-alerts "" 1073 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
-- "Dismiss alerts" 1085 42 87 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 797 21 bg=#e0e0e0 ink=#202020
+needs-select "" 1121 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 1133 42 39 20 bg=#e0e0e0 ink=#202020
 needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 84 868 20 bg=#e0e0e0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 760 20 bg=#e0e0e0 ink=#202020
@@ -50,8 +50,8 @@ needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role r
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 763 20 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 192 763 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 1123 181 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 674 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 242 674 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1034 231 61 12 bg=#e0e0e0 ink=#808080
-dismiss-215 "" 1112 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 1124 227 48 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 1141 231 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 212 900 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 763 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 763 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 231 61 12 bg=#e0e0e0 ink=#808080
