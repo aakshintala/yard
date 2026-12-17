@@ -139,7 +139,10 @@ pub struct PostArgs {
     #[arg(long)]
     #[serde(default, deserialize_with = "one_or_many")]
     pub to: Vec<String>,
-    /// question, answer, decision, alert, report, note or reply.
+    /// question, answer, decision, alert or post, the kinds a role or the
+    /// owner writes. A reply is a post with `--reply-to`; the kinds
+    /// `report`, `note` and `reply` are gone. Only yardd writes due, park,
+    /// event or permission.
     #[arg(long, value_parser = parse_post_kind)]
     pub kind: PostKind,
     /// The ticket it is about.
@@ -149,17 +152,18 @@ pub struct PostArgs {
     /// an answer one in a question's topic.
     #[arg(long)]
     pub reply_to: Option<i64>,
-    /// The body, in Markdown: a diagram, a table aligned by spaces or a
-    /// command goes inside a ``` fence.
+    /// The body, in Markdown. Its first line is the headline, at most 140
+    /// bytes and not blank; `--headline` is gone. A diagram, a table
+    /// aligned by spaces or a command goes inside a ``` fence.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin. The body is Markdown: a
-    /// diagram, a table aligned by spaces or a command goes inside a ```
-    /// fence.
+    /// A file holding the body, or `-` for stdin. The body is Markdown and
+    /// its first line is the headline, at most 140 bytes. A diagram, a
+    /// table aligned by spaces or a command goes inside a ``` fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
@@ -684,4 +688,27 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<
         Some(To::One(name)) => vec![name],
         Some(To::Many(names)) => names,
     })
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+    use clap::Args as _;
+
+    #[test]
+    fn every_post_kind_the_help_names_parses() {
+        let cmd = PostArgs::augment_args(clap::Command::new("post"));
+        let arg = cmd.get_arguments().find(|a| a.get_id() == "kind").unwrap();
+        let help = arg.get_help().unwrap().to_string();
+        let names: Vec<String> = help
+            .replace(" or ", ",")
+            .split(|c: char| c == ',' || c == '.')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase()))
+            .collect();
+        assert!(!names.is_empty(), "help: {help}");
+        for name in &names {
+            assert!(parse_post_kind(name).is_ok(), "help names `{name}`, which does not parse");
+        }
+    }
 }
