@@ -1107,7 +1107,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
         }
         Field::Pick { options, .. } => {
             let now = form.value(key);
-            let mut list = col().gap(6.0).child(small(label, k));
+            let mut list = col().w_full().min_w(0.0).gap(6.0).child(small(label, k));
             for o in options {
                 let ticked = now.as_array().is_some_and(|a| a.contains(&o.value));
                 let (key, v) = (key.to_owned(), o.value.clone());
