@@ -1,5 +1,6 @@
-//! `scripts/quarantine-check.sh` (t-897, t-969): a branch fails when it has
-//! a quarantine entry file whose path main's history deleted.
+//! `scripts/quarantine-check.sh` (t-897, t-969, t-983): a branch fails when
+//! it has a quarantine entry file, in either workspace's folder, whose path
+//! main's history deleted.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -7,7 +8,7 @@ mod hermetic;
 use std::path::{Path, PathBuf};
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
-const DIR: &str = "yard/scripts/quarantine";
+const DIR: &str = "yard/scripts/quarantine/yard";
 
 fn git(root: &Path, args: &[&str]) {
     let output = hermetic::command("git")
@@ -51,7 +52,7 @@ fn repo(name: &str) -> PathBuf {
     git(&root, &["init", "-q", "-b", "main"]);
     add(&root, "a::b", "t-1");
     add(&root, "c::d", "t-2");
-    std::fs::write(root.join(DIR).join("README"), "the rule\n").unwrap();
+    std::fs::write(root.join("yard/scripts/quarantine/README"), "the rule\n").unwrap();
     commit(&root, "base");
     root
 }
@@ -136,6 +137,51 @@ fn on_main_a_brought_back_entry_only_warns() {
     assert!(ok, "should only warn: {text}");
     assert!(
         text.contains("warning") && text.contains("a::b") && text.contains(&removed_by),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_app_entry_main_deleted_that_comes_back_fails() {
+    let root = repo("quarantine-check-app-bring-back");
+    let app = root.join("yard/scripts/quarantine/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("ui::x"), "t-4\n").unwrap();
+    commit(&root, "main adds ui::x");
+    std::fs::remove_file(app.join("ui::x")).unwrap();
+    commit(&root, "main removes ui::x");
+    git(&root, &["checkout", "-qb", "branch"]);
+    std::fs::write(app.join("ui::x"), "t-4\n").unwrap();
+    commit(&root, "branch recreates ui::x");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains("yard/scripts/quarantine/app/ui::x"),
+        "names the entry: {text}"
+    );
+}
+
+/// F-4429: main deleted the entry when entries were files straight in
+/// `quarantine/`, before the workspace folders; moving it into a folder does
+/// not hide that.
+#[test]
+fn an_entry_main_deleted_at_its_old_place_and_a_branch_adds_in_a_folder_fails() {
+    let root = repo("quarantine-check-old-place");
+    let old = root.join("yard/scripts/quarantine/old::tests::fixed");
+    std::fs::write(&old, "t-6\n").unwrap();
+    commit(&root, "main has an entry at the old place");
+    std::fs::remove_file(&old).unwrap();
+    commit(&root, "main deletes it");
+    let removed_by = head(&root);
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "old::tests::fixed", "t-6");
+    commit(&root, "branch adds it in the yard folder");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains(&format!("{DIR}/old::tests::fixed")) && text.contains(&removed_by),
         "{text}"
     );
 }

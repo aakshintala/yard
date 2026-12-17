@@ -220,6 +220,7 @@ mod follow_up;
 mod kept;
 mod merge;
 mod renumber;
+mod reset_keep;
 mod saves;
 mod start;
 mod worktree;
