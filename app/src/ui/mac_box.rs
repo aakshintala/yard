@@ -426,8 +426,26 @@ pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
         return false;
     };
     // No roles: a pasted name stays plain text and tags nobody (console-api.md).
-    let taken = rich::paste_url(edit, c.text())
+    let mut taken = rich::paste_url(edit, c.text())
         || (!c.is_rich() && rich::paste_markdown(edit, c.text(), &[]));
+    if !taken && c.image().is_none() && c.files().is_empty() {
+        // What Rune would do with the paste, done here so that it is read as a paste: left to
+        // Rune, a single `@` reaches the draft as a typed one and opens the role list.
+        match c.html() {
+            Some(html) if edit.is_rich() => {
+                match c.has_own_pills() {
+                    true => edit.paste_html_with_pills(html, c.text()),
+                    false => edit.paste_html(html, c.text()),
+                };
+                taken = true;
+            }
+            _ if c.has_plain() => {
+                edit.paste(c.text());
+                taken = true;
+            }
+            _ => {}
+        }
+    }
     if taken {
         pasted(st, to);
     }
@@ -1025,6 +1043,77 @@ mod tests {
         assert!(rich::pills(edit).is_empty());
     }
 
+    /// A single `@` pasted, by either paste, is not a typed one: it opens no list, so a name
+    /// typed after it and a space is text.
+    #[test]
+    fn a_pasted_at_sign_opens_no_list_and_the_name_after_it_is_text() {
+        let (mut rt, clip) = with_clipboard();
+        type_reply(&mut rt, "hi ");
+        paste_in(&mut rt, ClipboardContent::new("@"));
+        assert!(!has(&rt, "reply-panel"));
+        for c in "surveyor ".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "hi @surveyor ");
+        assert!(rich::tags(edit).is_empty() && rich::pills(edit).is_empty());
+        plain_paste(&mut rt, &clip, "@");
+        assert!(!has(&rt, "reply-panel"));
+        for c in "flywheel ".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "hi @surveyor @flywheel ");
+        assert!(rich::tags(edit).is_empty() && rich::pills(edit).is_empty());
+    }
+
+    /// A pick replaces the whole name the caret is in, not only what stands before the caret.
+    #[test]
+    fn a_pick_in_the_middle_of_a_name_replaces_all_of_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "@surveyor");
+        assert!(has(&rt, "reply-panel"));
+        rt.update(|st, _| thread::draft(st, 10).set_caret(4));
+        frame(&mut rt);
+        press(&mut rt, Key::Enter);
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "@surveyor ");
+        assert_eq!(rich::tags(edit), ["surveyor".to_owned()]);
+    }
+
+    /// The thread reads `@role` only where no letter, digit, `_` or `.` comes before it, so
+    /// the box makes no pill there, typed or by the @ control, which puts a space first.
+    #[test]
+    fn a_name_joined_to_a_word_before_its_at_sign_is_not_a_pill() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "x.@");
+        assert!(!has(&rt, "reply-panel"));
+        for c in "surveyor ".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "x.@surveyor ");
+        assert!(rich::tags(edit).is_empty() && rich::pills(edit).is_empty());
+        select_all(&mut rt);
+        press(&mut rt, Key::Backspace);
+        for c in "x.".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        rt.click("reply-at");
+        frame(&mut rt);
+        assert!(has(&rt, "reply-panel"));
+        for c in "surveyor ".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "x. @surveyor ");
+        assert_eq!(rich::tags(edit), ["surveyor".to_owned()]);
+        // Where the thread reads it, the name is the pill: after a space.
+        assert_eq!(markdown(&mut rt), "x. @surveyor ");
+    }
+
     /// An image on the clipboard and no text: Command-Shift-V puts in no text and attaches
     /// nothing, and a clipboard with nothing in it leaves nothing armed for the next paste.
     #[test]
@@ -1348,6 +1437,7 @@ mod tests {
             "-",
             "&copy; and &amp;",
             "    four spaces",
+            "<https://example.com>",
         ] {
             let sent = rich::to_markdown(&rich::rich(TextEdit::new(typed)));
             let (mut rt, _, _) = box_and_post(&sent);

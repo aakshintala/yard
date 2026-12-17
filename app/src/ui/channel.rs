@@ -1012,7 +1012,7 @@ mod unread_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use rune::{Key, Runtime};
+    use rune::{ClipboardContent, Key, KeyEvent, Mods, Runtime};
     use serde_json::{Value, json};
 
     use super::*;
@@ -1233,6 +1233,53 @@ pub(crate) mod tests {
         assert!(sixty <= MAC.1 * 0.4 + 0.5 && sixty > MAC.1 * 0.4 - 20.0, "{sixty}");
         let taller = height((MAC.0, 1400.0), 60);
         assert!(taller <= 1400.0 * 0.4 + 0.5 && taller > sixty + 100.0, "{taller}");
+    }
+
+    /// A paste, by Command-Shift-V or by the field's own, is text even of one character: with
+    /// the list open it closes it, and a pasted `@` opens none, so no name typed after it is a pick.
+    #[test]
+    fn a_paste_into_the_new_thread_box_is_never_part_of_a_name_typed_from_an_at() {
+        for by_chord in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, MAC, "channel-identities");
+            let clip = rune::clipboard::memory();
+            rt.use_clipboard(&clip);
+            rt.click("compose-text");
+            rt.frame(1.0 / 60.0);
+            let paste = |rt: &mut Runtime<State>, text: &str| {
+                match by_chord {
+                    true => {
+                        clip.set_content(ClipboardContent::new(text));
+                        let mods = Mods { cmd: true, shift: true, ..Mods::default() };
+                        rt.key(KeyEvent { key: Key::Text("v".into()), mods });
+                    }
+                    false => rt.paste_content(ClipboardContent::new(text)),
+                }
+                for _ in 0..4 {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            let names = |rt: &mut Runtime<State>| channel(rt, |c| (c.draft.named().len(), c.draft.panel.is_some()));
+            // `@`, a pasted `s`, then `urveyor ` typed.
+            typed(&mut rt, "@");
+            assert_eq!(names(&mut rt), (0, true));
+            paste(&mut rt, "s");
+            assert_eq!(names(&mut rt), (0, false), "the paste closes the list");
+            typed(&mut rt, "urveyor ");
+            assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "@surveyor ");
+            assert_eq!(names(&mut rt), (0, false), "chord {by_chord}");
+            // A pasted `@` opens no list: the name typed after it is text.
+            rt.update(|st, _| {
+                let e = draft(st).unwrap();
+                let n = e.text.len();
+                e.set_selection(0, n);
+            });
+            press(&mut rt, Key::Backspace);
+            paste(&mut rt, "@");
+            assert_eq!(names(&mut rt), (0, false), "a pasted @ opens no list");
+            typed(&mut rt, "surveyor ");
+            assert_eq!(names(&mut rt), (0, false), "chord {by_chord}");
+        }
     }
 
     #[test]

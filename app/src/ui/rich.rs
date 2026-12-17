@@ -339,6 +339,10 @@ fn escape(seg: &str, before: Option<char>, after: Option<char>, start: bool) -> 
             '\\' | '*' | '~' | '`' | '[' | ']' => out.push('\\'),
             '_' if !intraword => out.push('\\'),
             '&' if entity => out.push('\\'),
+            // `<https://x>` is a link, and `<b>` a tag, to Markdown.
+            '<' if next.is_some_and(|n| n.is_alphabetic() || matches!(n, '/' | '!' | '?')) => {
+                out.push('\\')
+            }
             _ => {}
         }
         out.push(c);
@@ -419,6 +423,25 @@ fn classify(line: &str) -> (Block, &str) {
     (Block::Paragraph, line)
 }
 
+/// The level of a list item indented by `spaces`, given the items above it (`open`: indent and
+/// level, kept up to date): level with an item of its own indent, one under the nearest that
+/// is indented less, so `- a` and `  - b` nest as `- a` and `    - b` do. The box writes four
+/// spaces a level, which is never read as less than that.
+fn nesting(open: &mut Vec<(usize, u8)>, spaces: usize) -> u8 {
+    while open.last().is_some_and(|&(n, _)| n > spaces) {
+        open.pop();
+    }
+    let level = match open.last() {
+        Some(&(n, l)) if n == spaces => l,
+        Some(&(_, l)) => (l + 1).max((spaces / 4).min(3) as u8),
+        None => (spaces / 4).min(3) as u8,
+    }
+    .min(3);
+    open.retain(|&(n, _)| n != spaces);
+    open.push((spaces, level));
+    level
+}
+
 /// A box holding `md`, read as [`to_markdown`] writes it; `@name` is a pill for each role named.
 pub fn from_markdown(md: &str, roles: &[String]) -> TextEdit {
     let lines: Vec<&str> = md.split('\n').collect();
@@ -439,9 +462,12 @@ pub fn from_markdown(md: &str, roles: &[String]) -> TextEdit {
     };
     let mut i = 0;
     let mut after_list = false;
+    // The indents of the open list items, with the level each one is.
+    let mut indents: Vec<(usize, u8)> = Vec::new();
     while i < lines.len() {
         let l = lines[i];
         if let Some(n) = fence_len(l) {
+            indents.clear();
             i += 1;
             while i < lines.len() && !closes(lines[i], n) {
                 push(lines[i], Vec::new(), Block::Code);
@@ -451,18 +477,27 @@ pub fn from_markdown(md: &str, roles: &[String]) -> TextEdit {
             after_list = false;
             continue;
         }
-        // The blank line written after a list or quote to end it.
-        if l.is_empty()
-            && after_list
-            && lines
-                .get(i + 1)
-                .is_some_and(|n| !fence(n) && !listish(classify(n).0))
-        {
+        // The blank line written after a list or quote to end it, or one between two items,
+        // which the box holds as one list.
+        if l.is_empty() && after_list && lines.get(i + 1).is_some_and(|n| !fence(n)) {
             i += 1;
             after_list = false;
             continue;
         }
         let (b, rest) = classify(l);
+        let b = match b {
+            Block::Bullet(_) | Block::Numbered(_) => {
+                let level = nesting(&mut indents, l.len() - l.trim_start_matches(' ').len());
+                match b {
+                    Block::Bullet(_) => Block::Bullet(level),
+                    _ => Block::Numbered(level),
+                }
+            }
+            _ => {
+                indents.clear();
+                b
+            }
+        };
         let (t, ms) = parse_inline(rest, roles);
         push(&t, ms, b);
         after_list = listish(b);
@@ -493,8 +528,14 @@ fn delim_mark(ch: char, n: usize) -> Option<Mark> {
     }
 }
 
-fn name_char(c: char) -> bool {
+pub(super) fn name_char(c: char) -> bool {
     c.is_alphanumeric() || c == '-' || c == '_'
+}
+
+/// Whether a `@` after `c` is no mention: the thread reads `@role` only where no letter, digit,
+/// `_` or `.` comes before it (`me@host`, `a.@b`), so the box makes no pill there.
+pub(super) fn joins_name(c: char) -> bool {
+    name_char(c) || c == '.'
 }
 
 /// One line of inline Markdown: its text and marks.
@@ -840,7 +881,7 @@ fn pill(
     if typed_at != Some(ls + at)
         || name.is_empty()
         || !name.chars().all(name_char)
-        || word[..at].chars().next_back().is_some_and(name_char)
+        || word[..at].chars().next_back().is_some_and(joins_name)
         || !roles.iter().any(|r| r == name)
     {
         return false;
@@ -1193,6 +1234,45 @@ mod tests {
     }
 
     #[test]
+    fn markdown_lists_are_read_by_indent_and_blank_lines_between_items_are_one_list() {
+        let blocks = |md: &str| from_markdown(md, &roles()).blocks().to_vec();
+        // Nested by two or three spaces, as other Markdown writes it, or four, as the box does.
+        for md in [
+            "- parent\n  - child",
+            "- parent\n    - child",
+            "1. parent\n   - child",
+        ] {
+            let b = blocks(md);
+            assert_eq!(b[1], Block::Bullet(1), "{md:?}");
+            assert!(b[0].is_list());
+        }
+        let md = "- a\n  - b\n    - c\n  - d\n- e";
+        assert_eq!(blocks(md), [0u8, 1, 2, 1, 0].map(Block::Bullet), "{md:?}");
+        assert_eq!(
+            to_markdown(&from_markdown(md, &roles())),
+            "- a\n    - b\n        - c\n    - d\n- e"
+        );
+        round("- a\n    - b\n        - c\n    - d\n- e");
+        // A blank line between two items does not make a paragraph: the list reads as one.
+        for (md, back) in [
+            ("- one\n\n- two", "- one\n- two"),
+            ("> q\n\n> r", "> q\n> r"),
+            ("1. one\n\n2. two", "1. one\n2. two"),
+        ] {
+            let edit = from_markdown(md, &roles());
+            assert_eq!(to_markdown(&edit), back, "{md:?}");
+            round(back);
+        }
+        // An empty paragraph between two lists is the box's own and stays.
+        round("- a\n\n\n- b");
+        // The box counts a numbered list from 1, so a list that starts higher is read from 1.
+        assert_eq!(
+            to_markdown(&from_markdown("5. first\n6. second", &roles())),
+            "1. first\n2. second"
+        );
+    }
+
+    #[test]
     fn plain_text_that_markdown_reads_as_a_rule_or_heading_is_escaped() {
         for (typed, md) in [
             ("---", "\\---"),
@@ -1205,6 +1285,9 @@ mod tests {
             ("    four", "&#x20;   four"),
             ("a\n     five", "a\n&#x20;    five"),
             ("   three", "   three"),
+            ("<https://example.com>", "\\<https://example.com>"),
+            ("<b>x</b> and </i>", "\\<b>x\\</b> and \\</i>"),
+            ("a < b <3 <", "a < b <3 <"),
         ] {
             let edit = rich(TextEdit::new(typed));
             assert_eq!(to_markdown(&edit), md);

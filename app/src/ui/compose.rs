@@ -325,15 +325,18 @@ impl Draft {
             // Typed Markdown becomes marks; `@role` stays this box's own pick.
             rich::typed(&mut self.edit, &self.last, &[], None);
         }
-        self.follow_text(names, new_thread);
+        self.follow_text(names, new_thread, true);
     }
 
-    /// `changed` for text put in as it stands (a paste): nothing in it is read as typed.
+    /// `changed` for text put in as it stands (a paste): nothing in it is read as typed. A paste,
+    /// even of one character, closes an open list and opens none, so a name part pasted and the
+    /// rest typed is text, and a pasted `@` starts no name.
     pub fn pasted(&mut self, names: &Names, new_thread: bool) {
-        self.follow_text(names, new_thread);
+        self.panel = None;
+        self.follow_text(names, new_thread, false);
     }
 
-    fn follow_text(&mut self, names: &Names, new_thread: bool) {
+    fn follow_text(&mut self, names: &Names, new_thread: bool, typed: bool) {
         let now = self.edit.text.clone();
         if now == self.last {
             return self.follow_caret();
@@ -350,7 +353,8 @@ impl Draft {
             .collect();
         self.picks = kept;
         let inserted = &now[start..new_end];
-        if self.panel.is_none() && old_end == start && (inserted == "@" || inserted == "#") {
+        if typed && self.panel.is_none() && old_end == start && (inserted == "@" || inserted == "#")
+        {
             let sign = inserted.chars().next().unwrap_or('@');
             if sign == '@' || new_thread {
                 self.panel = Some(Panel {

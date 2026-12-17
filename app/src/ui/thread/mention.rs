@@ -8,7 +8,7 @@ use rune_kit::Kit;
 
 use super::{Thread, find, keep_draft};
 use crate::ui::compose::Names;
-use crate::ui::{State, home};
+use crate::ui::{State, home, rich};
 
 /// An open list: where the `@` that opened it stands, and the row marked.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,7 +50,8 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
     let edit = &t.draft;
     // A typed `@` is the one character just before the caret that the text gained: the rest is
     // what `before` held outside a selection the `@` replaced, or all of it.
-    let typed = edit.range().0 == edit.range().1
+    let typed = before != edit.text
+        && edit.range().0 == edit.range().1
         && edit.text[..edit.focus].ends_with('@')
         && before.starts_with(&edit.text[..edit.focus - 1])
         && before.ends_with(&edit.text[edit.focus..])
@@ -58,7 +59,7 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
         && !edit.text[..edit.focus - 1]
             .chars()
             .next_back()
-            .is_some_and(|c| c.is_alphanumeric() || c == '-' || c == '_');
+            .is_some_and(rich::joins_name);
     t.mention = match (t.mention, typed) {
         (None, true) => Some(Mention {
             at: edit.focus - 1,
@@ -98,6 +99,17 @@ pub(in crate::ui) fn open(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
+    // After a name the thread would not read `@role` as a mention: a space goes first.
+    let (start, _) = t.draft.range();
+    let joined = t.draft.text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(rich::joins_name);
+    if joined {
+        t.draft.insert_user(" ");
+        // The list follows one character gained: the space is not part of it.
+        t.before = t.draft.text.clone();
+    }
     t.draft.insert_user("@");
     t.mention = Some(Mention {
         at: t.draft.focus - 1,
@@ -115,7 +127,13 @@ fn pick(st: &mut State, id: u64, role: &str) {
         return;
     };
     let token = format!("@{role}");
-    let end = t.draft.focus.max(m.at + 1);
+    // The name the caret is in is replaced whole, not only up to the caret.
+    let tail = t.draft.text[t.draft.focus.max(m.at + 1)..]
+        .chars()
+        .take_while(|&c| rich::name_char(c))
+        .map(char::len_utf8)
+        .sum::<usize>();
+    let end = t.draft.focus.max(m.at + 1) + tail;
     t.draft.undo_group(|e| {
         e.set_selection(m.at, end);
         e.insert(&format!("{token} "));
