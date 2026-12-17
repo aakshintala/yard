@@ -55,7 +55,7 @@ mod cpu;
 pub mod quota_feed;
 pub mod release;
 mod waits;
-pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
+pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
 
 mod admits;
 mod backup;

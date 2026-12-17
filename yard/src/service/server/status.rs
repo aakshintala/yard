@@ -307,10 +307,16 @@ pub fn status(
     let merge_held = store.merge_holds()?;
     // Tickets whose merge waits for a second review or a role's approval
     // (move.md, "A second review for named paths").
-    let second_review: Vec<_> = store
-        .open_waits()?
-        .into_iter()
+    let open_waits = store.open_waits()?;
+    let second_review: Vec<_> = open_waits
+        .iter()
         .filter(|open| open.cause.as_deref() == Some("second_review"))
+        .collect();
+    // Tickets whose conflict waits for an overlapping ticket ahead
+    // (conductor-holes.md section 4).
+    let overlap: Vec<_> = open_waits
+        .iter()
+        .filter(|open| open.cause.as_deref() == Some(dispatcher::OVERLAP))
         .collect();
     let mut merge_held_lanes = 0;
     for (ticket, _) in &merge_held {
@@ -565,6 +571,11 @@ pub fn status(
             "detail": open.detail,
             "since": open.since.0,
         })).collect::<Vec<_>>(),
+        "overlap": overlap.iter().map(|open| json!({
+            "ticket": open.ticket,
+            "detail": open.detail,
+            "since": open.since.0,
+        })).collect::<Vec<_>>(),
         "conditions": conditions.iter().map(|open| json!({
             "name": open.name,
             "role": open.role,
@@ -630,6 +641,13 @@ pub fn status(
     for open in &second_review {
         text += &format!(
             "\nmerge waits on a second review: {}: {}",
+            open.ticket,
+            open.detail.as_deref().unwrap_or("")
+        );
+    }
+    for open in &overlap {
+        text += &format!(
+            "\nmerge waits on an overlapping ticket ahead: {}: {}",
             open.ticket,
             open.detail.as_deref().unwrap_or("")
         );

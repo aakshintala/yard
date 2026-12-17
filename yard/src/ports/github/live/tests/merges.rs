@@ -104,6 +104,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
             failed_test_pattern: None,
             second_review: None,
             close_issue: Default::default(),
+            overlap_wait: std::time::Duration::from_secs(240 * 60),
             limits: Default::default(),
             flake: Default::default(),
             file_flake_tickets: true,
