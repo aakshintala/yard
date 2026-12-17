@@ -262,7 +262,6 @@ impl Worker {
             host: self.config.host.clone(),
             token: token.clone(),
             version: VERSION.to_string(),
-            protocol: protocol::PROTOCOL,
             build: protocol::BUILD.to_string(),
             clones: self.config.clones.clone(),
             worktrees: self.config.worktrees.clone(),

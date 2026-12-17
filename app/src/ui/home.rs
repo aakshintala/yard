@@ -50,7 +50,7 @@ pub struct Home {
     /// they land on, so Home is drawn with its own reads first.
     waited: bool,
     /// Needs you's Dismiss, while the Mac's main column draws it from this read.
-    pub(super) dismiss: super::owner_cards::Dismissing,
+    pub(super) dismiss: needs::Dismissing,
 }
 
 // Home holds one; its size does not matter.
@@ -477,6 +477,11 @@ fn heading(words: &str, k: &Kit) -> El {
 /// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
 /// thread.
 pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
+    owed_row_with(t, nav, None, k)
+}
+
+/// An owed row with `line` under its title.
+pub(super) fn owed_row_with(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
     let id = t.id;
     let title = t.title.clone();
     let open = move |st: &mut State| {
@@ -487,41 +492,42 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
     };
     press_row(format!("owed-{id}"), t.title.clone(), open)
         .center_y()
-        .child(mark::view(
+        .children(owed_parts(t, nav, false, line, k))
+}
+
+/// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
+/// and the time. A `dim` row draws its title in the secondary colour.
+pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &Kit) -> [El; 3] {
+    let title = if dim { k.c.text_muted } else { k.c.text_base };
+    [
+        mark::view(
             nav.mark(&t.asked_by),
             nav.picture(&t.asked_by),
             &t.asked_by,
             24.0,
             false,
             k,
-        ))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(t.title.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .fit(k),
-                )
-                .child(
-                    text(format!(
-                        "{} in {}",
-                        name(&t.asked_by),
-                        channel(nav, t.work.as_deref())
-                    ))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .fit(k),
-                ),
-        )
-        .child(
-            text(super::when(t.last_at))
+        ),
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(text(t.title.clone()).font(k.ty.ui).color(title).fit(k))
+            .child(
+                text(format!(
+                    "{} in {}",
+                    name(&t.asked_by),
+                    channel(nav, t.work.as_deref())
+                ))
                 .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
+                .color(k.c.text_muted)
+                .fit(k),
+            )
+            .children(line),
+        text(super::when(t.last_at))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
+    ]
 }
 
 pub(crate) fn open_needs(st: &mut State) {
