@@ -891,7 +891,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket,
                 reply_to: None,
                 body: body.to_string(),

@@ -272,7 +272,7 @@ impl Store {
                 let sent = self.new_post(&NewPost {
                     sender: YARDD.to_string(),
                     addressee: Some(post.sender.clone()),
-                    kind: PostKind::Report,
+                    kind: PostKind::Post,
                     ticket: post.ticket,
                     reply_to: Some(post.id),
                     body: item_text(&reactors, &post),
@@ -284,7 +284,7 @@ impl Store {
                     && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
                 if startable {
                     // The wake a `wake_on` match of this report queues, so
-                    // a role with `post:report` has one activation, not two;
+                    // a role with `post:post` has one activation, not two;
                     // it settles on a clean exit with no reply, as nothing
                     // replies to a reaction.
                     let wake = Subject {

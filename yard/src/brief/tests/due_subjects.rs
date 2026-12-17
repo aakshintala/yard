@@ -10,16 +10,16 @@ fn a_due_subject_on_a_topic_or_a_post_trigger_takes_the_ticket_of_its_record() {
     let other = ticket(&store, "other", &[]).id;
     decide(&store, Some(t1), "RULE ON T1", NewReach::default());
     decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
-    let root = write(&store, PostKind::Note, Some(t1), "A topic.");
+    let root = write(&store, PostKind::Post, Some(t1), "A topic.");
     let on_topic = store
         .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
         .unwrap();
     let on_post = store
-        .add_commitment(ROLE, "post:note", "answer the note", 30)
+        .add_commitment(ROLE, "post:post", "answer the note", 30)
         .unwrap();
-    // The note that fires `post:note` is about `t1`.
-    write(&store, PostKind::Note, Some(t1), "Another note.");
-    store.close_topic(root.id, "owner", None).unwrap();
+    // The note that fires `post:post` is about `t1`.
+    write(&store, PostKind::Post, Some(t1), "Another note.");
+    store.resolve_topic(root.id, "yardd", None).unwrap();
     assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
     assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
     for commitment in [on_post.id, on_topic.id] {
@@ -40,13 +40,22 @@ fn a_due_subject_on_a_topic_closed_by_a_ticketless_answer_takes_the_topics_ticke
     let other = ticket(&store, "other", &[]).id;
     decide(&store, Some(t1), "RULE ON T1", NewReach::default());
     decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
-    let root = write(&store, PostKind::Question, Some(t1), "A topic?");
+    let root = store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: Some(t1),
+            reply_to: None,
+            body: "A topic?".to_string(),
+        })
+        .unwrap();
     let on_topic = store
         .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
         .unwrap();
     // The answer names no ticket, though its topic is on `t1`.
     let answer = NewPost {
-        sender: ROLE.to_string(),
+        sender: "owner".to_string(),
         addressee: Some("surveyor".to_string()),
         kind: PostKind::Answer,
         ticket: None,
@@ -76,12 +85,21 @@ fn a_topic_closed_by_an_answer_naming_another_ticket_takes_the_topics_ticket() {
     decide(&store, Some(a), "REPO RULE", repo_rule_a);
     lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
     lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
-    let root = write(&store, PostKind::Question, Some(a), "A topic?");
+    let root = store
+        .new_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Question,
+            ticket: Some(a),
+            reply_to: None,
+            body: "A topic?".to_string(),
+        })
+        .unwrap();
     let on_topic = store
         .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
         .unwrap();
     let answer = NewPost {
-        sender: ROLE.to_string(),
+        sender: "owner".to_string(),
         addressee: Some("surveyor".to_string()),
         kind: PostKind::Answer,
         ticket: Some(b),
@@ -112,9 +130,9 @@ fn a_post_commitment_fired_by_a_ticketed_post_takes_that_posts_ticket() {
     lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
     lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
     let on_post = store
-        .add_commitment(ROLE, "post:note", "answer the note", 30)
+        .add_commitment(ROLE, "post:post", "answer the note", 30)
         .unwrap();
-    write(&store, PostKind::Note, Some(a), "A note.");
+    write(&store, PostKind::Post, Some(a), "A note.");
     let fired = store.commitment(on_post.id).unwrap();
     assert!(fired.fired_post.is_some());
     assert_eq!(fired.ticket, None);
@@ -139,7 +157,7 @@ fn the_longest_names_the_config_allows_keep_each_left_out_line_whole() {
         })
         .unwrap()
         .id;
-    let evidence = write(&store, PostKind::Note, Some(t1), "evidence");
+    let evidence = write(&store, PostKind::Post, Some(t1), "evidence");
     for n in 0..200 {
         store
             .add_commitment(&role_name, "ticket:t-1:merged", &format!("c {n}"), 1000)
