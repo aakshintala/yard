@@ -216,12 +216,20 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
     assert!(alerts[0].contains(failed), "{alerts:?}");
     assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
 
-    // The alert is a topic root flywheel can reply on, closed when main
+    // The alert is a topic root flywheel can reply on, resolved when main
     // goes green (console-api.md Amendment 15).
+    let alert = store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()[0]
+        .id;
     *main.ci.lock().unwrap() = BaseCi::Green;
     dispatcher.tick().unwrap();
-    let notes = posts(PostKind::Closed);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(!store.topic(alert).unwrap().open);
     assert!(store.open_conditions().unwrap().is_empty());
 }
 
@@ -694,15 +702,16 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
         .unwrap();
     dispatcher.tick().unwrap();
     assert!(store.open_conditions().unwrap().is_empty());
-    let notes = store
+    let alerts = store
         .read_posts(&PostFilter {
             addressee: "switchyard",
             after: 0,
-            kind: Some(PostKind::Closed),
+            kind: Some(PostKind::Alert),
             open_questions: false,
         })
         .unwrap();
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(!store.topic(alerts[0].id).unwrap().open);
 }
 
 #[test]

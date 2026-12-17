@@ -408,10 +408,14 @@ fn a_lane_stop_records_the_stop_and_reports_it_to_flywheel() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // The press to `all` is a `post` too: keep the one to flywheel.
+        .filter(|post| post.addressee == "flywheel")
+        .collect::<Vec<_>>();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(reports[0].body.contains("wrong approach"));
 }
@@ -814,7 +818,7 @@ fn a_cli_pause_and_resume_write_their_post_and_the_stored_pause_together() {
             .posts_since(Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| post.kind == yard::store::PostKind::Action)
+            .filter(|post| post.kind == yard::store::PostKind::Post)
             .count()
     };
     let db = rusqlite::Connection::open(&world.config().database).unwrap();
@@ -864,7 +868,7 @@ fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
     let store = &world.store;
     let lines = || -> Vec<(String, String)> {
         let mut posts = store.posts_since(yard::types::Timestamp(0)).unwrap();
-        posts.retain(|post| post.kind == yard::store::PostKind::Action);
+        posts.retain(|post| post.kind == yard::store::PostKind::Post);
         posts.into_iter().map(|p| (p.sender, p.body)).collect()
     };
     world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);

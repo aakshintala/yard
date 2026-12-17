@@ -684,6 +684,9 @@ pub fn status(
             age(minutes)
         );
     }
+    for (key, ticket) in &state.unstopped {
+        text += &stuck_stop_line(&store, now, key, *ticket, state.stuck_stops.get(key))?;
+    }
     for (ticket, hold) in &merge_held {
         let minutes = (now.0 - hold.since.0).max(0) / 60_000;
         text += &format!(
@@ -710,6 +713,31 @@ pub fn status(
         text += &format!("\n{}", stop.line());
     }
     Ok((value, text))
+}
+
+/// The line for a job yardd is still trying to stop (t-888): job, ticket,
+/// host, how long its stop has failed and the last error.
+fn stuck_stop_line(
+    store: &Store,
+    now: crate::types::Timestamp,
+    key: &str,
+    ticket: crate::types::TicketId,
+    stuck: Option<&crate::service::StuckStop>,
+) -> Result<String, StoreError> {
+    let job = store
+        .jobs(ticket)?
+        .into_iter()
+        .find(|job| job.key == key)
+        .map_or_else(|| key.to_string(), |job| job.id.to_string());
+    Ok(match stuck {
+        Some(stuck) => format!(
+            "\nstopping: job {job}\t{ticket}\t{}\t{}\t{}",
+            stuck.host,
+            age((now.0 - stuck.since.0).max(0) / 60_000),
+            stuck.error
+        ),
+        None => format!("\nstopping: job {job}\t{ticket}"),
+    })
 }
 
 /// An age in whole minutes, as `45m`, `3h 5m` or `2d 4h`.
