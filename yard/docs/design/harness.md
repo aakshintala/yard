@@ -138,7 +138,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 | A helper job | Nothing | |
 
 - A decision is sent as the line the brief's Amendments would carry for it, so a job sees one text whether it arrived in the brief or mid-run.
-- A note to the lane: `yard post --kind note --ticket <id> --to lane --text ...`, by a role or the owner. A lane's token is refused. It is for the job that is doing the ticket's work now, such as "the fixture you need is on main now, merge it". With no such job running it waits and is given to the next one, once, at the head of its brief under `## Notes`. It is not a decision and does not change the ticket: a job told to change scope by a note asks through a park. A note waits because the sender cannot tell whether a job will be running.
+- A note to the lane: `yard post --kind post --ticket <id> --to lane --text ...`, by a role or the owner. A lane's token is refused. It is for the job that is doing the ticket's work now, such as "the fixture you need is on main now, merge it". With no such job running it waits and is given to the next one, once, at the head of its brief under `## Notes`. It is not a decision and does not change the ticket: a job told to change scope by a note asks through a park. A note waits because the sender cannot tell whether a job will be running.
 - Nothing a lane's token wrote, and no outside text, is ever sent to a running job or activation, whatever its kind. The frame below is put only on text a role or the owner wrote.
 
 ### How it arrives

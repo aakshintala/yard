@@ -480,6 +480,10 @@ impl LaneKey {
     }
 }
 
+/// The cause of a merge wait on an overlapping ticket ahead
+/// (conductor-holes.md section 4): it gives its lane up.
+pub const OVERLAP: &str = "overlap";
+
 /// The row a pass that ended in `wait` opens: `queued` when a required
 /// check of the pass's head and step was seen queued, `host` the host it
 /// ran on.
@@ -498,6 +502,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             .detail(why.clone()),
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")
+            .detail(why.clone()),
+        Wait::Overlap(why) => Waiting::new(Reason::Merge)
+            .cause(OVERLAP)
             .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
         Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),

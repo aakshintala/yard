@@ -9,7 +9,7 @@ use super::*;
 use crate::fixtures::system::SYSTEM;
 use crate::fixtures::{Fake, Passkeys};
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until,
+    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
 fn section(st: &State) -> Option<&Section> {
@@ -186,6 +186,28 @@ fn confirm_and_not_what_i_said_ask_again_then_send_and_read_again() {
         );
         assert!(!read(&mut rt, asking));
     }
+}
+
+#[test]
+fn the_second_press_puts_its_buttons_side_by_side_when_they_fit_and_under_each_other_when_not() {
+    let fake = Arc::new(Fake::console());
+    // The Mac's 115% on a wide window: room for both, so one line, as at the device's own size.
+    let mut rt = opened(&fake);
+    rt.update(|st, _| st.text_size = 115);
+    click(&mut rt, "confirm-D-131-1-yes");
+    let [_, send_y, _, _] = rect(&rt, "confirm-send-D-131-1");
+    let [_, cancel_y, _, _] = rect(&rt, "confirm-cancel-D-131-1");
+    assert_eq!(send_y, cancel_y, "the buttons are not on one line at 115%");
+    // The largest text on a phone: no room, so Cancel goes under Send.
+    let mut rt = home(&fake, PHONE);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    rt.set_system_text_scale(3.0);
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "confirm-D-131-1-yes");
+    let [_, send_y, _, _] = rect(&rt, "confirm-send-D-131-1");
+    let [_, cancel_y, _, _] = rect(&rt, "confirm-cancel-D-131-1");
+    assert!(cancel_y > send_y, "Cancel is not under Send at 300%");
 }
 
 #[test]

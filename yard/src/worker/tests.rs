@@ -1003,7 +1003,6 @@ fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
         host: config.host,
         token: token.to_string(),
         version: protocol::VERSION.to_string(),
-        protocol: protocol::PROTOCOL,
         build: protocol::BUILD.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,

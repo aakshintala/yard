@@ -880,15 +880,15 @@ impl Store {
             };
             let post = self.post(root)?;
             match self.is_root(&post)? {
-                true if self.refuse_closed(root).is_ok() => {
-                    self.close_topic(root, super::commitments::YARDD, Some(body))?;
+                true if self.refuse_settled(root).is_ok() => {
+                    self.resolve_topic(root, super::commitments::YARDD, Some(body))?;
                 }
                 true => {}
                 false => {
                     self.new_post(&NewPost {
                         sender: "yardd".to_string(),
                         addressee: Some(to),
-                        kind: PostKind::Note,
+                        kind: PostKind::Post,
                         ticket: None,
                         reply_to: Some(root),
                         body: body.to_string(),
@@ -1088,21 +1088,22 @@ impl Store {
                 alert => alert,
             };
             // A red release run's alert carries its own headline.
-            let headline = match (kind, name.strip_prefix("release:")) {
-                (PostKind::Alert, Some(repo)) => Some(release_headline(repo)),
-                _ => None,
+            let body = match (kind, name.strip_prefix("release:")) {
+                (PostKind::Alert, Some(repo)) => super::headed(&release_headline(repo), body),
+                _ => body.to_string(),
             };
-            let post = self.new_post_headed(
+            let post = self.new_post_with(
                 &NewPost {
                     sender: "yardd".to_string(),
                     addressee: Some(to.to_string()),
                     kind,
                     ticket: None,
                     reply_to,
-                    body: body.to_string(),
+                    body,
                 },
                 &[],
-                headline.as_deref(),
+                (None, None),
+                None,
             )?;
             match to == role {
                 true => first = post.id,
@@ -1321,7 +1322,7 @@ mod tests {
         assert_eq!(open_alerts(&store, &["ops", "pace"]), [true, true]);
         // The copy is a fault alert too: its holder cannot close it early.
         let copy = posts_to(&store, "pace")[0].id;
-        assert!(store.close_topic(copy, "pace", Some("done")).is_err());
+        assert!(store.resolve_topic(copy, "pace", Some("done")).is_err());
         // The routes change before the cause ends.
         store.set_routing(routed("host = \"ops\"")).unwrap();
         assert_eq!(store.end_alerts("host box", "Box is back").unwrap(), 1);
@@ -1348,7 +1349,7 @@ mod tests {
         assert!(store.condition_release("ci-queued:r", b).unwrap());
         let posts = posts_to(&store, "owner");
         assert_eq!(posts.len(), 2);
-        assert_eq!(posts[1].kind, PostKind::Closed);
+        assert!(super::super::resolves(&posts[1]), "{posts:?}");
         assert_eq!(posts[1].reply_to, Some(posts[0].id));
         assert_eq!(
             posts[1].body,
@@ -1391,7 +1392,7 @@ mod tests {
             .new_post(&crate::store::posts::NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("all".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "see lane-host".to_string(),

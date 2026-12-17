@@ -1133,7 +1133,6 @@ impl Console {
                     json!({
                         "version": crate::worker::protocol::VERSION,
                         "build": crate::worker::protocol::BUILD,
-                        "protocol": crate::worker::protocol::PROTOCOL,
                         "refused": null,
                         "threads": crate::config::Host::test_threads_of(&config, name),
                     }),
@@ -1148,12 +1147,11 @@ impl Console {
                         },
                     },
                     match workers.sent(name) {
-                        // The build and protocol its register named, and
+                        // The build its register named, and
                         // why yardd refused it, if it did (t-719).
                         Some(sent) => json!({
                             "version": sent.version,
                             "build": sent.build,
-                            "protocol": sent.protocol,
                             "refused": sent.refused,
                             "threads": sent.threads,
                         }),
@@ -1162,7 +1160,6 @@ impl Console {
                             json!({
                                 "version": kept.version,
                                 "build": null,
-                                "protocol": null,
                                 "refused": null,
                                 "threads": kept.threads,
                             })
@@ -1241,7 +1238,6 @@ impl Console {
                     "worker": {
                         "version": sent.version,
                         "build": sent.build,
-                        "protocol": sent.protocol,
                         "refused": sent.refused,
                         "threads": sent.threads,
                     },
@@ -1828,6 +1824,7 @@ mod fuel;
 mod passkey;
 mod phases;
 mod push;
+mod refs;
 mod roles;
 mod rounds;
 mod sessions;

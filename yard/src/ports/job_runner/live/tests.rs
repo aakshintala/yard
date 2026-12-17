@@ -1,9 +1,8 @@
 //! The live runner against a stand-in `claude` harness ([`FAKE_CLAUDE`]): a
 //! shell script each test writes into its `bin`, which the config's
 //! `[harness.claude]` names, serving the `example/` models. Each run counts
-//! itself in `claude.count`, keeps its argv, environment and first stdin
-//! line, and prints the stream the test set with [`Setup::record`] or wrote
-//! to `claude.stdout`.
+//! itself in `claude.count`, keeps its argv, environment and first stdin line,
+//! and prints the stream the test set with [`Setup::record`] or `claude.stdout`.
 //!
 //! The text of every record ends, as a real model's does, with the
 //! `STATUS: <status>` line the harness layer tells the model to end with.
@@ -27,6 +26,7 @@ mod measure;
 mod merge_generated;
 mod pasted_text;
 mod sccache;
+mod stale_lock;
 mod test_report;
 mod test_threads;
 mod threads;
@@ -2708,8 +2708,8 @@ fn a_review_skips_an_entry_of_the_builds_family_and_takes_the_next() {
     let pick = JobRunner::pick(&runner, &spec).unwrap();
     let chosen = pick.chosen.unwrap();
     assert_eq!(
-        (chosen.model.as_str(), chosen.provider.as_str()),
-        ("b-1", "p-b")
+        (&*chosen.model, &*chosen.provider, chosen.harness.as_deref()),
+        ("b-1", "p-b", Some("claude"))
     );
     assert_eq!(
         pick.skipped,

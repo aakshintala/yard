@@ -75,17 +75,6 @@
   "name": "flywheel",
   "posts": [
     {
-      "at": 1796220360000,
-      "decision": null,
-      "id": 21,
-      "kind": "report",
-      "lines": [
-        "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)"
-      ],
-      "sender": "flywheel",
-      "ticket": null
-    },
-    {
       "at": 1796219880000,
       "decision": {
         "id": "D-56-1",
@@ -110,19 +99,6 @@
       ],
       "sender": "flywheel",
       "ticket": "t-38"
-    },
-    {
-      "at": 1796208180000,
-      "decision": null,
-      "id": 15,
-      "kind": "report",
-      "lines": [
-        "Red main cause: runner timeout, not t-35",
-        "Revert #47 closed",
-        "Launches resumed"
-      ],
-      "sender": "flywheel",
-      "ticket": null
     },
     {
       "at": 1796207460000,

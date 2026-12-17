@@ -282,6 +282,8 @@ impl Conductor<'_> {
                     let body = self.pr_body(ticket, None)?;
                     github.set_pr_body(&ticket.repo, pr, &body)?;
                 }
+                // Reviews before the first push had no PR for their notes.
+                self.post_earlier_notes(ticket, pr)?;
                 Event::PrOpened { pr }
             }
             // The position is "run wait-CI" only once the PR read shows every
@@ -393,7 +395,7 @@ impl Conductor<'_> {
                     // is a wait, and the next pass checks the merge with the
                     // new base. The sliver after the second read is GitHub's.
                     let before = github.base_head(&ticket.repo)?;
-                    if !self.merge_check(ticket, run, facts, head, command)? {
+                    if !self.merge_check(ticket, run, facts, head, command, step)? {
                         return Ok(());
                     }
                     checked_base = Some(before);

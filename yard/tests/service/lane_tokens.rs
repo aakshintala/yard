@@ -25,7 +25,11 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
     world.pending_ci();
     assert_eq!(world.tick(), [a]);
     let launched = world.lanes.jobs.lock().unwrap().started();
-    let old = launched.last().unwrap().token.clone().unwrap().0;
+    // A review's token dies with its job, so the build's is the one kept.
+    let build = launched
+        .iter()
+        .rfind(|spec| spec.kind == yard::ports::job_runner::JobKind::Build);
+    let old = build.unwrap().token.clone().unwrap().0;
     let new = ["ticket", "new", "--repo", "example/widgets", "--title", "T"];
     let write = |world: &World, token: &str| ask_as(world, &new, own() + 3, Some(token));
     let as_role = |world: &World, args: &[&str]| ask_as(world, args, role_uid(), Some(&role));
@@ -59,7 +63,13 @@ fn a_stopped_lanes_token_is_refused_before_its_lease_ends_and_the_next_lane_gets
     assert!(world.tick().contains(&a));
     // The job the conductor started after the unpark got a token of its own.
     let after = world.lanes.jobs.lock().unwrap().started();
-    let fresh = after[before..].iter().rfind(|spec| spec.ticket == a);
+    let fresh = after[before..].iter().rfind(|spec| {
+        let reviewing = matches!(
+            spec.kind,
+            yard::ports::job_runner::JobKind::Review | yard::ports::job_runner::JobKind::Verify
+        );
+        spec.ticket == a && !reviewing
+    });
     let fresh = fresh.expect("no job of the lane after the unpark");
     let fresh = fresh.token.clone().expect("no token after the unpark").0;
     assert_ne!(fresh, old);
@@ -302,7 +312,13 @@ fn a_host_below_its_disk_floor_gets_no_placement_and_one_alert_until_space_retur
     slots.set_gauges(Some(reading(40)));
     assert_eq!(world.tick(), [a]);
     assert_eq!(placed_on(&world, a).as_deref(), Some("lane-host"));
-    let notes = posts(&world, PostKind::Closed);
+    let notes: Vec<_> = world
+        .store
+        .posts_since(yard::types::Timestamp(0))
+        .unwrap()
+        .into_iter()
+        .filter(yard::store::resolves)
+        .collect();
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(world.ask(&["status"]).value["conditions"], json!([]));
 }

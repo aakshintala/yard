@@ -6,7 +6,7 @@ use super::*;
 #[test]
 fn a_compaction_nothing_recorded_stops_the_activation_while_it_runs() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     // Still running while no compaction is shown.
@@ -25,7 +25,7 @@ fn a_compaction_nothing_recorded_stops_the_activation_while_it_runs() {
 #[test]
 fn a_compaction_no_turn_followed_before_the_job_ended_is_stopped_at_its_end() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     // While it runs, a hook may still be on its way.
@@ -45,7 +45,7 @@ fn a_compaction_no_turn_followed_before_the_job_ended_is_stopped_at_its_end() {
 #[test]
 fn a_restore_that_cannot_read_the_boundary_records_no_compaction() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     // The hook's input leads to no mark, and it runs twice for one
@@ -66,7 +66,7 @@ fn a_restore_that_cannot_read_the_boundary_records_no_compaction() {
 #[test]
 fn two_compactions_with_no_marks_are_not_counted_as_one_restored() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     let (_, shown_seq, hash) = restore(&h.store, &h.config, id).unwrap();
@@ -79,7 +79,7 @@ fn two_compactions_with_no_marks_are_not_counted_as_one_restored() {
 #[test]
 fn a_compaction_restore_recorded_does_not_stop_a_running_activation() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     h.restore(id, "m1");
@@ -96,7 +96,7 @@ fn a_compaction_restore_recorded_does_not_stop_a_running_activation() {
 fn an_unrestored_compaction_ends_a_timed_out_activation_compacted_but_not_a_stopped_one() {
     let h = harness("activation_max_minutes = 10");
     h.jobs.hold(true);
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     let [id] = h.tick().try_into().unwrap();
     h.jobs.use_compactions_confirmed(Some(1));
     h.clock.advance(Duration::from_secs(10 * 60));
@@ -106,7 +106,7 @@ fn an_unrestored_compaction_ends_a_timed_out_activation_compacted_but_not_a_stop
     // The owner's stop is kept as it was asked: nothing restarts.
     let h = harness("");
     h.jobs.hold(true);
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     let [id] = h.tick().try_into().unwrap();
     h.jobs.use_compactions_confirmed(Some(1));
     h.store.stop_activation(id).unwrap();
@@ -129,7 +129,7 @@ fn with_compaction_hooks_off_a_session_whose_last_context_is_unknown_is_not_resu
 #[test]
 fn restore_of_a_self_improvement_run_puts_its_own_brief_back() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.tick();
     h.tick();
     h.jobs.hold(true);
@@ -165,7 +165,7 @@ fn roles_sharing_a_charter_directory_never_share_hook_settings() {
     assert!(a != Path::new("/c/roles") && b != Path::new("/c/roles"));
     // And a start puts them in the role's own directory, not the charter's.
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     h.tick();
     let spec = h.jobs.started().last().unwrap().clone();
@@ -199,7 +199,7 @@ fn taking_the_hooks_out_keeps_another_command_in_the_same_entry() {
 #[test]
 fn a_ticket_an_activation_filed_is_among_the_writes_the_compacted_alert_lists() {
     let mut h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     let [first] = h.tick().try_into().unwrap();
     h.writing(Some(first));
     let filed = ticket(&h.store, "filed by the activation", &[]).id;
@@ -232,7 +232,7 @@ fn a_ticket_action_is_among_the_writes_the_compacted_alert_lists() {
     use crate::store::TicketEdit;
     let mut h = harness("");
     let existing = ticket(&h.store, "was there already", &[]);
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     let [first] = h.tick().try_into().unwrap();
     h.writing(Some(first));
     let id = existing.id;
@@ -294,11 +294,11 @@ fn a_ticket_action_is_among_the_writes_the_compacted_alert_lists() {
 #[test]
 fn a_long_list_of_writes_is_whole_under_the_alerts_detail() {
     let mut h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     let [first] = h.tick().try_into().unwrap();
     h.writing(Some(first));
     for _ in 0..3500 {
-        h.post(ROLE, "surveyor", PostKind::Note, None);
+        h.post(ROLE, "surveyor", PostKind::Post, None);
     }
     h.writing(None);
     h.jobs.use_usage(Usage {
@@ -349,30 +349,26 @@ fn restore_keeps_a_post_whole_or_leaves_it_out_with_the_lookup() {
     let new = NewPost {
         sender: "surveyor".to_string(),
         addressee: Some(ROLE.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: big,
     };
-    let root = h
-        .store
-        .new_post_headed(&new, &[], Some("A big note"))
-        .unwrap()
-        .id;
+    let root = h.store.new_post_headed(&new, &[], "A big note").unwrap().id;
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     // The root is the header; a large reply is the newest post.
     let reply = NewPost {
         sender: "surveyor".to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: Some(root),
         body: "y".repeat(2000) + " the words being answered.",
     };
     let newest = h
         .store
-        .new_post_headed(&reply, &[], Some("A big reply"))
+        .new_post_headed(&reply, &[], "A big reply")
         .unwrap()
         .id;
     let (text, ..) = restore(&h.store, &h.config, id).unwrap();
@@ -392,27 +388,23 @@ fn restore_keeps_a_post_whole_or_leaves_it_out_with_the_lookup() {
 #[test]
 fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
     let h = harness("restore_posts_max_bytes = 1000");
-    let root = h.post("surveyor", ROLE, PostKind::Note, None);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     let reply = |body: String| NewPost {
         sender: "surveyor".to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: Some(root),
         body,
     };
     h.store
-        .new_post_headed(
-            &reply("a short older reply".to_string()),
-            &[],
-            Some("Short"),
-        )
+        .new_post_headed(&reply("a short older reply".to_string()), &[], "Short")
         .unwrap();
     let newest = h
         .store
-        .new_post_headed(&reply("y".repeat(2000)), &[], Some("Big"))
+        .new_post_headed(&reply("y".repeat(2000)), &[], "Big")
         .unwrap()
         .id;
     let (text, ..) = restore(&h.store, &h.config, id).unwrap();
@@ -429,7 +421,7 @@ fn restore_keeps_a_smaller_older_post_when_the_newest_is_over_the_budget() {
 #[test]
 fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() {
     let h = harness("restore_posts_max_bytes = 1000");
-    let root = h.post("surveyor", ROLE, PostKind::Note, None);
+    let root = h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     let [id] = h.tick().try_into().unwrap();
     // Larger than the budget less the note that would say it was left
@@ -437,14 +429,14 @@ fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() 
     let reply = NewPost {
         sender: "surveyor".to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: Some(root),
         body: "y".repeat(880),
     };
     let newest = h
         .store
-        .new_post_headed(&reply, &[], Some("A fitting reply"))
+        .new_post_headed(&reply, &[], "A fitting reply")
         .unwrap()
         .id;
     let (text, ..) = restore(&h.store, &h.config, id).unwrap();
@@ -455,7 +447,7 @@ fn restore_keeps_a_newest_post_that_fits_the_budget_without_the_omission_note() 
 #[test]
 fn compactions_are_counted_on_the_day_each_happened_not_the_day_its_activation_ended() {
     let h = harness("");
-    h.post("surveyor", ROLE, PostKind::Note, None);
+    h.post("surveyor", ROLE, PostKind::Post, None);
     h.jobs.hold(true);
     // The store's day begins at 1970-01-01T00:00:01Z: restore at 23:59.
     h.clock

@@ -101,8 +101,12 @@ fn a_ticket_parked_environment_moves_and_its_park_stays_open() {
         .iter()
         .map(|post| post.body.as_str())
         .collect();
-    // The board writes host names as `[host]`.
-    assert_eq!(lines, ["Moved from [host] to [host] by admin"]);
+    // The board writes host names as `[host]`; the headline is the first
+    // line (t-695).
+    assert_eq!(
+        lines,
+        ["There is news on why this stopped\n\nMoved from [host] to [host] by admin"]
+    );
     assert!(world.store.parked(a).unwrap());
     assert_eq!(world.tick(), []);
 

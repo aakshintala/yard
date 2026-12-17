@@ -20,7 +20,7 @@ fn a_read_only_store_reads_what_is_there_and_refuses_a_write() {
         store.new_post(&NewPost {
             sender: OWNER.to_string(),
             addressee: Some("coordinator".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "x".to_string(),

@@ -778,7 +778,7 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         // The owner's own answer is folded into the card, so its receipt tick stands here in
         // place of the plain check (app.md, How the app draws cards).
         let tick = match a.as_ref().map(|a| a.post) {
-            Some(x) if x.sender == "owner" => super::thread::tick_mark(x, k),
+            Some(x) if x.sender == "owner" => super::thread::tick_mark(t, x, k),
             _ => rune::icon(&super::icons::CHECK, super::icons::GLYPH)
                 .color(k.c.success.fg)
                 .role("image")
@@ -1107,7 +1107,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
         }
         Field::Pick { options, .. } => {
             let now = form.value(key);
-            let mut list = col().gap(6.0).child(small(label, k));
+            let mut list = col().w_full().min_w(0.0).gap(6.0).child(small(label, k));
             for o in options {
                 let ticked = now.as_array().is_some_and(|a| a.contains(&o.value));
                 let (key, v) = (key.to_owned(), o.value.clone());
@@ -1464,8 +1464,13 @@ mod tests {
 
     #[test]
     fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
-        fn labels(rt: &Runtime<State>) -> Vec<String> {
-            rt.elements().into_iter().filter_map(|e| e.label).collect()
+        /// The labels of the elements whose key starts with `key` (other owner posts carry ticks).
+        fn labels(rt: &Runtime<State>, key: &str) -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref().unwrap_or("").starts_with(key))
+                .filter_map(|e| e.label)
+                .collect()
         }
         /// The colours rendered on the tick: `bg=… ink=…`, as the kept drawings write them.
         fn tick_colours(rt: &mut Runtime<State>) -> String {
@@ -1492,11 +1497,10 @@ mod tests {
             has(&rt, "tick-35"),
             "the folded row carries the answer's receipt tick"
         );
-        let l = labels(&rt);
-        assert!(l.contains(&"Sent".to_owned()), "{l:?}");
+        assert_eq!(labels(&rt, "tick-35"), ["Sent"]);
         assert!(
-            !l.contains(&"Answered".to_owned()),
-            "the tick replaces the check: {l:?}"
+            !labels(&rt, "").contains(&"Answered".to_owned()),
+            "the tick replaces the check"
         );
         let grey = tick_colours(&mut rt);
 
@@ -1509,7 +1513,7 @@ mod tests {
             p["picked_up_by_all"] = json!(true);
         });
         let mut rt = opened(&fake, TALL, 30);
-        let l = labels(&rt);
+        let own = labels(&rt, "tick-35").concat();
         // "Picked up by Surveyor, HH:MM": the role and the time, in the device's zone.
         let time_ok = |x: &String| {
             x.strip_prefix("Picked up by Surveyor, ").is_some_and(|t| {
@@ -1517,17 +1521,11 @@ mod tests {
                 b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
             })
         };
-        assert!(l.iter().any(time_ok), "{l:?}");
+        assert!(time_ok(&own), "{own:?}");
         // Filled blue once every role has picked it up: not the grey of the stored tick.
         let blue = tick_colours(&mut rt);
-        assert_ne!(
-            blue, grey,
-            "the picked-up tick is filled, the stored one is not"
-        );
-        assert!(
-            !l.contains(&"Sent".to_owned()) && !l.contains(&"Answered".to_owned()),
-            "{l:?}"
-        );
+        assert_ne!(blue, grey, "blue is not grey");
+        assert!(!labels(&rt, "").contains(&"Answered".to_owned()));
     }
 
     #[test]

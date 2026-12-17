@@ -146,6 +146,7 @@ impl World {
                 file_flake_tickets: true,
                 ci_verdict: None,
                 close_issue: Default::default(),
+                overlap_wait: std::time::Duration::from_secs(240 * 60),
                 limits: Default::default(),
             },
         };
@@ -492,6 +493,7 @@ fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
     let ticket = world.ticket(TICKET, Some(7));
     world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(ticket, CHANGED, CHECK);
+    world.github.open_with(CheckState::Pending);
 
     // The first pass opens the PR and waits on the fix's head.
     world.run(ticket);
@@ -526,6 +528,7 @@ fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
     let ticket = world.ticket(TICKET, Some(7));
     world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(ticket, CHANGED, CHECK);
+    world.github.open_with(CheckState::Pending);
 
     // The first pass opens the PR and waits on the fix's head.
     world.run(ticket);
