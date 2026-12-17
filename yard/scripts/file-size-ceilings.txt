@@ -21,7 +21,8 @@
 # t-308: the Fit import for labels that wrap at large text
 # t-786: grew 2004 -> 2008 lines
 # t-786: grew 2008 -> 2015 lines
-2015 app/src/ui/search.rs
+# t-786: grew 2015 -> 2016 lines
+2016 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
@@ -1261,7 +1262,8 @@
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
 # t-844: grew 2181 -> 2245 lines
 # t-844: grew 2245 -> 2267 lines
-2267 app/src/ui/channel.rs
+# t-786: grew 2267 -> 2290 lines
+2290 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 # t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
 1829 app/src/ui_tests.rs
@@ -1313,7 +1315,8 @@
 1646 yard/src/ports/github/fake.rs
 # t-713: the Tickets list's keys join the drawings
 # t-786: grew 1860 -> 1942 lines
-1942 app/src/ui_tests.rs
+# t-786: grew 1942 -> 2009 lines
+2009 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
@@ -1580,4 +1583,5 @@
 # t-967: the remote copy lets a job that ended `stopped` with no files through, like `lost`
 1556 yard/src/ports/job_runner/remote.rs
 # t-937: the slug general is reserved for General (D-937-2), after merging main
-2001 yard/docs/design/console-api.md
+# t-786: grew 2001 -> 2005 lines
+2005 yard/docs/design/console-api.md
