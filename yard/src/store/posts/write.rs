@@ -304,7 +304,7 @@ impl Store {
                 }
                 // Before the reopening event: a refusal rolls it back, and
                 // its id must not be offered as the retry's `--seen`.
-                self.check_seen(&new.sender, Some(root.id), seen)?;
+                self.check_seen(&new.sender, Some(root.id), seen, None)?;
                 self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 ("all".to_string(), Some(root.id))
@@ -355,7 +355,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
-        self.check_seen(&new.sender, topic, seen)?;
+        self.check_seen(&new.sender, topic, seen, new.reply_to)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,

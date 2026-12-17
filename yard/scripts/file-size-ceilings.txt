@@ -2226,3 +2226,9 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
+1948 yard/src/service/console/topics.rs
+# t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
+2270 app/src/ui/channel.rs
+# t-998: the topic read's thread and direct_in rows, the Direct read's threads[] rows and Direct's threading rules (D-998-1)
+2017 yard/docs/design/console-api.md

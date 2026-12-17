@@ -45,6 +45,7 @@
       "card_answer": null,
       "headline": "Fiber's main has been red for 25 minutes, so nothing more merges into fiber.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -69,6 +70,7 @@
       "card_answer": null,
       "headline": "Surveyor added flywheel.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -93,6 +95,7 @@
       "card_answer": null,
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -131,5 +134,6 @@
   ],
   "unread": false,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

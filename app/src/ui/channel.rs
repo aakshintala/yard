@@ -241,6 +241,8 @@ pub struct Channel {
     standing: Option<u64>,
     /// The standing topic's posts after its root, oldest first: the conversation's messages.
     pub messages: Vec<Post>,
+    /// The threads rooted at those messages, from the Direct read (D-998-1).
+    pub threads: Vec<crate::client::topics::DmThread>,
     /// The newest standing post `yardd` was told the owner has seen.
     marked: u64,
     /// A tell of the newest standing post is out.
@@ -287,6 +289,7 @@ impl Channel {
             origin: String::new(),
             standing: None,
             messages: Vec::new(),
+            threads: Vec::new(),
             marked: 0,
             marking: false,
             foot: None,
@@ -530,6 +533,10 @@ fn landed(
             let told = page.unread;
             page.topics.retain(|r| Some(r.id) != page.standing);
             let mut moved = false;
+            if page.threads != c.threads {
+                c.threads = std::mem::take(&mut page.threads);
+                moved = true;
+            }
             if let Some(s) = standing {
                 match s.posts {
                     Ok(posts) if posts != c.messages => {
@@ -907,7 +914,8 @@ fn list(c: &Channel, k: &Kit) -> El {
                     direct::Item::Thread(r) => entry(r, &c.origin, nav, k),
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
-                        direct::message(p, newest, &c.origin, nav, k)
+                        let fold = c.threads.iter().find(|t| t.root == p.id);
+                        direct::message(p, fold, newest, &c.origin, nav, k)
                     }
                 });
             }
@@ -1689,10 +1697,11 @@ pub(crate) mod tests {
             next_before: None,
             standing: None,
             unread: None,
+            threads: vec![],
         };
         rt.update(|st, _| {
             landed(st, &place, None, new, Ok(sent.clone()), Proof::default());
-            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None, unread: None }), Proof::default());
+            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None, unread: None, threads: vec![] }), Proof::default());
         });
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, [500]);

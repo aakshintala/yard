@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
+pub use dm_threads::DmMarks;
+
 use super::{Store, StoreError, parsed};
 use crate::ports::github::redact::Known;
 use crate::types::{TicketId, Timestamp};
@@ -836,6 +838,7 @@ impl Store {
     }
 }
 
+mod dm_threads;
 mod rows;
 mod topics;
 mod write;

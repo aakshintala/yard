@@ -383,3 +383,133 @@ fn a_reply_in_the_standing_topic_adds_a_message_and_opens_no_thread() {
     assert_eq!(threads, 0, "no thread opened");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
 }
+
+/// Message 91's thread inside standing topic 90 (D-998-1), with `replies` (id, minutes after the
+/// root, sender, text) after the message.
+fn dm_thread(replies: &[(u64, i64, &str, &str)]) -> String {
+    let mut t: Value = serde_json::from_str(&standing(&[(91, 1, "coordinator", THREE[0].3)])).unwrap();
+    let all = t["posts"].as_array_mut().unwrap();
+    all.remove(0);
+    let template = all[0].clone();
+    for (id, after, sender, text) in replies {
+        let mut p = template.clone();
+        p["id"] = (*id).into();
+        p["at"] = (T0 + after * MINUTE).into();
+        p["sender"] = (*sender).into();
+        p["text"] = (*text).into();
+        p["reply_to"] = 91.into();
+        all.push(p);
+    }
+    t["id"] = 91.into();
+    t["title"] = THREE[0].3.into();
+    t["replies"] = replies.len().into();
+    t["direct_in"] = 90.into();
+    t.to_string()
+}
+
+/// The conversation once message 91 has a thread of `replies`: the standing read names each
+/// reply's thread, and the Direct read gives the thread's counts.
+fn threaded(fake: &Fake, replies: &[(u64, i64, &str, &str)]) {
+    let mut posts = THREE.to_vec();
+    posts.extend_from_slice(replies);
+    let mut t: Value = serde_json::from_str(&standing(&posts)).unwrap();
+    for p in t["posts"].as_array_mut().unwrap() {
+        if replies.iter().any(|r| p["id"] == r.0) {
+            p["thread"] = 91.into();
+        }
+    }
+    fake.serve("/api/topics/90", t.to_string());
+    use crate::client::Fetch as _;
+    let mut page: Value = serde_json::from_str(&fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body).unwrap();
+    let last = replies.last().unwrap();
+    page["threads"] = json!([{
+        "root": 91,
+        "replies": replies.len(),
+        "last_at": T0 + last.1 * MINUTE,
+        "repliers": ["coordinator"],
+        "unread": 0,
+    }]);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    fake.serve("/api/topics/91", dm_thread(replies));
+}
+
+fn thread_on_top(rt: &mut Runtime<State>, id: u64) {
+    until(rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, crate::ui::thread::Read::Ready(_))));
+    rt.frame(1.0 / 60.0);
+}
+
+/// D-998-1 on the Mac and the iPhone: Reply under a message opens its thread, a reply there makes
+/// the message an entry with its fold at its own place in time, and the fold opens the thread.
+#[test]
+fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        fake.serve("/api/topics/91", dm_thread(&[]));
+        let mut rt = opened(&fake, size);
+        for id in [91, 92, 93] {
+            assert!(has(&rt, &format!("reply-{id}")), "{size:?}: Reply under message {id}");
+        }
+        rt.click("reply-91");
+        rt.frame(1.0 / 60.0);
+        thread_on_top(&mut rt, 91);
+        // The reply in the thread's box goes to the message's thread.
+        let replies = [(94, 7, "owner", "Which ticket?")];
+        fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&replies));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "Which ticket?");
+        press(&mut rt, Key::Enter);
+        until(&mut rt, |_| {
+            fake.written().iter().any(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
+        });
+        threaded(&fake, &replies);
+        rt.update(|st, _| crate::ui::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.threads.iter().any(|t| t.root == 91))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "entry-91") && has(&rt, "replies-91"), "{size:?}: the fold");
+        assert!(!has(&rt, "message-91"), "{size:?}: drawn once, as its entry");
+        assert!(!has(&rt, "message-94"), "{size:?}: the reply is in the thread, not the conversation");
+        // Still in time order: the message keeps its place, though its reply is newer than 92.
+        assert!(top(&rt, "entry-91") < top(&rt, "message-92"), "{size:?}");
+        assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{size:?}");
+        assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{size:?}");
+        rt.click("replies-91");
+        rt.frame(1.0 / 60.0);
+        thread_on_top(&mut rt, 91);
+        assert!(has(&rt, "thread-move"), "{size:?}: a Direct thread can be moved");
+    }
+}
+
+/// Move in a Direct thread's bar places it, as `yard topic place` does.
+#[test]
+fn move_in_a_direct_threads_bar_places_it_in_general() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[(94, 7, "owner", "Which ticket?")]));
+    let mut rt = opened(&fake, WIDE);
+    rt.click("reply-91");
+    rt.frame(1.0 / 60.0);
+    thread_on_top(&mut rt, 91);
+    rt.click("thread-move");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "thread-move-0"), "General is offered");
+    rt.click("thread-move-0");
+    let url = format!("{KEPT}/api/topics/91/place");
+    until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u == &url));
+    let sent: Vec<Value> = fake
+        .written()
+        .into_iter()
+        .filter(|(_, u, _)| u == &url)
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect();
+    assert_eq!(sent, [json!({"general": true})]);
+}

@@ -114,6 +114,11 @@ pub fn mark(store: &Store, roles: &[&str], channel: Channel) -> Result<Option<us
             store.mark_read(thread.topic.root.id, newest)?;
             marked += 1;
         }
+        // Each thread inside a standing topic is read too (D-998-1).
+        let tops = thread.dm.iter().flat_map(|dm| dm.tops.values());
+        for top in std::collections::BTreeSet::from_iter(tops) {
+            store.mark_read(*top, newest)?;
+        }
     }
     Ok(Some(marked))
 }

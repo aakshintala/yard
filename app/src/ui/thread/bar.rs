@@ -13,6 +13,8 @@ use crate::ui::Fit as _;
 use crate::ui::channel::{self, Place};
 use crate::ui::{State, home};
 
+pub(in crate::ui) mod moving;
+
 /// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
 /// that opens it (console-api.md, The thread's bar, The place).
 fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
@@ -93,6 +95,7 @@ pub(super) fn bar(
         );
     }
     bar.child(el().grow(1.0))
+        .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
 }
 

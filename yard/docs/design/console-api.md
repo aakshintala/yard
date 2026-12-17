@@ -184,7 +184,7 @@ The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 
 
 ### GET /api/topics/{id}
 
-One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`. `{id}` may be any post in the thread, as with `yard read --topic`; the reply names the root. A post in no thread: 404. Any thread is readable, the owner subscribed or not.
+One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`. `{id}` may be any post in the thread, as with `yard read --topic`; the reply names the root. A message's thread in a standing topic (Direct) reads the same way: `{id}` names the message or any post in its thread, and the reply's root is the message, its posts the message and its thread's posts (D-998-1). A post in no thread: 404. Any thread is readable, the owner subscribed or not.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -212,6 +212,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
+| `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread (D-998-1) | posts.reply_to, read |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
@@ -233,6 +234,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `ci_failed` | object or null | While the thread's ticket's last record is a `ci_failed` park: `pr` and `pr_url` (each null when no pull request is known), so the console adds its line on merging past a failing check under a question to the owner ("One rule for every card to the owner", the row "A role asks to merge past a failing check"); else null | events |
 | `park_offer` | string or null | On a park thread, what the owner's park bar offers (t-618): `plain` (let it continue, hand to a role); `push`, a `workflow_edit` park whose held push is not recorded (send back without the workflow change, hand to a role), unless the held head is already on the remote, which reads as `plain` (the push is done); `unknown`, the same park whose `push.held` was recorded before the remote head was kept, where a ruling is refused (hand to a role only); `close`, a `workflow_edit` park a close opened (hand to a role only, with the note to push to `refs/yard/closed/<ticket>`, D-618-1). Null off a park thread | events |
 | `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out. Until a ticket records its `topic`, a ticket is filed from the thread when the activation that filed it (`tickets.activation`) has a post or topic of the thread, or the park of a park thread, as its subject (t-900) | tickets, posts |
+| `direct_in` | integer or null | For a message's thread in a standing topic, that standing topic's id, so the thread offers Move (Direct); `null` for every other thread | posts |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
@@ -252,6 +254,9 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
 | `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
 | `unread.count`, `unread.oldest` | integer, integer or null | As a channel's read gives them, over every thread this read lists on any page | reads, posts |
+| `threads[]` | array | Each message of the standing topic with a thread, oldest first; `[]` with no standing topic or none (D-998-1) | posts.reply_to |
+| `threads[].root`, `threads[].replies`, `threads[].last_at`, `threads[].last_from`, `threads[].repliers` | integer, integer, ms, string, string[] | The message, its thread's post count, its newest post's time and sender, and the roles that wrote in it | posts |
+| `threads[].unread` | integer | The thread's posts newer than the owner's seen mark for that thread, the owner's own not counted | reads |
 
 ### GET /api/tickets
 
@@ -888,6 +893,10 @@ An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread
 A Direct thread has no channel, and its subscribers are the owner and one role. The Direct conversation with a role is those threads, shown as one conversation.
 
 - The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread.
+- A Direct conversation threads as a channel does (D-998-1). Every message in the standing topic has Reply. Inside the standing topic, a post whose `reply_to` is the standing root, or null, is a message of the conversation. A post whose `reply_to` names any other post is in the thread of the message its `reply_to` chain reaches. Threads are flat: a reply to any post in a thread, its message included, goes to that thread. This is computed on read, with no store column, so older quote-replies read as threads under the message they answered.
+- A message with a thread is an entry with its fold and its own thread screen, at the message's place in time; its thread's posts are not drawn in the conversation. The Direct read's `threads[]` gives each such message its reply count, `last_at` and unread count.
+- The owner's seen mark is kept per thread: `POST /api/topics/{message}/seen` marks that message's thread, and marking the standing topic leaves a thread's replies unread.
+- Moving a message's thread to a channel is `POST /api/topics/{message}/place`, as `yard topic place`. It first splits the thread out: the message and its thread's posts get the message's id as their `topic`, and an event says so. Ids do not change, so links and quotes still work. Then the thread is placed.
 - A talk with several roles is a thread in a channel. A role that tags another role into a Direct thread through `yard post` subscribes it, and the thread shows in General from then: a role pulling another role in is how work is handed on. "Screens", The Direct box, says what the page offers.
 
 ### The owner as a participant
@@ -896,7 +905,7 @@ A Direct thread has no channel, and its subscribers are the owner and one role. 
 |---|---|
 | Starts a thread with no role named | A `post` from `owner` to the triage role, with the channel when the owner picked one. One exception: when the owner picked a channel and the first message tags a role, nothing is left to triage, so the post goes to the first role tagged and the triage role is not started |
 | Starts a thread to one or more roles, or writes in Direct | A `post` from `owner` to that role, with no channel. With several roles the root is addressed to the first role named and the others are tagged, so each is subscribed and no other role gets it |
-| Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
+| Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply. In Direct, Reply on a message opens its thread, and the reply joins that thread; the composer at the foot replies to the standing root, so its post is a new message (Direct) |
 | Tags a role | Typing `@` in the box picks a role from a list; the page sends the picked names as `tags` beside the text, not as text for `yardd` to parse. The role is subscribed and an activation starts. Before sending, the box shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
 | Refers to a ticket | `t-<n>` in a post's body is a link to that ticket's page; an id the store does not hold is left as text. The app cannot know the store: it links every `t-<n>` matched on a word boundary outside code spans, code blocks and a link's own text, and a press on an id the server does not hold (404) opens a page reading "No ticket t-<n>" with Back. That page is the app's form of the store rule |

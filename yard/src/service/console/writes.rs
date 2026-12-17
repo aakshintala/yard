@@ -682,10 +682,16 @@ pub fn run(
         }
         Target::Seen(id) => {
             let Seen { post } = parse(body)?;
-            let root = store.topic(post_id(id)?)?.root.id;
+            // A post's thread inside a Direct conversation has a mark of
+            // its own (D-998-1).
+            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
+            let root = topic.root.id;
             // The post must be in the thread; a lower id than the one held
             // is accepted and changes nothing.
-            if !in_topic(store, root, post)? {
+            let held = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .any(|held| held.id == post);
+            if !held {
                 return Err(Refusal::new(
                     400,
                     format!("post {post} is not in topic {root}"),

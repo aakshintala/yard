@@ -23,7 +23,7 @@ use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
 use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
-mod bar;
+pub(super) mod bar;
 mod finder;
 pub(super) mod mention;
 pub(crate) mod tick;
@@ -77,7 +77,7 @@ pub struct Thread {
     /// The files attached to the draft.
     pub files: Vec<Attached>,
     pub sending: bool,
-    /// Why the last reply was not sent.
+    /// Why the last reply, or Move (`bar/moving.rs`), was not done.
     error: Option<String>,
     /// A reply that got no answer, until a read says whether it went through.
     unsure: Option<Unsure>,

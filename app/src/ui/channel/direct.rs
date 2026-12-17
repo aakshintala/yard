@@ -1,21 +1,23 @@
-//! A role's page as one conversation (console-api.md, Direct; app.md, Direct): the posts of the
-//! role's standing topic with the owner are drawn as the conversation's own messages, in time
-//! order, with no fold and no thread screen, and the standing topic's root, `yardd`'s opening
-//! note, is not drawn. A thread split out of it stays an entry with its fold, at its root's `at`
-//! (D-844-1).
+//! A role's page as one conversation (console-api.md, Direct; app.md, Direct): the top-level
+//! posts of the role's standing topic with the owner are drawn as the conversation's own
+//! messages, in time order, each with Reply, and the standing topic's root, `yardd`'s opening
+//! note, is not drawn. A message with a thread is an entry with its fold and its own thread
+//! screen, at its own place in time (D-998-1). A thread split out of it stays an entry with its
+//! fold, at its root's `at` (D-844-1).
 
 use rune::{El, col, el, row, text};
 use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
+use super::entry::entry;
 use super::{find, hm, home, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
-use crate::client::topics::{Page, Row};
+use crate::client::topics::{DmThread, Page, Row};
 use crate::client::{Fetch, ReadError};
 use crate::ui::{Fit as _, State, links};
 
-/// What a read of the standing topic found: its posts after the root.
+/// What a read of the standing topic found: its top-level posts after the root.
 pub(super) struct Standing {
     pub posts: Result<Vec<Post>, ReadError>,
 }
@@ -24,7 +26,14 @@ pub(super) struct Standing {
 /// has seen a post once it is on screen ([`shown`]).
 pub(super) fn read(fetch: &dyn Fetch, origin: &str, page: &Page) -> Option<Standing> {
     let id = page.standing?;
-    let posts = thread::get(fetch, origin, id).map(|t| t.posts.into_iter().skip(1).collect());
+    // A post in a message's thread is drawn in that thread, not in the conversation (D-998-1).
+    let posts = thread::get(fetch, origin, id).map(|t| {
+        t.posts
+            .into_iter()
+            .skip(1)
+            .filter(|p| p.thread.is_none())
+            .collect()
+    });
     Some(Standing { posts })
 }
 
@@ -116,8 +125,76 @@ pub(super) fn merged<'a>(rows: &'a [Row], messages: &'a [Post]) -> Vec<Item<'a>>
     out
 }
 
-/// One message: who wrote it, the time, its text and its files. It opens nothing.
-pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+/// What the thread screen of message `p` is called: its first line.
+fn title(p: &Post) -> String {
+    p.headline
+        .clone()
+        .unwrap_or_else(|| p.text.lines().next().unwrap_or_default().to_owned())
+}
+
+/// Message `p` with its thread `t`, as the entry a split thread is drawn as.
+fn as_row(p: &Post, t: &DmThread) -> Row {
+    Row {
+        id: p.id,
+        title: title(p),
+        state: "open".to_owned(),
+        at: p.at,
+        last_at: t.last_at,
+        from: Some(p.sender.clone()),
+        replies: t.replies,
+        owes: Vec::new(),
+        root_text: p.text.clone(),
+        root_more: false,
+        root_files: p.files.clone(),
+        repliers: t.repliers.clone(),
+        unread: t.unread > 0,
+    }
+}
+
+/// Reply under a message: opens the thread rooted at it, whose box replies there (D-998-1).
+fn reply(p: &Post, k: &Kit) -> El {
+    let (id, title) = (p.id, title(p));
+    // In a row, so the control is as wide as its word, not the column.
+    row().child(text("Reply")
+        .font(k.ty.small_medium)
+        .color(k.c.text_muted)
+        .key(format!("reply-{id}"))
+        .role("button")
+        .label("Reply")
+        .on_press(move |st: &mut State| {
+            if let Some(origin) = st.kept() {
+                crate::ui::thread::open(st, origin, id, title.clone());
+            }
+        }))
+}
+
+/// One message: who wrote it, the time, its text, its files and Reply. A message with a thread
+/// (`fold`) is drawn as its thread's entry, with the fold, and a press opens the thread.
+pub(super) fn message(
+    p: &Post,
+    fold: Option<&DmThread>,
+    newest: bool,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> El {
+    let out = match fold {
+        Some(t) => el().w_full().child(entry(&as_row(p, t), origin, nav, k)),
+        None => alone(p, origin, nav, k),
+    };
+    if !newest {
+        return out;
+    }
+    // Nothing drawn depends on the tell, so a scroll commits no new view for it.
+    let id = p.id;
+    out.on_layout_tx(move |st: &mut State, rect, tx| {
+        laid(st, id, rect);
+        tx.live_only();
+    })
+}
+
+/// A message with no thread.
+fn alone(p: &Post, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     let head = row()
         .gap(8.0)
         .center_y()
@@ -137,23 +214,15 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
     if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
         body = body.child(files);
     }
-    let mut out = row()
+    body = body.child(reply(p, k));
+    row()
         .key(format!("message-{}", p.id))
         .w_full()
         .px(16.0)
         .py(8.0)
         .gap(10.0)
         .child(mark_of(nav, &p.sender, 28.0, k))
-        .child(body);
-    if newest {
-        // Nothing drawn depends on the tell, so a scroll commits no new view for it.
-        let id = p.id;
-        out = out.on_layout_tx(move |st: &mut State, rect, tx| {
-            laid(st, id, rect);
-            tx.live_only();
-        });
-    }
-    out
+        .child(body)
 }
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.

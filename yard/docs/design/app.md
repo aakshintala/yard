@@ -299,10 +299,12 @@ A device that holds both the installed page and the app would be sent each notif
 
 A role's page is one conversation (console-api.md, Direct). How the app draws it (t-844):
 
-- The posts of the standing topic that `GET /api/direct/{role}` names in `standing` are the conversation's own messages, read from `GET /api/topics/{id}` and drawn in time order: the sender's mark and name, the time, the text and its files. They have no reply fold and open no thread screen. The standing topic's root, `yardd`'s opening note, is not drawn, and the standing topic is not drawn as an entry.
+- The posts of the standing topic that `GET /api/direct/{role}` names in `standing` are the conversation's own messages, read from `GET /api/topics/{id}` and drawn in time order: the sender's mark and name, the time, the text and its files. A post with `thread` set is in a message's thread and is not drawn in the conversation (D-998-1). The standing topic's root, `yardd`'s opening note, is not drawn, and the standing topic is not drawn as an entry.
 - A thread split out of the standing topic is an entry, with its root, its fold and its own thread screen, as on a channel. Its entry sits at its root's start time (`at`), the order the read gives, and does not move when the thread gets replies; a new reply shows as the fold's unread count, and Needs you or the role's own post in the conversation brings it to the owner's attention (D-844-1). A conversation whose old parts jumped about would be harder to read than a chat list.
+- Every message has the same Reply as a post in a channel. Reply opens the message's thread screen (`GET /api/topics/{message}`), and the reply sent there carries `reply_to` and lands in that message's thread. A message whose thread has a post (the read's `threads`) is drawn as an entry, with its fold and its own thread screen, at the message's own place in time; later replies through the fold go to that thread. The composer at the foot still writes to the standing topic (D-998-1).
+- A thread in a Direct conversation (its read has `direct_in`) has Move in its bar: a menu of General and the channels. Move sends `POST /api/topics/{message}/place`, which splits the thread out of the standing topic and places it; a failure shows in the bar as "Not moved" and why.
 - The page reads the standing topic with each read of its newest page, so a reply that lands there, and a message sent from the box (stored as a reply in the standing topic), shows at the foot of the conversation. A read that shows a post newer than the last one marked sends `POST /api/topics/{id}/seen` for it, since the conversation on screen shows it.
-- The header's count is of the split threads; the standing topic is not counted.
+- The header's count is of the split threads; the standing topic and its message threads are not counted.
 
 ## A reply that is sent
 

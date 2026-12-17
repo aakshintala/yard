@@ -160,6 +160,9 @@ pub struct Thread {
     /// The slug of its channel; none for General and Direct.
     #[serde(default)]
     pub work: Option<String>,
+    /// On a thread inside a Direct conversation, the standing topic it is in (D-998-1).
+    #[serde(default)]
+    pub direct_in: Option<u64>,
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
@@ -280,6 +283,10 @@ pub struct Post {
     /// when it is written `<owner>/<name>` (app.md, Links in a post).
     #[serde(default)]
     pub repo: Option<String>,
+    /// In a standing topic's read, the top-level message whose thread holds this post; none for
+    /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
+    #[serde(default)]
+    pub thread: Option<u64>,
 }
 
 impl Post {

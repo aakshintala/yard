@@ -68,6 +68,25 @@ pub struct Page {
     /// from a console that does not say, and on a read that is not a channel's.
     #[serde(default)]
     pub unread: Option<Unread>,
+    /// On a role's Direct page, each top-level message of the standing topic that has a thread
+    /// (console-api.md, `GET /api/direct/{role}`, D-998-1). Empty on a channel.
+    #[serde(default)]
+    pub threads: Vec<DmThread>,
+}
+
+/// A thread inside the Direct conversation, rooted at one of its messages.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DmThread {
+    /// The message it is rooted at.
+    pub root: u64,
+    pub replies: u32,
+    pub last_at: i64,
+    /// Up to three senders other than the owner, the latest first.
+    #[serde(default)]
+    pub repliers: Vec<String>,
+    /// Its posts the owner has not seen.
+    #[serde(default)]
+    pub unread: u32,
 }
 
 /// The unread threads of a whole channel: how many, and the root of the oldest.

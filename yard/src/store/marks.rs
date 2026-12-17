@@ -292,7 +292,9 @@ impl Store {
     /// The post only moves forward: a lower id keeps the higher. The time
     /// moves forward on every call, so opening a thread clears a reaction's
     /// unread mark with no new post (console-api.md Amendment 22, D-448-1).
+    /// In a standing topic, each thread keeps the mark it had (D-998-1).
     pub fn mark_read(&self, topic: i64, post: i64) -> Result<(), StoreError> {
+        self.keep_thread_marks(topic)?;
         let at = self.now();
         self.conn.execute(
             "INSERT INTO reads (topic, post, at) VALUES (?1, ?2, ?3)
