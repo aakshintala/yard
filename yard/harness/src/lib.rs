@@ -8,6 +8,11 @@
 //! - Send: [`Handle::send`].
 //! - Stop: [`Handle::stop`].
 //! - Result: the [`Finished`] that [`run`] returns.
+//!
+//! Holds: The harness layer: start, resume, events, send, stop and result of
+//! one harness run, its recorded streams and contract tests.
+//!
+//! Edit it for: A new harness driver (`docs/design/harness.md`).
 
 pub mod claude;
 pub mod fiber;

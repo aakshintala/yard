@@ -1,3 +1,9 @@
+//! The fake job runner: jobs that end as a test scripts them, with the specs
+//! they were started with kept for the test to read.
+//!
+//! Edit it for: A change to the `JobRunner` port, in the same PR as `mod.rs`, or
+//! a new ending a test needs to stage.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 

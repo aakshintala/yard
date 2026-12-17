@@ -1,6 +1,8 @@
 //! The Mac's own (app.md, On the Mac; D-307-1): the menu bar's commands and their keys, the
 //! window's kept size and place, and the Needs you count on the Dock icon, kept current while
 //! the window is closed.
+//!
+//! The menu's commands are next and previous thread, next that needs you, new thread and reply.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

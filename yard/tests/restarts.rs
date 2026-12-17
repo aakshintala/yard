@@ -6,6 +6,13 @@
 //! Each case puts the system in one state, kills, restarts and asserts. A
 //! case for a bug not yet fixed is marked `#[should_panic]` with the
 //! ticket that fixes it: it fails on main, and the fix's PR drops the mark.
+//!
+//! A real `yardd` runs no pass without GitHub, so the cases that need a pass
+//! are in `src/worker/tests/restarts.rs` and `src/worker/tests/restarts/ends.rs`:
+//! the real worker code with real supervisors, yardd's side in process and a
+//! fake GitHub.
+//!
+//! Edit it for: a case for a state a restart must survive.
 
 #[path = "restarts/harness.rs"]
 mod harness;

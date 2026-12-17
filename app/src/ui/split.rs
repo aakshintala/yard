@@ -3,6 +3,8 @@
 //! and the thread, the channel at least 320 and the thread at least 460. Each width is kept on
 //! the device. A kept width that no longer fits the window is clamped where it is drawn and kept
 //! as it was, so a wider window brings it back.
+//!
+//! It also says whether the thread fits beside the channel.
 
 use rune::prefs::Prefs;
 use rune::{Color, Cursor, Drag, El, Key, KeyEvent, Orientation, Phase, Tx, el, row};

@@ -280,9 +280,9 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 | contracts.md Conductor | CI is green by section 4's rule; the merge step judges the checks again; with `ci_verdict`, by `yard/ci` |
 | contracts.md Configuration | `[repos.<name>] ci_verdict`, `ci_test_jobs` |
 | contracts.md Conductor (t-656) | With `rerun_failed_checks = false`, a failed check asks for no rerun once main is in the branch |
-| contracts.md Conductor and Events (t-847) | After the rerun, yardd's own CI fix round and `ci_fix.sent`; the shared-failure park |
+| `src/conductor/` and `src/conductor/event.rs` (t-847) | After the rerun, yardd's own CI fix round and `ci_fix.sent`; the shared-failure park |
 | contracts.md Service | Main is red by `main_checks`; the host guards as wait conditions, `host:<name>:cpu` included; `yard caps`; `yard cache clear` |
-| contracts.md Events, `check.started` | Adds `slot` |
+| `src/conductor/event.rs`, `check.started` | Adds `slot` |
 | worker.md section 2, `heartbeat` | Adds `gauges`: `disks[]` (`path`, `free_gb`, `min_free_gb`, `lanes`, `unreadable`), `memory` (`total_mb`, `avail_mb`), `mem_pressure`, `cpu_pressure`, and the floors `min_avail_mem_pct` and `max_mem_pressure` |
 | worker.md section 2, `heartbeat` (t-772) | Adds `guards`, as in `register` |
 | spec.md 4.4 | "Builds and checks take a slot ..." gains: a build's directory belongs to its slot, and the conductor's check runs in the slot's own checkout |

@@ -2,6 +2,17 @@
 //! A store that fails it is left as it is: `yardd` writes nothing to it,
 //! leaves a marker file beside it and exits 3. The next start that passes
 //! posts the saved failure as one alert and renames the marker.
+//!
+//! Holds: `pragma quick_check` on the store at `yardd`'s start (D-745-1),
+//! through `Store::quick_check`: before anything writes the store, a failure
+//! writes `<store>.quick_check_failed` beside it and exits 3; the next start
+//! that passes alerts the owner and the coordinator and renames the marker to
+//! `<store>.quick_check_failed.<unix ms>`. The alert posts are the record that
+//! it was sent: a start finding an alert already posted to an addressee does
+//! not post it again, and a failed rename is retried at the next start. A
+//! marker that cannot be read is alerted as unreadable and left in place.
+//!
+//! Edit it for: What `yardd` checks of the store before it opens it.
 
 use std::path::{Path, PathBuf};
 
