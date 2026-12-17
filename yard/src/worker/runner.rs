@@ -1526,6 +1526,14 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.main_holds(&worktree, &path, &quotes)?,
                 )),
+                GitCall::MainDir { worktree, dir } => {
+                    json(serde_json::to_value(git.main_dir(&worktree, &dir)?))
+                }
+                GitCall::DirAt {
+                    worktree,
+                    commit,
+                    dir,
+                } => json(serde_json::to_value(git.dir_at(&worktree, &commit, &dir)?)),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }

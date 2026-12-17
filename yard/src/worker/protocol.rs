@@ -372,6 +372,15 @@ pub enum GitCall {
         path: String,
         quotes: Vec<String>,
     },
+    MainDir {
+        worktree: Worktree,
+        dir: String,
+    },
+    DirAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        dir: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -481,6 +490,8 @@ impl GitCall {
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::MainDir { worktree, .. }
+            | GitCall::DirAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
