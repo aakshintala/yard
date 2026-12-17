@@ -5,6 +5,7 @@
 use super::*;
 use crate::hermetic;
 use yard::config::{Generated, Glob};
+use yard::ports::git::live::LiveGit;
 use yard::ports::job_runner::Regenerate;
 
 const SCREENS: &str = "app/screens/*.txt";
@@ -87,9 +88,8 @@ fn a_merge_conflicting_only_in_generated_files_regenerates_them_with_no_repair_j
     assert!(regenerate.conflict.is_none());
     let messages = world.git.commit_messages();
     assert!(
-        messages
-            .iter()
-            .any(|message| message == "regenerate app/screens/*.txt after merging main"),
+        messages.iter().any(|message| message.lines().next()
+            == Some("regenerate app/screens/*.txt after merging main")),
         "{messages:?}"
     );
     assert_eq!(
@@ -102,6 +102,29 @@ fn a_merge_conflicting_only_in_generated_files_regenerates_them_with_no_repair_j
     assert_eq!(repaired.payload["files"], serde_json::json!(drawings));
     // The head pushed is the regenerate commit on top of the merge.
     assert_eq!(world.git.pushed().last(), Some(&repaired_commit(&events)));
+}
+
+/// t-910 (D-910-1): the regenerate commit names each drawing it writes that
+/// is not main's copy, as compared with main, so review sees what the
+/// branch's code changed; one main's copy matches goes unnamed.
+#[test]
+fn the_regenerate_commit_names_the_drawings_that_differ_from_main() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in(&world, &["app/screens/home.txt", "app/screens/thread.txt"]);
+    world.git.set_differ_from(&["app/screens/home.txt"]);
+
+    run_regenerating(&world, ticket);
+
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+    let messages = world.git.commit_messages();
+    assert!(
+        messages.iter().any(|message| message
+            == "regenerate app/screens/*.txt after merging main\n\n\
+                These differ from main's copy: the branch's code draws them.\n\
+                - app/screens/home.txt"),
+        "{messages:?}"
+    );
 }
 
 fn repaired_commit(events: &[yard::store::EventRow]) -> CommitSha {
@@ -289,11 +312,8 @@ fn two_entries_run_as_one_job_in_order_and_commit_once() {
         .collect();
     assert_eq!(commands, ["first && second"]);
     assert!(
-        world
-            .git
-            .commit_messages()
-            .iter()
-            .any(|m| m == "regenerate app/screens/*.txt, docs/*.md after merging main"),
+        world.git.commit_messages().iter().any(|m| m.lines().next()
+            == Some("regenerate app/screens/*.txt, docs/*.md after merging main")),
         "{:?}",
         world.git.commit_messages()
     );
@@ -354,8 +374,107 @@ fn the_regenerate_command_runs_and_rewrites_the_taken_file() {
             .git
             .commit_messages()
             .iter()
-            .any(|m| m == "regenerate app/screens/*.txt after merging main")
+            .any(|m| m.lines().next() == Some("regenerate app/screens/*.txt after merging main"))
     );
+}
+
+/// t-910: the steps `regenerate_merge` takes, on live git and a real
+/// generator: main and the branch both redraw a screen, the merge conflicts
+/// in it alone, main's copy is taken, the generator runs, and what the branch
+/// then keeps is what a fresh run draws, the one drawing the branch's code
+/// changes named as differing from main's copy.
+#[test]
+fn a_screen_only_conflict_ends_on_the_drawings_a_fresh_run_makes() {
+    use std::path::Path;
+    let root = hermetic::temp_path("merge-generated-real");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |dir: &Path, program: &str, args: &[&str]| -> String {
+        let output = hermetic::command(program)
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{program} {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    };
+    // The generator: `home` shows the source and the style, `thread` the source.
+    let generator = "mkdir -p screens\n\
+        printf 'home: %s %s\\n' \"$(cat src.txt)\" \"$(cat style.txt)\" > screens/home.txt\n\
+        printf 'thread: %s\\n' \"$(cat src.txt)\" > screens/thread.txt\n";
+    run(
+        &root,
+        "git",
+        &["init", "--quiet", "--bare", "-b", "main", "remote.git"],
+    );
+    let remote = root.join("remote.git");
+    let clone = |dir: &Path| {
+        run(
+            &root,
+            "git",
+            &[
+                "clone",
+                "--quiet",
+                remote.to_str().unwrap(),
+                dir.to_str().unwrap(),
+            ],
+        );
+        for (key, value) in [
+            ("user.name", "yard test"),
+            ("user.email", "yard-test@example.invalid"),
+            ("commit.gpgsign", "false"),
+        ] {
+            run(dir, "git", &["config", key, value]);
+        }
+    };
+    let seed = root.join("seed");
+    clone(&seed);
+    std::fs::create_dir_all(seed.join("app")).unwrap();
+    std::fs::write(seed.join("app/gen.sh"), generator).unwrap();
+    std::fs::write(seed.join("app/src.txt"), "base\n").unwrap();
+    std::fs::write(seed.join("app/style.txt"), "plain\n").unwrap();
+    run(&seed.join("app"), "sh", &["gen.sh"]);
+    run(&seed, "git", &["add", "app"]);
+    run(&seed, "git", &["commit", "--quiet", "-m", "main"]);
+    run(&seed, "git", &["push", "--quiet", "origin", "main"]);
+    clone(&root.join("clones").join(REPO));
+    let git = LiveGit::new(root.join("clones"), root.join("worktrees"));
+    let worktree = git.worktree(REPO, TicketId(910)).unwrap();
+
+    // The branch's code change: a new style, its drawings redrawn.
+    std::fs::write(worktree.path.join("app/style.txt"), "bold\n").unwrap();
+    run(&worktree.path.join("app"), "sh", &["gen.sh"]);
+    git.commit(&worktree, "the branch restyles").unwrap();
+    // Main moves: a new source, its drawings redrawn.
+    std::fs::write(seed.join("app/src.txt"), "main\n").unwrap();
+    run(&seed.join("app"), "sh", &["gen.sh"]);
+    run(&seed, "git", &["commit", "--quiet", "-am", "main moves"]);
+    run(&seed, "git", &["push", "--quiet", "origin", "main"]);
+
+    let MergeMain::Conflict { main, paths } = git.merge_main(&worktree).unwrap() else {
+        panic!("expected a conflict");
+    };
+    assert_eq!(paths, ["app/screens/home.txt"]);
+    git.take_main(&worktree, &paths).unwrap();
+    git.commit(&worktree, "merge main into the branch").unwrap();
+    // Main's copy is stale for the branch's style.
+    let home = worktree.path.join("app/screens/home.txt");
+    assert_eq!(
+        std::fs::read_to_string(&home).unwrap(),
+        "home: main plain\n"
+    );
+
+    run(&worktree.path.join("app"), "sh", &["gen.sh"]);
+    assert!(git.changed(&worktree).unwrap());
+    let differ = git.differ_from(&worktree, &main).unwrap();
+    assert_eq!(differ, ["app/screens/home.txt"]);
+    git.commit(&worktree, "regenerate").unwrap();
+
+    // What the branch keeps is what a fresh run draws.
+    assert_eq!(std::fs::read_to_string(&home).unwrap(), "home: main bold\n");
+    run(&worktree.path.join("app"), "sh", &["gen.sh"]);
+    assert!(!git.changed(&worktree).unwrap());
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// t-912: a ruling on the park of a failed regenerate command reaches a fix
