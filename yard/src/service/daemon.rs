@@ -388,8 +388,7 @@ impl gate::HoldLedger for StoreHolds {
     /// A configured host with no worker: yardd's own processes. The review
     /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {
-        let known = host == self.config.service.host || self.config.hosts.contains_key(host);
-        known && !self.config.remote(host)
+        super::slot::runs_here(&self.config, host)
     }
 }
 
