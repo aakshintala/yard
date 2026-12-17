@@ -119,8 +119,8 @@ impl Store {
         }))
     }
 
-    /// Whether the ticket's newest questions pass asked questions with an
-    /// estimate over `split_lines` and no split: once they are answered the
+    /// Whether the ticket's newest questions pass asked questions with no
+    /// estimate, or one over `split_lines`, and no split: once they are answered the
     /// pass runs again, and the size check with it.
     pub fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
         let Some(handoff) = self.newest_handoff_of(ticket, "questions")? else {
@@ -128,9 +128,10 @@ impl Store {
         };
         let form = &handoff.form;
         let repo = self.ticket(ticket)?.repo;
+        // No estimate at all is as unchecked as an oversized one.
         let over = form["estimate"]
             .as_u64()
-            .is_some_and(|lines| lines > u64::from(self.split_lines(&repo)));
+            .is_none_or(|lines| lines > u64::from(self.split_lines(&repo)));
         let split = &form["split"];
         let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
         Ok(over && !given && !self.is_slice(ticket)?)

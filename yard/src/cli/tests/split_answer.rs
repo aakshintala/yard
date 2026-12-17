@@ -8,7 +8,7 @@ use crate::types::JobId;
 
 /// Ticket t-1 parked on its questions after a questions pass whose form
 /// held `estimate`; returns the names of the events `yard answer` adds.
-fn answered_after(name: &str, estimate: u32) -> Vec<String> {
+fn answered_after(name: &str, estimate: Option<u32>) -> Vec<String> {
     let world = World::new(name);
     world.new_ticket("a", &[]);
     let (store, id) = (&world.store, TicketId(1));
@@ -52,7 +52,7 @@ fn answered_after(name: &str, estimate: u32) -> Vec<String> {
 
 #[test]
 fn an_answer_to_questions_beside_an_oversized_estimate_reruns_the_questions_pass() {
-    let names = answered_after("answer-over", 1_200);
+    let names = answered_after("answer-over", Some(1_200));
     assert!(
         names.contains(&"question.answered".to_string()),
         "{names:?}"
@@ -65,9 +65,22 @@ fn an_answer_to_questions_beside_an_oversized_estimate_reruns_the_questions_pass
 
 #[test]
 fn an_answer_to_questions_beside_a_small_estimate_settles_them() {
-    let names = answered_after("answer-small", 300);
+    let names = answered_after("answer-small", Some(300));
     assert!(
         names.contains(&"questions.answered".to_string()),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn an_answer_to_questions_with_no_estimate_reruns_the_questions_pass() {
+    let names = answered_after("answer-none", None);
+    assert!(
+        names.contains(&"question.answered".to_string()),
+        "{names:?}"
+    );
+    assert!(
+        !names.contains(&"questions.answered".to_string()),
         "{names:?}"
     );
 }

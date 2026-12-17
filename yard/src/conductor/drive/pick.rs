@@ -450,10 +450,20 @@ impl Conductor<'_> {
         // The questions job checks its estimate against this repo's limit,
         // which it cannot read from the repo.
         let limit = match kind == JobKind::Questions {
-            true => format!(
-                "\nThis repo's `split_lines` is {}.\n",
-                self.store.split_lines(&self.store.ticket(ticket)?.repo)
-            ),
+            true => {
+                let config = self.config();
+                let mut text = format!(
+                    "\nThis repo's `split_lines` is {}.\n",
+                    self.store.split_lines(&self.store.ticket(ticket)?.repo)
+                );
+                if !config.generated.is_empty() {
+                    text.push_str("Its generated paths, which the size does not count:\n");
+                    for entry in &config.generated {
+                        text.push_str(&format!("- `{}`\n", entry.paths.as_str()));
+                    }
+                }
+                text
+            }
             false => String::new(),
         };
         let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {

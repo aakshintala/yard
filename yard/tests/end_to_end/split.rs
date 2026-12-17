@@ -181,15 +181,27 @@ fn the_questions_job_is_told_the_repos_split_lines() {
     world
         .jobs
         .script(JobKind::Questions, JobState::Succeeded, output);
-    world.run(ticket);
+    let mut conductor = world.conductor("lane-a");
+    conductor.config.generated = toml::from_str::<GeneratedList>(
+        "generated = [{ paths = \"gen/**\", regenerate = \"make gen\" }]",
+    )
+    .unwrap()
+    .generated;
+    conductor.run(ticket).unwrap();
     let started = world.jobs.started();
     let spec = started
         .iter()
         .find(|spec| spec.kind == JobKind::Questions)
         .unwrap();
+    assert!(spec.docs.contains("- `gen/**`"), "{:?}", spec.docs);
     assert!(
         spec.docs.contains("This repo's `split_lines` is 800."),
         "{:?}",
         spec.docs
     );
+}
+
+#[derive(serde::Deserialize)]
+struct GeneratedList {
+    generated: Vec<yard::config::Generated>,
 }
