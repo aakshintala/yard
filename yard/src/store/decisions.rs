@@ -1,4 +1,9 @@
 //! Decisions on a ticket: what its resolution note states.
+//!
+//! Holds: Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team
+//! decision.
+//!
+//! Edit it for: What the resolution note states.
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};

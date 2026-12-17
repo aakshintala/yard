@@ -9,6 +9,12 @@
 //! readers of section 3 apply by that token, as they do to
 //! `yard session list`, `show` and `search`: 401 with neither, 403 for a
 //! reader the store refuses.
+//!
+//! Holds: The console's reads of the session log.
+//!
+//! Edit it for: `GET /api/tickets/{id}/sessions`, `GET
+//! /api/sessions/{run}/events`, `GET /api/sessions/search`
+//! (`docs/design/harness.md`, section 3).
 
 use serde_json::{Value, json};
 

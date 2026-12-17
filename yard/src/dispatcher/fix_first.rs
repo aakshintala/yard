@@ -2,10 +2,17 @@
 //! the lane of a ticket waiting on CI goes to the fix when no host that can
 //! run it has one free, and the ticket has it back once a lane frees there
 //! or the fix's mark is no longer in effect.
+//!
+//! Holds: A red main's fix taking the lane of a ticket waiting on CI: the
+//! victim, its `evicted` park and its unpark (ci-throughput.md section 6).
+//!
+//! Edit it for: Which ticket is evicted for a fix and when it has its lane
+//! back.
 
 use super::*;
 
-/// The event an eviction records on its victim, beside its `evicted` park.
+/// The event an eviction records on its victim, beside its `evicted` park;
+/// its payload is defined at `conductor::event::TICKET_EVICTED`.
 pub const EVICTED: &str = "ticket.evicted";
 
 /// The open wait reasons of a ticket in `wait_ci` (`ci`, `ci_queued`).

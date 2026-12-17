@@ -5,6 +5,10 @@
 //! The service schedules passes and reimplements no step: a pass is
 //! [`crate::conductor::Conductor::run`] with two wrappers around its ports,
 //! the build cap ([`gate`]) and the merge hold ([`hold`]).
+//!
+//! Holds: `yardd`: the socket server, backups.
+//!
+//! Edit it for: The CLI's socket.
 
 pub mod actor;
 pub mod authz;

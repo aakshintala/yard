@@ -18,8 +18,12 @@ pub const CAPTURE_FILED: &str = "capture.filed";
 /// The event a sighting appends on a ticket closed [`QUIET`] that it opens.
 pub const TICKET_REOPENED: &str = "ticket.reopened";
 
-/// The event on a flake ticket whose quiet close is under way, or on the open
-/// ticket a flake ticket closed into: a test of it was sighted since.
+/// `{test}`: on a flake ticket whose `quiet` close was asked for and has not
+/// finished, a sighting of `test`; the close, once finished, opens the ticket
+/// again (move.md section 4a). Or, on an open ticket with no close asked for
+/// that `test`'s flake ticket closed into, a sighting of `test`, which files
+/// nothing. Written by `Store::file_seen_before`; the conductor reads it as no
+/// event.
 pub const FLAKE_SIGHTED: &str = "flake.sighted";
 
 /// The event the poll appends once the issue of a reopened ticket is open

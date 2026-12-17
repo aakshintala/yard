@@ -93,7 +93,7 @@
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 1226 yard/src/conductor/drive.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-4740 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 6759 yard/src/config.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -150,14 +150,14 @@
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: walk rewrite and its tests
 # t-265: the park checks read Shape.limits, and the lowered-limit test sits beside the default ones
-5603 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: review fixes for PR readers, lost-run streak and park rounds
 # t-232 pipelines load from config: walk rewrite and its tests
-5553 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # O10 adds red_main_holds_merges (config, reload, hold, status, tests); the key must live beside the other repo keys
@@ -176,7 +176,7 @@
 6703 yard/src/ports/git/live.rs
 # t-634: Facts keeps the newest review per node and calls supersede; the rule and its tests are in conductor/supersede.rs
 # t-616: a spec_gap ruling clears the surveyor hold in the fold (Facts::gap_ruled); its test lives in conductor/position/tests/gap_ruling.rs
-4793 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-608: lease_override lets tests run a claim lease of milliseconds
 # t-649: briefs per repo; raised to the size after the change
@@ -539,14 +539,14 @@
 1911 yard/src/sync/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-667 (repos.md S7): worker.toml max_cpu_pressure and build_threads, reread on SIGHUP with the ceilings
-2704 yard/src/worker/mod.rs
+503 yard/src/worker/mod.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1734 yard/src/worker/runner.rs
 # t-608: the worker config's lease_check, a field tests shorten and no file sets
 # t-694: delete_branch tells the runner to record the close before the branch goes
-2759 yard/src/worker/mod.rs
+503 yard/src/worker/mod.rs
 # t-772: the heartbeat sender lists the runner's guards, so yardd frees a dead build hold between registers
-2763 yard/src/worker/mod.rs
+503 yard/src/worker/mod.rs
 # t-620: the runner's call table gains `remove` (body in runner/remove.rs) and its `events` reports a trailing partial event
 # t-614: the unread-bytes peer test polls with a bound for the peer's end, which macOS kqueue may not show at once
 1749 yard/src/worker/runner.rs
@@ -857,13 +857,13 @@
 1229 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-719: the worker's register names its protocol and build (on top of main's 2759)
-2765 yard/src/worker/mod.rs
+503 yard/src/worker/mod.rs
 # t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
 1720 yard/src/service/console.rs
 # t-304: after merging main, the drawing walk holds this branch's covers list beside main's under-the-bar mask
 1674 app/src/ui_tests.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
-5555 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
 394 yard/src/dispatcher.rs
 # t-639: Lanes::adopt gains a rewritten parameter, passed through to the conductor and its two tests' calls
@@ -935,10 +935,10 @@
 755 yard/src/service/mod.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
 # t-702: the fold counts check.ceilings_raised as a passed check whose commit is the new head
-5563 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-702: includes the tests of yard's own ceiling raise (end_to_end/ceilings_raise.rs)
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
-5557 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-659: park_clean keys and the boxed read_config, as merged with main (D-659-9)
 7139 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-9)
@@ -1025,7 +1025,7 @@
 # t-890: the close tests name the new --into field of ticket close
 2194 yard/src/cli/tests/tickets.rs
 # t-530: job result literals gain `node`, and the test of a renamed job node being gone
-5718 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-530: job result event literals gain their `node` field
 # t-530: job result event literals gain their `node` field
 1964 yard/tests/position_fold.rs
@@ -1064,7 +1064,7 @@
 # t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
 1226 yard/src/conductor/drive.rs
 # t-702: the fold skips check.file_size_only and takes check.ceilings_raised as the new head, not a passed check
-5573 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-702: the ceiling-raise end-to-end tests, on top of the merges of main
 # t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
@@ -1077,7 +1077,7 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 1226 yard/src/conductor/drive.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
-5607 yard/src/conductor/position.rs
+638 yard/src/conductor/position.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 7160 yard/src/config.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
@@ -1579,6 +1579,40 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+5349 yard/src/activations.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+4842 yard/src/brief.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+2198 yard/src/cli.rs
+# t-961: event docs moved in from the events table of docs/contracts.md
+1638 yard/src/conductor/event.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1511 yard/src/conductor/pipeline_load.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1842 yard/src/ports/git/fake.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1772 yard/src/ports/github/fake.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1586 yard/src/service/tools.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+2941 yard/src/settings.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1693 yard/src/store/activations.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1989 yard/src/store/commitments.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1542 yard/src/store/experiment.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1727 yard/src/store/mod.rs
+# t-961: event docs moved in from the events table of docs/contracts.md
+1532 yard/src/store/parks.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1873 yard/src/store/standup.rs
+# t-961: event docs moved in from the events table of docs/contracts.md
+2838 yard/src/store/tickets.rs
+# t-961: the module map entry of docs/contracts.md moved into its //! header
+1504 yard/tests/end_to_end.rs
 # t-967: the remote copy lets a job that ended `stopped` with no files through, like `lost`
 1556 yard/src/ports/job_runner/remote.rs
 # t-937: the slug general is reserved for General (D-937-2), after merging main

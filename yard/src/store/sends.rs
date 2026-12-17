@@ -14,6 +14,10 @@
 //! Only what a role or the owner wrote is sent: never a post a lane's token
 //! wrote, a record `yardd` writes (a park, a due post, an event, an action),
 //! or outside text, which `yardd` posts as its own.
+//!
+//! Holds: The `sends` queue.
+//!
+//! Edit it for: What is queued for a running session.
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::json;
@@ -24,7 +28,12 @@ use super::{Activation, ActivationState, OWNER, Post, PostKind, Store, StoreErro
 use crate::ports::job_runner::JobKind;
 use crate::types::{JobId, TicketId, Timestamp};
 
-/// The event a delivery appends to a ticket's record.
+/// The event a delivery appends to a ticket's record: `yardd` gave a running
+/// job of the ticket a decision or a note to the lane and its supervisor
+/// answered `sent` or `held` (`docs/design/harness.md` section 2). `job` is the
+/// job's key; `decision` (`D-<ticket>-<n>` or `P-<post>`) or `post` (a note's
+/// id) is what was given; `how` is `mid_run` or `at_end`. Not under the claim;
+/// the conductor skips it.
 pub const MESSAGE_DELIVERED: &str = "message.delivered";
 
 /// The addressee of a note to the job doing a ticket's work now.

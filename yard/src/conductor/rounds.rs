@@ -1,5 +1,9 @@
 //! Round counting. A round is one fix and its scoped verify; round `n` is the
 //! ticket's `n`th fix. The build and the first review are not a round.
+//!
+//! Holds: `Rounds`, `Limit`.
+//!
+//! Edit it for: The round brakes.
 
 /// From this round on, each new round raises an alert to the roles. The lane
 /// keeps working.

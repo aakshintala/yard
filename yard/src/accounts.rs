@@ -1,4 +1,6 @@
 //! Unix users and groups by name and by id, from the system's databases.
+//!
+//! Edit it for: A lookup of a user or group.
 
 use std::ffi::{CStr, CString};
 

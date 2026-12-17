@@ -2,6 +2,9 @@
 //! under their content hash between launches, decoded for drawing, and the owner's own fitted to
 //! `yardd`'s limits before it is sent, as the console fits it (t-367). `yardd` still checks every
 //! picture: fitting only saves the owner a refusal.
+//!
+//! They are kept in `pictures/` beside the settings, and fitted as the console fits them: 1024
+//! pixels a side, 512 KB.
 
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
