@@ -1322,19 +1322,22 @@ impl Git for LiveGit {
         {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
-            // A commit the clone already holds is used as it is: the branch
-            // may have been rewritten or deleted since it was read (t-914).
-            let probe = format!("{}^{{commit}}", descendant.0);
-            let held = self.run(path, &["cat-file", "-e", &probe])?.code == Some(0);
-            if !held {
+            // Commits the clone already holds are used as they are: the
+            // branch may have been rewritten or deleted since it was read
+            // (t-914). The branch is fetched only when one of the two is
+            // missing, and a commit it does not bring is fetched by its own
+            // name; a failed branch fetch is an error only if that fails.
+            let held = |sha: &CommitSha| -> Result<bool, PortError> {
+                let probe = format!("{}^{{commit}}", sha.0);
+                Ok(self.run(path, &["cat-file", "-e", &probe])?.code == Some(0))
+            };
+            if !(held(ancestor)? && held(descendant)?) {
                 let target = self.upstream(path, &worktree.branch)?;
-                let fetched = self.git(path, &["fetch", "--quiet", REMOTE, &target]);
-                // Not on the branch any more: take it by its own name. A
-                // failed branch fetch is an error only when that fails too.
-                let on_branch =
-                    fetched.is_ok() && self.run(path, &["cat-file", "-e", &probe])?.code == Some(0);
-                if !on_branch {
-                    self.git(path, &["fetch", "--quiet", REMOTE, &descendant.0])?;
+                let _ = self.git(path, &["fetch", "--quiet", REMOTE, &target]);
+                for sha in [descendant, ancestor] {
+                    if !held(sha)? {
+                        self.git(path, &["fetch", "--quiet", REMOTE, &sha.0])?;
+                    }
                 }
             }
         }

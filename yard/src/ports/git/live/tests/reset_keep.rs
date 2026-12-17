@@ -108,3 +108,28 @@ fn a_captured_head_already_held_is_used_though_the_branch_was_deleted() {
     sandbox.git.reset_keep(&worktree, &after).unwrap();
     assert_eq!(sandbox.git.current_head(&worktree).unwrap(), after);
 }
+
+#[test]
+fn an_ancestor_the_clone_lacks_is_fetched_though_the_descendant_is_held() {
+    let sandbox = Sandbox::new();
+    let (worktree, before, after) = pushed_from_another_clone(&sandbox);
+    // The clone holds `after`, not what the branch is moved to next.
+    assert!(sandbox.git.is_ancestor(&worktree, &before, &after).unwrap());
+    let other = sandbox.root.join("other");
+    sandbox.run(&other, &["reset", "--quiet", "--hard", &before.0]);
+    sandbox.write(&other, "old", "three\n");
+    sandbox.run(&other, &["commit", "--quiet", "-am", "third"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "--force", "origin", "fix/thing"],
+    );
+    let seen = CommitSha(
+        sandbox
+            .run(&other, &["rev-parse", "HEAD"])
+            .trim()
+            .to_string(),
+    );
+
+    // `seen` is unknown to the clone: it is fetched, and is not an ancestor.
+    assert!(!sandbox.git.is_ancestor(&worktree, &seen, &after).unwrap());
+}

@@ -534,6 +534,15 @@ fn a_head_that_cannot_be_read_after_the_move_puts_the_worktree_back() {
 }
 
 #[test]
+fn a_commit_made_between_the_move_and_its_check_is_kept() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    world.git.leave_unchanged_for(3);
+    world.git.move_head_after_reset_keep(&sha("c9"));
+    adoption_refused_at_the_move(&world, ticket, "is left there", &sha("c9"));
+}
+
+#[test]
 fn a_failing_move_leaves_the_ticket_parked_and_a_second_adopt_succeeds() {
     let world = World::new();
     let (ticket, pushed) = parked_pushed_from_outside(&world);

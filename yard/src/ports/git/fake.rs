@@ -209,6 +209,7 @@ pub struct FakeGit {
     edit_at_reset_keep: Cell<bool>,
     /// The head read after the next `reset_keep` fails, once (a worker gone).
     head_fails_after_reset_keep: Cell<u8>,
+    head_moves_after_reset_keep: RefCell<Option<CommitSha>>,
     /// What the next `discard_strays` finds, and each discard so far: the
     /// head it reset to and the paths it found.
     strays: RefCell<Vec<String>>,
@@ -343,6 +344,7 @@ impl FakeGit {
             dirty: Cell::new(None),
             edit_at_reset_keep: Cell::new(false),
             head_fails_after_reset_keep: Cell::new(0),
+            head_moves_after_reset_keep: RefCell::new(None),
             strays: RefCell::new(Vec::new()),
             discards: RefCell::new(Vec::new()),
             fail_discard: Cell::new(false),
@@ -515,6 +517,12 @@ impl FakeGit {
     /// which live git refuses to overwrite.
     pub fn edit_before_reset_keep(&self) {
         self.edit_at_reset_keep.set(true);
+    }
+
+    /// Move the head to `head` right after the next `reset_keep`, as a commit
+    /// made by someone else before the head is read again.
+    pub fn move_head_after_reset_keep(&self, head: &CommitSha) {
+        *self.head_moves_after_reset_keep.borrow_mut() = Some(head.clone());
     }
 
     /// Make the head read right after the next `reset_keep` fail, once, as a
@@ -1606,6 +1614,9 @@ impl Git for FakeGit {
         self.reset(worktree, to)?;
         if self.head_fails_after_reset_keep.get() == 1 {
             self.head_fails_after_reset_keep.set(2);
+        }
+        if let Some(head) = self.head_moves_after_reset_keep.borrow_mut().take() {
+            *self.head.borrow_mut() = Some(head);
         }
         Ok(())
     }

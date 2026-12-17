@@ -1714,3 +1714,9 @@
 1611 yard/src/worker/protocol.rs
 # t-914 adopt from another clone
 1922 yard/src/worker/runner.rs
+# t-914 a commit made after the adoption move is kept
+1992 yard/src/ports/git/fake.rs
+# t-914 both operands of the ancestry check are held
+1581 yard/src/ports/git/live/port.rs
+# t-914 a commit made after the adoption move is kept
+1591 yard/tests/end_to_end/adoption_and_notes.rs

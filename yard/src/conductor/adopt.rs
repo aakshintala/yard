@@ -234,14 +234,18 @@ fn move_worktree(
         ));
     }
     git.reset_keep(worktree, shown).map_err(|e| e.to_string())?;
-    // A head that cannot be read after the move is put back like a wrong one.
+    // A head that cannot be read after the move is put back like a wrong one;
+    // a head that is not the one the move made is someone's commit, and is
+    // kept.
     let back = |why: String| match git.reset_keep(worktree, head) {
         Ok(()) => why,
         Err(e) => format!("{why}, and the worktree could not be put back at {head}: {e}"),
     };
     match git.current_head(worktree) {
         Ok(at) if &at == shown => Ok(()),
-        Ok(at) => Err(back(format!("the worktree's head is {at}, not {shown}"))),
+        Ok(at) => Err(format!(
+            "the worktree's head is {at}, not {shown}; it is left there"
+        )),
         Err(e) => Err(back(format!("the head was not read after the move: {e}"))),
     }
 }
