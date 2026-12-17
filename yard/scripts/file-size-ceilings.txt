@@ -1775,7 +1775,8 @@
 2185 yard/src/service/slot.rs
 # t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its job without a group, and its round-trip test follows, on top of main's growth
 # t-955: grew 1636 -> 1641 lines
-1641 yard/src/worker/protocol.rs
+# t-955: grew 1641 -> 1642 lines
+1642 yard/src/worker/protocol.rs
 # t-848 (review fixes): the runner passes the hold's start to expiry, on top of main's growth
 1864 yard/src/worker/runner.rs
 # t-859: the review order names the wip ref; a later merge of main grew remote.rs again
@@ -2124,7 +2125,8 @@
 # t-955: grew 2004 -> 2005 lines
 2005 yard/docs/design/console-api.md
 # t-786: the console rows for the Needs you opening and the Yard rows: grew 2004 -> 2008 lines
-2008 yard/docs/design/console-api.md
+# t-955: grew 2008 -> 2009 lines
+2009 yard/docs/design/console-api.md
 # t-963: the conductor test probe in run, and the two-path settings test
 1160 yard/src/conductor/drive.rs
 # t-963: the test that runs both production paths on the every-key config
