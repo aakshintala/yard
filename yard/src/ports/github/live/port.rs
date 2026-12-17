@@ -577,6 +577,9 @@ impl GitHub for LiveGitHub {
         for asked in runs {
             let id = asked.run;
             let Some(run) = listed.iter().find(|run| run.id == id) else {
+                if !requested.is_empty() {
+                    break;
+                }
                 return Ok(Rerun::Refused(format!(
                     "no CI run {id} on {commit} to rerun"
                 )));
@@ -620,6 +623,11 @@ impl GitHub for LiveGitHub {
                 }
             }
             if matches!(answer.status, 403 | 404 | 422) {
+                // The runs already taken stay asked: only a refusal of
+                // every run is a refusal.
+                if !requested.is_empty() {
+                    break;
+                }
                 return Ok(Rerun::Refused(format!(
                     "{}: {}",
                     answer.status,

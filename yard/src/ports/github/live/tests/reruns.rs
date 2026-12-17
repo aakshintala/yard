@@ -816,6 +816,35 @@ fn rerun_failed_jobs_refused_by_github_is_refused() {
     );
 }
 
+/// GitHub takes run 1 and refuses run 2: the run taken stays asked and is
+/// waited on, the ask is not declined whole (t-994).
+#[test]
+fn a_refusal_after_a_taken_run_keeps_the_taken_run() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(
+            1,
+            &[(1, 2, "completed", FAILURE), (2, 2, "completed", FAILURE)],
+        ),
+        first_attempt_jobs(1, 1, &[]),
+        rerun_post(1, 201, "{}"),
+        first_attempt_jobs(2, 1, &[]),
+        rerun_post(2, 403, r#"{"message": "forbidden"}"#),
+    ]);
+    let asked = [
+        RunAttempt { run: 1, attempt: 2 },
+        RunAttempt { run: 2, attempt: 2 },
+    ];
+    assert_eq!(
+        rerun_jobs_c1(&stub, "rerun-jobs-partial", &asked),
+        Rerun::Requested {
+            runs: vec![RunAttempt { run: 1, attempt: 3 }],
+            tests: Vec::new()
+        }
+    );
+}
+
 /// failed_runs names each failed run at its latest attempt, and waits while
 /// an unfinished run already has a failed job (t-994).
 #[test]

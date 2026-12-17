@@ -4,7 +4,7 @@
 
 use super::super::position::CiFailure;
 use super::*;
-use crate::ports::github::{FailedRuns, RunAttempt};
+use crate::ports::github::FailedRuns;
 use crate::store::earlier_handoffs_section;
 
 /// The brief section a `fix_ci` job is added, in the briefs dir:
@@ -247,28 +247,11 @@ impl Conductor<'_> {
                 logs: Vec::new(),
             }));
         }
-        let took = |run: &RunAttempt| {
-            let before = asked.iter().find(|before| before.run == run.run);
-            before.is_some_and(|before| run.attempt > before.attempt)
-        };
-        let landed = Reruns {
-            runs: past.runs.iter().copied().filter(took).collect(),
-            tests: past.tests,
-        };
-        let again: Vec<RunAttempt> = asked
-            .iter()
-            .copied()
-            .filter(|before| !landed.runs.iter().any(|run| run.run == before.run))
-            .collect();
-        if again.is_empty() {
-            let answer = Rerun::Requested {
-                runs: Vec::new(),
-                tests: Vec::new(),
-            };
-            return self.rerun_answered(ticket, commit, checks, landed, answer);
-        }
-        let answer = github.rerun_failed_jobs(&ticket.repo, commit, &again)?;
-        self.rerun_answered(ticket, commit, checks, landed, answer)
+        // One ask names every run: a run past its recorded attempt took
+        // the request and is read back at its attempt with no POST, a run
+        // still on it is sent again. The tests named are the asked runs'.
+        let answer = github.rerun_failed_jobs(&ticket.repo, commit, asked)?;
+        self.rerun_answered(ticket, commit, checks, Reruns::default(), answer)
     }
 
     /// Record GitHub's `answer` to a flake rerun, with the runs `landed`

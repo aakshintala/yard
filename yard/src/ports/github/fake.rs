@@ -1279,16 +1279,40 @@ impl GitHub for FakeGitHub {
         commit: &CommitSha,
         runs: &[RunAttempt],
     ) -> Result<Rerun, PortError> {
-        if let Some(answer) = self.next_rerun.take() {
-            return Ok(answer);
+        // A run past the attempt asked of took a rerun already: it is
+        // reported at its attempt, as the live port does, and not rerun.
+        let asked = |run: &RunAttempt| {
+            runs.iter()
+                .any(|r| r.run == run.run && run.attempt <= r.attempt)
+        };
+        // Only a request that would be sent meets a scripted answer or
+        // death: a run already past its attempt sends nothing.
+        let sends = self
+            .extra_runs
+            .borrow()
+            .iter()
+            .any(|(on, run, _)| on == commit && asked(run))
+            || self.prs.borrow().iter().any(|pr| {
+                pr.head == *commit
+                    && pr.checks.iter().any(|check| {
+                        check.state == CheckState::Failed && check.run.as_ref().is_none_or(asked)
+                    })
+            });
+        if sends {
+            if let Some(answer) = self.next_rerun.take() {
+                return Ok(answer);
+            }
+            if self.fail_before_rerun.replace(false) {
+                return Err(failed(format!("the pass died before rerunning {commit}")));
+            }
         }
-        if self.fail_before_rerun.replace(false) {
-            return Err(failed(format!("the pass died before rerunning {commit}")));
-        }
-        let asked = |run: &RunAttempt| runs.iter().any(|r| r.run == run.run);
+        let mut now: Vec<RunAttempt> = Vec::new();
         for (on, run, _) in self.extra_runs.borrow_mut().iter_mut() {
-            if on == commit && asked(run) {
-                run.attempt += 1;
+            if on == commit && runs.iter().any(|r| r.run == run.run) {
+                if asked(run) {
+                    run.attempt += 1;
+                }
+                now.push(*run);
             }
         }
         for pr in self.prs.borrow_mut().iter_mut() {
@@ -1296,24 +1320,29 @@ impl GitHub for FakeGitHub {
                 continue;
             }
             for check in pr.checks.iter_mut() {
-                if check.state != CheckState::Failed {
+                let Some(run) = check.run.as_mut() else {
+                    if check.state == CheckState::Failed && runs.iter().any(|r| r.run == 1) {
+                        check.run = Some(RunAttempt { run: 1, attempt: 2 });
+                        check.state = CheckState::Pending;
+                        now.push(RunAttempt { run: 1, attempt: 2 });
+                    }
                     continue;
-                }
-                let run = check.run.get_or_insert(RunAttempt { run: 1, attempt: 1 });
-                if asked(run) {
+                };
+                if check.state == CheckState::Failed && asked(run) {
                     check.state = CheckState::Pending;
                     run.attempt += 1;
                 }
+                if runs.iter().any(|r| r.run == run.run) && !now.contains(run) {
+                    now.push(*run);
+                }
             }
         }
-        let after = runs.iter().map(|run| RunAttempt {
-            run: run.run,
-            attempt: run.attempt + 1,
-        });
-        let runs = after.collect();
-        self.reruns.borrow_mut().push(commit.clone());
-        if self.die_after_rerun.replace(false) {
-            return Err(failed(format!("the pass died after rerunning {commit}")));
+        let runs = now;
+        if sends {
+            self.reruns.borrow_mut().push(commit.clone());
+            if self.die_after_rerun.replace(false) {
+                return Err(failed(format!("the pass died after rerunning {commit}")));
+            }
         }
         let tests = self.failed_tests.borrow();
         let found = tests.iter().find(|(on, _)| on == commit);
