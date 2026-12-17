@@ -1500,3 +1500,7 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-864: its order literal names passed_test_pattern, and main grew it first
+1615 yard/src/worker/protocol.rs
+# t-864: its runner literal names passed_test_pattern, and main grew it first
+2904 yard/tests/job_end.rs
