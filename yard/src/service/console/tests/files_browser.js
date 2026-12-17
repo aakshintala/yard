@@ -8,10 +8,12 @@
    - far.example, an unlisted host, whose server records every connection, whatever is sent on it.
    Each file (in the Rust test) reports what it could do by loading a script from the listed host, then tries to
    leave one way: by the top window's address, a link, or its frame's address. A blocked navigation can leave the
-   frame on an error page, so each way has a file of its own. Nothing here waits a fixed time for an escape: a file
-   sends `attempted.js` to the listed host right after it made its attempt, and the run goes on only when that arrived
-   and, for a `frame` file, the browser logged the viewer's frame-src refusing its navigation to far.example; a file that never gets there
-   fails the run. This prints one JSON line:
+   frame on an error page, so each way has a file of its own. Nothing here waits a fixed time for an escape: a `top`
+   file sends `attempted.js` to the listed host right after it made its attempt, and the run goes on only when that
+   arrived; a `frame` file goes on only when the browser logged the viewer's frame-src refusing its navigation to
+   far.example. A `frame` file's `attempted.js` is not waited for: its blocked navigation swaps the frame's document
+   for an error page, and on a loaded host that can land before the request leaves, which drops it (t-749). The
+   refusal is logged only once the attempt, the file's last step, was made. A file that never gets there fails the run. This prints one JSON line:
    {"reports": [<what each file saw>], "far": [<what reached far.example>], "bare": [<connections that carried nothing>]}. */
 const fs = require("node:fs");
 const http = require("node:http");
@@ -118,9 +120,10 @@ const listen = server => new Promise(r => server.listen(0, "127.0.0.1", () => r(
     phase = "file " + n;
     await send("Page.navigate", { url: `${base}/files/${id}` });
     await until(`file ${n} never reported`, () => reports.length > n);
-    // The file tries to leave after it reports, and says so once it has tried.
-    await until(`file ${n} never finished its attempts`, () => attempted.includes(phase));
+    // The file tries to leave after it reports. A `top` file says so once it has tried; a `frame` file's word can be
+    // lost to its own blocked navigation, so the browser's refusal of that navigation stands for it (t-749).
     if (way === "frame") await until(`the browser never blocked file ${n}'s frame`, () => framesBlocked.includes(phase));
+    else await until(`file ${n} never finished its attempts`, () => attempted.includes(phase));
   }
   // Killing the browser drops the reports it has not sent yet, so stay up until the Rust test has read them
   // (it writes `release` then), or for a minute at most.

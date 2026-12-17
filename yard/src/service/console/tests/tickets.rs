@@ -600,7 +600,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         .unwrap()
         .id;
 
-    // Flight, as t-41: waiting on CI.
+    // Flight, as t-41: in review (the push is recorded, no review is).
     at(&world, 1_796_216_280_000);
     to_ci(&world, flight, 5302);
     world
@@ -650,7 +650,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(
         rows,
         [
-            row(flight, "flight", "waiting on CI", "normal"),
+            row(flight, "flight", "in review", "normal"),
             row(
                 parked,
                 "parked",
@@ -722,16 +722,24 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         one["done_when"],
         json!(["The notice fades after 10 s", "docs/tui.md states it"])
     );
-    // Running: its build phase is open, and ends in what it does now.
-    assert_eq!(phased(&one), pairs(&[("Filed", "done"), ("Build", "now")]));
+    // Running: the PR is open and no review is recorded, so the review
+    // round is open, and ends in what it does now.
+    assert_eq!(
+        phased(&one),
+        pairs(&[
+            ("Filed", "done"),
+            ("Build", "done"),
+            ("Review round 1", "now")
+        ])
+    );
     let (phase, step) = last(&one);
     assert_eq!(
         (&phase["to"], &phase["outcome"]),
-        (&Value::Null, &json!("Waiting on CI"))
+        (&Value::Null, &json!("In review"))
     );
     assert_eq!(
         (&step["kind"], &step["text"]),
-        (&json!("running"), &json!("Waiting on CI"))
+        (&json!("running"), &json!("In review"))
     );
     assert_eq!(one["phases"][0]["to"], phase["from"]);
     assert_eq!(one["closed_at"], Value::Null);

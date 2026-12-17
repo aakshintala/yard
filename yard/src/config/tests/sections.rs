@@ -366,16 +366,15 @@ fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
 }
 
 #[test]
-fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+fn idle_close_days_is_gone_so_a_config_that_sets_it_is_refused() {
+    // Threads never close (console-api.md, The board), so nothing closes
+    // one for being idle (t-695).
     let text = testing::text("yard.db");
-    let none = Config::parse(&text, Path::new("")).unwrap();
-    assert_eq!(none.idle_close_days(), 0, "no console section");
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
-    let omitted = Config::parse(&on, Path::new("")).unwrap();
-    assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+    Config::parse(&on, Path::new("")).unwrap();
     let set = format!("{on}idle_close_days = 14\n");
-    let config = Config::parse(&set, Path::new("")).unwrap();
-    assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("idle_close_days"), "{error}");
 }
 
 #[test]
@@ -855,10 +854,10 @@ fn an_app_takes_exactly_one_of_key_path_and_key_credential() {
 
 #[test]
 fn a_missing_key_is_an_error() {
-    let text = testing::text("yard.db").replacen("check = \"cargo test\"\n", "", 1);
+    let text = testing::text("yard.db").replacen("base_branch = \"main\"\n", "", 1);
     let error = Config::parse(&text, Path::new("")).unwrap_err();
     assert!(
-        error.to_string().contains("missing field `check`"),
+        error.to_string().contains("missing field `base_branch`"),
         "{error}"
     );
 }

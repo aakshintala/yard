@@ -38,7 +38,7 @@ pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thr
 }
 
 /// `POST <origin>/api/topics/<id>/reply` with `text`, quoting the post `reply_to` names, or
-/// nothing.
+/// nothing, and tagging the roles `tags` names (the pills the owner picked; console-api.md).
 pub fn reply(
     fetch: &dyn Fetch,
     origin: &str,
@@ -46,9 +46,10 @@ pub fn reply(
     text: &str,
     files: &[u64],
     reply_to: Option<u64>,
+    tags: &[String],
 ) -> Result<(), WriteError> {
     let body = serde_json::json!({
-        "text": text, "reply_to": reply_to, "tags": [], "files": files,
+        "text": text, "reply_to": reply_to, "tags": tags, "files": files,
     });
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
@@ -506,7 +507,9 @@ mod tests {
     #[test]
     fn a_thread_reads_its_refs_and_a_fixture_without_them_reads_none() {
         let fake = Fake::console();
-        assert!(get(&fake, ORIGIN, 1).unwrap().refs.is_empty());
+        let older = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
+        fake.serve("/api/topics/501", older.to_string());
+        assert!(get(&fake, ORIGIN, 501).unwrap().refs.is_empty());
         let body = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": [], "refs": [
             {"id": "t-9", "title": "Nine", "state": "parked", "made_here": true,
              "waits_on_owner": true, "ref": "t-9"},
@@ -561,7 +564,7 @@ mod tests {
     fn a_reply_is_json_with_nothing_quoted() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None, &[]).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         let (method, url, body) = &written[0];
@@ -575,10 +578,20 @@ mod tests {
     }
 
     #[test]
+    fn a_reply_tags_the_roles_named() {
+        let fake = Fake::console();
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        let tags = ["surveyor".to_owned(), "design".to_owned()];
+        reply(&fake, ORIGIN, 10, "@surveyor @design", &[], None, &tags).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
+        assert_eq!(body["tags"], serde_json::json!(["surveyor", "design"]));
+    }
+
+    #[test]
     fn a_reply_carries_the_post_it_quotes() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18)).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18), &[]).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
         assert_eq!(body["reply_to"], 18);
     }
@@ -600,12 +613,12 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[]),
             Err(WriteError::Refused("closed".into()))
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[]),
             Err(WriteError::SignIn)
         );
     }

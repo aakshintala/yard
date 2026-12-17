@@ -823,7 +823,7 @@ impl World {
         };
         match self.rng.below(12) {
             0 | 1 if facts.worktree.is_some() => self.git_head = Some(self.commit("h")),
-            2 => {
+            2 if !self.parked => {
                 let thread = self.rng.below(3);
                 self.push(Event::Other {
                     name: "board.posted".to_string(),
@@ -868,13 +868,13 @@ impl World {
                 reason: "won't do".to_string(),
                 by: "surveyor".to_string(),
             }),
-            9 if facts.worktree.is_some() && facts.raised.is_none() => {
+            9 if facts.worktree.is_some() && facts.raised.is_none() && !self.parked => {
                 self.push(Event::TierRaised {
                     to: Tier::Deep,
                     paths: vec!["src/store/mod.rs".to_string()],
                 })
             }
-            10 => self.push(Event::JobRetried {
+            10 if !self.parked => self.push(Event::JobRetried {
                 job: JobId(self.jobs),
                 kind: JobKind::Build,
                 rule: "harness refused".to_string(),
@@ -1007,6 +1007,7 @@ impl World {
                     })
                     .collect();
                 Event::RerunRequested {
+                    checks: Vec::new(),
                     commit: pushed,
                     tests: vec!["flaky::test".to_string()],
                     runs,
@@ -1270,6 +1271,7 @@ fn any_event(rng: &mut Rng) -> Event {
         10 => Event::PrOpened { pr: PrNumber(5) },
         11 => Event::CiPassed { commit },
         12 => Event::RerunRequested {
+            checks: Vec::new(),
             commit,
             tests: vec!["a".to_string()],
             runs: vec![RunAttempt {

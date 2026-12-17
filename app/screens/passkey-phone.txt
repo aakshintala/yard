@@ -1,7 +1,6 @@
 passkey "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Passkey" 79 14 295 21 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Passkey" 68 14 306 21 bg=#e0e0e0 ink=#202020
 - "laptop" 24 62 342 16 bg=#e0e0e0 ink=#202020 label="Name"
 - "Rename" 28 94 50 20 bg=#e0e0e0 ink=#202020
 - "Remove" 110 94 50 20 bg=#e0e0e0 ink=#a04040

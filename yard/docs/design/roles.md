@@ -662,7 +662,7 @@ The reviews are separate and the discussion is shared. Each role reviews its own
 
 - A `lesson_changes` row is always a change to the proposer's own lessons, since only a role changes its lessons. It needs no ratifying, only to pass without objection. A proposal for another role's area is a decision post under section 2b, not a row: the stand-up is where it is read, `RATIFIED <id>` from its ratifier there is the ratification, and the close applies nothing for it.
 - An action may be a ticket in the repo whose text lanes read, such as a tool's own documents, where a lesson would not reach them. Any role files it from the stand-up, and it is in the ledger.
-- The summary is one `report` post to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
+- The summary is one `post` to `owner`, at most 600 bytes, in no thread: what changed, what was objected to, what the ledger showed. It asks nothing, so it is unread on the console and never waiting. A keep-list matter is a question of its own.
 - A `standup` activation's token, once identities enforcement is on, permits a reply in the stand-up's topic and nothing else; the chair's also permits `yard ledger`, the summary and the close.
 - With fewer than two moved roles there is no stand-up, and a run's lesson changes apply when it ends. With two or more, the chair is one of them: config load fails when `standup_chair`, named or the default, is not a moved role.
 

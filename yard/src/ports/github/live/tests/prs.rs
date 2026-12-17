@@ -296,6 +296,54 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
 }
 
 #[test]
+fn a_403_on_a_workflow_editing_merge_is_not_a_plain_failure() {
+    // t-909: GitHub refuses the App's merge of a PR that edits
+    // `.github/workflows/` with 403. The port gives it as `Failed`, which the
+    // conductor reads as an unknown outcome or a pass error and retries.
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            merge,
+            403,
+            r#"{"message": "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "merge-403");
+    let head = CommitSha("c1".to_string());
+    let error = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &Squash::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, PortError::WorkflowRefused { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_403_about_other_workflow_permissions_is_a_plain_failure() {
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            merge,
+            403,
+            r#"{"message": "workflow permissions are insufficient to access this repository"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "merge-403-other");
+    let head = CommitSha("c1".to_string());
+    let error = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &Squash::default())
+        .unwrap_err();
+    assert!(matches!(error, PortError::Failed { .. }), "{error}");
+}
+
+#[test]
 fn merge_sends_the_repos_merge_method() {
     let merge = "PUT /repos/example/widgets/pulls/7/merge";
     let merged = r#"{"sha": "m1", "merged": true, "message": "Pull Request successfully merged"}"#;

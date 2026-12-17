@@ -1,15 +1,25 @@
+//! The fake GitHub: PRs, checks, runs, reviews and issues held in memory, that a
+//! test sets and reads.
+//!
+//! Edit it for: A change to the `GitHub` port, in the same PR as `mod.rs`, or a
+//! new state a test needs to stage.
+
 use std::cell::{Cell, RefCell};
 
 use super::{
-    ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog, GitHub, Issue,
-    IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue,
-    PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, RunJob, Squash, WorkflowRun,
+    ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog,
+    GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr,
+    PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, RunJob, Squash,
+    WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
 
 /// The login the fake's own issues carry.
 pub const OWN_LOGIN: &str = "yard-agents[bot]";
+
+/// Each run [`FakeGitHub`] cancelled or reran, oldest first.
+type RunActs = Vec<(&'static str, RunAttempt)>;
 
 /// GitHub held in memory. A PR opens with one check, `ci`, passing unless a
 /// test says otherwise with [`FakeGitHub::open_with`], unless the
@@ -43,6 +53,8 @@ pub struct FakeGitHub {
     await_loss: Cell<bool>,
     merge_on_close: Cell<bool>,
     die_after_merge: Cell<bool>,
+    /// Whether merges are refused as for a PR that changes a workflow file.
+    refuse_workflow: Cell<bool>,
     /// How the next merge call times out: the state it leaves the PR in,
     /// and how many PR reads after it fail.
     merge_times_out: Cell<Option<(PrState, u32)>>,
@@ -63,6 +75,8 @@ pub struct FakeGitHub {
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
     reruns: RefCell<Vec<CommitSha>>,
     extra_runs: RefCell<Vec<(CommitSha, RunAttempt, bool)>>,
+    /// What [`GitHub::active_runs`] lists, and each run cancelled or rerun.
+    fix_runs: RefCell<(Vec<ActiveRun>, RunActs)>,
     next_rerun: RefCell<Option<Rerun>>,
     base: Cell<BaseCi>,
     /// What [`GitHub::base_failed`] and [`GitHub::base_head`] answer.
@@ -106,6 +120,9 @@ pub struct FakeGitHub {
     run_jobs: RefCell<Vec<(RunAttempt, Vec<RunJob>)>>,
     /// Whether both reads fail, as GitHub not answering does.
     fail_workflow_reads: Cell<bool>,
+    fail_cancel: Cell<bool>,
+    cancels_attempt: Cell<Option<u32>>,
+    before_cancel: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// How many times either read was asked.
     workflow_reads: Cell<u32>,
     /// The PRs [`GitHub::mark_ready`] marked ready, in order.
@@ -163,6 +180,7 @@ impl FakeGitHub {
             await_loss: Cell::new(false),
             merge_on_close: Cell::new(false),
             die_after_merge: Cell::new(false),
+            refuse_workflow: Cell::new(false),
             merge_times_out: Cell::new(None),
             on_read: RefCell::new(None),
             read_failures: Cell::new(0),
@@ -176,6 +194,7 @@ impl FakeGitHub {
             failed_logs: RefCell::new(Vec::new()),
             reruns: RefCell::new(Vec::new()),
             extra_runs: RefCell::new(Vec::new()),
+            fix_runs: RefCell::new((Vec::new(), Vec::new())),
             next_rerun: RefCell::new(None),
             base: Cell::new(BaseCi::Green),
             base_failed: RefCell::new((None, Vec::new())),
@@ -201,6 +220,9 @@ impl FakeGitHub {
             workflow_runs: RefCell::new(Vec::new()),
             run_jobs: RefCell::new(Vec::new()),
             fail_workflow_reads: Cell::new(false),
+            fail_cancel: Cell::new(false),
+            cancels_attempt: Cell::new(None),
+            before_cancel: RefCell::new(None),
             workflow_reads: Cell::new(0),
             marked_ready: RefCell::new(Vec::new()),
             ready_failures: RefCell::new(Default::default()),
@@ -268,6 +290,16 @@ impl FakeGitHub {
         runs.push((workflow.to_string(), run));
     }
 
+    /// The runs in progress [`GitHub::active_runs`] lists.
+    pub fn set_active_runs(&self, runs: Vec<ActiveRun>) {
+        self.fix_runs.borrow_mut().0 = runs;
+    }
+
+    /// Each run cancelled (`"cancel"`) or rerun (`"rerun"`), in order.
+    pub fn run_acts(&self) -> RunActs {
+        self.fix_runs.borrow().1.clone()
+    }
+
     /// What [`GitHub::run_jobs`] answers for `run`.
     pub fn set_run_jobs(&self, run: RunAttempt, jobs: &[(&str, &str)]) {
         let jobs = jobs
@@ -295,6 +327,22 @@ impl FakeGitHub {
 
     /// Make [`GitHub::workflow_runs`] and [`GitHub::run_jobs`] fail, or
     /// answer again.
+    /// Run `hook` as [`GitHub::cancel_run`] is called, before it acts.
+    pub fn before_cancel(&self, hook: impl Fn() + Send + 'static) {
+        *self.before_cancel.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// Make [`GitHub::cancel_run`] cancel attempt `attempt` of the run it is
+    /// asked for: the run was rerun after it was listed.
+    pub fn cancel_attempt(&self, attempt: u32) {
+        self.cancels_attempt.set(Some(attempt));
+    }
+
+    /// Make [`GitHub::cancel_run`] fail, or answer again.
+    pub fn fail_cancel(&self, fail: bool) {
+        self.fail_cancel.set(fail);
+    }
+
     pub fn fail_workflow_reads(&self, fail: bool) {
         self.fail_workflow_reads.set(fail);
     }
@@ -582,6 +630,12 @@ impl FakeGitHub {
     /// GitHub merged and before it could record the merge.
     pub fn die_after_next_merge(&self) {
         self.die_after_merge.set(true);
+    }
+
+    /// Refuse every merge from now on, while `refuse` holds, as GitHub
+    /// refuses the App's merge of a PR that changes a workflow file (t-909).
+    pub fn refuse_workflow_merges(&self, refuse: bool) {
+        self.refuse_workflow.set(refuse);
     }
 
     /// Make the next `merge` time out with no answer, leaving the PR
@@ -1035,6 +1089,15 @@ impl GitHub for FakeGitHub {
                 ),
             });
         }
+        if self.refuse_workflow.get() {
+            return Err(PortError::WorkflowRefused {
+                port: "github",
+                message: format!(
+                    "#{pr} at {head}: refusing to allow a GitHub App to create or update \
+                     workflow `.github/workflows/ci.yml` without `workflows` permission"
+                ),
+            });
+        }
         let commit = CommitSha(format!("merge-{head}"));
         snapshot.state = PrState::Merged;
         snapshot.merge_commit = Some(commit.clone());
@@ -1221,6 +1284,37 @@ impl GitHub for FakeGitHub {
         runs.sort_by_key(|run| std::cmp::Reverse((run.created_at, run.id)));
         runs.truncate(super::WORKFLOW_RUNS);
         Ok(runs)
+    }
+
+    fn active_runs(&self, _repo: &str) -> Result<Vec<ActiveRun>, PortError> {
+        Ok(self.fix_runs.borrow().0.clone())
+    }
+
+    fn cancel_run(&self, _repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        if let Some(hook) = self.before_cancel.borrow().as_ref() {
+            hook();
+        }
+        if self.fail_cancel.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        let mut fix_runs = self.fix_runs.borrow_mut();
+        // The run's current attempt, which a rerun since the listing moved.
+        let mut current = fix_runs
+            .0
+            .iter()
+            .find(|active| active.run.run == run.run)
+            .map_or(run, |active| active.run);
+        if let Some(attempt) = self.cancels_attempt.get() {
+            current.attempt = attempt;
+        }
+        fix_runs.0.retain(|active| active.run.run != run.run);
+        fix_runs.1.push(("cancel", current));
+        Ok(current)
+    }
+
+    fn rerun_run(&self, _repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.fix_runs.borrow_mut().1.push(("rerun", run));
+        Ok(())
     }
 
     fn run_jobs(&self, _repo: &str, run: RunAttempt) -> Result<Vec<RunJob>, PortError> {

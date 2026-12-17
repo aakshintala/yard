@@ -1,6 +1,5 @@
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "t-44" 79 18 295 12 bg=#e0e0e0 ink=#606060
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-44" 68 18 306 12 bg=#e0e0e0 ink=#606060
 - "Replay a Mac lane's events after a network break" 16 48 358 42 bg=#e0e0e0 ink=#202020
 ticket-block "" 16 102 358 58 bg=#e0e0e0 ink=#202020
 - "◉" 28 114 9 34 bg=#e0e0e0 ink=#202020 label="Running"

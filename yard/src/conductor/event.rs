@@ -1,5 +1,12 @@
 //! The conductor's events: the names it appends to a ticket's record and the
-//! payload each carries. `docs/contracts.md` lists them; keep the two in step.
+//! payload each carries. Each variant's doc comment is its event's
+//! definition; an event appended outside this enum is defined at the
+//! constant or call that names it. The rules every event shares (what each
+//! carries, what a node's event adds, the `reason` values) are in the
+//! Events section of `docs/contracts.md`.
+//!
+//! Edit it for: a new event or a new payload field, additions only (an old
+//! record must still read), documented on its variant.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -20,13 +27,18 @@ use crate::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, ReviewId,
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "name", content = "payload")]
 pub enum Event {
+    /// The Claim step took the ticket: `holder` is the claim's holder and
+    /// `worktree` the lane's worktree (`path`, `branch`).
     #[serde(rename = "claim.done")]
     Claimed { holder: String, worktree: Worktree },
-    /// The question pass ran; `questions` are the ones no doc answers. Empty
-    /// passes straight through; otherwise the ticket parks until
-    /// `questions.answered`. `description` is the pass's `DESCRIPTION:`
-    /// line: a missing part sends the filer one note and parks nothing.
-    /// `warning` says why a missing or malformed line was read as `ok`.
+    /// The question pass ran at claim; `questions` are the ones no doc answers.
+    /// Empty passes straight through; otherwise the ticket parks with
+    /// `questions` until `questions.answered`. `description` is the pass's
+    /// `DESCRIPTION:` line, `ok`, `problem`, `after` or `problem,after` (`ok`
+    /// on a record from before it): a missing part writes one `note` post from
+    /// `yardd` to the filer in the same transaction and parks nothing.
+    /// `warning`, present only when the line was missing or malformed, says why
+    /// it was read as `ok`.
     #[serde(rename = "questions.done")]
     QuestionsAsked {
         job: JobId,
@@ -42,22 +54,50 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
-    /// Surveyor settled the question pass's questions.
+    /// Surveyor settled the question pass's questions (its answers are
+    /// decisions on the ticket); the lane goes on. `yard answer` appends it
+    /// with `unparked`, after recording the answer as a `role` decision, in one
+    /// transaction.
     #[serde(rename = "questions.answered")]
     QuestionsAnswered { by: String },
     /// A role answered the question an author job ended with (a `question`
-    /// park). The node that asked runs again, or `then`, an earlier job node
-    /// of the ticket's pipeline, when the answer names one
-    /// (`docs/design/pipeline.md`, section 2).
+    /// park). `yard answer` appends it with `unparked`, after recording the
+    /// answer as a `role` decision, in one transaction. The node that asked
+    /// runs again; with `then` (absent when not given), that earlier `job` node
+    /// of the ticket's pipeline runs again first, whatever its rule says, until
+    /// a job of it ends done (`docs/design/pipeline.md`, section 2).
     #[serde(rename = "question.answered")]
     QuestionAnswered {
         by: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         then: Option<String>,
     },
-    /// The diagnosis ran; `report` is where its text is. `verdict` and its
-    /// fields are absent on a record from before verdicts, which reads as
-    /// a confirmed cause (`docs/design/review-rounds.md`, section 2a).
+    /// The diagnosis ran. `report` is where the job's text is; it is not read.
+    /// The rest is the verdict of the diagnosis's form (`yard job end`,
+    /// `docs/design/pipeline.md` section 3): `verdict` (`confirmed` or
+    /// `not_found`); for `confirmed`, `file`, `line`, `test` and `command` (at
+    /// least one of the two), `local` and `ci_job`, and `written` (`true`,
+    /// absent otherwise) and `test_patch` when the diagnosis wrote its test;
+    /// for `not_found`, `ruled_out` (never empty). Each is absent where the
+    /// verdict has none. A record with no `verdict` (from before verdicts)
+    /// reads as `confirmed` (`docs/design/review-rounds.md`, section 2a).
+    ///
+    /// `test_patch` is the worktree's diff against its head, untracked files
+    /// included through `git add -N`, which the conductor reads after the job;
+    /// an empty diff or one over 200 lines parks `job_failed`, and the diagnose
+    /// job's `wip.saved` carries the test to `refs/yard/wip/<branch>`
+    /// (review-rounds.md, section 2e).
+    ///
+    /// `yard job end` refuses, naming the field, a confirmed verdict with no
+    /// `cause`, `file`, `line`, `reproduce.local` or neither `reproduce.test`
+    /// nor `reproduce.command`, a `reproduce.written` other than `true`, or a
+    /// `written` one with no `test` or a non-null `command`, and a not-found
+    /// one with an empty `ruled_out`. A build after a confirmed verdict is told
+    /// the file, line and reproduction and that the reproduction must pass
+    /// (review-rounds.md, section 2a), and the `test_patch` with "The diagnosis
+    /// wrote this test and saw it fail. Keep it and make it pass; do not weaken
+    /// it." (section 2e), then the form's `symptoms`, `cause`, `ruled_out` and
+    /// `rejected`.
     #[serde(rename = "diagnose.done")]
     Diagnosed {
         job: JobId,
@@ -71,25 +111,45 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
-    /// A role ran the diagnosis once more on the `diagnose` step's `deep`
-    /// list, after a cause not found (`yard diagnose again`). Once per
-    /// ticket.
+    /// `yard diagnose again <ticket> --by <role>`, appended with `unparked` in
+    /// one transaction, released a `cause_not_found` park: the diagnosis runs
+    /// once more, on the `deep` list of `[models.diagnose]`. Once per ticket.
+    /// Refused, writing nothing, when the last record is not a
+    /// `cause_not_found` park, when the record holds a `diagnose.again`
+    /// already, or when the `deep` list is the list the first diagnosis ran on,
+    /// read from its `job.model_picked` and compared by model and provider with
+    /// effort left out. Only admin and the roles may run it.
     #[serde(rename = "diagnose.again")]
     DiagnoseAgain { by: String },
-    /// A role ruled on a `cause_not_found` park that more evidence is
-    /// needed (`yard ticket capture`): `capture` is the ticket filed for the
-    /// change that collects it. The ticket waits on a `sighting` hold, then
-    /// diagnoses again on the ordinary list (`docs/design/move.md`, 4a).
+    /// A role ruled on a `cause_not_found` park that more evidence is needed:
+    /// `yard ticket capture <ticket> --title <text> --body-file <path> --by
+    /// <role>` filed `capture`, an internal `task` ticket in the parent's repo
+    /// at tier `normal` whose body yardd ends with the parent's id,
+    /// `Refs #<issue>` and the parent's `ruled_out` list, and set the parent's
+    /// `sighting` hold; appended with `unparked` in one transaction. It
+    /// releases the park: once the hold ends, the diagnosis runs again on the
+    /// list the first one used, its brief naming each capture and its PR and
+    /// what was ruled out. Refused, writing nothing, unless the parent's open
+    /// park is `cause_not_found`, or with a blank title or body; it does not
+    /// use up `diagnose.again`; only admin and the roles may run it. The
+    /// capture's PR body says `Refs #<issue>` in place of `Closes`, so its
+    /// merge closes no issue (`docs/design/move.md`, section 4a).
     #[serde(rename = "capture.filed")]
     CaptureFiled { capture: TicketId, by: String },
-    /// A ticket closed `quiet` was opened again by a sighting on its issue:
-    /// the close and its after-merge steps stand no more, and the ticket
-    /// diagnoses again (`docs/design/move.md`, 4a).
+    /// A sighting comment on the issue of a ticket closed `quiet` opened the
+    /// ticket again: the close and its after-merge steps stand no more. The
+    /// record continues, the position goes to `diagnose` with no hold and no
+    /// park, and the diagnose brief carries the earlier `ruled_out`. Nothing
+    /// earlier is cleared. No other close is reopened: a sighting after any
+    /// other close files a new flake ticket that names the closed one
+    /// (`docs/design/move.md`, 4a).
     #[serde(rename = "ticket.reopened")]
     TicketReopened { by: String },
-    /// The issue of a ticket `ticket.reopened` opened was reopened on GitHub.
+    /// The poll opened the issue of a ticket `ticket.reopened` opened again on
+    /// GitHub, or found it open.
     #[serde(rename = "issue.reopened")]
     IssueReopened { issue: IssueNumber },
+    /// The build job `job` ended done, leaving `commit` as the head.
     #[serde(rename = "build.done")]
     Built {
         job: JobId,
@@ -101,10 +161,10 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
-    /// The local check passed on `commit`, the worktree's head when the
-    /// check started; the head did not move while it ran.
-    /// With `receipt`, no check ran: the receipt that check `job` left on
-    /// the same tree answered it (pipeline.md section 5).
+    /// The local check passed on `commit`, the worktree's head when the check
+    /// started; a check whose head moved while it ran is not recorded. With
+    /// `receipt`, no check ran: the receipt (`check_receipts`) that check job
+    /// `receipt` left on the same tree answered it (pipeline.md section 5).
     #[serde(rename = "check.done")]
     Checked {
         job: JobId,
@@ -138,7 +198,9 @@ pub enum Event {
     /// failed tests, `log` the check's full output. `running`: for a check
     /// killed at `check_timeout_secs`, the tests still running at the kill;
     /// absent for one that ended on its own. The job that made `commit` runs
-    /// again next, once, to repair it.
+    /// again next, once, to repair it; when no build or fix job made `commit`,
+    /// the ticket parks with `job_failed` right after it, and a ruling on that
+    /// park starts a fix job carrying it (t-711).
     #[serde(rename = "check.failed")]
     CheckFailed {
         job: JobId,
@@ -148,10 +210,15 @@ pub enum Event {
         running: Option<Vec<String>>,
         log: String,
     },
-    /// The `command` node `node` passed on `commit`: its command exited 0
-    /// and left the worktree as it found it. With `receipt`, nothing ran:
-    /// the receipt command `job` left on the same tree answered it
-    /// (`docs/design/pipeline.md`, sections 1 and 5).
+    /// The `command` node `node` passed on `commit`, the head when it started:
+    /// its command (run as the check is, through the build slot with
+    /// `check_env`, under its own `timeout_secs` when it sets one) exited 0 and
+    /// left the worktree as it found it. Its `outcome` is `pass`. With
+    /// `receipt`, for a node with `receipt = true`, nothing ran: the receipt
+    /// command `receipt` left on the same tree answered it. The node is done
+    /// only on the head: a later commit runs it again, whatever its tree,
+    /// unless a receipt answers it (`docs/design/pipeline.md`, sections 1
+    /// and 5).
     #[serde(rename = "command.done")]
     CommandPassed {
         job: JobId,
@@ -160,10 +227,14 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         receipt: Option<JobId>,
     },
-    /// The `command` node `node` failed on `commit`: its command exited
-    /// other than 0, or changed or added `files` in the worktree. `log` is
-    /// its output. The node's `fail` edge leads to the repair, which is
-    /// sent the log as a failed check's.
+    /// The `command` node `node` failed on `commit`: its command exited other
+    /// than 0, or changed or added `files` (absent when none) in the worktree,
+    /// which a command must leave as it found it. `log` is its output. Its
+    /// `outcome` is `fail`, and the node's `fail` edge leads to the repair: the
+    /// job that made the head is sent back with `log`, as for a failed check,
+    /// once per head. A run lost as a check is lost is `check.lost`; a failure
+    /// on a head no job made, or after the head's repair, parks `job_failed` at
+    /// `command`.
     #[serde(rename = "command.failed")]
     CommandFailed {
         job: JobId,
@@ -173,24 +244,29 @@ pub enum Event {
         files: Vec<String>,
         log: String,
     },
-    /// A role put the ticket at `node` of its pipeline (`yard ticket
-    /// place`), under the decision `decision`: the walk starts there from
-    /// now on. The merge guard still reads the head, so it makes no
-    /// unreviewed head merge.
+    /// A role put the ticket at `node` of its pipeline (`yard ticket place
+    /// <ticket> <node> --decision <id>`), under the decision `decision`
+    /// recorded on the ticket: the walk starts there from now on. The merge
+    /// guard still reads the head, so it makes no unreviewed head merge. When
+    /// the open park is `pipeline_changed` the same transaction appends
+    /// `unparked` by `by` (`docs/design/pipeline.md`, "How the position is
+    /// derived").
     #[serde(rename = "ticket.placed")]
     TicketPlaced {
         node: String,
         by: String,
         decision: String,
     },
-    /// The check `job` on `commit` was lost: its supervisor ended with no
-    /// exit, as when the service stops. The check runs again on `commit`, up
-    /// to [`LOST_CHECKS`] times since the last `unparked`.
+    /// The check `job` on `commit` was lost: its supervisor ended with no exit,
+    /// as when the service stops; it exited 75; or a signal other than yard's
+    /// timeout killed it. The check runs again on `commit` with no repair, up
+    /// to [`LOST_CHECKS`] times in a row on one head since the last `unparked`;
+    /// the next loss parks with `environment`.
     ///
     /// `token_lost`: the check failed, but ran with a lane token its runner
     /// lost in a restart, so it had no base run. It runs again once as a new
-    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]
-    /// (D-497-1).
+    /// job with a fresh token, and does not count toward [`LOST_CHECKS`]; a
+    /// second such loss in a row on the head parks with `job_failed` (D-497-1).
     ///
     /// [`LOST_CHECKS`]: super::position::LOST_CHECKS
     #[serde(rename = "check.lost")]
@@ -219,51 +295,79 @@ pub enum Event {
     /// `job_failed` with no second repair (parks.md section 3a).
     #[serde(rename = "check.unchanged")]
     CheckUnchanged { job: JobId, commit: CommitSha },
-    /// The job sent back to repair the failed local check on `commit` ended
-    /// `STATUS: BLOCKED main_red: <what>` while main was red: the failure is
-    /// main's. The repair is not spent and no round counts; once main is
-    /// green it is merged into the branch and the check runs again
-    /// (`docs/design/order.md`, section 4).
+    /// The job sent back to repair the failed local check on `commit`, started
+    /// while main was red, ended `blocked` with kind `main_red` and `details`
+    /// `what` (`STATUS: BLOCKED main_red: <what>`): the failure is main's. It
+    /// clears the failure; the repair is not spent and no round counts. The
+    /// ticket waits `main_red` while main is red, then main is merged in
+    /// (`wait_ci.merged_main_before_rerun`) and the check runs on the merge
+    /// (`docs/design/order.md`, section 4). Written with the job's end (t-147).
     #[serde(rename = "check.main_red")]
     CheckMainRed {
         job: JobId,
         commit: CommitSha,
         what: String,
     },
-    /// Before the check or the push, the worktree's head was `commit`, not
-    /// the head the record gives: someone committed there by hand. `commit`
-    /// is the head from here on, not yet checked.
+    /// Before the check or the push, the worktree's head was `commit`, not the
+    /// head the record gives: someone committed there by hand. Or, at the
+    /// merge-main step, a new head that is not a merge of main. The fold takes
+    /// `commit` as the head, not yet checked, and, unless a fix waits on its
+    /// verify, forgets the reviews: both run again on it.
     #[serde(rename = "worktree.moved")]
     WorktreeMoved { commit: CommitSha },
-    /// The worktree recorded at `from` was not on this host under its
-    /// roots, so the runner made `worktree` from the ticket's pushed branch
-    /// or its saved head, at `commit` (worker.md section 7). Later steps use
-    /// `worktree`.
+    /// Before a step that uses the worktree, once a pass, the worktree recorded
+    /// at `from` was not on the ticket's host under its roots, so the runner
+    /// made `worktree` from the ticket's pushed branch or the head saved under
+    /// its wip ref, whichever descends from the other, at `commit` (worker.md
+    /// section 7). From a save the worktree is clean at the save's parent; the
+    /// save is laid over at the start of the next build, fix, diagnose,
+    /// questions or repair job (parks.md section 3, D-747-1). The fold takes
+    /// `worktree` as the ticket's worktree for later steps; a `commit` other
+    /// than the recorded head follows as `worktree.moved`. With neither ref on
+    /// the remote the ticket parks `job_failed` and nothing is appended.
     #[serde(rename = "worktree.rerooted")]
     WorktreeRerooted {
         from: std::path::PathBuf,
         worktree: Worktree,
         commit: CommitSha,
     },
+    /// The push step pushed `commit` to the lane's branch.
     #[serde(rename = "push.done")]
     Pushed { commit: CommitSha },
-    /// The push step rebuilt `replaced`, a head that rewrote `remote`, the
-    /// head this ticket last pushed, as `commit`: `replaced`'s tree, message
-    /// and author on top of `remote` (parks.md, "A rewritten pushed head").
-    /// `push.done` for `commit` follows.
+    /// The push step rebuilt `replaced`, the head the job left, which rewrote
+    /// `remote`, the remote branch's head and the commit this ticket last
+    /// pushed, as `commit`: `replaced`'s tree, message and author on top of
+    /// `remote`, written with `git commit-tree`. When `replaced` and the remote
+    /// head have the same first parent, its parents are the remote head then
+    /// `replaced`, whoever pushed the remote head. The worktree's branch is
+    /// moved to it after this record (`Git::move_branch`). Appended at `push`,
+    /// after the push of `commit` and before the `push.done` for it. The check
+    /// and a command's pass on `replaced` hold for `commit`, which has its
+    /// tree. Any other remote head that is not the ticket's last push and that
+    /// the head does not hold parks `head_moved` at `push` and nothing is
+    /// pushed (parks.md, "A rewritten pushed head").
     #[serde(rename = "push.rebuilt")]
     PushRebuilt {
         replaced: CommitSha,
         remote: CommitSha,
         commit: CommitSha,
     },
-    /// `by` adopted `commit`, a head pushed by hand after a `head_moved`
-    /// park, with `note` saying why. `commit` is the PR's head on GitHub and
-    /// descends from `from`, the last commit the record pushed, unless
-    /// `rewritten`: then `yard adopt --rewritten` took a head that does not,
-    /// and `abandoned` is `from`, the commit the rewrite left behind. It is
-    /// the pushed head from here on, made by no job: the local check, the CI
-    /// wait and the first review run on it again.
+    /// `yard adopt` by `by` took `commit`, a head pushed by hand, as the pushed
+    /// head after a `head_moved` park, with `note` saying why. `from` is the
+    /// last commit the record pushed. `rewritten` is true when `commit` does
+    /// not descend from `from` (taken with `yard adopt --rewritten`), false
+    /// when it does, with or without the flag; `abandoned` is `from` when
+    /// `rewritten` is true, the commit the rewrite left behind, else null. A
+    /// record written before t-639 has neither, read as false and null. The
+    /// console's Activity shows a rewritten adoption as `Adopted a rewritten
+    /// branch at <commit>; <old> abandoned`.
+    ///
+    /// The fold takes `commit` as head and pushed commit, made by no job, not
+    /// checked and not reviewed: the local check, the CI wait (a CI pass
+    /// recorded earlier on the same commit does not count) and the first review
+    /// (both kinds) run on it again. A fix that waited on its verify waits no
+    /// more: open findings go to a fresh fix and its own verify. Appended with
+    /// `unparked` in one transaction.
     #[serde(rename = "head.adopted")]
     HeadAdopted {
         from: CommitSha,
@@ -275,37 +379,119 @@ pub enum Event {
         #[serde(default)]
         abandoned: Option<CommitSha>,
     },
+    /// The pull request `pr` is open. With `[repos.<name>.pull_requests] draft`
+    /// set the PR opens as a draft carrying that table's `labels`; a PR already
+    /// open for the branch gets the labels and is never made a draft again.
     #[serde(rename = "open_pr.done")]
     PrOpened { pr: PrNumber },
-    /// Yard marked the draft PR `pr` ready after its last review round.
-    /// From here on its heads wait for `required_checks`, not
-    /// `draft_checks`, a later push included.
+    /// Yard marked the draft PR `pr` ready at the merge step, after its last
+    /// review round (move.md, "Draft pull requests"). From here on every head,
+    /// a later push included, waits for `required_checks`, not `draft_checks`;
+    /// it begins a wait on checks as `open_pr.done` does.
     #[serde(rename = "pr.ready")]
     PrMarkedReady { pr: PrNumber },
-    /// Marking `pr` ready failed on an error that may clear (a 5xx, a
-    /// timeout, a rate limit), saying `message`. The next pass tries once
-    /// more; a second failure parks `ready_failed`.
+    /// Marking `pr` ready failed on an error that may clear (a 5xx, a timeout,
+    /// a rate limit), saying `message`. The pass waits and the next tries once
+    /// more; a second such failure, or a refusal, parks `ready_failed`. An
+    /// `unparked` starts the count again.
     #[serde(rename = "pr.ready_retry")]
     PrReadyRetry { pr: PrNumber, message: String },
+    /// Every check passed on `commit`.
     #[serde(rename = "wait_ci.done")]
     CiPassed { commit: CommitSha },
-    /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are
-    /// the Actions runs rerun and the attempt each is to show; `tests` are
-    /// the failed tests the first attempt's logs named.
+    /// GitHub accepted a rerun of the failed jobs on `commit`. `runs` are the
+    /// Actions runs rerun, each `{run, attempt}` with the attempt asked for;
+    /// `tests` are the failed tests the first attempt's logs named; `checks`
+    /// are the failed checks it was asked for (none for a rerun found past by
+    /// `GitHub::past_reruns`), so a brake that stops the ticket before the next
+    /// read of CI can name them in its note (t-847). A later `wait_ci.rerun` on
+    /// the same commit adds its runs and tests.
     #[serde(rename = "wait_ci.rerun")]
     RerunRequested {
         commit: CommitSha,
         tests: Vec<String>,
         #[serde(default)]
+        checks: Vec<String>,
+        #[serde(default)]
         runs: Vec<RunAttempt>,
+    },
+    /// CI failed on `commit` and the failure stood after wait_ci's rerun,
+    /// its merge of main and its repair: `checks` are the failed checks
+    /// main's own red does not name, the new failures a `fix_ci` job gets.
+    /// `rerun_failed` says the flake rerun a `fix_ci` round asked failed too
+    /// (`docs/design/ci-throughput.md`, section 3).
+    #[serde(rename = "wait_ci.failed")]
+    CiFailed {
+        commit: CommitSha,
+        checks: Vec<String>,
+        #[serde(default)]
+        rerun_failed: bool,
+        /// For a repo with `ci_verdict`: each failing test the verdict did
+        /// not forgive, by full identity.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        new: Vec<String>,
+    },
+    /// The `fix_ci` job `job` ended `blocked` with kind `flake` on `commit`,
+    /// saying `what`: it could not make the failure happen locally and the
+    /// log shows no cause in the change. Yard reruns the failed jobs once
+    /// more; the round counts.
+    #[serde(rename = "fix_ci.flake")]
+    FlakeSuspected {
+        job: JobId,
+        commit: CommitSha,
+        what: String,
+    },
+    /// Yard is about to ask GitHub to rerun the failed jobs on `commit` for
+    /// a suspected flake (`declined` false), or GitHub answered it did not
+    /// take the request (`declined` true). Written before the request, so a
+    /// stop between GitHub taking it and `wait_ci.rerun` landing is seen on
+    /// replay and the request is not sent twice.
+    #[serde(rename = "fix_ci.rerun_asked")]
+    FlakeRerunAsked {
+        commit: CommitSha,
+        #[serde(default)]
+        declined: bool,
+    },
+    /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
+    /// `flake`): the ticket parks for its taker, and the round counts.
+    #[serde(rename = "fix_ci.blocked")]
+    FixCiBlocked { job: JobId, kind: String },
+    /// Checks on `commit` failed after their rerun, or with no rerun asked, and
+    /// the failure is not main's: yardd sends one CI fix round itself
+    /// (repos.md, `rerun_failed_checks`). `checks` are the failed Actions jobs
+    /// with a log, `no_log` the failed checks without one, `tests` the failing
+    /// tests the logs named, and `refused` is GitHub's reason when it refused
+    /// the rerun. The next fix job is that round; a `wait_ci.done` ends it
+    /// (t-847).
+    #[serde(rename = "ci_fix.sent")]
+    CiFixSent {
+        commit: CommitSha,
+        checks: Vec<String>,
+        tests: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        no_log: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refused: Option<String>,
+    },
+    /// Checks on `commit` failed and the ticket parked `ci_failed` with no
+    /// round sent (a round's head failing again, a shared failure, a brake);
+    /// `tests` are the failed tests the logs named. Evidence only: it changes
+    /// nothing in the fold. Another ticket's shared-failure check reads it with
+    /// `wait_ci.rerun` and `ci_fix.sent` (t-847).
+    #[serde(rename = "ci_failed.seen")]
+    CiFailedSeen {
+        commit: CommitSha,
+        tests: Vec<String>,
     },
     /// The PR conflicted with main at the CI wait or the merge step, and
     /// merging main into the branch made `commit`, the new head.
     #[serde(rename = "wait_ci.merged_main")]
     MainMerged { commit: CommitSha },
-    /// Merging `main` into the branch conflicted in `files` at the CI wait,
-    /// the merge step or before a rerun. The merge is left in progress in
-    /// the worktree and a fix job is sent to finish it, every time.
+    /// Merging main commit `main` into the branch conflicted in `files` at the
+    /// CI wait, the merge step or before a rerun after a failed check. The
+    /// merge is left in progress in the worktree and a fix job is sent to
+    /// finish it, unless an open ticket ahead overlaps it: then
+    /// [`Event::MergeOverlapWait`] instead.
     #[serde(rename = "merge.repair_started")]
     MergeRepairStarted {
         main: CommitSha,
@@ -316,10 +502,34 @@ pub enum Event {
         #[serde(default)]
         after_job: Option<JobId>,
     },
-    /// The fix job `job` finished the merge of `main`: `commit`, a merge
-    /// commit of the head before and `main` with no marker left in `files`,
-    /// is the new head. The reviews before it still count: the review of
-    /// the resolution `merge.resolved` asks for reads what the job wrote.
+    /// Merging main conflicted in `files`, which the repo's `generated` does
+    /// not match and which the pushed head of `behind`, an open ticket ahead of
+    /// this one, also changes against main. The merge was dropped and no repair
+    /// starts: the ticket waits with cause `overlap` for `behind` to merge,
+    /// close or park, or for `[repos.<name>] overlap_wait_minutes`, until
+    /// `merge.overlap_done` (conductor-holes.md section 4, "Overlap waits for
+    /// the ticket ahead"; t-948). Which ticket is ahead is decided here, once.
+    #[serde(rename = "merge.overlap_wait")]
+    MergeOverlapWait {
+        behind: TicketId,
+        files: Vec<String>,
+    },
+    /// The last `merge.overlap_wait` ended, for `reason`: `merged`, `closed` or
+    /// `parked` when its ticket ahead did so, `timeout` when `[repos.<name>]
+    /// overlap_wait_minutes` passed. Whatever the reason, the merge of main
+    /// that follows repairs as any conflict does; one that conflicts again
+    /// after its repair started is judged afresh.
+    #[serde(rename = "merge.overlap_done")]
+    MergeOverlapDone { reason: OverlapDone },
+    /// The fix job `job` finished the merge as `commit`: a merge commit of the
+    /// head before and `main`, or single-parent commits of the job's after one
+    /// (t-802), with no conflict marker left in `files`. `main` is the commit
+    /// merged, the merge commit's second parent, which may be a later main than
+    /// the one `merge.repair_started` names. `commit` is the head from here on,
+    /// not yet checked. `merge.resolved` is appended with it: under its
+    /// measures the reviews recorded before it still count and the resolution
+    /// gets one review of its own; past one, the code and behaviour reviews run
+    /// again.
     #[serde(rename = "merge.repaired")]
     MergeRepaired {
         job: JobId,
@@ -327,19 +537,35 @@ pub enum Event {
         main: CommitSha,
         files: Vec<String>,
     },
-    /// `commit`, a merge of main, is not the merge git makes of its two
-    /// parents: the merge conflicted in `conflicted`, and the merge commit's
-    /// content differs from git's own merge in `differs`. `added` and
-    /// `dropped` count the lines its remerge diff adds and removes, conflict
-    /// markers and `merge_uncounted` files left out. With `full` unset, one
-    /// review of the resolution runs before the merge step; set, it names
-    /// the measure past which the code and behaviour reviews run again in
-    /// its place.
+    /// `commit`, a merge of main just recorded as the head
+    /// (`wait_ci.merged_main`, `wait_ci.merged_main_before_rerun` or
+    /// `merge.repaired`, in the same transaction), is not the merge git makes
+    /// of its two parents: `git merge-tree --write-tree` of them conflicted in
+    /// `conflicted`, and the merge commit's tree differs from the tree it gives
+    /// in `differs`. The reviews recorded before it still count; one review of
+    /// the resolution (`ReviewKind` `merge`) runs before the merge step. A
+    /// `merge.resolved` recorded while an earlier one is still unreviewed adds
+    /// to it: that one review reads every unreviewed resolution, each in its
+    /// own section.
     ///
-    /// `merge_commit` is set when the head `commit` is not the merge itself
-    /// (t-802): the repair job committed after its merge. `conflicted` and
-    /// `differs` read the merge commit, and the counts add the diff from it
-    /// to the head. Unset, `commit` is the merge.
+    /// `added` and `dropped` count the lines `git show --remerge-diff` of
+    /// `commit` adds and removes, conflict-marker lines and files matching
+    /// `merge_uncounted` left out. `full` names the measure past which the
+    /// resolution was (`unconflicted`, `added`, `dropped`, `binary` or
+    /// `always_full`), or is null; when set, the code and behaviour reviews run
+    /// again on `commit` and no `merge` review runs. All three are 0, 0 and
+    /// null in records from before them.
+    ///
+    /// `merge_commit` is set when the repair job committed after its merge
+    /// (t-802): `commit` is then the head and `merge_commit` the merge;
+    /// `conflicted`, `differs` and the remerge-diff counts read the merge
+    /// commit, and `added` and `dropped` also count `git diff <merge_commit>
+    /// <head>` (before any renumber commit) under the same rules, which is
+    /// never `unconflicted`. `follow_ups` names those commits, and the merge
+    /// review and the PR note read them from it. A merge git makes clean (a
+    /// later main removed the conflict) has no resolution diff, but commits
+    /// after it are measured and recorded the same way, with `conflicted` and
+    /// `differs` empty. Unset, `commit` is the merge.
     #[serde(rename = "merge.resolved")]
     MergeResolved {
         commit: CommitSha,
@@ -359,13 +585,15 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         follow_ups: Vec<CommitSha>,
     },
-    /// Yard renumbered the branch's migration `from` to `to`, both entry
-    /// names in the repo's `migrations` directory, in `commit`: the merge of
-    /// main recorded with it, amended, or, when the repair job committed
-    /// after its merge, a commit of yard's on top of the job's (t-802).
-    /// `from` took a version main's newest migration has or sorts after.
-    /// `files` are the files whose references to it were updated. The
-    /// reviews before it still count: only the version changed.
+    /// Yard renamed the branch's migration `from` to `to`, both entry names in
+    /// the repo's `migrations` directory, in `commit`: the merge of main
+    /// recorded as the head in the same transaction (`wait_ci.merged_main`,
+    /// `wait_ci.merged_main_before_rerun` or `merge.repaired`), amended, or,
+    /// when the repair job committed after its merge, one commit of yardd's on
+    /// top of the job's (t-802). `from` took a version main's newest migration
+    /// has or sorts after. `files` are the files whose references to it were
+    /// updated (t-542). The reviews before it still count: only the version
+    /// changed.
     #[serde(rename = "migration.renumbered")]
     MigrationRenumbered {
         commit: CommitSha,
@@ -373,17 +601,22 @@ pub enum Event {
         to: String,
         files: Vec<String>,
     },
-    /// CI failed on the pushed head and main had commits the branch lacked,
-    /// so main was merged before any rerun was asked, or a repair blocked by
-    /// a red main (`check.main_red`) waited for main to be green and main
-    /// was merged: `commit` is the new head. Unlike [`Event::MainMerged`] it keeps the lane's last build or
-    /// fix as the head's job, with a check repair of its own.
+    /// CI failed on the pushed head while main had commits the branch lacked,
+    /// so main was merged before any rerun was asked, or a repair blocked by a
+    /// red main (`check.main_red`) waited for main to be green and main was
+    /// merged: `commit` is the new head. Unlike [`Event::MainMerged`] it keeps
+    /// the lane's last build or fix as the head's job, with one check repair of
+    /// its own, separate from the round's. A repair made when no verify is
+    /// pending is code no review read: both reviews run again on it (#89).
     #[serde(rename = "wait_ci.merged_main_before_rerun")]
     MainMergedBeforeRerun { commit: CommitSha },
-    /// `test` failed on `commit` and passed when rerun: in CI (`source`
-    /// `ci`, `host` `ci`) or in the local check on the worker `host`
-    /// (`source` `local`). A sighting written before these two fields was
-    /// CI's.
+    /// `test` failed on `commit` and passed when rerun: in CI (`source` and
+    /// `host` both `ci`) or in the local check on the conductor's `host`
+    /// (`source` `local`, with `job`). A sighting with neither `host` nor
+    /// `source` is CI's. `test` is a test's name, `job:<workflow>/<job>` for a
+    /// failed CI job whose log names no test or could not be had, or
+    /// `check:<owner>/<repo>` for a local check whose first run read no failed
+    /// test and whose whole-check rerun passed.
     #[serde(rename = "flake.seen")]
     FlakeSeen {
         test: String,
@@ -398,32 +631,47 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         job: Option<JobId>,
     },
-    /// A flake ticket was filed for `test`: it was seen a second time.
+    /// A flake ticket `ticket` was filed for `test`: it was seen a second time.
+    /// `from` is present only on a close into another ticket: flake ticket
+    /// `from` closed into `ticket` (`yard ticket close --into`), which tracks
+    /// `test` from then on.
     #[serde(rename = "flake.filed")]
     FlakeFiled { test: String, ticket: TicketId },
     /// A host ticket was filed for `test`: it failed the local check on the
     /// branch and on the base while CI on the base was green.
     #[serde(rename = "host.filed")]
     HostFiled { test: String, ticket: TicketId },
-    /// A ticket was filed for `finding`: a verify found it is about behaviour
-    /// this change did not introduce, so it closed here.
+    /// A verify judged `finding` older than this change: it is about behaviour
+    /// this change did not introduce, so it closed here and `ticket` was filed
+    /// for it.
     #[serde(rename = "finding.filed")]
     FindingFiled {
         finding: FindingId,
         ticket: TicketId,
     },
-    /// `finding` closed as deferred, filed as the follow-up `ticket`: its
-    /// ticket fixes a red main and the finding did not say the change
-    /// leaves main red (order.md, Amendment 2026-12-12).
+    /// `finding` closed as `deferred`, filed as the follow-up `ticket` with the
+    /// parent's milestone: its ticket fixes a red main and the finding was not
+    /// marked `blocks_main`, so it did not say the change leaves main red
+    /// (order.md, "The fix of a red main goes first for a build slot",
+    /// Amendment 2026-12-12).
     #[serde(rename = "finding.deferred")]
     FindingDeferred {
         finding: FindingId,
         ticket: TicketId,
     },
-    /// A ticket was filed for `text`: a verify saw a defect in code the fix
-    /// did not touch. Filed once per text across every record.
+    /// A verify saw the defect `text` in code the fix did not touch, and
+    /// `ticket` was filed for it. Filed once per `text` across every record; it
+    /// joins no round.
     #[serde(rename = "sighting.filed")]
     SightingFiled { text: String, ticket: TicketId },
+    /// The review job `job` recorded review `review` on `commit`. `findings`
+    /// are the ids of the blocking findings: empty means approved, a review
+    /// with only notes too (notes are rows, never ids here). `kind` is `code`
+    /// for Standards and Spec, `behaviour`, or `merge` for the review of a
+    /// `merge.resolved` resolution. `causes` holds one of `implementation`,
+    /// `spec_gap` or `test_gap` per id of `findings`. The first review is done
+    /// once both `code` and `behaviour` are recorded; a `merge` review ends the
+    /// wait `merge.resolved` started.
     #[serde(rename = "review.done")]
     Reviewed {
         job: JobId,
@@ -443,16 +691,25 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
-    /// A fix job ended. `commit` is the new head, or the head before when
-    /// the fix changed no file (it refuted every finding). `report` is where
-    /// the fix job's final text is: the verify is given it. `findings` are the
-    /// ones the fix was sent; a later check repair is sent the same, though a
-    /// verify has closed them since. Absent in older records: the open ones.
-    /// `unclaimed` are those of `findings` the report shows no
-    /// `F-<id>: FIXED` line for: the verify is shown them first. Nothing
-    /// parks on them. `evidence_notes` name each `EVIDENCE` block the report
-    /// gave that was not kept as given: the verify is shown each beside its
-    /// finding.
+    /// A fix job ended. `commit` is the new head, or the head before when the
+    /// fix changed no file (it refuted every finding). `round` is the fix
+    /// round. `report` is where the fix job's final text is (absent in older
+    /// records): the verify is given it, nothing else reads it. `findings` are
+    /// the ids of the findings the fix was sent; a later check repair is sent
+    /// the same, though a verify has closed them since. Absent in older
+    /// records: the open ones.
+    ///
+    /// `claims` holds each finding the fix's form names, as `[id, "<claim>:
+    /// <line>"]`, absent when empty. `unclaimed` are those of `findings` the
+    /// form gives no `fixed` claim for (on a record from before forms, no
+    /// `F-<id>: FIXED` line), absent when empty: the verify brief lists them
+    /// first, each with its claim. Nothing parks on them. `evidence_notes` name
+    /// each entry of the form's `evidence` not kept as given, as `finding` and
+    /// `case`: `not_sent`, a finding the job was not sent, which is ignored.
+    /// Absent when empty. Records from before forms also hold `repeated`, `cut`
+    /// and `empty`, from the `EVIDENCE` blocks of the fix's text. The verify
+    /// brief shows each beside its finding, and under `## Evidence notes` when
+    /// the finding is not an open one.
     #[serde(rename = "fix.done")]
     Fixed {
         job: JobId,
@@ -478,10 +735,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         node: Option<String>,
     },
-    /// A fix job's `EVIDENCE` block for `finding`: what it measured or
-    /// found, at most 20 lines. Appended with the job's `fix.done`, whether
-    /// or not it made a commit; the latest per finding goes in the PR body
-    /// and beside the finding in the verify brief.
+    /// The `evidence` a fix job's form gives for `finding`, one it was sent:
+    /// what it measured or found, at most 20 lines (`yard job end` refuses
+    /// more). Appended in one transaction with the job's `fix.done`, whether or
+    /// not it made a commit. The latest per finding is listed in the PR body
+    /// under `## Evidence` and shown beside the finding in the verify brief.
     #[serde(rename = "finding.evidence")]
     FindingEvidence {
         job: JobId,
@@ -489,10 +747,15 @@ pub enum Event {
         text: String,
     },
     /// A sign the pipeline is going round in a circle, recorded for a reader
-    /// and read by no step. `smell` `why_not_quoted` (t-292): fix job `job`
-    /// answered `finding`, which a verify kept open with the reason `why`,
-    /// as not fixed or already fixed, with the claim line `line`, which
-    /// quotes none of `why` (D-292-1). Appended with the job's `fix.done`.
+    /// and read by no step. `smell` `why_not_quoted` (t-292, D-292-1): fix job
+    /// `job` was sent `finding` with the latest verify's quote under it (the
+    /// fix brief shows that verify's `quotes[id]` file, line and `why` as
+    /// written), and its form's claim for it, `line`, answers it as not fixed
+    /// (a claim other than `fixed`) or already fixed (a line holding `already`)
+    /// without quoting `why`. A line quotes `why` when it holds a run of at
+    /// least 40 characters of it word for word, or all of it when it is
+    /// shorter, compared with case ignored, each run of whitespace one space
+    /// and a `>` opening a line dropped. Appended with the job's `fix.done`.
     #[serde(rename = "pipeline.smell")]
     PipelineSmell {
         job: JobId,
@@ -501,6 +764,23 @@ pub enum Event {
         line: String,
         why: String,
     },
+    /// The verify job `job` judged the open findings on `commit`. `open` are
+    /// the finding ids still open, including any the verify added. `surveyor`
+    /// are those of `open` held `UNDECIDED` for surveyor, whose proposed doc
+    /// line changes what a user sees; empty when absent. `causes` maps finding
+    /// id to cause for every finding whose cause the verify set: each it
+    /// changed, `older` for each id of `preexisting`, `regression` for each it
+    /// added; a cause for a finding the store already shows closed is dropped.
+    /// `reading` is memory, swap and disk as the host that ran the verify read
+    /// them when it ended. `unquoted`: a finding counts as quoted when the form
+    /// gave a `quotes` entry for it with a non-empty `why` and the file it
+    /// names at `commit` holds a line equal to the quoted `line`, both trimmed
+    /// of whitespace at both ends; a finding held for surveyor or whose cause
+    /// is `environment` needs none. `failed` pairs each such finding with its
+    /// failed command and last error line, as "`<command>`: <error>". A
+    /// `refused` finding drops its `failed` entry too, and one whose earlier
+    /// cause is `environment` with no command is given `implementation` in
+    /// `causes`.
     #[serde(rename = "verify.done")]
     Verified {
         job: JobId,
@@ -549,8 +829,11 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
-    /// A role settled open findings, held for surveyor or not; they are
-    /// closed.
+    /// A role settled open findings, held for surveyor or not: written by
+    /// `Store::settle_findings` with closing them and setting each one's
+    /// `findings.cause` to `disputed`, which nothing changes after. `yard
+    /// settle` also records the ruling as a `role` decision in that
+    /// transaction.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,
@@ -560,9 +843,13 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
     },
-    /// A role corrected the cause of open findings (`yard finding cause`,
-    /// review-rounds.md section 1d): each takes `cause` from then on.
-    /// `ruling` names the decision that holds the reason.
+    /// A role corrected the cause a verify gave open findings of one ticket
+    /// (`yard finding cause`, review-rounds.md section 1d): each takes `cause`
+    /// from then on, written by `Store::set_finding_causes` to each one's
+    /// `findings.cause`. `ruling` names the decision that holds the reason.
+    /// When the ticket's open park is `environment` and no open finding has
+    /// that cause after it, `unparked` with that `ruling` follows in the same
+    /// transaction.
     #[serde(rename = "findings.cause_set")]
     FindingsCauseSet {
         findings: Vec<FindingId>,
@@ -570,11 +857,17 @@ pub enum Event {
         by: String,
         ruling: String,
     },
+    /// The PR `pr` merged; `commit` is the merge commit.
     #[serde(rename = "merge.done")]
     Merged { pr: PrNumber, commit: CommitSha },
     /// GitHub refused to merge the PR at `commit` as it stands (405), saying
-    /// `message`. `count` is how many refusals the record shows, this one
-    /// included, since the last `merge_refused` park.
+    /// `message`. The pass ends as a wait at the merge step and the next reads
+    /// the PR again. When that read says the branch is behind its base
+    /// (`mergeable_state` `behind`) and the refusal was on the pushed commit,
+    /// main is merged as for a conflict. `count` is how many refusals the
+    /// record shows, this one included, since the last `merge_refused` park;
+    /// the fifth parks with `merge_refused` (#172), and the park holds until
+    /// its unpark, which starts the fold's count again (#89).
     #[serde(rename = "merge.refused")]
     MergeRefused {
         commit: CommitSha,
@@ -582,57 +875,87 @@ pub enum Event {
         count: u32,
     },
     /// The repo's `merge_check` failed at the merge step on `commit`, the
-    /// pushed head merged with the base branch's `base` (`None` when the
-    /// branch already held the base's head). `output` is the tail of its
-    /// log, as a failed check's repair is given. A failed check on the merge
-    /// with main: a `check.failed` or a park follows.
+    /// pushed head merged with the base branch's `base` as fetched then (`None`
+    /// when the branch already held the base's head, and `commit` is the pushed
+    /// head). `output` is the last 200 lines of its log, as a failed check's
+    /// repair is given. A failed check on the merge with main: a `check.failed`
+    /// (or a `job_failed` park) follows it in the same transaction, and a merge
+    /// it made goes in before it as `wait_ci.merged_main_before_rerun`.
     #[serde(rename = "merge_check.failed")]
     MergeCheckFailed {
         commit: CommitSha,
         base: Option<CommitSha>,
         output: String,
     },
-    /// Close the ticket with no merge: won't-do, duplicate, split, a cause
-    /// that changed, an abandoned lane. Appended by whoever decides it; the
-    /// conductor then runs the after-merge step with `reason` as the
-    /// resolution.
+    /// Close the ticket with no merge: won't-do, duplicate, split, a cause that
+    /// changed, an abandoned lane; `quiet`, by `yardd`, for a `sighting` hold
+    /// that lasted the repo's `quiet_close`. `into`, present only from `yard
+    /// ticket close --into`, is the open ticket of the same repo that covers it
+    /// (identities.md, `ticket close`). Appended by whoever decides it, or by
+    /// `yard ticket close`, which also drops any live claim in the same
+    /// transaction and, on a ticket with nothing on a host or GitHub to save or
+    /// close, closes it there (the sync notes and closes its issue,
+    /// `note_owed`), ending in `after_merge.done` (identities.md, D-830-1).
+    /// Otherwise the conductor then runs the after-merge step with `reason` as
+    /// the resolution. `yardd` launches it even while the ticket has open
+    /// blockers.
     #[serde(rename = "close.requested")]
     CloseRequested { reason: String, by: String },
-    /// After a close request, first sub-step: the PR is closed. Written when
-    /// it was closed here, or found closed or merged already: the comment is
-    /// posted only when this closes it.
+    /// After a close request, first sub-step: the PR `pr` is closed, by this
+    /// pass with a comment naming the reason, or found closed without a merge
+    /// (no comment). A PR merged by hand makes the ticket merged, so this is
+    /// not written.
     #[serde(rename = "after_merge.pr_closed")]
     PrClosed { pr: PrNumber },
-    /// After merge, the resolution note is on the issue.
+    /// After merge, the resolution note is on the issue `issue`.
     #[serde(rename = "after_merge.noted")]
     ResolutionNoted { issue: IssueNumber },
-    /// After merge, second sub-step: the issue is closed.
+    /// After merge, second sub-step: the issue `issue` is closed. Not appended
+    /// when the repo's `close_issue` leaves the issue open (repos.md
+    /// section 2).
     #[serde(rename = "after_merge.issue_closed")]
     IssueClosed { issue: IssueNumber },
-    /// After merge, third sub-step: the worktree and its build output are gone.
+    /// After merge, third sub-step: the worktree at `path` and its build output
+    /// are gone.
     #[serde(rename = "after_merge.worktree_removed")]
     WorktreeRemoved { path: std::path::PathBuf },
     /// After merge, before the branch's delete removes its wip ref: that ref
-    /// held a save the pushed head lacks. Recorded with the ticket's note, so
-    /// a retry after the delete still has the commit and notes nothing twice.
+    /// held a save commit, `commit`, the last pushed head does not hold.
+    /// Appended with a yardd `note` "Saved work <sha> was not used" to the
+    /// filer in one transaction, before the wip ref is deleted, so a stop
+    /// between the two cannot lose the note; a retry after the delete that
+    /// finds it skips the lookup and notes nothing twice (parks.md section 3,
+    /// D-747-1). A failed lookup is an error and the ref stays. Like
+    /// `after_merge.branch_deleted`, an annotation.
     #[serde(rename = "after_merge.save_unused")]
     SaveUnused { commit: CommitSha },
-    /// After merge, the remote lane branch is gone.
+    /// After merge, the remote lane branch `branch` is gone (already gone is
+    /// success).
     #[serde(rename = "after_merge.branch_deleted")]
     BranchDeleted { branch: String },
+    /// After merge is finished; `unblocked` are the ids of the tickets it
+    /// unblocked.
     #[serde(rename = "after_merge.done")]
     AfterMerge { unblocked: Vec<TicketId> },
-    /// The conductor found the diff touches a deep path and raised the
-    /// ticket's review tier to `to`, the first time the diff does. It holds
-    /// for the rest of the ticket; the effective tier is the higher of the set
-    /// tier and this raise.
+    /// The conductor found the branch's diff under a deep path of the repo,
+    /// `paths`, and raised the ticket's review tier to `to` (`deep`). Written
+    /// once, the first time a job launches with the diff in place. It holds for
+    /// the rest of the ticket; the effective tier is the higher of the set tier
+    /// and this raise.
     #[serde(rename = "tier.raised")]
     TierRaised { to: Tier, paths: Vec<String> },
-    /// The conductor found the pushed head `head` touches the repo's
-    /// `second_review` prefixes (`paths`) or files that change what a
-    /// required check does (`check`): the merge waits for a review by a
-    /// third model family or for the role's approval, and with `check` for
-    /// the approval alone (move.md, "A second review for named paths").
+    /// The merge step found the pushed head `head`'s diff touches the repo's
+    /// `second_review` prefixes (`paths`, the files under them) or files that
+    /// change what a required check does (`check`, absent when empty)
+    /// (`docs/design/move.md`, "A second review for named paths"). Written when
+    /// a merge first finds a head so, and again when the head, what it touches
+    /// or the repo's `role` changes. With `paths` alone and no approval of
+    /// `head` by `role`, the `second_review` node runs a code review by a model
+    /// family none of the ticket's build, fix and first review (`code_review`,
+    /// `behaviour_review`) jobs used, a first review attempt that failed
+    /// included; its `review.done` names `node` `second_review`, and its
+    /// findings go through the usual fix rounds, verified as that node's. With
+    /// `check`, only an approval lets the head merge.
     #[serde(rename = "second_review.due")]
     SecondReviewDue {
         head: CommitSha,
@@ -644,14 +967,21 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         role: String,
     },
-    /// `role` approved the head `head` for merge (`yard approve`). It counts
-    /// only while `head` is the head being merged and `role` is the repo's
-    /// `second_review.role`.
+    /// `role` approved the head `head` for merge (`yard approve` by the repo's
+    /// `second_review.role`). It counts only while `head` is the head being
+    /// merged and `role` is the repo's current `second_review.role`: a new head
+    /// needs a new approval. It is an annotation: it leaves a park the ticket's
+    /// last record. Not a conductor event.
     #[serde(rename = "second_review.approved")]
     SecondReviewApproved { role: String, head: CommitSha },
-    /// The `kind` job `job` failed without reaching a model, as `rule` shows,
-    /// and the conductor starts it once more. `commit` is the head when it
-    /// ran, absent before the build: one retry per kind and commit.
+    /// The model job `job` of `kind` failed without reaching a model, as `rule`
+    /// shows, or is a build (not a check repair or a merge) that the runner
+    /// read as succeeded, whatever its text says, with no `yard job end`
+    /// recorded (`rule` `no_result`; a harness failure or a timeout follows the
+    /// failed-job rules in contracts.md instead), and the conductor starts it
+    /// once more; or it failed on its provider's limit (`rule` `quota`), and
+    /// the conductor starts it on the next entry of its list. `commit` is the
+    /// head it ran on, absent before the build: one retry per kind and commit.
     #[serde(rename = "job.retried")]
     JobRetried {
         job: JobId,
@@ -662,19 +992,36 @@ pub enum Event {
     },
     /// The start of a job that picks no model (a check): `revision` is the
     /// ticket revision its brief was built from, read in the transaction that
-    /// appends this.
+    /// appends this, as for `job.model_picked`. A job left with inputs written
+    /// for another revision than the one it would start on, by a pass that died
+    /// before its supervisor took them, is stopped and ended as failed, and
+    /// another job takes its place; neither start event names a revision the
+    /// job's inputs do not hold. It neither joins nor breaks a no-progress run.
     #[serde(rename = "job.started")]
     JobStarted { job: JobId, revision: i64 },
-    /// The check `job` holds build slot `slot`, numbered from 1, and runs
-    /// in that slot's checkout (repos.md section 3). Appended once the check
-    /// has started, after its `job.started`.
+    /// The check `job` holds build slot `slot`, numbered from 1, and runs in
+    /// that slot's checkout (repos.md section 3). Appended once the check has
+    /// started, after its `job.started`. A restart that finds the check running
+    /// keeps it on that slot number. It neither joins nor breaks a no-progress
+    /// run.
     #[serde(rename = "check.started")]
     CheckStarted { job: JobId, slot: u32 },
-    /// The entry the job `job` starts on, and each entry of its list passed
-    /// over before it with why (`docs/design/models.md`, section 3): the
-    /// job's start. `revision` is the ticket revision its brief was built
-    /// from, read in the transaction that appends this; absent before it was
-    /// recorded.
+    /// The entry (`model`, `provider`) the model job `job` starts on, picked
+    /// from its step's list at the ticket's tier when it starts, and in
+    /// `skipped` each entry passed over before it with `why`
+    /// (`docs/design/models.md`, section 3). `revision` is the ticket revision
+    /// the job's brief was built from; absent on a record from before it. With
+    /// `session` `new`, `why` says why the lane's session could not be resumed:
+    /// `model` (the job runs on another model), `host`, `worktree` (its path
+    /// changed), `refused` (the runner cannot resume it: its session file is
+    /// gone) or `reset` (`yard session reset`); no `why` for the lane's first.
+    /// A `fresh` session is every review and verify, and the question pass.
+    ///
+    /// Appended before the job starts; it neither joins nor breaks a
+    /// no-progress run. It is the job's start: the conductor reads the ticket's
+    /// revision in the transaction that appends it, and when an edit came after
+    /// the brief was built, builds the brief again from the new text, keeping
+    /// what followed the old, before the job runs.
     #[serde(rename = "job.model_picked")]
     JobModelPicked {
         job: JobId,
@@ -704,12 +1051,37 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         chosen_by: Option<String>,
     },
-    /// `yard job stop` stopped the job `job`, which had not ended: when it
-    /// ends, failed or not, the conductor parks with `stopped` and no retry
-    /// or check repair. Appended by `by`, not the conductor, with `why` and
-    /// what the worktree held just before the stop: its `head` and the
-    /// paths of its `uncommitted` files. A close's own stop has `why`
-    /// `ticket closed`. Records from before ticket 17 carry none of these.
+    /// `yard job stop --why` (or `job cancel`) stopped the job `job`, which had
+    /// not ended. `head` and `uncommitted` are the worktree's head and the
+    /// paths of its uncommitted files, read before the stop (absent and empty
+    /// when it has no worktree; records from before ticket 17 carry none of
+    /// these). Appended by yardd before the stop, not by the conductor, which
+    /// sends the role that takes the `stopped` park (flywheel unless a `parks`
+    /// list holds `stopped`) a `report` with `why` unless that role stopped it.
+    /// A close's own stop records `why` `ticket closed` and sends no report; it
+    /// appends the event before it stops the job, and not again for a job that
+    /// already has one. A worktree that cannot be read (as against one that is
+    /// absent) stops nothing: the command fails and names the error.
+    ///
+    /// When that job ends, failed or not, the conductor parks with `stopped`
+    /// for that role (`seen`: the job was stopped by `by`), with no retry and
+    /// no check repair; and a `job.stopped` with no `parked` or `unparked`
+    /// after it parks the next position, so a stop that lands while the job's
+    /// end is being written still parks (#181). A job that ended before its
+    /// stop began ended by itself: it is not recorded as stopped, and the
+    /// command names it and exits non-zero. A job that ends after the stop
+    /// began is taken as ended by it and is recorded, even when the conductor
+    /// has already recorded its end.
+    ///
+    /// `yard job stop` and `yard lane stop` each record `job.stopped` once per
+    /// job: a job an earlier `job.stopped` names that the store never ended is
+    /// ended lost (D-883-1) with no second event, and a ticket with no job
+    /// running whose newest job an earlier stop stopped has nothing to stop,
+    /// which succeeds with a note (t-888). They send that role the `report`
+    /// with the headline yard builds (console-api.md, Headlines), and print
+    /// that the job was stopped. A failure to post that report after the stop
+    /// is recorded is printed as a warning and the command exits 0, never an
+    /// error that invites a retry, which would record the stop again.
     #[serde(rename = "job.stopped")]
     JobStopped {
         job: JobId,
@@ -721,41 +1093,124 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         uncommitted: Vec<String>,
     },
-    /// `yard job end`: the job `job` recorded `outcome` with its form, the
-    /// handoff `handoff` (`docs/design/pipeline.md`, section 2). Appended by
-    /// the lane while the job runs, not by the conductor.
+    /// The running job `job` ran `yard job end <outcome> --form <file>`
+    /// (`docs/design/pipeline.md`, section 2), and its form, checked against
+    /// its node's form (section 3) and leak-scanned, is the `handoffs` row
+    /// `handoff`. Appended with the row in one transaction by
+    /// `Store::end_job_with_form`, while the job runs, not by the conductor. It
+    /// refuses, writing nothing, a token minted for another job or for none
+    /// (the token's scope names its job's key), a job of another lane's ticket,
+    /// a job that has ended or already recorded a handoff, and a form with a
+    /// fault, one line per fault naming its field. Only the lane running the
+    /// job, or a review or verify by the reviewer job's token minted for it,
+    /// may run it.
+    ///
+    /// The `--form` file must sit outside the job's worktree (yard sets
+    /// `YARD_WORKTREE` in a model job's environment), normally under `$TMPDIR`
+    /// with every other scratch file the job writes, and `yard job end`
+    /// refuses, before asking `yardd`, a path that resolves inside that
+    /// worktree wherever the command runs, symlinks and `..` included, naming
+    /// the path as given and as resolved (`src/cli/form_path.rs`); a job with
+    /// no worktree is not checked.
+    ///
+    /// A review's form gives `findings`, a list of `{text, cause}`; a verify's
+    /// names every open finding of the ticket, which is what it was sent, as
+    /// `open` or `closed`, with optional `new` (each a text, or `{text,
+    /// blocks_main}` on a red main's fix), `surveyor`, `preexisting`, `causes`,
+    /// `elsewhere`, `quotes` and `titles` (the title of each ticket filed, by
+    /// finding id or `elsewhere:<index>`; one missing, empty or over `[tickets]
+    /// title_max` falls back to a title cut from the finding's text, and a key
+    /// naming no pre-existing finding or `elsewhere` string is ignored and
+    /// recorded as `warning` on `verify.done`, `docs/design/descriptions.md`
+    /// section 6); each ends `approved` when it leaves nothing open and
+    /// `findings` otherwise, and a form that breaks the rules the `yard-review`
+    /// and `yard-verify` blocks had is refused naming its field
+    /// (`src/store/reviewer_forms.rs`). It neither joins nor breaks a
+    /// no-progress run.
     #[serde(rename = "job.ended")]
     JobEnded {
         job: JobId,
         outcome: String,
         handoff: i64,
     },
-    /// A close with no merge saved the worktree as it stood, uncommitted
-    /// files included, as `commit` under `reference` on the remote, before
-    /// anything was removed. `yardd` deletes the ref 30 days on.
+    /// A close of a ticket that had not merged saved the worktree as `commit`
+    /// under `reference` (`refs/yard/closed/<ticket>`) on the remote: it
+    /// committed the worktree, uncommitted and untracked files included and
+    /// ignored ones left out, through a temporary index without moving the
+    /// branch, the index or any file, and pushed it. Appended before the PR is
+    /// closed and before anything is removed, and again on every try while the
+    /// worktree is there, so the ref holds the worktree as the last try found
+    /// it; a PR GitHub shows merged outside yardd has its work on main and
+    /// saves nothing. `yardd` deletes the ref 30 days on. When the commit or
+    /// the push fails, nothing is closed or removed and the ticket parks
+    /// `job_failed` for the closer. A ticket with no worktree has nothing to
+    /// save. `yard ticket show` prints the ref.
+    ///
+    /// Before the push, the push step's compare runs on the commit to be saved,
+    /// against the remote branch's head and the base branch: a workflow change
+    /// is not pushed, `close.held` is recorded and the ticket parks
+    /// `workflow_edit` at `after_merge` for that reason's taker, `seen` naming
+    /// the ref, the commit and the paths, the close request standing; a save
+    /// GitHub refuses for want of `workflows` parks the same way, with GitHub's
+    /// message in `seen`. A `yard unpark` of that park keeps the close and
+    /// saves again with no compare (the taker pushed the change to the ref with
+    /// a `workflows` token): an accepted save appends `close.saved` and the
+    /// close goes on, a refused one parks again with the refusal. `yard
+    /// unpark --ruling` on it is refused and the park stays. Another `ticket
+    /// close` tries the close again; `yard unpark` ends the request instead, so
+    /// the stopped job's step runs again and a later `ticket close` asks anew.
     #[serde(rename = "close.saved")]
     CloseSaved {
         reference: String,
         commit: CommitSha,
     },
-    /// `yardd` deleted the ref a close saved the work under, 30 days on.
+    /// `yardd` deleted `reference`, the ref a close saved the work under, 30
+    /// days after the close (`after_merge.done`), not after the save.
     #[serde(rename = "close.saved_deleted")]
     CloseSavedDeleted { reference: String },
     /// The conductor stopped. This is a record, not a state: the next pass
-    /// derives the same step and tries it again.
+    /// derives the same step and tries it again. `step`, `reason`, `seen` and
+    /// `logs` say where and why; `for` is the taker. The store call that
+    /// appends `parked` or `spend.stopped` sets `for`, and the `spend.stopped`
+    /// payload gains it too: the role whose `[roles.<name>] parks` lists the
+    /// reason, else the default table of `docs/design/parks.md` section 2
+    /// (`questions` and `spec_gap` to the ticket's `filed_by` when it is a
+    /// configured role, else surveyor; `workflow_edit` to the first role in
+    /// config order holding the `workflows` grant, else `owner`). A second park
+    /// with the same reason while the park's topic is open keeps the topic and
+    /// its taker as `for`; a different reason recomputes it.
     #[serde(rename = "parked")]
     Parked(ParkReport),
-    /// A role has seen the round alert; the stop at round 6 no longer applies.
+    /// A role (`by`) has seen the round alert (`yard ack`, to acknowledge
+    /// before round 6 is reached); the stop at round 6 no longer applies. `yard
+    /// unpark` of a `round_limit` park appends it first, `by` the unparking
+    /// actor, owner included.
     #[serde(rename = "rounds.acknowledged")]
     RoundsAcknowledged { by: String },
-    /// A role let a parked ticket go on (`yard unpark`, `yard answer`).
-    /// `ruling` names the role decision that came with it: the unpark's own
-    /// ruling, or a decision recorded since the park it releases.
-    /// `findings` are the open `spec_gap` findings a ruling answers: none
-    /// parks the ticket again. `not_a_gap` says the ruling pointed at a
-    /// document that already settled them (`yard unpark --not-a-gap`), and
-    /// `causes` holds the cause it gave each: `implementation`
-    /// (review-rounds.md, section 1f).
+    /// A role (`by`) let a parked ticket go on: `yard unpark` (with or without
+    /// `--ruling` or `--override`) or `yard answer`. `ruling`, absent when
+    /// none, names the role decision that came with it: the unpark's
+    /// `--ruling`, its `--override --decision`, or the newest decision recorded
+    /// since the park it releases (#274). `findings`, absent when none: with a
+    /// `ruling` given on the unpark, the open `spec_gap` findings no earlier
+    /// `unparked` named, which the ruling answers: they park the ticket no more
+    /// (review-rounds.md, section 1d). `not_a_gap`, absent when false, says the
+    /// ruling pointed at a document that already settled them (`yard
+    /// unpark --not-a-gap`), and `causes`, absent when none, holds the cause it
+    /// gave each: `implementation`, which the fold takes as the finding's cause
+    /// (section 1f). `waive_proof` clears the proof for the ticket. With
+    /// `recheck`, a failure goes to the repair with the `ruling` when there is
+    /// one.
+    ///
+    /// `override` {`decision`, `command`, `text`, `decided_by`, `ratified_by`},
+    /// on an override that is not `--ran`: the next job's brief tells it to run
+    /// `command` once, word for word, and a `denied` park its job writes for
+    /// the same command carries `refused_twice: true`.
+    ///
+    /// `yardd` launches a ticket with a `parked` or `spend.stopped` record only
+    /// once this or `close.requested` follows the last of them; any other
+    /// record after it (`tier.set`, `rounds.acknowledged`, `findings.settled`)
+    /// leaves the ticket stopped.
     #[serde(rename = "unparked")]
     Unparked {
         #[serde(default)]
@@ -798,6 +1253,31 @@ pub enum Event {
 pub struct Listed {
     pub model: String,
     pub provider: String,
+}
+
+/// Why an overlap wait ended (`merge.overlap_done`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlapDone {
+    /// The ticket ahead merged.
+    Merged,
+    /// The ticket ahead closed without merging.
+    Closed,
+    /// The ticket ahead parked.
+    Parked,
+    /// `overlap_wait_minutes` passed with the ticket ahead still open.
+    Timeout,
+}
+
+impl OverlapDone {
+    pub fn name(self) -> &'static str {
+        match self {
+            OverlapDone::Merged => "merged",
+            OverlapDone::Closed => "closed",
+            OverlapDone::Parked => "parked",
+            OverlapDone::Timeout => "timeout",
+        }
+    }
 }
 
 /// An entry a pick passed over, and why.
@@ -984,6 +1464,37 @@ impl Event {
     }
 }
 
+/// A ticket in `wait_ci` parked so a red main's fix takes its lane: `{by,
+/// for}`, `by` `yardd` and `for` the fix's ticket id (ci-throughput.md, section
+/// 6; order.md section 3). The dispatcher appends it in the same transaction as
+/// the `evicted` park. Not folded into the position. The dispatcher unparks it
+/// with `unparked` when a lane frees on its host or the fix merges or closes.
+pub const TICKET_EVICTED: &str = "ticket.evicted";
+/// A run of this ticket's PR cancelled to free a runner for a red main's fix
+/// (order.md section 4): `{run, attempt, for, saved_secs}`. `attempt` is the
+/// attempt yard cancelled, read from the run when it cancels; `for` the fix's
+/// ticket id; `saved_secs` its workflow's median less the time it had run, or
+/// null (measure 8 of ci-throughput.md section 7). The run gives no verdict
+/// until requeued: the position folds it, so a failure of that run before that
+/// attempt, or one at that attempt or later that ended `cancelled`, is no
+/// verdict, and the ticket waits on it as on a rerun's old attempt. GitHub
+/// cancels a run's current attempt, not a named one, so a later attempt ended
+/// `cancelled` is read as this cancel; a later attempt that failed is judged
+/// (t-913, D-913-1). An event without `attempt` makes any attempt of the run
+/// that ended `cancelled` no verdict.
+pub const CI_CANCELLED_FOR_FIX: &str = "ci.cancelled_for_fix";
+/// A run cancelled for a fix, started again: `{run, attempt, for}`. The
+/// ticket's own pass asked GitHub to run it again once the fix's queued checks
+/// had started or the fix closed or stopped being one. Not folded into the
+/// position.
+pub const CI_REQUEUED: &str = "ci.requeued";
+
+/// Whether `name` is one of yardd's notes on a red main's fix going first.
+/// They are yardd's, not the ticket's: they neither join nor break a run.
+pub fn is_fix_first_note(name: &str) -> bool {
+    [TICKET_EVICTED, CI_CANCELLED_FOR_FIX, CI_REQUEUED].contains(&name)
+}
+
 /// The host and source of a sighting CI made, and of one recorded before
 /// `flake.seen` named either.
 fn ci() -> String {
@@ -1029,6 +1540,41 @@ mod tests {
             json!({"job": 7, "commit": "c2", "round": 1, "node": "fix", "outcome": "done"})
         );
         assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), event);
+    }
+
+    /// A CI failure and a suspected flake are stored and read back; a
+    /// failure written without `rerun_failed` reads as a first failure.
+    #[test]
+    fn a_ci_failure_and_a_suspected_flake_round_trip() {
+        let failed = Event::CiFailed {
+            commit: CommitSha("c1".to_string()),
+            checks: vec!["test".to_string()],
+            rerun_failed: true,
+            new: vec!["t::a".to_string()],
+        };
+        let (name, payload) = failed.to_row().unwrap();
+        assert_eq!(name, "wait_ci.failed");
+        assert_eq!(
+            payload,
+            json!({"commit": "c1", "checks": ["test"], "rerun_failed": true, "new": ["t::a"]})
+        );
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), failed);
+        let first = row("wait_ci.failed", json!({"commit": "c1", "checks": []}));
+        assert!(matches!(
+            Event::from_row(&first).unwrap(),
+            Event::CiFailed {
+                rerun_failed: false,
+                ..
+            }
+        ));
+        let flake = Event::FlakeSuspected {
+            job: JobId(4),
+            commit: CommitSha("c1".to_string()),
+            what: "passed 20 local runs".to_string(),
+        };
+        let (name, payload) = flake.to_row().unwrap();
+        assert_eq!(name, "fix_ci.flake");
+        assert_eq!(Event::from_row(&row(&name, payload)).unwrap(), flake);
     }
 
     #[test]

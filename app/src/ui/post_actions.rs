@@ -139,9 +139,15 @@ pub(super) fn selected(at: At) -> impl Fn(&mut State, &rune::SelectionChange, &m
     }
 }
 
-/// `said` with Quote beside the selection in it: under it on the iPhone, over it on the Mac.
+/// `said` with Quote beside the selection in it while some of its text is selected: under it on
+/// the iPhone, over it on the Mac. `said` is always held the same way, and Quote is keyed, so
+/// offering Quote moves nothing and the selection it answers stays where it is.
 pub(super) fn quote_button(said: El, at: At, k: &Kit) -> El {
-    let button = row().child(
+    let out = rune::col().w_full().min_w(0.0).gap(4.0);
+    if !selecting(at) {
+        return out.child(said);
+    }
+    let button = row().key(format!("quote-row-{}", at.post)).child(
         Button::new("Quote")
             .variant(ButtonVariant::Outline)
             .help("Quote the selection in the reply")
@@ -150,8 +156,8 @@ pub(super) fn quote_button(said: El, at: At, k: &Kit) -> El {
             .key(format!("quote-{}", at.post)),
     );
     match phone() {
-        true => rune::col().w_full().gap(4.0).child(said).child(button),
-        false => rune::col().w_full().gap(4.0).child(button).child(said),
+        true => out.child(said).child(button),
+        false => out.child(button).child(said),
     }
 }
 

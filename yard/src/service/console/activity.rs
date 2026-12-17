@@ -23,7 +23,7 @@ pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
         let kind = match row.name.as_str() {
             "merge.done" => "merge",
             "parked" | UNPARKED | SPEND_STOPPED => "park",
-            "push.done" | "wait_ci.done" | "wait_ci.rerun" if all => "ci",
+            "push.done" | "wait_ci.done" | "wait_ci.rerun" | "ci_fix.sent" if all => "ci",
             _ => continue,
         };
         let ticket = ticket(store, &mut tickets, row.ticket)?;
@@ -40,17 +40,14 @@ pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
         items.push((change.at, yardd(change.at, "main", None, &text)));
     }
     for post in store.posts_since(today)? {
-        if post.kind == PostKind::Action {
+        if store.is_press(&post)? {
             let text = action_text(&post);
             items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
         } else if post.sender == OWNER {
             if let Some(text) = owner_text(&post) {
                 items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
             }
-        } else if matches!(
-            post.kind,
-            PostKind::Decision | PostKind::Alert | PostKind::Report
-        ) {
+        } else if matches!(post.kind, PostKind::Decision | PostKind::Alert) {
             items.push((post.at, role_row(store, &post)?));
         }
     }
@@ -94,6 +91,7 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
         (_, Event::Pushed { .. }) => format!("{id} pushed; CI starts ({repo})"),
         (_, Event::CiPassed { .. }) => format!("{id} CI green ({repo})"),
         (_, Event::RerunRequested { .. }) => format!("{id} CI failed: rerun asked ({repo})"),
+        (_, Event::CiFixSent { .. }) => format!("{id} CI failed again: fix round sent ({repo})"),
         (SPEND_STOPPED, _) => format!("{id} stopped by the spend brake ({repo})"),
         (UNPARKED, _) => format!("{id} unparked"),
         (name, _) => format!("{id} {name} ({repo})"),
@@ -101,15 +99,14 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
 }
 
 /// The line for one of the owner's own writes, or `None` for a kind the
-/// owner's buttons do not write. A reply or a close goes to the thread's
+/// owner's buttons do not write. A reply goes to the thread's
 /// subscribers, so it names no one.
 fn owner_text(post: &Post) -> Option<String> {
     let to = &post.addressee;
     Some(match post.kind {
-        PostKind::Reply => "You replied in a thread".to_string(),
+        PostKind::Post if post.topic.is_some() => "You replied in a thread".to_string(),
+        PostKind::Post => format!("You left a note for {to}"),
         PostKind::Answer => format!("You answered {to}'s question"),
-        PostKind::Closed => "You closed a thread".to_string(),
-        PostKind::Note => format!("You left a note for {to}"),
         _ => return None,
     })
 }

@@ -13,7 +13,7 @@ use crate::fixtures::Fake;
 use crate::ui::Screen;
 use crate::ui::channel::Place;
 use crate::ui::thread::tests::opened;
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_ready, press, read, rect, texts, until};
+use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_ready, inbox, press, read, rect, texts, until};
 
 fn frames(rt: &mut Runtime<State>, n: usize) {
     for _ in 0..n {
@@ -557,6 +557,8 @@ fn on_the_iphone_a_swipe_right_on_an_entry_opens_its_thread() {
 #[test]
 fn rows_in_lists_have_no_swipe_and_a_long_press_opens_the_threads_menu() {
     let mut rt = home_ready(PHONE);
+    // Inbox's rows are the list (t-786: Home's left column holds Inbox on top).
+    inbox(&mut rt);
     assert!(!keys(&rt).iter().any(|k| k.starts_with("acts-")));
     long_press(&mut rt, "owed-2");
     for k in [

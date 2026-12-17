@@ -3,6 +3,8 @@
 //! `setting.ignored` events. What a value may be is `crate::settings`'s;
 //! the store keeps the rows, the rule that admin's value is admin's, and
 //! the events, each written in the transaction that changes the row.
+//!
+//! Edit it for: How a set value is stored.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -141,6 +143,11 @@ impl Store {
                     .conn
                     .execute("DELETE FROM settings WHERE key = ?1", [key])?,
             };
+            // The event `setting.changed` {`key`, `from`, `to`, `by`, `why`}: `yard set` stored
+            // `to` for `key` (`docs/design/settings.md`), `from` being the value set before;
+            // each is the value's TOML text, null for the file's (`to` is null on `--clear`).
+            // Store-wide, in `setting_events` with no ticket, in the transaction that writes
+            // the row.
             self.append_setting_event(
                 "setting.changed",
                 &json!({
@@ -178,6 +185,10 @@ impl Store {
                 "UPDATE settings SET ignored = ?2 WHERE key = ?1",
                 params![key, reason],
             )?;
+            // The event `setting.ignored` {`key`, `value`, `reason`}: at start, a stored value
+            // the file no longer allows (its bound, its pool, or the load check with the other
+            // values of its table) is not used, and the file's is in force. Appended once per
+            // value and reason, in `setting_events`.
             self.append_setting_event(
                 "setting.ignored",
                 &json!({"key": key, "value": value, "reason": reason}),

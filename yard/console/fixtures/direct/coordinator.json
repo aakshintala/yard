@@ -72,5 +72,9 @@
       "state": "working",
       "since": 1796214240000
     }
-  ]
+  ],
+  "unread": {
+    "count": 1,
+    "oldest": 90
+  }
 }

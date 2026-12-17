@@ -1,14 +1,18 @@
 //! The board: posts an agent or the owner writes on purpose. A post is not an
 //! event and the conductor never reads one.
 //!
-//! A topic is a root post, a question or a note, and every `reply`, `answer`
-//! and `closed` post that replies into it. Each of those carries the root's
-//! id in `topic`. A topic is open until an `answer` or a `closed` post is in
-//! it, and open again once a reopen `event` answers that post.
+//! A topic (a thread) is a root post and every post that replies into it.
+//! Each of those carries the root's id in `topic`. Threads never close: a
+//! question's is settled by its answer, and an alert, park or permission
+//! request at its root by `yardd`'s resolving `event` (console-api.md, The
+//! board). `closed` rows written before t-695 stay in the table and are
+//! left out of every read.
+//!
+//! Edit it for: `yard post`, `yard read`, `yard wait`, `yard close`.
 
 use std::collections::HashMap;
 
-use rusqlite::{OptionalExtension, Row, params};
+use rusqlite::{Row, params};
 use serde::{Deserialize, Serialize};
 
 use super::{Store, StoreError, parsed};
@@ -22,10 +26,10 @@ pub enum PostKind {
     Answer,
     Decision,
     Alert,
-    Report,
-    Note,
-    Reply,
-    Closed,
+    /// Every other post: a thread's root, or with `reply_to` a post in its
+    /// thread (console-api.md, Kinds). Rows of the older kinds `note`,
+    /// `reply`, `report` and `action` were migrated to it.
+    Post,
     /// A commitment fired: written by `yardd` only.
     Due,
     /// A ticket parked: a topic from `yardd` to the park's taker, written
@@ -34,9 +38,6 @@ pub enum PostKind {
     /// A fact about a topic, such as a placement: written by `yardd`
     /// only, inside a topic. It subscribes no one and starts nothing.
     Event,
-    /// The owner pressed a console button: written by the console only, to
-    /// `all`, one plain line. It opens no topic and starts nothing.
-    Action,
     /// A role's session asks the owner for a tool call (harness.md,
     /// Amendment 2026-12-05): written by `yardd` only, from the role to the
     /// owner. It opens a topic in Needs you until the request is answered
@@ -53,24 +54,20 @@ impl PostKind {
             PostKind::Answer => "answer",
             PostKind::Decision => "decision",
             PostKind::Alert => "alert",
-            PostKind::Report => "report",
-            PostKind::Note => "note",
-            PostKind::Reply => "reply",
-            PostKind::Closed => "closed",
+            PostKind::Post => "post",
             PostKind::Due => "due",
             PostKind::Park => "park",
             PostKind::Event => "event",
-            PostKind::Action => "action",
             PostKind::Permission => "permission",
         }
     }
 
-    /// A question, a note, a park or a permission: the kinds that open a
-    /// topic.
+    /// A question, a plain post, a park or a permission: the kinds whose
+    /// root opens a topic.
     pub(super) fn opens_topic(self) -> bool {
         matches!(
             self,
-            PostKind::Question | PostKind::Note | PostKind::Park | PostKind::Permission
+            PostKind::Question | PostKind::Post | PostKind::Park | PostKind::Permission
         )
     }
 }
@@ -84,12 +81,11 @@ pub struct Post {
     pub addressee: String,
     pub kind: PostKind,
     pub ticket: Option<TicketId>,
-    /// The post this one replies to. A reply's, answer's or close's is in its
-    /// topic.
+    /// The post this one replies to. A reply's or answer's is in its topic.
     pub reply_to: Option<i64>,
     /// Kept exactly as written.
     pub body: String,
-    /// The root's id, on a reply, answer or close; none on any other post.
+    /// The root's id, on a reply or answer; none on any other post.
     /// Left out of JSON when none, so a post outside a reply keeps the shape
     /// it had before topics.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -101,10 +97,6 @@ pub struct Post {
     /// other kinds. In JSON its fields sit beside the post's.
     #[serde(flatten, skip_serializing_if = "Option::is_none")]
     pub decision: Option<super::reach::Reach>,
-    /// One line of at most 140 bytes saying what the post changes for its
-    /// reader. None for the owner's posts and posts from before the column.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub headline: Option<String>,
     /// What `yardd` puts under "Show the detail", apart from the text it
     /// composes: a park's `seen`, commands, log names. None on every post
     /// but `yardd`'s, and on posts from before the column.
@@ -139,7 +131,7 @@ pub struct PostFilter<'a> {
     /// Only posts with an id above this.
     pub after: i64,
     pub kind: Option<PostKind>,
-    /// Only questions whose topic is open.
+    /// Only questions to the owner with no answer.
     pub open_questions: bool,
 }
 
@@ -263,6 +255,9 @@ impl QuestionBody {
 pub struct Topic {
     pub root: Post,
     pub replies: Vec<Post>,
+    /// Whether the thread is unsettled: its root question has no answer
+    /// and `yardd` has not resolved it. Threads never close (console-api.md,
+    /// The board); this is the one state a reader sees beside unread marks.
     pub open: bool,
     /// The thread's subscribers in the order they subscribed, ties broken
     /// by name (console-api.md, The board, Subscriptions).
@@ -282,17 +277,23 @@ pub struct Topic {
     /// `owner` with detail [`DISMISSED_DETAIL`].
     #[serde(skip)]
     pub dismissed: bool,
+    /// The post that settled the thread when it is settled: its last answer
+    /// to the root or `yardd`'s resolving `event`. Kept here, so a reader
+    /// that drops the thread's events still has it.
+    #[serde(skip)]
+    pub settled_by: Option<Post>,
 }
 
 impl Topic {
     fn new(root: Post, replies: Vec<Post>, subscriptions: Vec<(String, Timestamp)>) -> Topic {
-        let open = !replies.iter().any(|post| closes(post, &root, &replies));
         let (subscribers, subscribed_at) = subscriptions.into_iter().unzip();
-        let resolved = replies.iter().any(|post| {
-            post.kind == PostKind::Event
-                && post.sender == super::commitments::YARDD
-                && post.detail.as_deref() == Some(RESOLVED_DETAIL)
-        });
+        let resolved = replies.iter().any(resolves);
+        let settled_by = replies
+            .iter()
+            .rev()
+            .find(|post| resolves(post) || settles(post, &root, &replies))
+            .cloned();
+        let open = settled_by.is_none();
         let dismissed = replies.iter().any(|post| {
             post.kind == PostKind::Event
                 && post.sender == OWNER
@@ -307,6 +308,7 @@ impl Topic {
             stored_title: None,
             resolved,
             dismissed,
+            settled_by,
         }
     }
 
@@ -481,60 +483,28 @@ fn answered_by(answer: &Post, root: &Post, replies: &[Post]) -> i64 {
         .map_or(root.id, |question| question.id)
 }
 
-/// Whether `post` closes its topic: a `closed` post, or an answer to the
-/// root's question, that no reopen has undone.
-fn closes(post: &Post, root: &Post, replies: &[Post]) -> bool {
-    let closing = match post.kind {
-        PostKind::Closed => true,
-        PostKind::Answer => answered_by(post, root, replies) == root.id,
-        _ => false,
-    };
-    closing && !replies.iter().any(|later| reopens(later, post))
+/// Whether `post` answers the root's question, settling the thread.
+fn settles(post: &Post, root: &Post, replies: &[Post]) -> bool {
+    post.kind == PostKind::Answer && answered_by(post, root, replies) == root.id
 }
 
-/// The event text of the owner's reopen; a role's reads
-/// "<Role name> reopened this thread: <why>" (D-274-1, 3; console-api.md,
-/// Amendment 2026-12-06 (10)). [`CLOSES`] and the idle sweep spell both in
-/// SQL.
-const OWNER_REOPENED: &str = "The owner reopened this thread";
-
-/// The owner's reopen as written before Done replaced Archive: stored
-/// events still say it, and still mark a reopen.
-const OWNER_UNARCHIVED: &str = "The owner unarchived this thread";
-
-/// What marks an event as a reopen, beside its `reply_to`: only
-/// `reopen_topic` writes these texts. A member added, a placement and a
-/// continuation are events too, and a member added names the post that
-/// brought it in, which may be an answer that closes the topic.
-fn reopen_text(body: &str) -> bool {
-    body == OWNER_REOPENED || body == OWNER_UNARCHIVED || body.contains(" reopened this thread: ")
+/// Whether `post` is `yardd`'s `event` resolving its thread.
+pub fn resolves(post: &Post) -> bool {
+    post.kind == PostKind::Event
+        && post.sender == super::commitments::YARDD
+        && post.detail.as_deref() == Some(RESOLVED_DETAIL)
 }
 
-/// Whether `event` is the reopen of the close `close`: a reopen `event`
-/// whose `reply_to` names that close (console-api.md, Amendment 2026-12-05
-/// (3)).
-fn reopens(event: &Post, close: &Post) -> bool {
-    matches!(close.kind, PostKind::Closed | PostKind::Answer)
-        && event.kind == PostKind::Event
-        && reopen_text(&event.body)
-        && event.reply_to == Some(close.id)
-        && event.id > close.id
-}
+/// SQL: post `c`, in a topic, settles it: an answer to its root, or
+/// `yardd`'s resolving `event`. An answer to a question inside the topic
+/// settles only that question. Spelled with [`RESOLVED_DETAIL`].
+pub(super) const CLOSES: &str = "((c.kind = 'answer' AND NOT EXISTS
+     (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL))
+     OR (c.kind = 'event' AND c.sender = 'yardd' AND c.detail = 'card resolved'))";
 
-/// SQL: post `c`, in a topic, closes it, and no reopen `event` names it
-/// since. An answer to a question inside the topic closes only that
-/// question.
-pub(super) const CLOSES: &str = "((c.kind = 'closed' OR (c.kind = 'answer' AND NOT EXISTS
-     (SELECT 1 FROM posts q WHERE q.id = c.reply_to AND q.kind = 'question' AND q.topic IS NOT NULL)))
-     AND NOT EXISTS (SELECT 1 FROM posts o WHERE o.topic = c.topic AND o.kind = 'event'
-                     AND o.reply_to = c.id AND o.id > c.id
-                     AND (o.body IN ('The owner reopened this thread',
-                                     'The owner unarchived this thread')
-                          OR o.body LIKE '% reopened this thread: %')))";
-
-/// The detail of the `event` from `yardd` that resolves an alert without
-/// closing its thread (console-api.md, "When it ends": a resolved alert's
-/// thread shows the clearing line and stays open).
+/// The detail of the `event` from `yardd` that resolves a thread's alert,
+/// park or permission request when its cause ends (console-api.md, "When
+/// it ends": the thread shows the clearing line and reads as resolved).
 pub(super) const RESOLVED_DETAIL: &str = "card resolved";
 
 /// SQL: post `e`, in a topic, is the resolution of the alert root `r`.
@@ -593,26 +563,43 @@ pub fn replaced_text_headline(issue: crate::types::IssueNumber) -> String {
 }
 
 impl Post {
+    /// The post's headline: the first line of its body, or of a question's
+    /// title (console-api.md, Headlines).
+    pub fn headline(&self) -> String {
+        match self.kind {
+            PostKind::Question => QuestionBody::parse(&self.body).map_or_else(
+                |_| first_line(&self.body).to_string(),
+                |question| first_line(&question.title).to_string(),
+            ),
+            _ => first_line(&self.body).to_string(),
+        }
+    }
+
     /// The body a brief shows. A topic of outside comments is text from
     /// outside the team, which never enters a brief: its headline and where
     /// to read it stand in for it.
     pub fn brief_body(&self) -> std::borrow::Cow<'_, str> {
+        let headline = first_line(&self.body);
         let outside = self.sender == super::commitments::YARDD
-            && self.kind == PostKind::Note
-            && self.headline.as_deref().is_some_and(|headline| {
-                headline.starts_with(OUTSIDE_COMMENTS) || headline.starts_with(REPLACED_TEXT)
-            });
+            && self.kind == PostKind::Post
+            && self.topic.is_none()
+            && (headline.starts_with(OUTSIDE_COMMENTS) || headline.starts_with(REPLACED_TEXT));
         match outside {
             true => format!(
-                "{}: text from outside the team, left out of briefs; read it with \
+                "{headline}: text from outside the team, left out of briefs; read it with \
                  `yard read --topic {}`.",
-                self.headline.as_deref().unwrap_or_default(),
-                self.topic.unwrap_or(self.id)
+                self.id
             )
             .into(),
             false => self.body.as_str().into(),
         }
     }
+}
+
+/// The first line of a text, trimmed: a post's headline (console-api.md,
+/// Headlines).
+pub fn first_line(text: &str) -> &str {
+    text.lines().next().unwrap_or("").trim()
 }
 
 /// A headline `yardd` writes from a template: newlines become spaces, and
@@ -630,123 +617,53 @@ pub fn fit_headline(text: &str) -> String {
     format!("{}…", line[..end].trim_end())
 }
 
-/// Why a headline a writer gave is refused: blank, holding a newline, or
-/// over 140 bytes.
-pub fn check_headline(headline: &str) -> Result<(), String> {
-    if headline.trim().is_empty() {
-        return Err("the headline is blank".into());
+/// A body `yardd` writes from a template whose headline is `headline`: the
+/// headline fitted as the first line, then a blank line and `body`. A body
+/// whose first line already is the fitted headline is written as it is, and
+/// an empty body leaves the headline alone.
+pub fn headed(headline: &str, body: &str) -> String {
+    let headline = fit_headline(headline);
+    let body = body.trim();
+    if body.is_empty() {
+        return headline;
     }
-    if headline.contains(['\n', '\r']) {
-        return Err("a headline is one line: it holds a newline".into());
+    if body.lines().next() == Some(headline.as_str()) {
+        return body.to_string();
     }
-    if headline.len() > HEADLINE_MAX {
+    format!("{headline}\n\n{body}")
+}
+
+/// Why a body a writer gave is refused for its headline: its first line is
+/// blank or over 140 bytes (console-api.md, Headlines). Nothing is written
+/// then. A question's headline is its title, checked the same.
+pub fn check_headline(kind: PostKind, body: &str) -> Result<(), String> {
+    let line = match kind {
+        PostKind::Question => match QuestionBody::parse(body) {
+            Ok(question) => first_line(&question.title).to_string(),
+            Err(_) => return Ok(()),
+        },
+        _ => first_line(body).to_string(),
+    };
+    if line.is_empty() {
+        return Err("the first line is the headline, and it is blank".into());
+    }
+    if line.len() > HEADLINE_MAX {
         return Err(format!(
-            "a headline is at most {HEADLINE_MAX} bytes; this one is {}",
-            headline.len()
+            "the first line is the headline, at most {HEADLINE_MAX} bytes; this one is {}: \
+             put a short line first and the rest below it",
+            line.len()
         ));
     }
     Ok(())
 }
 
-/// The text trimmed, when it is one line of at most 140 bytes.
-fn one_line(text: &str) -> Option<&str> {
-    let text = text.trim();
-    (!text.contains(['\n', '\r']) && text.len() <= HEADLINE_MAX).then_some(text)
-}
-
-/// The body itself, when the body as written is non-blank, holds no newline
-/// and is at most 140 bytes: such a body is its own headline. Nothing is
-/// trimmed first: "First line\n" is two lines' worth of body, not one.
-fn own_headline(body: &str) -> Option<&str> {
-    check_headline(body).ok().map(|()| body)
-}
-
-/// The headline a post by `sender` carries, or why it is refused
-/// (console-api.md, Headlines). The owner's posts carry none, and a
-/// question's is its title: neither takes one. `yardd`'s comes from its
-/// template, fitted. Every other writer's, a role's or a lane's, is the one
-/// given, held to [`check_headline`], or else a body of one line of at most
-/// 140 bytes.
-pub fn post_headline(
-    sender: &str,
-    kind: PostKind,
-    body: &str,
-    given: Option<&str>,
-) -> Result<Option<String>, String> {
-    if sender == OWNER {
-        return match given {
-            Some(_) => Err("the owner's posts carry no headline: leave --headline off".into()),
-            None => Ok(None),
-        };
-    }
-    if kind == PostKind::Question {
-        if given.is_some() {
-            return Err(
-                "a question's headline is its title: put it in the body's title and leave \
-                 --headline off"
-                    .into(),
-            );
-        }
-        let Ok(question) = QuestionBody::parse(body) else {
-            return Ok(None);
-        };
-        // A role's title is its headline, so it is held to the headline
-        // rules; `yardd`'s own question is fitted.
-        if sender != super::commitments::YARDD {
-            check_headline(&question.title)
-                .map_err(|why| format!("the question's title is its headline: {why}"))?;
-        }
-        return Ok(Some(fit_headline(&question.title)));
-    }
-    if sender == super::commitments::YARDD {
-        return Ok(Some(fit_headline(given.unwrap_or(body))));
-    }
-    match given {
-        Some(headline) => {
-            check_headline(headline)?;
-            Ok(Some(headline.to_string()))
-        }
-        None => own_headline(body)
-            .map(|line| Some(line.trim().to_string()))
-            .ok_or_else(|| {
-                format!(
-                    "{sender}'s post needs --headline: one line of at most {HEADLINE_MAX} bytes \
-                 saying what it changes for its reader (a body of one such line is its own)"
-                )
-            }),
-    }
-}
-
-/// The headline of a `closed` post by `by` with closing `text`: the text
-/// itself when it is one line of at most 140 bytes; else "You closed this"
-/// for the owner, "This thread is closed" for `yardd`, and "<by> closed
-/// this" for a role.
-pub fn closed_headline(by: &str, text: Option<&str>) -> String {
-    if let Some(line) = text.and_then(one_line).filter(|line| !line.is_empty()) {
-        return line.to_string();
-    }
-    match by {
-        OWNER => "You closed this".to_string(),
-        super::commitments::YARDD => "This thread is closed".to_string(),
-        role => fit_headline(&format!("{role} closed this")),
-    }
-}
-
-/// A role's name as a sentence starts it: "surveyor" is "Surveyor".
-fn role_name(role: &str) -> String {
-    let mut chars = role.chars();
-    chars.next().map_or(String::new(), |first| {
-        first.to_uppercase().chain(chars).collect()
-    })
-}
-
 /// The owner's name on the board.
 pub const OWNER: &str = "owner";
 
-pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, headline, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major";
+pub(super) const COLUMNS: &str = "id, at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc, reach, repo, doc, doc_ticket, replaces, quiet, detail, card, card_text, card_answer, major";
 
 /// How many columns [`COLUMNS`] names, so a query may select more after.
-pub(super) const COLUMN_COUNT: usize = 23;
+pub(super) const COLUMN_COUNT: usize = 22;
 
 /// A column holding JSON text, or NULL.
 fn json_column(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<serde_json::Value>> {
@@ -786,33 +703,12 @@ pub(super) fn row_post(row: &Row<'_>) -> rusqlite::Result<Post> {
         body: row.get(7)?,
         topic: row.get(8)?,
         tags: names(9)?,
-        headline: row.get(11)?,
-        decision: super::reach::row_reach(row, 12, kind == PostKind::Decision)?,
-        detail: row.get(18)?,
-        card: json_column(row, 19)?,
-        card_text: row.get(20)?,
-        card_answer: json_column(row, 21)?,
+        decision: super::reach::row_reach(row, 11, kind == PostKind::Decision)?,
+        detail: row.get(17)?,
+        card: json_column(row, 18)?,
+        card_text: row.get(19)?,
+        card_answer: json_column(row, 20)?,
     })
-}
-
-/// Whether a question in the topic, its root or one inside it, has no
-/// answer.
-fn holds_unanswered(topic: &Topic) -> bool {
-    unanswered(topic).next().is_some()
-}
-
-/// The questions in the topic, its root and those inside it, that have no
-/// answer.
-fn unanswered(topic: &Topic) -> impl Iterator<Item = &Post> {
-    std::iter::once(&topic.root)
-        .chain(&topic.replies)
-        .filter(|post| post.kind == PostKind::Question)
-        .filter(|question| {
-            !topic.replies.iter().any(|answer| {
-                answer.kind == PostKind::Answer
-                    && answered_by(answer, &topic.root, &topic.replies) == question.id
-            })
-        })
 }
 
 /// What a post means for one role's activations (roles.md section 3).
@@ -844,8 +740,7 @@ pub fn post_activations(
         post.kind,
         PostKind::Question
             | PostKind::Answer
-            | PostKind::Note
-            | PostKind::Reply
+            | PostKind::Post
             | PostKind::Alert
             | PostKind::Decision
     );
@@ -904,80 +799,10 @@ pub const MAIN_RED_HEADLINE: &str = "Main is red, so merges are held";
 /// The headline of `yardd`'s post that a repo's main is green again.
 pub const MAIN_GREEN_HEADLINE: &str = "Main is green again";
 
-const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-
 impl Store {
-    /// Close, from `yardd`, each open topic the owner started and each
-    /// alert root from `yardd` to the owner that has had no post but events
-    /// for `days` days and holds no unanswered question; none when `days`
-    /// is 0. A reopen counts as
-    /// a post, so a thread reopened today waits `days` again (D-274-1, 1).
-    /// Returns the `closed` posts.
-    pub fn idle_close(&self, days: u32) -> Result<Vec<Post>, StoreError> {
-        // 0 is off, the default (console-api.md, Amendment 2026-12-06 (10)).
-        if days == 0 {
-            return Ok(Vec::new());
-        }
-        let mut closed = Vec::new();
-        for id in self.idle_candidates(days, None)? {
-            closed.extend(self.close_if_idle(id, days)?);
-        }
-        Ok(closed)
-    }
-
-    /// The ids of the topics `idle_close` may close: `only` when given, else
-    /// every one.
-    fn idle_candidates(&self, days: u32, only: Option<i64>) -> Result<Vec<i64>, StoreError> {
-        let cutoff = self.now().0 - i64::from(days) * DAY_MS;
-        Ok(self
-            .conn
-            .prepare(&format!(
-                "SELECT r.id FROM posts r
-                 WHERE r.topic IS NULL
-                   AND (r.sender = ?3
-                        OR (r.kind = 'alert' AND r.sender = 'yardd' AND r.addressee = ?3))
-                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)
-                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})
-                   AND NOT EXISTS (SELECT 1 FROM standing_topics s WHERE s.topic = r.id)
-                   AND NOT EXISTS (SELECT 1 FROM role_alerts a
-                                   WHERE (a.owner = r.id OR a.post = r.id) AND a.ended_at IS NULL)
-                   AND (SELECT MAX(p.at) FROM posts p
-                        WHERE (p.id = r.id OR p.topic = r.id)
-                          AND (p.kind <> 'event' OR (EXISTS
-                               (SELECT 1 FROM posts c WHERE c.id = p.reply_to AND c.topic = r.id
-                                  AND c.kind IN ('closed', 'answer'))
-                               AND (p.body IN ('The owner reopened this thread',
-                                               'The owner unarchived this thread')
-                                    OR p.body LIKE '% reopened this thread: %')))) <= ?1
-                   AND (?2 IS NULL OR r.id = ?2)
-                 ORDER BY r.id"
-            ))?
-            .query_map(params![cutoff, only, OWNER], |row| row.get(0))?
-            .collect::<Result<_, _>>()?)
-    }
-
-    /// Close topic `id` as idle, if under the write lock it still is: a post
-    /// that landed since it was chosen keeps it open.
-    fn close_if_idle(&self, id: i64, days: u32) -> Result<Option<Post>, StoreError> {
-        let tx = self.join()?;
-        if self.idle_candidates(days, Some(id))?.is_empty() {
-            return Ok(None);
-        }
-        let topic = self.topic(id)?;
-        if !topic.open || holds_unanswered(&topic) {
-            return Ok(None);
-        }
-        let text = format!("Closed after {days} days with no post");
-        let post = self.close_topic(id, super::commitments::YARDD, Some(&text))?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
-        Ok(Some(post))
-    }
-
     /// When `repo`'s main is green: write "Main is green again; <held>
-    /// merges were held" into `yardd`'s open red-main thread for it, and
-    /// close it. Does nothing when no such thread is open.
+    /// merges were held" into `yardd`'s unresolved red-main thread for it,
+    /// and resolve its alert. Does nothing when no such thread is open.
     pub fn close_red_main(&self, repo: &str, held: usize) -> Result<Option<Post>, StoreError> {
         let tx = self.join()?;
         let title = red_main_title(repo);
@@ -998,24 +823,16 @@ impl Store {
         let Some(root) = root else {
             return Ok(None);
         };
-        let yardd = super::commitments::YARDD.to_string();
-        self.new_post_headed(
-            &NewPost {
-                sender: yardd.clone(),
-                addressee: None,
-                kind: PostKind::Reply,
-                ticket: None,
-                reply_to: Some(root),
-                body: format!("Main is green again; {held} merges were held"),
-            },
-            &[],
-            Some(MAIN_GREEN_HEADLINE),
+        let yardd = super::commitments::YARDD;
+        let resolved = self.resolve_topic(
+            root,
+            yardd,
+            Some(&format!("{MAIN_GREEN_HEADLINE}; {held} merges were held")),
         )?;
-        let closed = self.close_topic(root, &yardd, None)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
-        Ok(Some(closed))
+        Ok(Some(resolved))
     }
 }
 
@@ -1038,3 +855,7 @@ mod headline_tests;
 /// The board, Subscriptions and "Who gets a post").
 #[cfg(test)]
 mod subscription_tests;
+
+/// The t-695 migration: fewer kinds, the headline in the body, no closing.
+#[cfg(test)]
+mod kinds_migration_tests;

@@ -2,6 +2,12 @@
 //! than `yardd` that only reads the store opens it this way: it migrates,
 //! backfills and seeds nothing, so it cannot write a store `yardd` owns
 //! (`docs/contracts.md`, Rules 1).
+//!
+//! Holds: Opens that cannot write: `Store::open_read_only` (no migration, no
+//! backfill, no seed; `yard doctor` reads tokens through it) and
+//! `Store::quick_check` (the `pragma quick_check` rows).
+//!
+//! Edit it for: A reader that must not touch a store `yardd` may be running on.
 
 use std::path::Path;
 use std::sync::Arc;

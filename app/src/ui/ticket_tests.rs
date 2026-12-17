@@ -233,6 +233,21 @@ fn from_900_points_the_facts_are_a_rail_and_narrower_a_tinted_panel() {
 }
 
 #[test]
+fn on_a_wide_window_the_ticket_is_680_points_with_its_rail_beside_it_and_the_pair_centred() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, (2000.0, 900.0), "t-38");
+    let page = rect(&rt, "ticket");
+    let main = rect(&rt, "ticket-main");
+    let rail = rect(&rt, "ticket-rail");
+    assert_eq!(main[2], 680.0, "the ticket is 680 points wide");
+    assert_eq!(rail[2], 240.0);
+    assert!((rail[0] - (main[0] + main[2])).abs() < 0.5, "the rail is beside the ticket");
+    let (left, right) = (main[0] - page[0], (page[0] + page[2]) - (rail[0] + rail[2]));
+    assert!((left - right).abs() < 0.5, "centred: {left} left, {right} right");
+    assert!(left > 0.0);
+}
+
+#[test]
 fn the_pages_are_drawn() {
     for (size, tag) in [(PHONE, "phone"), (MAC, "mac")] {
         let fake = Arc::new(Fake::console());
@@ -252,6 +267,7 @@ fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
     let mut rt = opened(&fake, PHONE, "t-38");
     assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
     assert!(has(&rt, "ticket-unpark") && has(&rt, "ticket-answer") && !has(&rt, "ticket-move"));
+    crate::ui::icons::assert_glyph(&rt, "ticket-more", "More");
     click(&mut rt, "ticket-more");
     assert!(has(&rt, "ticket-move"));
     // A ticket in flight has no buttons.

@@ -5,6 +5,10 @@
 //! The service schedules passes and reimplements no step: a pass is
 //! [`crate::conductor::Conductor::run`] with two wrappers around its ports,
 //! the build cap ([`gate`]) and the merge hold ([`hold`]).
+//!
+//! Holds: `yardd`: the socket server, backups.
+//!
+//! Edit it for: The CLI's socket.
 
 pub mod actor;
 pub mod authz;
@@ -123,6 +127,15 @@ pub fn pause_line(reason: Option<&str>) -> String {
     }
 }
 
+/// The line a pause of one repo is recorded under: "Paused launching for
+/// <repo>: <reason>".
+pub fn repo_pause_line(repo: &str, reason: Option<&str>) -> String {
+    match reason {
+        Some(reason) => format!("Paused launching for {repo}: {reason}"),
+        None => format!("Paused launching for {repo}"),
+    }
+}
+
 /// A pause's reason as it is held: `None` for none or a blank one; refused
 /// when it is more than one line or over [`PAUSE_REASON_MAX`] bytes.
 pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
@@ -139,6 +152,16 @@ pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
         ));
     }
     Ok(Some(reason.to_string()))
+}
+
+/// A job yardd is still trying to stop: its ticket, host, the last error
+/// and since when its stop has failed.
+#[derive(Debug, Clone)]
+pub struct StuckStop {
+    pub ticket: TicketId,
+    pub host: String,
+    pub error: String,
+    pub since: crate::types::Timestamp,
 }
 
 /// The service's state. Only the pause is stored, so a restart keeps it
@@ -158,6 +181,12 @@ pub struct State {
     /// Cleared by a resume.
     #[serde(skip)]
     pub paused_since: Option<crate::types::Timestamp>,
+    /// Repos paused on their own (`yard pause --repo`): no pass over their
+    /// tickets starts and their issues are not polled, whatever the global
+    /// pause. Stored, so a restart keeps them (`docs/design/settings.md`, "A
+    /// pause for one repo"). Independent of `paused`: each is lifted alone.
+    #[serde(skip)]
+    pub paused_repos: BTreeMap<String, crate::store::Pause>,
     /// Repos whose main is red: nothing new launches there and merges wait.
     pub red: BTreeSet<String>,
     /// What the release run of each repo with a `release_hold` reads
@@ -199,6 +228,11 @@ pub struct State {
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.
     #[serde(skip)]
     pub unstopped: BTreeMap<String, TicketId>,
+    /// The last failed stop of each job in `unstopped`, by key (t-888):
+    /// `yard status` lists them. An entry whose key left `unstopped` is
+    /// stale and not shown.
+    #[serde(skip)]
+    pub stuck_stops: BTreeMap<String, StuckStop>,
     /// Tickets yardd stopped whose stop failed before its jobs could be
     /// listed, so none is in `unstopped` yet: all its jobs are stopped again
     /// on every tick until one stop gets through. No pass over the ticket
@@ -261,6 +295,49 @@ impl State {
         }
     }
 
+    /// Whether launching is paused for `repo`'s tickets: the global pause,
+    /// or the repo's own.
+    pub fn launch_paused(&self, repo: &str) -> bool {
+        self.paused || self.paused_repos.contains_key(repo)
+    }
+
+    /// The repos paused on their own as `yard status` and `/api/system`
+    /// give them: `{repo, by, since, reason}` each, read only on the
+    /// console (settings.md, "A pause for one repo").
+    pub fn paused_repos_json(&self) -> Vec<serde_json::Value> {
+        let row = |(repo, pause): (&String, &crate::store::Pause)| {
+            serde_json::json!({
+                "repo": repo, "by": pause.by, "since": pause.since.0, "reason": pause.reason,
+            })
+        };
+        self.paused_repos.iter().map(row).collect()
+    }
+
+    /// Store a pause of `repo` for `by`, holding `reason`, in one
+    /// transaction with `post` (`None` for a repeat that changes nothing),
+    /// then hold it in memory. A second pause replaces who and why and keeps
+    /// the first one's time.
+    pub fn pause_repo_stored(
+        &mut self,
+        store: &Store,
+        repo: &str,
+        by: String,
+        reason: Option<String>,
+        now: crate::types::Timestamp,
+        post: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let since = self.paused_repos.get(repo).map_or(now, |held| held.since);
+        let pause = crate::store::Pause { by, reason, since };
+        store.joined(|| {
+            if let Some(line) = post {
+                store.action_post(&pause.by, None, line)?;
+            }
+            store.set_repo_pause(repo, &pause)
+        })?;
+        self.paused_repos.insert(repo.to_string(), pause);
+        Ok(())
+    }
+
     /// Resume launching, forgetting who paused, why and when.
     pub fn resume(&mut self) {
         self.paused = false;
@@ -308,6 +385,7 @@ impl State {
         if let Some(pause) = store.pause()? {
             self.pause(pause.by, pause.reason, pause.since);
         }
+        self.paused_repos = store.repo_pauses()?;
         Ok(())
     }
 }
@@ -347,6 +425,37 @@ impl Shared {
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The job under `key` stopped: it leaves `unstopped`.
+    pub fn stopped(&self, key: &str) {
+        let mut state = self.lock();
+        state.unstopped.remove(key);
+        state.stuck_stops.remove(key);
+    }
+
+    /// A stop of the job under `key` failed with `error`: it goes into
+    /// `unstopped`, and `yard status` lists it from the first failure on.
+    pub fn stop_failed(
+        &self,
+        key: String,
+        ticket: TicketId,
+        host: &str,
+        error: &dyn std::fmt::Display,
+        now: crate::types::Timestamp,
+    ) {
+        let mut state = self.lock();
+        let since = state.stuck_stops.get(&key).map_or(now, |stuck| stuck.since);
+        state.stuck_stops.insert(
+            key.clone(),
+            StuckStop {
+                ticket,
+                host: host.to_string(),
+                error: error.to_string(),
+                since,
+            },
+        );
+        state.unstopped.insert(key, ticket);
     }
 
     /// The state if no one holds it now, for a test that checks the lock is

@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// t-718: yardd starts with a worker host awaited and an ended, claimed
-/// hold in its store. The worker's first register cannot name its guards,
+/// t-718: yardd starts with a worker host awaited and a claimed hold in its
+/// store, claimed long enough ago that a live guard would be listed. The worker's first register cannot name its guards,
 /// so the hold is kept; a reconnect that names only another guard
 /// frees the dead hold from the store and the live slots, and the hold
 /// whose guard is named stays.
@@ -17,11 +17,18 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
     let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = tcp.local_addr().unwrap().to_string();
     let config = config(&dir, &addr, TOKEN);
-    let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+    // The store's clock reads ten seconds before the listener's, so the holds
+    // were claimed longer ago than a listing takes to reach yardd.
+    let past = crate::types::Timestamp(crate::ports::job_runner::remote::now_ms() - 10_000);
+    let store = Store::open_configured(
+        &config,
+        Arc::new(crate::ports::clock::fake::FakeClock::new(past)),
+    )
+    .unwrap();
     let id = crate::store::testing::ticket(&store, "t", &[]).id;
     let run = store.start_run(id, "lane-host").unwrap();
     let job = store.new_job(run, id, JobKind::Build).unwrap().key;
-    let hold = |tag: &str, slot: u32| crate::store::SlotHold {
+    let hold = |tag: &str, slot: u32, until: i64| crate::store::SlotHold {
         key: format!("{job}{}{tag}", crate::service::slot::MARK),
         host: "lane-host".to_string(),
         ticket: Some(id.0),
@@ -30,11 +37,12 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
         builds: None,
         mem_mb: 0,
         disk_gb: 0,
-        until_ms: Some(1),
+        until_ms: Some(until),
         claim_by_ms: None,
         guard_pid: None,
+        started_ms: None,
     };
-    let (dead, live) = (hold("dead", 1), hold("live", 2));
+    let (dead, live) = (hold("dead", 1, i64::MAX), hold("live", 2, i64::MAX));
     store.keep_slot_hold(&dead).unwrap();
     store.keep_slot_hold(&live).unwrap();
     let shared = Arc::new(Shared::new(1));
@@ -60,7 +68,8 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
     wait_until("the connection to drop", || {
         shared.workers.get("lane-host").is_none()
     });
-    // The reconnect names the live guard only.
+    // The reconnect, past the time a listing takes to reach yardd, names the
+    // live guard only.
     let _second = register_with(&addr, Some(vec![live.key.clone()]));
     // The store row goes before the in-memory slot, on the listener's
     // thread, so wait for both rather than read the slots at once.
@@ -74,13 +83,15 @@ fn a_later_register_frees_a_hold_kept_while_the_guards_were_unknown() {
 }
 
 /// A listening yardd whose store holds one claimed hold of `lane-host` for
-/// each of `tags`, ending at `until_ms`, behind a build job that has ended, so
-/// the reserve calls the worker for nothing and the connection stays up.
+/// each of `tags`, ending at `until_ms` (the one tagged `live` never ends),
+/// behind a build job that has ended, so the reserve calls the worker for
+/// nothing and the connection stays up.
 struct Beating {
     dir: PathBuf,
     addr: String,
     store: Store,
     shared: Arc<Shared>,
+    config: crate::config::Config,
     holds: Vec<crate::store::SlotHold>,
     id: crate::types::TicketId,
 }
@@ -112,9 +123,10 @@ impl Beating {
                 builds: None,
                 mem_mb: 0,
                 disk_gb: 0,
-                until_ms: Some(until_ms),
+                until_ms: Some(if *tag == "live" { i64::MAX } else { until_ms }),
                 claim_by_ms: None,
                 guard_pid: None,
+                started_ms: None,
             })
             .collect();
         for held in &holds {
@@ -123,7 +135,7 @@ impl Beating {
         let shared = Arc::new(Shared::new(1));
         shared.lock().awaiting.insert("lane-host".to_string());
         let listener = Listener {
-            config: config.into(),
+            config: config.clone().into(),
             yard: PathBuf::from("yard"),
             shared: shared.clone(),
             silence: SILENCE,
@@ -135,6 +147,7 @@ impl Beating {
             addr,
             store,
             shared,
+            config,
             holds,
             id,
         }
@@ -171,7 +184,6 @@ impl Beating {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
-            protocol: crate::worker::protocol::PROTOCOL,
             build: crate::worker::protocol::BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -226,24 +238,22 @@ fn beat_naming(
     }
 }
 
-/// t-772: a heartbeat that names the host's guards frees an ended, claimed
-/// hold whose guard is not named, with no register; the hold whose guard is
-/// named stays.
+/// t-848: a heartbeat that names the host's guards leaves a hold past its
+/// deadline alone, whether or not its guard is named: the gate's expiry asks
+/// the worker to kill and set aside, and records the event.
 #[test]
-fn a_heartbeat_naming_guards_frees_an_ended_hold_whose_guard_is_gone() {
+fn a_heartbeat_leaves_an_ended_hold_to_the_gates_expiry() {
     let host = Beating::start("listen-beat-dead-hold", 1, &["dead", "live"]);
     let (dead, live) = (host.key(0), host.key(1));
     // The register names no guards: nothing is dropped.
     let (mut stream, mut reader) = host.register(None);
     host.reserved();
     assert_eq!(host.kept(), vec![dead.clone(), live.clone()]);
+    // Each heartbeat is acked after the one before it was taken.
     beat_naming(&mut stream, &mut reader, 1, Some(vec![live.clone()]));
-    host.wait_freed(
-        "the heartbeat to free the dead hold",
-        vec![live.clone()],
-        std::slice::from_ref(&dead),
-    );
-    assert_eq!(host.shared.slots("lane-host").number(&live), Some(2));
+    beat_naming(&mut stream, &mut reader, 2, Some(vec![live.clone()]));
+    assert_eq!(host.kept(), vec![dead.clone(), live.clone()]);
+    assert_eq!(host.shared.slots("lane-host").number(&dead), Some(1));
 }
 
 /// t-772: a hold that has not ended, whose guard one heartbeat named and the
@@ -326,11 +336,12 @@ fn a_heartbeat_during_forgotten_worktree_cleanup_is_remembered() {
 }
 
 /// t-772: a heartbeat during cleanup, on a host whose reserve is not awaited
-/// (a reconnect), frees an ended hold at that heartbeat.
+/// (a reconnect), frees a hold whose guard the register named at that
+/// heartbeat.
 #[test]
-fn a_heartbeat_during_cleanup_frees_an_ended_hold_at_once() {
-    let host = Beating::start("listen-beat-cleanup-ended", 1, &["dead", "live"]);
-    let live = host.key(1);
+fn a_heartbeat_during_cleanup_frees_a_gone_hold_at_once() {
+    let host = Beating::start("listen-beat-cleanup-gone", i64::MAX, &["dead", "live"]);
+    let (dead, live) = (host.key(0), host.key(1));
     host.shared.lock().awaiting.clear();
     let placed = serde_json::json!({"host": "lane-host"});
     host.store.append_event(host.id, "placed", &placed).unwrap();
@@ -338,7 +349,7 @@ fn a_heartbeat_during_cleanup_frees_an_ended_hold_at_once() {
         "step": "wait_ci", "reason": "host_lost", "seen": "", "logs": [],
     });
     host.store.append_event(host.id, "parked", &parked).unwrap();
-    let (mut stream, mut reader) = host.register(None);
+    let (mut stream, mut reader) = host.register(Some(vec![dead.clone(), live.clone()]));
     let call = reply(&mut reader, "remove_worktree");
     let value: serde_json::Value = serde_json::from_str(&call).unwrap();
     let id = value["id"].as_u64().unwrap();
@@ -352,4 +363,80 @@ fn a_heartbeat_during_cleanup_frees_an_ended_hold_at_once() {
         ok: serde_json::Value::Null,
     };
     stream.write_all(answer.line().as_bytes()).unwrap();
+}
+
+/// t-848: a claimed hold a worker's guard listing could not have named, being
+/// claimed a moment before the worker restarted, is judged by a question put
+/// after its claim: the guard of the hold the answer names stays, the other
+/// hold is freed at once, with no wait for a later listing.
+#[test]
+fn a_hold_claimed_just_before_a_restart_is_freed_by_asking_the_worker() {
+    let host = Beating::start("listen-ask-worker", i64::MAX, &["dead", "live"]);
+    let (dead, live) = (host.key(0), host.key(1));
+    // The worker restarted and named no guard: both holds are fresh.
+    let (mut stream, mut reader) = host.register(Some(Vec::new()));
+    host.reserved();
+    assert_eq!(host.kept(), vec![dead.clone(), live.clone()]);
+    let asking: Vec<_> = host
+        .holds
+        .iter()
+        .map(|hold| {
+            let (config, shared, hold) = (host.config.clone(), host.shared.clone(), hold.clone());
+            std::thread::spawn(move || {
+                crate::service::daemon::drop_if_unlisted(&config, &shared, &hold)
+            })
+        })
+        .collect();
+    for _ in &asking {
+        let call = reply(&mut reader, "guards call");
+        let value: serde_json::Value = serde_json::from_str(&call).unwrap();
+        assert!(call.contains("guards"), "{call}");
+        let answer = Message::Reply {
+            id: value["id"].as_u64().unwrap(),
+            ok: serde_json::json!([live.clone()]),
+        };
+        stream.write_all(answer.line().as_bytes()).unwrap();
+    }
+    for asked in asking {
+        asked.join().unwrap();
+    }
+    host.wait_freed(
+        "the dead hold to be freed",
+        vec![live.clone()],
+        std::slice::from_ref(&dead),
+    );
+    assert_eq!(host.shared.slots("lane-host").number(&live), Some(2));
+}
+
+/// t-848: a worker that is not connected, or cannot list its guards, leaves
+/// every hold: nothing is known of what runs.
+#[test]
+fn a_worker_that_cannot_say_what_runs_leaves_the_holds_alone() {
+    let host = Beating::start("listen-ask-unknown", i64::MAX, &["held"]);
+    let hold = host.holds[0].clone();
+    let (mut stream, mut reader) = host.register(Some(Vec::new()));
+    host.reserved();
+    // Not connected: the register's connection is closed first.
+    let asked = {
+        let (config, shared, hold) = (host.config.clone(), host.shared.clone(), hold.clone());
+        std::thread::spawn(move || {
+            crate::service::daemon::drop_if_unlisted(&config, &shared, &hold)
+        })
+    };
+    let call = reply(&mut reader, "guards call");
+    let value: serde_json::Value = serde_json::from_str(&call).unwrap();
+    // A null answer: the worker could not tell.
+    let answer = Message::Reply {
+        id: value["id"].as_u64().unwrap(),
+        ok: serde_json::Value::Null,
+    };
+    stream.write_all(answer.line().as_bytes()).unwrap();
+    asked.join().unwrap();
+    assert_eq!(host.kept(), vec![hold.key.clone()]);
+    drop((stream, reader));
+    wait_until("the connection to drop", || {
+        host.shared.workers.get("lane-host").is_none()
+    });
+    crate::service::daemon::drop_if_unlisted(&host.config, &host.shared, &hold);
+    assert_eq!(host.kept(), vec![hold.key]);
 }

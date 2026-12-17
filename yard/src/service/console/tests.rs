@@ -187,7 +187,6 @@ fn world_from(
         origin: Some(origin.to_string()),
         rp_id: None,
         session_days: 7,
-        idle_close_days: 14,
         summary_reserve_tokens: 20_000,
         max_summary_tokens_per_day: 200_000,
         signed_writes: false,
@@ -230,7 +229,6 @@ fn world_from(
             rp_id: Some("localhost".to_string()),
             origin: Some(format!("http://localhost:{}", addr.port())),
             session_days: 7,
-            idle_close_days: 14,
             summary_reserve_tokens: 20_000,
             max_summary_tokens_per_day: 200_000,
             signed_writes,
@@ -1309,14 +1307,17 @@ mod fiber_end;
 mod files;
 mod fuel;
 mod hidden;
+mod overlap;
 mod parks;
 mod passkey;
 mod pause;
 mod phases;
 mod pictures;
 mod push;
+mod refs;
 mod roles;
 mod rounds;
+mod seen;
 mod serves_none;
 mod sessions;
 mod settings;

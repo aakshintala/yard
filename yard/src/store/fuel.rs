@@ -2,6 +2,8 @@
 //! quota readings over time in `quota_history`, its burn rate, and whether
 //! it lasts until its reset. A subscription is one quota of a provider, as
 //! the feed lists it (`<provider>#<key>` in `quota_readings`).
+//!
+//! Edit it for: System's Fuel (`docs/design/console-api.md`, "Fuel").
 
 use rusqlite::{OptionalExtension, params};
 

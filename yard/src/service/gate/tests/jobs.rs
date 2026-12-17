@@ -416,6 +416,7 @@ fn the_gate_brakes_by_the_spend_factor_it_was_given() {
 
     let tight = Gated {
         spend_factor: 2,
+        paused: &|| None,
         ..gate(&jobs, &slots, &store, FOREVER)
     };
     let error = tight
@@ -628,6 +629,7 @@ fn a_refused_waiter_keeps_its_place_with_a_zero_retry() {
         .unwrap();
     let gate = Gated {
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+        paused: &|| None,
         retry: Duration::ZERO,
         ..gate(&jobs, &slots, &store, FOREVER)
     };
@@ -939,6 +941,7 @@ fn every_hold_of_a_build_names_its_cause() {
         | HeldBack::Memory { .. }
         | HeldBack::Disk { .. }
         | HeldBack::Spacing { .. }
+        | HeldBack::Restoring
         | HeldBack::MainFix { .. } => held.cause(),
     };
     let held = |slots: &BuildSlots, need: &Need| slots.take("b", Duration::ZERO, need).unwrap_err();

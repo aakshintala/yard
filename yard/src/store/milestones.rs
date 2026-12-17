@@ -3,6 +3,12 @@
 //! repo's milestones are rows of `milestones` ranked 1 to the count; a name a
 //! ticket holds for the first time is created ranked last (a trigger on
 //! `tickets`), and `yard milestone rank` moves one.
+//!
+//! Holds: Each repo's milestones and their rank, `yard milestone rank` and
+//! `list`, the series-word `area:` label of migration
+//! `202612112000_milestones`, the config list read once.
+//!
+//! Edit it for: The milestone order.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -10,7 +16,9 @@ use serde::Serialize;
 use super::tickets::{Milestones, bad_why};
 use super::{Store, StoreError};
 
-/// The event `yard milestone rank` appends.
+/// The event `yard milestone rank` appends when it moves a milestone
+/// (console-api.md, "Milestones"): `{repo, name, from, to, by, why}`. It names
+/// no ticket, so it is kept in `milestone_events`, not `events`.
 pub const MILESTONE_RANKED: &str = "milestone.ranked";
 
 /// One line of `yard milestone list`.

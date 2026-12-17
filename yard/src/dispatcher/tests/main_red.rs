@@ -49,7 +49,18 @@ impl Lanes for Main {
 
 /// Records each repo's `sync_issues` call and whether it polled.
 struct Syncing {
-    calls: Mutex<Vec<bool>>,
+    calls: Mutex<Vec<(String, bool)>>,
+}
+
+impl Syncing {
+    fn polls(&self) -> Vec<bool> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, poll)| *poll)
+            .collect()
+    }
 }
 
 impl Lanes for Syncing {
@@ -61,8 +72,8 @@ impl Lanes for Syncing {
         Ok(BaseCi::Green)
     }
 
-    fn sync_issues(&self, _: &str, poll: bool) -> Result<(), ConductorError> {
-        self.calls.lock().unwrap().push(poll);
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        self.calls.lock().unwrap().push((repo.to_string(), poll));
         Ok(())
     }
 
@@ -95,11 +106,122 @@ fn no_issue_is_polled_while_launching_is_paused() {
     dispatcher.tick().unwrap();
     fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
     dispatcher.tick().unwrap();
-    assert_eq!(*lanes.calls.lock().unwrap(), [false, false]);
+    assert_eq!(lanes.polls(), [false, false]);
     // A resume lets the first tick poll, as the first tick of a start does.
     shared.lock().paused = false;
     dispatcher.tick().unwrap();
-    assert_eq!(lanes.calls.lock().unwrap().last(), Some(&true));
+    assert_eq!(lanes.polls().last(), Some(&true));
+}
+
+/// A repo paused on its own (settings.md, "A pause for one repo") imports
+/// no issue while another repo's are polled; its resume polls it.
+#[test]
+fn a_paused_repo_imports_no_issue_while_another_repo_does() {
+    let (mut config, _dir) = config("paused-repo-poll");
+    let other = config.repos.values().next().unwrap().clone();
+    config.repos.insert("example/other".to_string(), other);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Syncing {
+        calls: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().paused_repos.insert(
+        "example/other".to_string(),
+        crate::store::Pause {
+            by: "owner".to_string(),
+            reason: None,
+            since: Timestamp(1_000),
+        },
+    );
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    let polled = |repo: &str| -> Vec<bool> {
+        let calls = lanes.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(on, _)| on == repo)
+            .map(|(_, poll)| *poll)
+            .collect()
+    };
+    let own = config
+        .repos
+        .keys()
+        .find(|repo| *repo != "example/other")
+        .unwrap();
+    assert_eq!(polled(own), [true]);
+    assert_eq!(polled("example/other"), [false]);
+    shared.lock().paused_repos.clear();
+    dispatcher.tick().unwrap();
+    assert_eq!(polled("example/other"), [false, true]);
+}
+
+/// Pauses `victim` as it syncs the first repo, as an operator's `yard
+/// pause --repo` landing while an earlier repo's sync is slow.
+struct PausesLater {
+    inner: Syncing,
+    shared: Arc<Shared>,
+    victim: String,
+}
+
+impl Lanes for PausesLater {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        self.inner.pass(id, shared)
+    }
+
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+        self.inner.main_ci(repo)
+    }
+
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        if repo != self.victim {
+            self.shared.lock().paused_repos.insert(
+                self.victim.clone(),
+                crate::store::Pause {
+                    by: "owner".to_string(),
+                    reason: None,
+                    since: Timestamp(1_000),
+                },
+            );
+        }
+        self.inner.sync_issues(repo, poll)
+    }
+
+    fn adopt(
+        &self,
+        id: TicketId,
+        a: &str,
+        b: &str,
+        c: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        self.inner.adopt(id, a, b, c)
+    }
+}
+
+/// A repo paused while an earlier repo is syncing is not polled in the same
+/// tick: the pause is read at each repo, not once before the loop.
+#[test]
+fn a_repo_paused_during_an_earlier_repos_sync_is_not_polled() {
+    let (mut config, _dir) = config("paused-mid-sync");
+    let other = config.repos.values().next().unwrap().clone();
+    config.repos.insert("zzz/later".to_string(), other);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let shared = Arc::new(Shared::new(1));
+    let lanes = Arc::new(PausesLater {
+        inner: Syncing {
+            calls: Mutex::new(Vec::new()),
+        },
+        shared: shared.clone(),
+        victim: "zzz/later".to_string(),
+    });
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    let calls = lanes.inner.calls.lock().unwrap();
+    let later = calls.iter().find(|(repo, _)| repo == "zzz/later").unwrap();
+    assert!(!later.1, "the later repo was polled after its pause landed");
 }
 
 /// A dispatcher over `config` whose main reads as `main` says, and the
@@ -216,12 +338,20 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
     assert!(alerts[0].contains(failed), "{alerts:?}");
     assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
 
-    // The alert is a topic root flywheel can reply on, closed when main
+    // The alert is a topic root flywheel can reply on, resolved when main
     // goes green (console-api.md Amendment 15).
+    let alert = store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()[0]
+        .id;
     *main.ci.lock().unwrap() = BaseCi::Green;
     dispatcher.tick().unwrap();
-    let notes = posts(PostKind::Closed);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(!store.topic(alert).unwrap().open);
     assert!(store.open_conditions().unwrap().is_empty());
 }
 
@@ -694,15 +824,16 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
         .unwrap();
     dispatcher.tick().unwrap();
     assert!(store.open_conditions().unwrap().is_empty());
-    let notes = store
+    let alerts = store
         .read_posts(&PostFilter {
             addressee: "switchyard",
             after: 0,
-            kind: Some(PostKind::Closed),
+            kind: Some(PostKind::Alert),
             open_questions: false,
         })
         .unwrap();
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(!store.topic(alerts[0].id).unwrap().open);
 }
 
 #[test]

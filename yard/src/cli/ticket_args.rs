@@ -1,3 +1,9 @@
+//! The arguments of `yard ticket` and of the board's commands (`post`, `read`,
+//! `answer`, `react`, `unpark`, `search`, ...): what clap parses for each.
+//!
+//! Edit it for: A new `yard ticket` subcommand or a new flag on one of these
+//! commands.
+
 use super::*;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -124,15 +130,25 @@ pub struct PostArgs {
     /// Who writes it: a name.
     #[arg(long)]
     pub from: String,
-    /// Who it is for: a name, or `all`. A reply goes to everyone
-    /// subscribed to its thread and takes none; an answer goes to its
-    /// question's writer, so needs none, and when given it must be that. `lane` with `--kind note --ticket <id>` is a note for
-    /// the job doing the ticket's work now: sent to it while it runs, or
-    /// put in the next author-side job's brief, once. A role or the
-    /// owner writes one, never a lane.
+    /// Who it is for: a name, or `all` alone. Repeat for each name. On a
+    /// thread's root each name is an addressee and is subscribed; with
+    /// more than one, each is a configured role or `owner`. In a thread
+    /// each name not yet subscribed is brought in and gets this post and
+    /// the rest; one already subscribed changes nothing. An answer goes
+    /// to its question's writer, so needs none, and when given it must
+    /// be that. Only a role or the owner names a recipient of a reply
+    /// or several of a root; nothing in the body does. `lane` with
+    /// `--kind post --ticket <id>` is a note for the job doing the
+    /// ticket's work now: sent to it while it runs, or put in the next
+    /// author-side job's brief, once. A role or the owner writes one,
+    /// never a lane.
     #[arg(long)]
-    pub to: Option<String>,
-    /// question, answer, decision, alert, report, note or reply.
+    #[serde(default, deserialize_with = "one_or_many")]
+    pub to: Vec<String>,
+    /// question, answer, decision, alert or post, the kinds a role or the
+    /// owner writes. A reply is a post with `--reply-to`; the kinds
+    /// `report`, `note` and `reply` are gone. Only yardd writes due, park,
+    /// event or permission.
     #[arg(long, value_parser = parse_post_kind)]
     pub kind: PostKind,
     /// The ticket it is about.
@@ -142,17 +158,19 @@ pub struct PostArgs {
     /// an answer one in a question's topic.
     #[arg(long)]
     pub reply_to: Option<i64>,
-    /// The body, in Markdown: a diagram, a table aligned by spaces or a
-    /// command goes inside a ``` fence.
+    /// The body, in Markdown. Its first line is the headline, at most 140
+    /// bytes and not blank; `--headline` is gone. A diagram, a table
+    /// aligned by spaces or a command goes inside a ``` fence.
     #[arg(
         long,
         required_unless_present = "text_file",
         conflicts_with = "text_file"
     )]
     pub text: Option<String>,
-    /// A file holding the body, or `-` for stdin. The body is Markdown: a
-    /// diagram, a table aligned by spaces or a command goes inside a ```
-    /// fence.
+    /// A file holding the body, or `-` for stdin. The body is Markdown and
+    /// its first line is the headline, at most 140 bytes and not blank;
+    /// `--headline` is gone. A diagram, a table aligned by spaces or a
+    /// command goes inside a ``` fence.
     #[arg(long, conflicts_with = "text")]
     pub text_file: Option<PathBuf>,
     /// A decision's reach: ticket (default), which settles its ticket,
@@ -179,10 +197,9 @@ pub struct PostArgs {
     /// section 2b, when the author has one.
     #[arg(long)]
     pub major: bool,
-    /// Tag a configured role or `owner`: the post is sent to it, and it
-    /// is subscribed to the thread. Repeat for each. Only a role or the
-    /// owner may tag; nothing in the body tags.
-    #[arg(long = "tag")]
+    /// Deprecated: the older name of `--to`, taken as `--to` for one
+    /// release with a line on stderr saying so.
+    #[arg(long = "tag", hide = true)]
     pub tags: Vec<String>,
     /// On a topic root: the piece of work or stream, by slug, the topic
     /// opens in, current or finished.
@@ -193,12 +210,6 @@ pub struct PostArgs {
     /// thread with the same key, which the refusal names.
     #[arg(long)]
     pub key: Option<String>,
-    /// One line of at most 140 bytes saying in plain words what the post
-    /// changes for its reader. Needed on a role's post unless the body
-    /// is one such line. A question's headline is its title, and the
-    /// owner's posts carry none: both refuse it.
-    #[arg(long)]
-    pub headline: Option<String>,
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else
@@ -668,4 +679,54 @@ pub struct SettleArgs {
     /// The ruling.
     #[arg(long)]
     pub text: String,
+}
+
+/// `--to` as sent to yardd: a list, or from an older client one name or
+/// none.
+fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum To {
+        One(String),
+        Many(Vec<String>),
+    }
+    Ok(match Option::<To>::deserialize(deserializer)? {
+        None => Vec::new(),
+        Some(To::One(name)) => vec![name],
+        Some(To::Many(names)) => names,
+    })
+}
+
+#[cfg(test)]
+mod help_tests {
+    use super::*;
+
+    #[test]
+    fn every_post_kind_the_help_names_parses() {
+        let cmd = PostArgs::augment_args(clap::Command::default().name("post"));
+        let arg = cmd.get_arguments().find(|a| a.get_id() == "kind").unwrap();
+        let help = arg.get_help().unwrap().to_string();
+        let list = |text: &str| -> Vec<String> {
+            text.replace(" or ", ",")
+                .split(',')
+                .map(|s| s.trim().to_string())
+                .collect()
+        };
+        let first = help.split(", the kinds").next().unwrap();
+        let mut names = list(first);
+        let tail = help
+            .split("Only yardd writes ")
+            .nth(1)
+            .expect("yardd kinds");
+        names.extend(list(tail.trim_end_matches('.')));
+        for want in ["due", "event", "post"] {
+            assert!(names.iter().any(|n| n == want), "help omits {want}: {help}");
+        }
+        for name in &names {
+            assert!(
+                parse_post_kind(name).is_ok(),
+                "help names `{name}`, which does not parse"
+            );
+        }
+    }
 }

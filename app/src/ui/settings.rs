@@ -35,11 +35,7 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar.child(
@@ -261,7 +257,7 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
         .py(8.0)
 }
 
-/// A row that opens its screen: its label, what it holds now, and "›".
+/// A row that opens its screen: its label, what it holds now, and a chevron pointing right.
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
     line_inked(key, label, detail, red, false, k)
 }
@@ -288,7 +284,7 @@ fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: 
     if let Some(d) = detail {
         out = out.child(text(d).font(k.ty.small).color(if bad { k.c.danger.fg } else { k.c.text_muted }));
     }
-    out.child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden())
+    out.child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint))
 }
 
 fn devices(system: Option<&System>, k: &Kit) -> El {
@@ -438,6 +434,16 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
     let seen = col()
         .w_full()
         .child(heading("What you see", k))
+        .child(
+            line(
+                "settings-text-size".into(),
+                "Text size",
+                Some(super::text_size::percent(device.text_size)),
+                false,
+                k,
+            )
+            .on_press(super::text_size::open),
+        )
         .child(
             line("settings-notifications".into(), "Notifications", None, false, k)
                 .on_press(open_notifications(p.read.is_some(), p.app_off.clone())),
@@ -595,6 +601,7 @@ pub(super) mod tests {
         }
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
+            ("settings-text-size", "text-size"),
             ("settings-notifications", "stub"),
             ("settings-hidden", "hidden"),
             ("settings-picture", "picture"),
@@ -935,7 +942,7 @@ pub(super) mod tests {
         // After the write the console reports the answer taken back.
         let mut after: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
         after["recorded_answers"][0]["state"] = json!("retracted");
-        fake.after_write("/api/system", after.to_string());
+        fake.after_write("POST /api/decisions/D-131-1/retract", "/api/system", after.to_string());
         let mut rt = settings(&fake);
         reach(&mut rt, "settings-answers");
         click(&mut rt, "settings-answers");
@@ -1072,14 +1079,14 @@ pub(super) mod tests {
         // A setting nobody has set has no "Use the default".
         click(&mut rt, "setting-waits.ci_minutes");
         assert!(!has(&rt, "setting-clear"));
-        fake.after_write("/api/settings", with("waits.ci_minutes", json!(45), json!("owner")));
+        fake.after_write("POST /api/settings", "/api/settings", with("waits.ci_minutes", json!(45), json!("owner")));
         fill(&mut rt, "setting-value", "45");
         fill(&mut rt, "setting-why", "long builds");
         click(&mut rt, "setting-set");
         settled(&mut rt);
         assert!(has(&rt, "setting-clear"), "it is set now, so it can go back to the default");
         // Clearing it: the editor shows the file's value again and the button goes.
-        fake.after_write("/api/settings", with("waits.ci_minutes", json!(30), Value::Null));
+        fake.after_write("POST /api/settings", "/api/settings", with("waits.ci_minutes", json!(30), Value::Null));
         fill(&mut rt, "setting-why", "back to normal");
         click(&mut rt, "setting-clear");
         settled(&mut rt);
@@ -1093,7 +1100,7 @@ pub(super) mod tests {
         click(&mut rt, "back");
         click(&mut rt, "setting-jobs.job_timeout_secs");
         assert!(has(&rt, "setting-clear"));
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
+        fake.after_write("POST /api/settings", "/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
         fill(&mut rt, "setting-why", "done with it");
         click(&mut rt, "setting-clear");
         settled(&mut rt);
@@ -1113,7 +1120,7 @@ pub(super) mod tests {
         fill(&mut rt, "setting-why", "calmer");
         // The console reads 90 once the write is stored; that read is held until the owner has
         // typed again.
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(90), json!("owner")));
+        fake.after_write("POST /api/settings", "/api/settings", with("jobs.job_timeout_secs", json!(90), json!("owner")));
         fake.hold_reads("/api/settings");
         click(&mut rt, "setting-set");
         until(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if !s.busy));
@@ -1432,9 +1439,9 @@ pub(super) mod tests {
         let title = crate::ui_tests::rect(&rt, "home-title");
         assert!(gear[0] > PHONE.0 / 2.0 && gear[1] < 60.0, "top right: {gear:?}");
         assert!(gear[0] > title[0], "{gear:?} {title:?}");
-        // The control is the gear glyph, not the word, and the bar holds none.
-        let glyphs = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "⚙").count();
-        assert_eq!(glyphs, 1, "the header's gear alone");
+        // The control is the gear icon, not the word or a ⚙ character.
+        crate::ui::icons::assert_glyph(&rt, "home-settings", "Settings");
+        assert!(!crate::ui_tests::texts(&rt).iter().any(|t| t == "⚙"));
         click(&mut rt, "home-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));

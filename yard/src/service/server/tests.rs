@@ -490,7 +490,7 @@ fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
 #[test]
 fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
     let cli = crate::cli::Cli::try_parse_from([
-        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "note",
+        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "post",
         "--text", "x",
     ])
     .unwrap();
@@ -619,6 +619,82 @@ fn an_unresolved_caller_is_logged() {
     );
 }
 
+/// Call `connect` until it succeeds, retrying a `ConnectionRefused` every
+/// 5 ms for up to `within`. Any other error, and a refusal after the deadline,
+/// is returned.
+fn retry_refused<T>(
+    within: Duration,
+    mut connect: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let until = std::time::Instant::now() + within;
+    loop {
+        match connect() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionRefused
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Connect to `path`, retrying a refused connect for up to ten seconds. On
+/// macOS a connect to a unix socket whose listen backlog is full is refused
+/// rather than queued, and the accept loop drains the backlog one connection
+/// at a time; under load the test's 128 connects can outrun it.
+fn connect_retrying(path: &std::path::Path) -> UnixStream {
+    retry_refused(Duration::from_secs(10), || UnixStream::connect(path)).unwrap()
+}
+
+/// t-882: a refused connect is retried until it succeeds.
+#[test]
+fn a_refused_connect_is_retried_until_it_succeeds() {
+    let mut calls = 0;
+    let result = retry_refused(Duration::from_secs(10), || {
+        calls += 1;
+        if calls <= 3 {
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!(result.unwrap(), 4);
+    assert_eq!(calls, 4);
+}
+
+/// t-882: a connect refused past the deadline is returned, not retried
+/// forever.
+#[test]
+fn a_connect_refused_past_the_deadline_is_returned() {
+    let started = std::time::Instant::now();
+    let mut calls = 0;
+    let result: std::io::Result<()> = retry_refused(Duration::from_millis(50), || {
+        calls += 1;
+        Err(std::io::ErrorKind::ConnectionRefused.into())
+    });
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    assert!(calls > 1, "{calls}");
+    assert!(started.elapsed() >= Duration::from_millis(50));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// t-882: an error other than a refusal is returned at once.
+#[test]
+fn a_connect_error_other_than_a_refusal_is_not_retried() {
+    let mut calls = 0;
+    let result: std::io::Result<()> = retry_refused(Duration::from_secs(10), || {
+        calls += 1;
+        Err(std::io::ErrorKind::NotFound.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(calls, 1);
+}
+
 /// t-825: a connection past the cap on the socket is answered busy and
 /// logged, once a window.
 #[test]
@@ -634,12 +710,13 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     std::thread::spawn(move || server.serve(listener));
     let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
-        .map(|_| UnixStream::connect(&path).unwrap())
+        .map(|_| connect_retrying(&path))
         .collect();
-    // The accept loop counts a connection before it takes the next, so by
-    // the time one past the cap is answered, the others are open.
+    // The accept loop counts a connection before it takes the next, and
+    // takes them in the order they connected, so by the time one past the
+    // cap is answered, the others are open.
     for _ in 0..2 {
-        let mut over = UnixStream::connect(&path).unwrap();
+        let mut over = connect_retrying(&path);
         over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut answer = String::new();
         over.read_to_string(&mut answer).unwrap();
@@ -652,7 +729,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
         "{lines:?}"
     );
     shared.drops.skip(crate::service::drops::WINDOW);
-    let mut over = UnixStream::connect(&path).unwrap();
+    let mut over = connect_retrying(&path);
     over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut answer = String::new();
     over.read_to_string(&mut answer).unwrap();
@@ -661,4 +738,124 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     assert!(lines[1].contains(" (1 more since "), "{lines:?}");
     drop(held);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `yard status` lists a held slot with its holder: ticket, job, when its
+/// command started and its age (t-848).
+#[test]
+fn status_lists_a_held_slot_with_its_ticket_job_and_age() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+    let dir = crate::testing::temp_path("status-held");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let fake = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let host = config.service.host.clone();
+    let key = format!("t-9-build-1{}abc", crate::service::slot::MARK);
+    store
+        .keep_slot_hold(&crate::store::SlotHold {
+            key: key.clone(),
+            host: host.clone(),
+            ticket: Some(9),
+            repo: "example/widgets".to_string(),
+            slot: 2,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    store.claim_slot_hold(&key, Some(1)).unwrap();
+    let started = store.slot_holds(&host).unwrap()[0].started_ms.unwrap();
+    let shared = Shared::new(1);
+    let held_of = |value: &serde_json::Value| {
+        value["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == host.as_str())
+            .unwrap()["held"]
+            .clone()
+    };
+    fake.advance(Duration::from_secs(95));
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    let held = held_of(&value);
+    assert_eq!(held[0]["ticket"], 9, "{held}");
+    assert_eq!(held[0]["job"], "t-9-build-1", "{held}");
+    assert_eq!(held[0]["slot"], 2, "{held}");
+    assert_eq!(held[0]["started_ms"], started, "{held}");
+    assert_eq!(held[0]["age_secs"], 95, "{held}");
+    let line = format!(
+        "held: slot 2 of example/widgets by t-9 job t-9-build-1, started {started} (ms since the epoch), age 95s"
+    );
+    assert!(text.contains(&line), "{text}");
+    // The age grows with the clock.
+    fake.advance(Duration::from_secs(25));
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    assert_eq!(held_of(&value)[0]["age_secs"], 120);
+    assert!(text.contains("age 120s"), "{text}");
+}
+
+/// A held slot on the review worker shows in `yard status` with its holder,
+/// whether or not that worker is connected (t-848).
+#[test]
+fn status_lists_a_held_slot_on_the_review_worker_even_when_it_is_disconnected() {
+    use crate::ports::clock::Clock;
+    use crate::ports::clock::fake::FakeClock;
+    use crate::types::Timestamp;
+    let dir = crate::testing::temp_path("status-held-review");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let config = Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let fake = Arc::new(FakeClock::new(Timestamp(1_800_000_000_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = crate::store::Store::open_configured(&config, clock.clone()).unwrap();
+    let review = crate::store::REVIEW_WORKER;
+    let key = format!("t-7-review-1{}def", crate::service::slot::MARK);
+    store
+        .keep_slot_hold(&crate::store::SlotHold {
+            key: key.clone(),
+            host: review.to_string(),
+            ticket: Some(7),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: None,
+            claim_by_ms: None,
+            guard_pid: None,
+            started_ms: None,
+        })
+        .unwrap();
+    store.claim_slot_hold(&key, Some(1)).unwrap();
+    let started = store.slot_holds(review).unwrap()[0].started_ms.unwrap();
+    fake.advance(Duration::from_secs(42));
+    // No review worker is connected: the row still lists the hold.
+    let shared = Shared::new(1);
+    let (value, text) = status(&config, &clock, &shared).unwrap();
+    let row = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == review)
+        .unwrap_or_else(|| panic!("no review-worker row: {value}"));
+    let held = &row["held"];
+    assert_eq!(held[0]["ticket"], 7, "{held}");
+    assert_eq!(held[0]["job"], "t-7-review-1", "{held}");
+    assert_eq!(held[0]["started_ms"], started, "{held}");
+    assert_eq!(held[0]["age_secs"], 42, "{held}");
+    assert!(
+        text.contains(&format!(
+            "held: slot 1 of example/widgets by t-7 job t-7-review-1, started {started} (ms since the epoch), age 42s"
+        )),
+        "{text}"
+    );
 }

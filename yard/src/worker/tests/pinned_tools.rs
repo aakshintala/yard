@@ -529,3 +529,69 @@ fn a_job_of_a_yardd_with_no_tools_starts_unpinned_whatever_the_host_keeps() {
     finished(&mut yardd, &["t-1-check-1000-1", "t-1-check-1000-2"]);
     yardd.drop_connection();
 }
+
+/// t-905: a worker with a socket and no `url` asks `yardd` on the socket;
+/// the `yard gh-token` it runs must not take `YARD_URL` or `YARD_CONFIG`
+/// from the environment it inherited (a lane's: the live `yardd`). The
+/// command is read, not run, so no process environment is touched.
+#[test]
+fn the_read_only_github_token_call_inherits_no_yard_url() {
+    let dir = temp_dir("tools-token-no-url");
+    let config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    assert!(config.url.is_none());
+    let worker = Worker::new(config).unwrap();
+    let command = worker.github_token_command("o/tools");
+    let envs: std::collections::BTreeMap<_, _> = command
+        .get_envs()
+        .map(|(k, v)| (k.to_string_lossy().into_owned(), v.is_none()))
+        .collect();
+    assert_eq!(envs.get("YARD_URL"), Some(&true), "{envs:?}");
+    assert_eq!(envs.get("YARD_CONFIG"), Some(&true), "{envs:?}");
+}
+
+/// t-905: a worker with a `socket` and no `url` asks that socket for the
+/// read-only token itself, as the worker: no child process takes an
+/// address from the environment (a lane's is the live `yardd`), and a
+/// worker whose socket is not listening gets no token, not another's.
+#[test]
+fn a_worker_with_a_socket_asks_its_own_socket_for_the_read_only_token() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::os::unix::net::UnixListener;
+    let dir = temp_dir("tools-token-socket");
+    let socket = dir.join("yardd.sock");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.socket = Some(socket.clone());
+    // A `yard` that would answer if it were run: it must not be.
+    config.yard = dir.join("no-such-yard");
+    let worker = Worker::new(config).unwrap();
+    let err = worker.github_token("o/tools").unwrap_err();
+    assert!(err.contains("o/tools"), "{err}");
+
+    let listener = UnixListener::bind(&socket).unwrap();
+    let served = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut line = String::new();
+        BufReader::new(&stream).read_line(&mut line).unwrap();
+        let output = crate::cli::Output {
+            value: serde_json::Value::Null,
+            text: "ghs_socket\n".to_string(),
+            code: 0,
+            raw: false,
+            notes: Vec::new(),
+        };
+        let answer = crate::service::server::Response::Ok(output);
+        writeln!(&stream, "{}", serde_json::to_string(&answer).unwrap()).unwrap();
+        line
+    });
+    assert_eq!(worker.github_token("o/tools").unwrap(), "ghs_socket");
+    let request: serde_json::Value = serde_json::from_str(&served.join().unwrap()).unwrap();
+    assert_eq!(request["token"], RIGHT);
+    assert_eq!(
+        request["command"]["gh_token"]["read_only"], true,
+        "{request}"
+    );
+    assert_eq!(
+        request["command"]["gh_token"]["repo"], "o/tools",
+        "{request}"
+    );
+}

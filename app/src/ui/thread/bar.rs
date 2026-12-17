@@ -1,8 +1,10 @@
 //! The thread's bar: Back, "Thread" and the place, with no title (console-api.md, The thread's
 //! bar; D-734-1).
+//!
+//! The place opens what the thread is in.
 
 use rune::{El, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{Kit};
 
 use super::Thread;
 use crate::client::thread as client;
@@ -61,11 +63,7 @@ pub(super) fn bar(
         .flex_wrap();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(crate::ui::back)
-                .build(k)
-                .key("back"),
+            crate::ui::icons::back(k),
         );
     }
     bar = bar.child(

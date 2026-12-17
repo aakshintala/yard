@@ -1,3 +1,10 @@
+//! The `yard` command's subcommand enums and argument structs that are not a
+//! ticket's or a post's (those are in `ticket_args.rs`): what clap parses, and
+//! the JSON each is serialized to when the client sends it to `yardd`.
+//!
+//! Edit it for: A new subcommand or flag; its handler goes in the file for its
+//! command.
+
 use super::*;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -917,27 +924,14 @@ pub enum TopicCommand {
         /// The new topic's addressee.
         #[arg(long)]
         to: Option<String>,
-        /// The new topic's kind: question or note.
-        #[arg(long, value_parser = parse_post_kind, default_value = "note")]
+        /// The new topic's kind: question or post.
+        #[arg(long, value_parser = parse_post_kind, default_value = "post")]
         kind: PostKind,
         /// The new topic's text.
         #[arg(long)]
         text: Option<String>,
         /// The role whose session attaches. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
-    /// Reopen a closed topic you are subscribed to: every post and
-    /// subscriber stays, and an event says who reopened it and why.
-    Reopen {
-        /// The topic's root, or any post in it.
-        topic: i64,
-        /// Why it is open again: required, and written in the event.
-        #[arg(long)]
-        why: String,
-        /// The role reopening it. Checked against the caller's token: it must be the caller's
-        /// own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,
     },
