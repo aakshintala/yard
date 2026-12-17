@@ -452,6 +452,8 @@ mod merge_overlap;
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
 
+#[path = "end_to_end/ci_mac.rs"]
+mod ci_mac;
 #[path = "end_to_end/fix_ci.rs"]
 mod fix_ci;
 

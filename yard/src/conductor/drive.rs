@@ -70,6 +70,7 @@ mod fix_cancel;
 mod fix_ci;
 mod forms;
 mod generated;
+mod mac_only;
 mod merging;
 mod pick;
 mod pr;

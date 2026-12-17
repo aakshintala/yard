@@ -89,6 +89,14 @@ impl<'a> Settings<'a> {
             .unwrap_or_default()
     }
 
+    /// The repo's `mac_checks`: the CI checks that run only on macOS
+    /// (repos.md section 2). None: no check is.
+    pub fn mac_checks(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.mac_checks.clone())
+            .unwrap_or_default()
+    }
+
     /// The repo's `main_checks`: the failed checks on a red main that a
     /// head may wait out (order.md section 4). Empty: all of them.
     pub fn main_checks(&self) -> Vec<String> {

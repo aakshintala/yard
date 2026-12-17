@@ -986,6 +986,11 @@ impl Conductor<'_> {
                 .job_due(shape, facts, Step::Fix)
                 .is_some_and(|node| node.kind == NodeType::Job(Brief::FixCi))
         {
+            // A failure only in `mac_checks` is fixed on a Mac host.
+            let brief = match self.to_mac(ticket, &failure.checks)? {
+                Some(section) => format!("{brief}\n\n{section}"),
+                None => brief,
+            };
             return self.fix_ci_step(at, brief, failure);
         }
         let worktree = need(&facts.worktree, "a worktree")?;
@@ -1012,6 +1017,14 @@ impl Conductor<'_> {
                 // Yardd's own round on that head, or a role's ruling.
                 match &facts.ci_fix {
                     Some(fix) if &fix.commit == commit => {
+                        // A failure only in `mac_checks` is fixed on a Mac
+                        // host.
+                        let failed: Vec<String> =
+                            fix.checks.iter().chain(&fix.no_log).cloned().collect();
+                        let brief = match self.to_mac(ticket, &failed)? {
+                            Some(section) => format!("{brief}\n\n{section}"),
+                            None => brief,
+                        };
                         format!("{brief}\n\n{}", ci_fix_round(fix, &logs))
                     }
                     _ => format!("{brief}\n\n{}", ci_failure(commit, &logs)),

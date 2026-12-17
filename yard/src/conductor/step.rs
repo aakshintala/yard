@@ -133,7 +133,9 @@ pub enum Wait {
     /// platform, and the ticket was marked for that host and moved there:
     /// this pass ends, and its build runs there (review-rounds.md, section
     /// 2c). Until that host's lane takes it, it waits under the
-    /// `host:<name>` hold, as any marked ticket does.
+    /// `host:<name>` hold, as any marked ticket does. A CI failure only in
+    /// the repo's `mac_checks` marks and moves the ticket the same way
+    /// before its fix job (t-940).
     Marked(String),
 }
 

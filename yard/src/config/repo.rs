@@ -268,6 +268,11 @@ pub struct Repo {
     /// than `mac` or `linux` fails load. Empty: placement ignores labels.
     #[serde(default)]
     pub host_for_label: BTreeMap<String, HostKind>,
+    /// `mac_checks = ["check-macos"]` (repos.md section 2; t-940): the CI
+    /// checks that run only on macOS. A CI failure in these alone sends the
+    /// next fix job to a connected Mac host. Empty: no check is.
+    #[serde(default)]
+    pub mac_checks: Vec<String>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub builds: Option<u32>,
