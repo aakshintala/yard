@@ -50,6 +50,9 @@ pub struct Build {
     pub child: Child,
     pub started: PathBuf,
     pub release: PathBuf,
+    /// Written by the guard once yardd has answered its record of the
+    /// command's group.
+    pub acked: PathBuf,
 }
 
 impl Build {
@@ -62,6 +65,10 @@ impl Build {
     /// guard file and with yardd: from then on a kill of yardd leaves the
     /// build running (before it, the guard stops a command nobody recorded).
     pub fn recorded(&self, yard: &Yard) -> bool {
+        self.acked.exists() && self.recorded_in_store(yard)
+    }
+
+    fn recorded_in_store(&self, yard: &Yard) -> bool {
         let pids = self.guard_pids(yard);
         let prefix = format!("{}.slot.", self.job);
         pids.len() == 2
@@ -183,6 +190,11 @@ impl Yard {
 
     /// Start yardd and wait until its API listens.
     pub fn start(&mut self) {
+        self.start_with(&[]);
+    }
+
+    /// [`Yard::start`] with `env` set on yardd.
+    pub fn start_with(&mut self, env: &[(&str, &std::path::Path)]) {
         assert!(self.daemon.is_none(), "yardd already runs");
         let log = fs::OpenOptions::new()
             .create(true)
@@ -190,7 +202,11 @@ impl Yard {
             .open(self.log_path())
             .unwrap();
         self.started_at = log.metadata().unwrap().len();
-        let child = hermetic::command(env!("CARGO_BIN_EXE_yardd"))
+        let mut command = hermetic::command(env!("CARGO_BIN_EXE_yardd"));
+        for (name, value) in env {
+            command.env(name, value);
+        }
+        let child = command
             .arg("--config")
             .arg(self.root.join("yard.toml"))
             .stdout(Stdio::null())
@@ -293,12 +309,14 @@ impl Yard {
         let marks = self.root.join("run");
         let started = marks.join(format!("{}.started", lane.job));
         let release = marks.join(format!("{}.release", lane.job));
+        let acked = marks.join(format!("{}.acked", lane.job));
         let script = format!(
             "touch '{}'; while [ ! -e '{}' ]; do sleep 0.1; done",
             started.display(),
             release.display()
         );
         let child = hermetic::command(env!("CARGO_BIN_EXE_yard"))
+            .env("YARD_TEST_GUARD_ACKED", &acked)
             .args(["slot", "run", "--job", &lane.job, "--max-wait", "0", "--"])
             .args(["sh", "-c", &script])
             .current_dir(&lane.worktree)
@@ -314,6 +332,7 @@ impl Yard {
             child,
             started,
             release,
+            acked,
         }
     }
 

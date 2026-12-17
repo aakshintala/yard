@@ -98,10 +98,6 @@ fn started(yard: &Yard, lane: &harness::Lane) -> harness::Build {
         "the build never started:\n{}",
         yard.log()
     );
-    // The store has the group's claim before the guard has yardd's answer
-    // to it: a yardd killed in between leaves a guard that never heard the
-    // claim went through, and it stops the command.
-    std::thread::sleep(Duration::from_secs(1));
     build
 }
 
@@ -238,16 +234,19 @@ fn a_live_hold_keeps_its_slot_number_across_a_restart() {
 /// waits for it to end, and yardd's log does not repeat an error.
 #[test]
 fn a_restart_during_a_restart_keeps_a_live_hold() {
-    // tick_secs = 30: the API listens well within the first tick, so the
-    // second kill lands inside it however slow the host.
-    let mut yard = Yard::new("twice", 1, |text| {
-        text.replace("tick_secs = 1\n", "tick_secs = 30\n")
-    });
+    let mut yard = Yard::new("twice", 1, |text| text);
     yard.start();
     let mut first = started(&yard, &yard.lane());
     yard.kill();
-    yard.start();
-    // Within its first tick.
+    // Held before its first tick by the test's own signal: the mark file
+    // says yardd is there, and it is killed there.
+    let held = yard.root.join("run").join("first-tick");
+    yard.start_with(&[("YARD_TEST_HOLD_FIRST_TICK", &held)]);
+    assert!(
+        yard.wait_for(Duration::from_secs(30), || held.exists(), || ()),
+        "yardd never reached its first tick:\n{}",
+        yard.log()
+    );
     yard.kill();
     yard.start();
     let lane = yard.lane();
