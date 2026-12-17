@@ -42,6 +42,12 @@ fn job(lane: &Lane, key: &str) -> crate::store::Job {
     jobs.into_iter().find(|job| job.key == key).unwrap()
 }
 
+/// What the job's copied `exit` file says, next to the log yardd recorded.
+fn exit_marker(job: &crate::store::Job) -> String {
+    let log = std::path::PathBuf::from(job.log.as_deref().unwrap_or_default());
+    fs::read_to_string(log.with_file_name("exit")).unwrap_or_default()
+}
+
 /// worker.md section 5: a build whose supervisor dies while its worker is
 /// down ends `lost` once the worker is back, and the ticket's next pass
 /// builds again with a new job: nothing stays `running`.
@@ -57,6 +63,7 @@ fn a_build_lost_while_its_worker_is_down_ends_lost_and_runs_again() {
     lane.pass();
     let lost = job(&lane, &key);
     assert_eq!(lost.state, Some(JobState::Failed), "{lost:?}");
+    assert_eq!(exit_marker(&lost).trim(), "lost", "{lost:?}");
     lane.pass();
     assert_eq!(count(&lane, "build.done"), 1, "{:?}", lane.names());
     assert!(
