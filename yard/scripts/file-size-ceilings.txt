@@ -1474,3 +1474,5 @@
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
+# t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
+1553 yard/src/ports/job_runner/remote.rs
