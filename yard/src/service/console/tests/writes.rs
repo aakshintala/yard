@@ -1,4 +1,4 @@
-//! The topic writes through a socket: reply, close, answer and note, with a
+//! The topic writes through a socket: reply, answer and note, with a
 //! test per status code. Each is a session write, made in the session of an
 //! enrolled passkey, but an answer to a keep-list question, which is signed.
 
@@ -48,13 +48,13 @@ fn refused(addr: SocketAddr, phone: &Authenticator, path: &str, body: &str) -> S
 #[test]
 fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
     let (world, phone) = enrolled("w-reply");
-    let note = root(&world, "owner", "surveyor", PostKind::Note, "look at t-3");
+    let note = root(&world, "owner", "surveyor", PostKind::Post, "look at t-3");
     let theirs = world
         .store
         .new_post(&NewPost {
             sender: "surveyor".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(note),
             body: "looked".to_string(),
@@ -80,7 +80,7 @@ fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
         (
             "owner",
             "all",
-            PostKind::Reply,
+            PostKind::Post,
             "thanks",
             Some(note),
             Some(theirs.id)
@@ -92,7 +92,7 @@ fn a_reply_goes_to_the_threads_subscribers_and_returns_its_post() {
 #[test]
 fn a_reply_is_refused_with_the_status_the_table_names() {
     let (world, phone) = enrolled("w-reply-refused");
-    let note = root(&world, "owner", "surveyor", PostKind::Note, "hello");
+    let note = root(&world, "owner", "surveyor", PostKind::Post, "hello");
     let path = format!("/api/topics/{note}/reply");
     for body in [
         r#"{"text": "  "}"#,
@@ -107,7 +107,7 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
     // The owner replies in any open topic, and is subscribed by it.
-    let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
+    let between = root(&world, "flywheel", "surveyor", PostKind::Post, "roles");
     let path = format!("/api/topics/{between}/reply");
     let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
     assert_eq!(status, "200");
@@ -116,20 +116,20 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
             .subscribers
             .contains(&"owner".to_string())
     );
-    let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
     for path in [
         "/api/topics/9999/reply".to_string(),
         "/api/topics/x/reply".to_string(),
-        format!("/api/topics/{report}/reply"),
     ] {
         assert_eq!(
             refused(world.addr, &phone, &path, r#"{"text": "hi"}"#),
             "404"
         );
     }
-    // A closed topic is not refused: the reply reopens it first
-    // (Amendment 2026-12-06 (10)).
-    world.store.close_topic(note, "owner", None).unwrap();
+    // A thread never closes: one `yardd` resolved still takes a reply.
+    world
+        .store
+        .resolve_topic(note, crate::store::YARDD, None)
+        .unwrap();
     let path = format!("/api/topics/{note}/reply");
     let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "hi"}"#);
     assert_eq!(status, "200");
@@ -138,8 +138,7 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
         .iter()
         .map(|post| post.kind)
         .collect();
-    assert_eq!(kinds, [PostKind::Closed, PostKind::Event, PostKind::Reply]);
-    assert!(topic(&world, note).open);
+    assert_eq!(kinds, [PostKind::Event, PostKind::Post]);
     assert_eq!(
         topic(&world, between).replies.len(),
         1,
@@ -149,18 +148,17 @@ fn a_reply_is_refused_with_the_status_the_table_names() {
 
 /// A reply carrying `seen` (t-364): 409 `stale` with the newer posts and
 /// the newest id while another wrote after it, nothing stored; stored when
-/// it names the newest; 400 for a `seen` outside the thread; 409 `closed`
-/// on a closed thread.
+/// it names the newest; 400 for a `seen` outside the thread.
 #[test]
 fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     let (world, phone) = enrolled("w-reply-seen");
-    let note = root(&world, "owner", "surveyor", PostKind::Note, "which?");
+    let note = root(&world, "owner", "surveyor", PostKind::Post, "which?");
     let theirs = world
         .store
         .new_post(&NewPost {
             sender: "surveyor".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(note),
             body: "A".to_string(),
@@ -192,7 +190,7 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     assert_eq!(value["newer"][0]["files"][0]["name"], "chart.png");
     assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
 
-    let other = root(&world, "owner", "flywheel", PostKind::Note, "elsewhere");
+    let other = root(&world, "owner", "flywheel", PostKind::Post, "elsewhere");
     for seen in [9999, other] {
         let body = format!(r#"{{"text": "B", "seen": {seen}}}"#);
         assert_eq!(refused(world.addr, &phone, &path, &body), "400", "{seen}");
@@ -203,26 +201,25 @@ fn a_reply_with_a_stale_seen_gets_409_stale_and_a_bad_one_400() {
     let (status, value) = post_json(world.addr, &phone, &path, &fresh);
     assert_eq!(status, "200", "{value}");
 
-    world.store.close_topic(note, "owner", None).unwrap();
-    // A `seen` reply on the closed thread is 409 `closed`, not a reopen:
-    // without one the owner's reply reopens it first.
-    let shut = format!(r#"{{"text": "hi", "seen": {}}}"#, theirs.id);
-    let (status, value) = post_json(world.addr, &phone, &path, &shut);
-    assert_eq!(status, "409", "{value}");
-    assert_eq!(value["error"], "closed");
-    // A bad `seen` on the closed thread is still a 400.
+    // A resolved thread takes a `seen` reply too: a thread never closes.
+    world
+        .store
+        .resolve_topic(note, crate::store::YARDD, None)
+        .unwrap();
+    let newest = topic(&world, note).replies.last().unwrap().id;
+    let after = format!(r#"{{"text": "hi", "seen": {newest}}}"#);
+    let (status, value) = post_json(world.addr, &phone, &path, &after);
+    assert_eq!(status, "200", "{value}");
     let body = r#"{"text": "hi", "seen": 9999}"#;
     assert_eq!(refused(world.addr, &phone, &path, body), "400");
 }
 
-/// The four write paths, each at a target that would take the write.
-fn write_paths(world: &World) -> [(String, &'static str); 4] {
-    let note = root(world, "owner", "surveyor", PostKind::Note, "hello");
-    let closing = root(world, "owner", "flywheel", PostKind::Note, "hi");
+/// The three write paths, each at a target that would take the write.
+fn write_paths(world: &World) -> [(String, &'static str); 3] {
+    let note = root(world, "owner", "surveyor", PostKind::Post, "hello");
     let question = root(world, "surveyor", "owner", PostKind::Question, Q95);
     [
         (format!("/api/topics/{note}/reply"), r#"{"text": "hi"}"#),
-        (format!("/api/topics/{closing}/close"), "{}"),
         (
             format!("/api/questions/{question}/answer"),
             r#"{"option": "A"}"#,
@@ -234,9 +231,9 @@ fn write_paths(world: &World) -> [(String, &'static str); 4] {
 /// The posts in every topic the owner is a party to, as a count.
 fn posts(world: &World) -> usize {
     let open = world.store.open_topics("owner").unwrap();
-    let closed = world.store.closed_topics("owner").unwrap();
+    let settled = world.store.settled_topics("owner").unwrap();
     open.iter()
-        .chain(&closed)
+        .chain(&settled)
         .map(|t| 1 + t.replies.len())
         .sum()
 }
@@ -320,74 +317,6 @@ fn a_write_whose_body_ends_early_writes_nothing() {
 }
 
 #[test]
-fn a_close_writes_a_closed_post_from_the_owner_with_or_without_text() {
-    let (world, phone) = enrolled("w-close");
-    let plain = root(&world, "surveyor", "owner", PostKind::Note, "fyi");
-    let (status, value) = post_json(
-        world.addr,
-        &phone,
-        &format!("/api/topics/{plain}/close"),
-        "{}",
-    );
-    assert_eq!(status, "200", "{value}");
-    assert_eq!(value["ok"], true);
-    let closed = topic(&world, plain);
-    assert!(!closed.open);
-    let last = closed.replies.last().unwrap();
-    assert_eq!(
-        (
-            last.sender.as_str(),
-            last.addressee.as_str(),
-            last.kind,
-            last.body.as_str()
-        ),
-        ("owner", "all", PostKind::Closed, "")
-    );
-
-    let worded = root(&world, "owner", "flywheel", PostKind::Note, "hi");
-    let path = format!("/api/topics/{worded}/close");
-    let (status, _) = post_json(world.addr, &phone, &path, r#"{"text": "done, thanks"}"#);
-    assert_eq!(status, "200");
-    assert_eq!(topic(&world, worded).replies[0].body, "done, thanks");
-}
-
-#[test]
-fn a_close_is_refused_with_the_status_the_table_names() {
-    let (world, phone) = enrolled("w-close-refused");
-    let note = root(&world, "owner", "surveyor", PostKind::Note, "hello");
-    let path = format!("/api/topics/{note}/close");
-    for body in [
-        r#"{"text": 3}"#,
-        r#"{"text": null}"#,
-        r#"{"other": "x"}"#,
-        "[]",
-        "",
-    ] {
-        assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
-        assert!(topic(&world, note).open, "{body}");
-    }
-    // The owner may close any topic: one for `all` someone else opened,
-    // and one between two roles.
-    let theirs = root(&world, "surveyor", "all", PostKind::Note, "to all");
-    let between = root(&world, "flywheel", "surveyor", PostKind::Note, "roles");
-    for id in [theirs, between] {
-        let (status, _) = post_json(world.addr, &phone, &format!("/api/topics/{id}/close"), "{}");
-        assert_eq!(status, "200");
-        assert!(!topic(&world, id).open);
-    }
-    let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
-    for id in ["9999".to_string(), report.to_string()] {
-        assert_eq!(
-            refused(world.addr, &phone, &format!("/api/topics/{id}/close"), "{}"),
-            "404"
-        );
-    }
-    world.store.close_topic(note, "owner", None).unwrap();
-    assert_eq!(refused(world.addr, &phone, &path, "{}"), "409");
-    assert_eq!(topic(&world, note).replies.len(), 1, "nothing written");
-}
-
-#[test]
 fn an_answer_writes_the_options_key_and_label_and_closes_the_question() {
     let (world, phone) = enrolled("w-answer");
     let question = root(&world, "surveyor", "owner", PostKind::Question, Q95);
@@ -422,17 +351,28 @@ fn an_answer_is_refused_with_the_status_the_table_names() {
     ] {
         assert_eq!(refused(world.addr, &phone, &path, body), "400", "{body}");
     }
-    // Only its author answers a question for `all`, as only the author
-    // closes it.
-    let to_all = root(&world, "surveyor", "all", PostKind::Question, Q95);
+    // Only its author answers a question for `all`, one written before a
+    // question went to the owner only (t-695).
+    let to_all = world
+        .store
+        .insert_old_post(&NewPost {
+            sender: "surveyor".to_string(),
+            addressee: Some("all".to_string()),
+            kind: PostKind::Question,
+            ticket: None,
+            reply_to: None,
+            body: Q95.to_string(),
+        })
+        .unwrap()
+        .id;
     let path_all = format!("/api/questions/{to_all}/answer");
     assert_eq!(
         refused(world.addr, &phone, &path_all, r#"{"option": "A"}"#),
         "403"
     );
     assert!(topic(&world, to_all).open);
-    let note = root(&world, "surveyor", "owner", PostKind::Note, "fyi");
-    let report = root(&world, "surveyor", "owner", PostKind::Report, "done");
+    let note = root(&world, "surveyor", "owner", PostKind::Post, "fyi");
+    let report = root(&world, "surveyor", "owner", PostKind::Post, "done");
     for id in [note.to_string(), report.to_string(), "9999".to_string()] {
         let path = format!("/api/questions/{id}/answer");
         assert_eq!(
@@ -441,7 +381,7 @@ fn an_answer_is_refused_with_the_status_the_table_names() {
         );
     }
     assert_eq!(topic(&world, note).replies.len(), 0);
-    world.store.close_topic(question, "owner", None).unwrap();
+    world.store.resolve_topic(question, "yardd", None).unwrap();
     assert_eq!(
         refused(world.addr, &phone, &path, r#"{"option": "A"}"#),
         "409"
@@ -469,7 +409,7 @@ fn a_note_opens_a_topic_with_the_role_and_returns_its_id() {
             opened.root.kind,
             opened.root.body.as_str()
         ),
-        ("owner", "flywheel", PostKind::Note, "Check the Mac's disk.")
+        ("owner", "flywheel", PostKind::Post, "Check the Mac's disk.")
     );
     assert!(opened.waiting_on("flywheel").is_some());
 }
@@ -516,26 +456,21 @@ fn a_reply_without_a_session_gets_401_and_writes_nothing() {
 }
 
 #[test]
-fn a_close_without_a_session_gets_401_and_writes_nothing() {
-    sessionless_writes_nothing("w-close-unsigned", 1);
-}
-
-#[test]
 fn an_answer_without_a_session_gets_401_and_writes_nothing() {
-    sessionless_writes_nothing("w-answer-unsigned", 2);
+    sessionless_writes_nothing("w-answer-unsigned", 1);
 }
 
 #[test]
 fn a_note_without_a_session_gets_401_and_writes_nothing() {
-    sessionless_writes_nothing("w-note-unsigned", 3);
+    sessionless_writes_nothing("w-note-unsigned", 2);
 }
 
 /// Posts sent as `sender` in the topics the owner is a party to, as a count.
 fn sent_by(world: &World, sender: &str) -> i64 {
     let open = world.store.open_topics("owner").unwrap();
-    let closed = world.store.closed_topics("owner").unwrap();
+    let settled = world.store.settled_topics("owner").unwrap();
     open.iter()
-        .chain(&closed)
+        .chain(&settled)
         .flat_map(|t| std::iter::once(&t.root).chain(t.replies.iter()))
         .filter(|post| post.sender == sender)
         .count() as i64
@@ -563,11 +498,7 @@ fn only_a_request_in_the_owners_session_writes_a_post_sent_as_the_owner() {
         let (code, value) = post_json(world.addr, &phone, path, body);
         assert_eq!(code, "200", "{path}: {value}");
     }
-    assert_eq!(
-        sent_by(&world, "owner"),
-        before + 4,
-        "reply, close, answer, note"
-    );
+    assert_eq!(sent_by(&world, "owner"), before + 3, "reply, answer, note");
 }
 
 #[test]
@@ -819,7 +750,7 @@ fn confirm_twice_confirms_once() {
         .posts_since(Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| post.headline.as_deref() == Some(FOR_HEADLINE))
+        .filter(|post| post.headline() == FOR_HEADLINE)
         .count();
     assert_eq!(alerts, 1);
 }
@@ -1204,10 +1135,10 @@ fn json_of(answer: &str) -> Value {
     serde_json::from_str(body(answer)).unwrap()
 }
 
-/// The `action` posts on the board, oldest first.
+/// The posts recording presses on the board, oldest first.
 fn actions(world: &World) -> Vec<crate::store::Post> {
     let mut posts = world.store.posts_since(Timestamp(0)).unwrap();
-    posts.retain(|post| post.kind == PostKind::Action);
+    posts.retain(|post| world.store.is_press(post).unwrap());
     posts.sort_by_key(|post| post.id);
     posts
 }
@@ -1299,7 +1230,7 @@ fn stop_lane_tells_the_owner_when_the_report_to_flywheel_was_not_posted() {
         .unwrap()
         .execute_batch(
             "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
-             WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+             WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'post'
              BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
         )
         .unwrap();
@@ -1394,10 +1325,15 @@ fn stop_lane_parks_a_running_ticket_stopped_and_stops_its_jobs() {
         .read_posts(&crate::store::PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(crate::store::PostKind::Report),
+            kind: Some(crate::store::PostKind::Post),
             open_questions: false,
         })
         .unwrap();
+    // The press is a `post` to `all` too: the report is the one to flywheel.
+    let reports: Vec<_> = reports
+        .into_iter()
+        .filter(|post| post.addressee == "flywheel")
+        .collect();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert_eq!(reports[0].sender, "owner");
     assert!(
@@ -1503,14 +1439,14 @@ fn restart_workers_sends_restart_to_each_connected_worker_in_config_order() {
 }
 
 #[test]
-fn an_action_post_carries_a_headline_equal_to_its_body() {
+fn an_action_post_is_a_post_whose_first_line_is_its_headline() {
     let (world, phone) = enrolled_with("w-action-headline", false);
     let (code, value) = press(&world, &phone, "/api/actions/pause", r#"{"reason": "r"}"#);
     assert_eq!(code, "200", "{value}");
     let post = &actions(&world)[0];
-    let headline = world.store.post_headline(post.id).unwrap();
-    assert_eq!(headline.as_deref(), Some(post.body.as_str()));
-    assert_eq!(headline.as_deref(), Some("Paused launching: r"));
+    assert_eq!(post.kind, PostKind::Post);
+    assert_eq!(post.headline(), "Paused launching: r");
+    assert_eq!(post.body, "Paused launching: r");
 }
 
 #[test]
@@ -2003,6 +1939,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
             queue: Duration::from_secs(600),
             retry: Duration::from_secs(60),
             spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+            paused: &|| None,
         };
         let build = gate.start(&job.key, &spec(JobKind::Check));
         let answer = runner.answer();
@@ -2342,10 +2279,11 @@ fn a_signed_press_on_a_keep_list_card_is_stored_signed() {
 #[test]
 fn a_second_press_on_an_answered_question_inside_an_open_thread_is_409() {
     let (world, phone) = enrolled_with("w-card-twice", false);
-    let thread = root(&world, "surveyor", "owner", PostKind::Note, N100);
+    let thread = root(&world, "surveyor", "owner", PostKind::Post, N100);
+    // A question inside a thread, as one written before t-695 stands.
     let inner = world
         .store
-        .new_post(&NewPost {
+        .insert_old_post(&NewPost {
             sender: "surveyor".to_string(),
             addressee: Some("owner".to_string()),
             kind: PostKind::Question,

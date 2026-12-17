@@ -614,6 +614,8 @@ pub(super) fn start_listeners(
         let addr = console.listen;
         console::relying_party(console).map_err(ServiceError::Passkey)?;
         let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;
+        // The restart suite (t-934) reads this line to know the port is yardd's.
+        eprintln!("yardd: console listening on {addr}");
         let console = console::Console {
             config: current.clone(),
             clock: clock.clone(),

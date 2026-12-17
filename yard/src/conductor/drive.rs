@@ -1,5 +1,11 @@
 //! The loop that moves one ticket: derive the position, run that step, append
 //! what happened, derive again.
+//!
+//! Holds: `Conductor::run`: what each step does. A ticket marked `run` gets no
+//! pass and no job: the claim, `admit` and the build gate refuse it
+//! (`docs/design/parks.md` (Tickets no lane works)).
+//!
+//! Edit it for: Step behaviour: reruns, model choice, after-merge work.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -35,8 +41,8 @@ use crate::store::LaneSession;
 use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
-    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict,
-    WIP_FAILED, WIP_SAVED, command_hash,
+    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, TicketState,
+    Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -48,6 +54,7 @@ mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;
+mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
@@ -166,6 +173,9 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// The repo's `overlap_wait_minutes`: the most a conflict waits for an
+    /// overlapping ticket ahead before it repairs anyway.
+    pub overlap_wait: Duration,
     /// The repo's `close_issue`: which closes of a ticket close its issue
     /// (repos.md section 2).
     pub close_issue: crate::config::CloseIssue,
@@ -969,7 +979,11 @@ fn known_failures_note(known: &[(String, Option<TicketId>)]) -> String {
 /// the alert to the owner reads it as no rerun left.
 const RERUN_REFUSED: &str = "rerun refused";
 /// The ticket's events that bound a stretch of one head with a required check
-/// queued; `{head}` in the payload.
+/// queued; `{head}` in the payload. A pass that first sees a required check
+/// queued on `head` appends `ci.queued_seen`, and the ticket's queue time runs
+/// from its time; `ci.queued_gone` ends the stretch when a later pass finds no
+/// required check queued, so a rerun on the same head starts a new one. A new
+/// head has no sighting. Written by `yardd`, not folded into the position.
 const QUEUED_SEEN: &str = "ci.queued_seen";
 const QUEUED_GONE: &str = "ci.queued_gone";
 

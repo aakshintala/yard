@@ -163,7 +163,7 @@ fn a_question_whose_body_is_not_the_question_object_is_refused_and_nothing_writt
     let read = run_cli(&cli(path, &["--direct", "read", "--for", "owner"])).unwrap();
     assert_eq!(read.text, "");
     // Every other kind keeps a plain-text body.
-    assert_eq!(post("note", "Tier?").unwrap().text, "1");
+    assert_eq!(post("post", "Tier?").unwrap().text, "1");
     assert_eq!(post("question", &question("Tier?")).unwrap().text, "2");
 }
 
@@ -372,7 +372,7 @@ fn refused_as_owner(name: &str, args: &[&str], setup: impl Fn(&World)) {
 }
 
 #[test]
-fn the_socket_refuses_a_close_by_owner_or_admin_and_the_topic_stays_open() {
+fn the_socket_refuses_a_resolve_by_owner_or_admin_and_the_topic_stays_open() {
     let open_question = |world: &World| {
         let root = yard::store::NewPost {
             sender: "surveyor".to_string(),
@@ -386,18 +386,18 @@ fn the_socket_refuses_a_close_by_owner_or_admin_and_the_topic_stays_open() {
     };
     for by in ["owner", "admin"] {
         refused_as_owner(
-            &format!("close-{by}"),
-            &["close", "1", "--by", by],
+            &format!("resolve-{by}"),
+            &["resolve", "1", "--by", by],
             |world| {
                 open_question(world);
             },
         );
     }
-    let world = World::new("close-owner-open");
+    let world = World::new("resolve-owner-open");
     open_question(&world);
     refusal(ask_as(
         &world,
-        &["close", "1", "--by", "owner"],
+        &["resolve", "1", "--by", "owner"],
         own(),
         None,
     ));
@@ -405,20 +405,20 @@ fn the_socket_refuses_a_close_by_owner_or_admin_and_the_topic_stays_open() {
 }
 
 #[test]
-fn the_socket_refuses_a_close_by_yardd_and_the_park_stays_listed() {
+fn the_socket_refuses_a_resolve_by_yardd_and_the_park_stays_listed() {
     for enforce in ["off", "warn", "on"] {
-        let world = enforcing(&format!("close-yardd-{enforce}"), enforce);
+        let world = enforcing(&format!("resolve-yardd-{enforce}"), enforce);
         world.ticket("a", TicketKind::Task);
         park(&world, TicketId(1), "job_failed");
         let topic = world.store.parks().unwrap()[0].topic;
         for peer in [own(), own() + 1] {
             let error = refusal(ask_as(
                 &world,
-                &["close", &topic.to_string(), "--by", "yardd"],
+                &["resolve", &topic.to_string(), "--by", "yardd"],
                 peer,
                 None,
             ));
-            assert!(error.contains("yardd closes its own topics"), "{error}");
+            assert!(error.contains("yardd resolves its own threads"), "{error}");
         }
         assert_eq!(world.store.parks().unwrap().len(), 1, "{enforce}");
     }
@@ -829,7 +829,7 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         world.ticket("a", TicketKind::Task);
         let ask = |from: &str, to: &str, extra: &[&str]| {
             let mut args = vec![
-                "post", "--from", from, "--to", to, "--kind", "note", "--text", "go",
+                "post", "--from", from, "--to", to, "--kind", "post", "--text", "go",
             ];
             args.extend(extra);
             ask_as(&world, &args, own(), None)
@@ -838,7 +838,7 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         assert!(matches!(lane, Response::Ok(_)), "{enforce}: {lane:?}");
         let stored = world
             .store
-            .posts_from("surveyor", Timestamp(0), &[yard::store::PostKind::Note])
+            .posts_from("surveyor", Timestamp(0), &[yard::store::PostKind::Post])
             .unwrap();
         assert_eq!(stored.len(), 1, "{enforce}");
         assert_eq!(stored[0].addressee, "lane", "{enforce}");
@@ -875,7 +875,7 @@ fn a_role_sharing_the_uid_may_post_a_lane_note_under_every_enforce() {
         // A role naming another role is refused for a role's own caller.
         let surveyor = role_token(&world, "surveyor");
         let args = [
-            "post", "--from", "flywheel", "--to", "lane", "--kind", "note", "--text", "go",
+            "post", "--from", "flywheel", "--to", "lane", "--kind", "post", "--text", "go",
             "--ticket", "t-1",
         ];
         let other = ask_as(&world, &args, role_uid(), Some(&surveyor));

@@ -1,4 +1,6 @@
 //! Slots: how many lanes and how many builds a host may run at once.
+//!
+//! Edit it for: Slot accounting.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;

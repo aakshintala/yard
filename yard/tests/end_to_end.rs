@@ -1,8 +1,17 @@
 //! One ticket through the conductor, in process: the in-memory store and the
 //! fakes for GitHub, git and the job runner. No network, no child process.
+//!
+//! Holds: One ticket through the conductor on fakes.
+//!
+//! Edit it for: A case for new conductor behaviour.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/publish_first.rs"]
+mod publish_first;
+#[path = "end_to_end/review_first.rs"]
+mod review_first;
+use publish_first::PUBLISH_FIRST;
 #[path = "end_to_end/review_notes.rs"]
 mod review_notes;
 
@@ -80,6 +89,8 @@ struct World {
     github: FakeGitHub,
     jobs: FakeJobRunner,
     git: FakeGit,
+    /// The repo's pipelines: the built-in default unless a test pins one.
+    pipelines: yard::conductor::pipeline_load::RepoPipelines,
 }
 
 impl World {
@@ -99,7 +110,24 @@ impl World {
             github: FakeGitHub::new(),
             jobs: FakeJobRunner::new(),
             git: FakeGit::new(),
+            pipelines: Default::default(),
         }
+    }
+
+    /// A world whose repo runs the publish-first order (`PUBLISH_FIRST`).
+    fn publish_first() -> World {
+        World::new().publishing_first()
+    }
+
+    /// This world, its repo running the publish-first order.
+    fn publishing_first(mut self) -> World {
+        self.pipelines = yard::conductor::pipeline_load::RepoPipelines {
+            loaded: yard::conductor::pipeline_load::load(PUBLISH_FIRST).unwrap(),
+            setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+                "publish_first".into(),
+            )),
+        };
+        self
     }
 
     fn conductor(&self, holder: &str) -> Conductor<'_> {
@@ -139,7 +167,7 @@ impl World {
                 rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
-                pipelines: Default::default(),
+                pipelines: self.pipelines.clone(),
                 pr_template: Default::default(),
                 subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -153,6 +181,7 @@ impl World {
                 file_flake_tickets: true,
                 ci_verdict: None,
                 close_issue: Default::default(),
+                overlap_wait: std::time::Duration::from_secs(240 * 60),
                 limits: Default::default(),
             },
         }
@@ -272,6 +301,7 @@ fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        pipelines: Default::default(),
     };
     (world, hook)
 }
@@ -325,6 +355,8 @@ mod cache_suspect;
 mod ci_fix;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/quarantine.rs"]
+mod quarantine;
 
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
@@ -366,20 +398,20 @@ use adoption_and_notes::{description_is, hand_pushed, posts_on};
 mod merge_repairs;
 use merge_repairs::{EditAtPick, file_world};
 
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
 mod merge_generated;
-
-#[path = "end_to_end/fix_cancel.rs"]
-mod fix_cancel;
+#[path = "end_to_end/merge_overlap.rs"]
+mod merge_overlap;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
 
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
-
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;
 use merge_lock::{
@@ -443,7 +475,7 @@ mod workflow_edit {
     #[test]
     fn a_workflow_edit_parks_before_the_push_and_its_unpark_goes_on_at_the_pr() {
         let remote = Arc::new(Mutex::new(None));
-        let world = world(remote.clone());
+        let world = world(remote.clone()).publishing_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let edited = CI.replace("cargo test", "cargo test --all");
         world.git.set_workflow_files(&[file(&edited, None)]);
@@ -1034,8 +1066,7 @@ mod workflow_edit {
         let topic = world.store.topic(first).unwrap();
         assert!(!topic.open);
         let closed = topic.replies.last().unwrap();
-        assert_eq!(closed.kind, PostKind::Closed);
-        assert_eq!(closed.sender, "yardd");
+        assert!(yard::store::resolves(closed), "{closed:?}");
         assert!(closed.body.contains("withdrawn"), "{}", closed.body);
     }
 
@@ -1315,7 +1346,13 @@ mod workflow_edit {
         }
         assert_eq!(
             world.record(ticket)[3..],
-            ["check.done", "push.held", "parked"]
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked"
+            ]
         );
 
         // The role pushed it from yardd's clone: the next pass drops the ref.
@@ -1373,7 +1410,14 @@ mod workflow_edit {
         assert!(report.seen.contains("yard park bundle"), "{}", report.seen);
         assert_eq!(
             world.record(ticket)[3..],
-            ["check.done", "push.held", "parked_save.failed", "parked"]
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked_save.failed",
+                "parked"
+            ]
         );
         let events = world.store.events(ticket).unwrap();
         let failed = events

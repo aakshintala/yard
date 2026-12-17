@@ -148,7 +148,7 @@ impl Dispatcher {
                         .bars_placed(&on, host_kind(&self.config, &self.shared, &on))
                 {
                     if !backing_off {
-                        let row = match state.paused {
+                        let row = match state.launch_paused(&ticket.repo) {
                             true => paused_row(id)?,
                             false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
                         };
@@ -163,7 +163,7 @@ impl Dispatcher {
                     Some(on) if !self.config.hosts.contains_key(&on) => {
                         let why = not_in_hosts(id, &on);
                         if !backing_off {
-                            let row = match state.paused {
+                            let row = match state.launch_paused(&ticket.repo) {
                                 true => paused_row(id)?,
                                 false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
                             };
@@ -228,7 +228,7 @@ impl Dispatcher {
                             Err(why) => {
                                 let placed = keys.get(&id).is_some_and(|key| !key.unplaced);
                                 if !backing_off {
-                                    let row = match state.paused {
+                                    let row = match state.launch_paused(&ticket.repo) {
                                         true => paused_row(id)?,
                                         false => Some(why.waiting(placed)),
                                     };
@@ -268,7 +268,7 @@ impl Dispatcher {
                 if backing_off {
                     continue;
                 }
-                if state.paused {
+                if state.launch_paused(&ticket.repo) {
                     rows.push((id, paused_row(id)?));
                     continue;
                 }

@@ -51,6 +51,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
@@ -132,6 +133,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
@@ -276,6 +278,21 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "check.started",
         "wip.saved",
         "check.done",
+        // The reviews run before the push: the fake's two reviews find the
+        // widget plain, the fix mends it, check runs again, verify closes it.
+        "job.model_picked",
+        "job.ended",
+        "review.done",
+        "job.model_picked",
+        "job.ended",
+        "review.done",
+        "job.model_picked",
+        "wip.saved",
+        "fix.done",
+        "check.done",
+        "job.model_picked",
+        "job.ended",
+        "verify.done",
         "push.done",
     ];
     assert_eq!(

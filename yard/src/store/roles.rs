@@ -173,20 +173,22 @@ mod tests {
                 .unwrap()
                 .id
         };
-        post("flywheel", PostKind::Report);
+        post("flywheel", PostKind::Post);
         clock.advance(Duration::from_secs(1));
-        let report = post("flywheel", PostKind::Report);
-        post("flywheel", PostKind::Note);
+        let report = post("flywheel", PostKind::Post);
+        let later = post("flywheel", PostKind::Post);
         post("surveyor", PostKind::Alert);
         let alert = post("flywheel", PostKind::Alert);
-        let read = store
-            .posts_from(
-                "flywheel",
-                Timestamp(2_000),
-                &[PostKind::Report, PostKind::Alert],
-            )
-            .unwrap();
-        let ids: Vec<i64> = read.iter().map(|post| post.id).collect();
-        assert_eq!(ids, [alert, report]);
+        let ids = |kinds: &[PostKind]| -> Vec<i64> {
+            let read = store
+                .posts_from("flywheel", Timestamp(2_000), kinds)
+                .unwrap();
+            read.iter().map(|post| post.id).collect()
+        };
+        assert_eq!(
+            ids(&[PostKind::Post, PostKind::Alert]),
+            [alert, later, report]
+        );
+        assert_eq!(ids(&[PostKind::Alert]), [alert]);
     }
 }

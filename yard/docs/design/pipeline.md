@@ -92,15 +92,17 @@ Rejected for now: a node written as a script (Lua or another embedded language).
 
 ### The default pipeline
 
-With no `[pipeline]` in config a ticket runs `default`, which is built in and is today's order:
+With no `[pipeline]` in config a ticket runs `default`, which is built in. Review runs before the first push (ci-throughput.md section 2):
 
 ```
-questions → diagnose (bugs) → build → check → publish → wait_ci → review → merge
-                                        ↑                           │ findings
-                                        └────────── fix ←───────────┘
+questions → diagnose (bugs) → build → check → review → publish → wait_ci → merge
+                                        ↑          │ findings
+                                        └── fix ←──┘
 ```
 
-`review` here is two nodes in a row, `code` then `behaviour`, as today. `wait_ci` `fail` is not an edge: the type reruns, parks `ci_failed`, or owes a fix after a ruling, as today.
+`review` here is two nodes in a row, `code` then `behaviour`, then the `second_review` that runs only on a head touching the repo's `second_review` paths (move.md). A fix leads to `check` and then back to `review`, whose verify reads the fix. After the reviews approve, `publish` pushes and opens the PR, and `wait_ci` waits on CI for that reviewed head. `wait_ci` `fail` is not an edge: the type reruns, parks `ci_failed`, or owes a fix after a ruling.
+
+A review's `findings` that leads on to another review is carried to it: a later review that would approve while those findings are open does not send the ticket on to `publish`. The merge guard takes the ticket and sends it to the fix or the verify they are owed. The merge guard's order follows the pipeline: in one that reviews before it publishes, an unreviewed head goes to the review before an unpushed head goes to the push.
 
 `check` `fail` leads to `repair`, a `job` node on the author's session whose `done` leads back to `check`, with `limit = { park = 2, reason = "job_failed" }` per head.
 
@@ -122,10 +124,14 @@ The remedy for such a park, and for any ticket a role must put somewhere by hand
 
 - An outcome with no edge, an edge to a node that does not exist, a node no path reaches.
 - A cycle with no node that carries a `limit` with `park`.
-- An edge into a `merge` node from anything but the `approved` outcome of a `review` node, or, in a pipeline that sets `unreviewed = true`, the `pass` outcome of a `wait_ci` node.
-- An edge into a `review` node that a path reaches without passing the `pass` outcome of a `wait_ci` node.
+- An edge into a `merge` node from anything but the `pass` outcome of a `wait_ci` node or the `approved` outcome of a `review` node.
+- A path into a `merge` node that does not pass, after the last job node, an `approved` outcome of each `review` node the pipeline has and a `pass` outcome of a `wait_ci` node, in either order. In a pipeline that sets `unreviewed = true`, the `wait_ci` `pass` alone.
 
-Together these fix the order and not only the presence: on every path to a merge, passed CI and an approving review come after the last node that can change the tree. `build → wait_ci → review → fix → merge` is refused at its last edge.
+Together these fix the order and not only the presence: on every path to a merge, passed CI and every review's approval come after the last node a model writes in. `build → wait_ci → review → fix → merge` is refused at its last edge, and so is `build → check → review → merge`, which has no `wait_ci` `pass`. A path is one the walk can take: one through a review's `approved` while an earlier review's `findings` is carried is not (above). `wait_ci` changes the tree only by merging main into the branch, and that keeps conductor-holes.md section 4's rule: a clean merge keeps the reviews, a repaired one gets a `merge` review. So the load rule counts job nodes, not merges of main.
+
+The rules before ci-throughput.md section 2 took a merge edge only from a review's `approved`, and refused a review a path reached before a `wait_ci` `pass`. A pipeline written in that order (`check → publish → wait_ci → review → merge`) still loads under the new rules.
+
+The review worker reads a head not yet pushed to its branch from `refs/yard/wip/<branch>`, which the job that made it saved; the review order names the ref, and a fetched commit that is not the job's recorded head fails the job as a host error (ci-throughput.md section 2).
 
 - `session = "continue"` on anything but a `job` node.
 - A `command` whose `run` is empty.
@@ -287,9 +293,9 @@ A receipt is never written for a failure, and never read across repos. `yard che
 
 ### A check failed only on file size
 
-A local check whose named failure is the file-size ratchet alone (D-702-1) does not go back to its author for it: yard records `check.file_size_only`, which ends the check job, and raises the ceilings itself. That means its one failed test is the ratchet's (`this_tree_passes`, which runs `yard/scripts/file-size.sh` on the tree). The failed list does not show that the rest of the check passed, since `cargo test` stops after the first failing test binary and a command can fail outside any test. So the raise is not a passed check: after it, the local check runs again in full on the raised head, and anything else that failed shows there and takes the normal repair. A file counts when it already has a ceiling or crossed 1,500 lines in this PR, and its new size must be within the 3,000-line stop. Yard runs `yard/scripts/file-size-raise.sh <ticket>`, which raises each grown file's entry in `yard/scripts/file-size-ceilings.txt` to its size in the PR's tree. Each raise gets a new reason line above it, `# <ticket>: grew <old> -> <new> lines`, by the D-663-1 rules the script already enforces: never above the file's size, and a new reason. The script runs `file-size.sh` again to confirm. Yard commits the raise on the branch and records `check.ceilings_raised` with the new head. A pass that dies after the script writes and before the commit leaves the ceilings file dirty: the next pass puts it back and runs the check again. One that dies after the commit and before the record leaves a head the record lacks, which is recorded as `worktree.moved` and checked in full. No model job runs for the ratchet. The raise shows in the PR's diff and squash commit for review.
+A local check whose named failure is the file-size ratchet alone (D-702-1) does not go back to its author for it: yard records `check.file_size_only`, which ends the check job, and raises the ceilings itself. The ratchet's failure comes in two shapes (t-936). One is a failed list whose one test is `this_tree_passes`, the libtest test that runs `yard/scripts/file-size.sh` on the tree (now `#[ignore]`d). The other is a run that ended on its own, names no failed test, and whose log fails on `file-size.sh` alone: every `FAIL` line in it is a file grown past its ceiling, `FAIL <path>: <n> lines, past its ceiling of <m>`, within the 3,000-line stop, as many as the script's summary line counts, and the script is the only failure. That is, `file-size` is the only failed part of a `local-check.sh` log, or, in any other log, the script's summary is the last line, so it was the last command. Yard reads that from the check's log. The failed list does not show that the rest of the check passed, since `cargo test` stops after the first failing test binary and a command can fail outside any test. So the raise is not a passed check: after it, the local check runs again in full on the raised head, and anything else that failed shows there and takes the normal repair. A file counts when it already has a ceiling or crossed 1,500 lines in this PR, and its new size must be within the 3,000-line stop. Yard runs `yard/scripts/file-size-raise.sh <ticket>`, which raises each grown file's entry in `yard/scripts/file-size-ceilings.txt` to its size in the PR's tree. Each raise gets a new reason line above it, `# <ticket>: grew <old> -> <new> lines`, by the D-663-1 rules the script already enforces: never above the file's size, and a new reason. The script runs `file-size.sh` again to confirm. Yard commits the raise on the branch and records `check.ceilings_raised` with the new head. A pass that dies after the script writes and before the commit leaves the ceilings file dirty: the next pass puts it back and runs the check again. One that dies after the commit and before the record leaves a head the record lacks, which is recorded as `worktree.moved` and checked in full. No model job runs for the ratchet. The raise shows in the PR's diff and squash commit for review.
 
-Some cases take the normal repair above instead. A file over 3,000 lines is not raised, and `file-size.sh`'s failure for it tells the author to split it or ask. So does an entry failure, a grown file with no ceiling that was already over 1,500 lines before the PR, a check with any other named failure, a timed-out check, and a raise that changes any file but the ceilings file. This applies only to the local check. A CI failure that is only file-size takes the normal path, and its repair runs the local check again, which then gets the raise.
+Some cases take the normal repair above instead. A file over 3,000 lines is not raised, and `file-size.sh`'s failure for it tells the author to split it or ask. So does an entry failure (or any `FAIL` line not of the ceiling shape above), a grown file with no ceiling that was already over 1,500 lines before the PR, a check with any other named failure, a timed-out check, and a raise that changes any file but the ceilings file. This applies only to the local check. A CI failure that is only file-size takes the normal path, and its repair runs the local check again, which then gets the raise.
 
 ### A merge of main changed the ceilings file
 
@@ -342,7 +348,8 @@ The trial of this design needs these numbers, each from the store:
 ## Contract changes
 
 - spec.md 4.4: the step list is the default pipeline; "Each step is a fresh model job" and the fix-job sentence are replaced by section 4.
-- contracts.md, Events: each node event gains `node` and `outcome`; `command.done`, `command.failed`; `job.ended` {`job`, `outcome`, `handoff`}; `check.done` gains `receipt`; `job.model_picked` gains `session` and `why`. "How the position is derived" opens with the walk of the graph.
+- `src/conductor/event.rs`: `command.done`, `command.failed`; `job.ended` {`job`, `outcome`, `handoff`}; `check.done` gains `receipt`; `job.model_picked` gains `session` and `why`.
+- contracts.md: the rules every event shares say each node event gains `node` and `outcome`; "How the position is derived" opens with the walk of the graph.
 - contracts.md, Migrations: `handoffs`, `check_receipts`; `sessions.kind` gains `lane`.
 - identities.md section 2: `job end` for a lane on its own job, and a new identity, the reviewer job's token, which permits `job end` on its own job and `slot run` for it, and nothing else (DECISION-797-1); `pipeline show` for every identity; `check forget` and `pipeline check` for a role.
 - parks.md: reasons `question` and `pipeline_changed`. identities.md: `ticket place` for a role. contracts.md: `ticket.placed`.

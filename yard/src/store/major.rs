@@ -5,6 +5,13 @@
 //! `RATIFIED <id>`; until then the decision it replaces stays live. Every
 //! decision written since R19 is a topic root, so its ratification and its
 //! objections are replies in its topic.
+//!
+//! Holds: Minor and major decisions: `--major`, the default ratifier, the `Read
+//! at` line, `RATIFIED` and `OBJECTION` replies and whether a decision stands;
+//! the charter-change record and the unified-diff parser
+//! (`major/charter_diff.rs`).
+//!
+//! Edit it for: Minor and major decisions (`docs/design/roles.md`, section 2b).
 
 mod charter_changes;
 pub mod charter_diff;
@@ -114,21 +121,21 @@ pub fn conditions(body: &str) -> &str {
     body.split_once('\n').map_or("", |(_, rest)| rest.trim())
 }
 
-/// Whether `body`'s first line is the `Read at` line every decision from an
-/// activation opens with: `Read at <12 hex>.` or `Read at: none.`.
+/// Whether `body` carries the `Read at` line every decision from an
+/// activation has: `Read at <12 hex>.` or `Read at: none.`, the line under
+/// its headline (the first line is the headline, console-api.md, The
+/// board). A decision written with the line first is taken too.
 pub fn reads_at(body: &str) -> bool {
-    let first = body
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('\r');
-    if first == "Read at: none." {
-        return true;
-    }
-    first
-        .strip_prefix("Read at ")
-        .and_then(|rest| rest.strip_suffix('.'))
-        .is_some_and(|sha| sha.len() == 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    body.lines().take(2).any(|line| {
+        let line = line.trim_end_matches('\r');
+        line == "Read at: none."
+            || line
+                .strip_prefix("Read at ")
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some_and(|sha| {
+                    sha.len() == 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+    })
 }
 
 /// Whether a decision stands now (section 2b).
@@ -219,7 +226,7 @@ impl Store {
     ) -> Result<(NewPost, bool), StoreError> {
         if self.activation_of(&new.sender).is_some() && !reads_at(&new.body) {
             return Err(refused(
-                "a decision's first line is `Read at <12 hex characters of the commit>.`, \
+                "a decision's line under its headline is `Read at <12 hex characters of the commit>.`, \
                  or `Read at: none.` when you read no code",
             ));
         }
@@ -428,7 +435,7 @@ impl Store {
             .replies
             .iter()
             .rev()
-            .find(|post| matches!(post.kind, PostKind::Closed | PostKind::Answer))
+            .find(|post| post.kind == PostKind::Answer || super::resolves(post))
         else {
             return Ok(());
         };
@@ -518,7 +525,7 @@ mod tests {
             &NewPost {
                 sender: sender.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(decision),
                 body: body.to_string(),
@@ -532,10 +539,8 @@ mod tests {
         )
     }
 
-    const HEADLINE: &str = "Decide the rule";
-
     fn headed(store: &Store, new: &NewPost, asked: Option<&NewReach>) -> Result<Post, StoreError> {
-        store.new_post_with(new, &[], Some(HEADLINE), (None, None), asked)
+        store.new_post_with(new, &[], (None, None), asked)
     }
 
     fn post(store: &Store, new: &NewPost) -> Result<Post, StoreError> {
@@ -1040,6 +1045,8 @@ mod tests {
         }
         assert!(reads_at("Read at 0123456789ab.\nThe rule."));
         assert!(reads_at("Read at: none.\nThe rule."));
+        assert!(reads_at("Keep the rule\nRead at: none.\nThe rule."));
+        assert!(!reads_at("Keep the rule\nWhy.\nRead at: none."));
         // Outside an activation the line is not asked for.
         let plain = store.without_activation();
         post(
@@ -1114,7 +1121,6 @@ mod tests {
             store.new_post_with(
                 &new,
                 &[],
-                Some(HEADLINE),
                 (None, None),
                 Some(&NewReach {
                     major: true,

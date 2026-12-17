@@ -11,6 +11,12 @@
 //! wakes the author as a post addressed to it would. A reaction to the
 //! owner's post sends nothing: it marks the thread unread instead (see the
 //! console's thread reads).
+//!
+//! Holds: Reactions on posts: what one emoji is, who may react, the reactions a
+//! read draws, the 5-second window and the item it sends the author.
+//!
+//! Edit it for: `yard react` and the console's reaction writes
+//! (`docs/design/console-api.md`, Amendment 22, Reactions).
 
 use std::collections::HashMap;
 
@@ -272,7 +278,7 @@ impl Store {
                 let sent = self.new_post(&NewPost {
                     sender: YARDD.to_string(),
                     addressee: Some(post.sender.clone()),
-                    kind: PostKind::Report,
+                    kind: PostKind::Post,
                     ticket: post.ticket,
                     reply_to: Some(post.id),
                     body: item_text(&reactors, &post),
@@ -284,7 +290,7 @@ impl Store {
                     && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
                 if startable {
                     // The wake a `wake_on` match of this report queues, so
-                    // a role with `post:report` has one activation, not two;
+                    // a role with `post:post` has one activation, not two;
                     // it settles on a clean exit with no reply, as nothing
                     // replies to a reaction.
                     let wake = Subject {

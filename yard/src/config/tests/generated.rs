@@ -83,13 +83,18 @@ fn a_glob_matching_no_tracked_file_is_a_warning_not_a_refusal() {
         let status = crate::testing::command("git")
             .arg("-C")
             .arg(&clone)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
             .status()
             .unwrap();
         assert!(status.success(), "git {args:?}");
     };
-    git(&["init", "--quiet"]);
+    git(&["init", "--quiet", "-b", "main"]);
     git(&["add", "app/screens/home.txt"]);
+    git(&["commit", "--quiet", "-m", "screens"]);
+    // A clone with no fetched origin/main cannot be listed: nothing is checked.
+    assert!(config.generated_warnings().is_empty());
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
 
     let warnings = config.generated_warnings();
     assert_eq!(
@@ -98,4 +103,72 @@ fn a_glob_matching_no_tracked_file_is_a_warning_not_a_refusal() {
             "[repos.\"example/widgets\"] generated \"docs/*.svg\" matches no file tracked in the repo"
         ]
     );
+}
+
+#[test]
+fn a_stale_checkout_with_a_matching_file_on_origin_main_gives_no_warning() {
+    let text = with_generated(
+        "generated = [{ paths = \"app/screens/*.txt\", regenerate = \"make screens\" }]",
+    );
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    let clones = crate::testing::TempDir::new("config-generated", "stale");
+    config.clones = clones.to_path_buf();
+    let clone = clones.join("example/widgets");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| {
+        let status = crate::testing::command("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "old"]);
+    std::fs::create_dir_all(clone.join("app/screens")).unwrap();
+    std::fs::write(clone.join("app/screens/home.txt"), "drawing\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "new"]);
+    // origin/main is the new commit; the checkout stays on the old one.
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    git(&["reset", "--quiet", "--hard", "HEAD~1"]);
+    assert!(config.generated_warnings().is_empty());
+}
+
+#[test]
+fn the_globs_match_the_tree_of_the_configured_base_branch_not_origin_main() {
+    let text = with_generated(
+        "generated = [{ paths = \"app/screens/*.txt\", regenerate = \"make screens\" }]",
+    );
+    let mut config = Config::parse(&text, Path::new("")).unwrap();
+    let clones = crate::testing::TempDir::new("config-generated", "branch");
+    config.clones = clones.to_path_buf();
+    let clone = clones.join("example/widgets");
+    std::fs::create_dir_all(&clone).unwrap();
+    let git = |args: &[&str]| {
+        let status = crate::testing::command("git")
+            .arg("-C")
+            .arg(&clone)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    };
+    git(&["init", "--quiet", "-b", "main"]);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "bare"]);
+    git(&["update-ref", "refs/remotes/origin/trunk", "HEAD"]);
+    std::fs::create_dir_all(clone.join("app/screens")).unwrap();
+    std::fs::write(clone.join("app/screens/home.txt"), "drawing\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "--quiet", "-m", "screens"]);
+    git(&["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    config.repos.get_mut("example/widgets").unwrap().base_branch = "trunk".into();
+    // origin/main has the file, origin/trunk does not: the base branch decides.
+    assert_eq!(config.generated_warnings().len(), 1);
+    config.repos.get_mut("example/widgets").unwrap().base_branch = "main".into();
+    assert!(config.generated_warnings().is_empty());
 }

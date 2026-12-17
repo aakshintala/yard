@@ -239,7 +239,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             waiting,
             &forgetter,
         );
-        // A worker yardd refused (another protocol) is down for that reason.
+        // A worker yardd refused (another version) is down for that reason.
         let card = match &refused {
             Some(reason) => host_refused(card, reason),
             None => card,
@@ -365,7 +365,7 @@ pub fn forget(
                 (None, Usage::default()),
             )
             .map_err(read)?;
-        shared.lock().unstopped.remove(&job.key);
+        shared.stopped(&job.key);
     }
     Ok(tickets)
 }

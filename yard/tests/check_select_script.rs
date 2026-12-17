@@ -84,7 +84,8 @@ fn docs_and_lists_choose_nothing() {
         "yard/docs/design/pipeline.md",
         "README.md",
         "yard/AGENTS.md",
-        "yard/scripts/quarantine.txt",
+        "yard/scripts/quarantine/a::tests::b",
+        "yard/scripts/quarantine/README",
         "yard/scripts/file-size-ceilings.txt",
     ] {
         assert!(chosen(&[path]).is_empty(), "{path}");

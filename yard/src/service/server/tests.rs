@@ -490,7 +490,7 @@ fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
 #[test]
 fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
     let cli = crate::cli::Cli::try_parse_from([
-        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "note",
+        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "post",
         "--text", "x",
     ])
     .unwrap();

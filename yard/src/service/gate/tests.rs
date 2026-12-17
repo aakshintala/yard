@@ -55,6 +55,7 @@ impl JobRunner for Held {
             model,
             family,
             provider,
+            harness: None,
         });
         Some(Pick {
             chosen,
@@ -172,6 +173,7 @@ fn gate<'a>(jobs: &'a Held, slots: &'a BuildSlots, store: &'a Store, queue: Dura
         queue,
         retry: Duration::from_secs(60),
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+        paused: &|| None,
     }
 }
 
@@ -1213,3 +1215,47 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 }
 
 mod jobs;
+
+/// A repo paused while its build runs (settings.md, "A pause for one repo"):
+/// the build finishes, its check does not launch until the resume.
+#[test]
+fn a_repo_paused_between_two_jobs_holds_the_second_until_the_resume() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    let (store, _) = store();
+    let ticket = ticket(&store, "t", &[]).id;
+    store.claim(ticket, HOLDER, LEASE).unwrap();
+    let paused = std::cell::Cell::new(false);
+    let ask = || paused.get().then(|| "acme/widgets".to_string());
+    let gated = Gated {
+        paused: &ask,
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let build = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let first = JobSpec {
+        ticket,
+        ..spec(JobKind::Build)
+    };
+    gated.start(&build.key, &first).expect("the build starts");
+    // The pause lands while the build runs; the build is not touched.
+    paused.set(true);
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    let second = JobSpec {
+        ticket,
+        ..spec(JobKind::Check)
+    };
+    match gated.start(&check.key, &second) {
+        Err(PortError::RateLimited { held_by, .. }) => {
+            assert_eq!(held_by, HeldBy::RepoPaused("acme/widgets".to_string()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1, "no check started");
+    paused.set(false);
+    gated
+        .start(&check.key, &second)
+        .expect("the resume lets it start");
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+}

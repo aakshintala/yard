@@ -152,7 +152,6 @@ impl Store {
             topic: None,
             tags: Vec::new(),
             decision: None,
-            headline: None,
             detail: None,
             card: None,
             card_text: None,
@@ -378,9 +377,9 @@ impl Store {
         Ok(ids)
     }
 
-    /// A close in the request's topic: the owner's answer, or `yardd`'s
-    /// "Not answered", written directly, since neither is a party a close
-    /// rule knows for a post the role wrote to the owner.
+    /// The request's thread resolved by `yardd`: on the owner's answer,
+    /// or with "Not answered" (console-api.md, The board: a thread never
+    /// closes, `yardd` resolves it when its cause ends).
     fn close_permission_topic(
         &self,
         request: &PermissionRequest,
@@ -390,32 +389,14 @@ impl Store {
         let Some(root) = request.post else {
             return Ok(());
         };
-        if self.refuse_closed(root).is_err() {
+        if self.refuse_settled(root).is_err() {
             return Ok(());
         }
-        let root = self.post(root)?;
-        let addressee = match by == root.sender {
-            true => root.addressee.clone(),
-            false => root.sender.clone(),
+        let text = match by {
+            super::commitments::YARDD => line.to_string(),
+            _ => format!("{by}: {line}"),
         };
-        self.insert_post(Post {
-            id: 0,
-            at: self.now(),
-            sender: by.to_string(),
-            addressee,
-            kind: PostKind::Closed,
-            ticket: root.ticket,
-            reply_to: Some(root.id),
-            body: line.to_string(),
-            topic: Some(root.id),
-            tags: Vec::new(),
-            decision: None,
-            headline: Some(super::posts::closed_headline(by, Some(line))),
-            detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
-        })?;
+        self.resolve_topic(root, super::commitments::YARDD, Some(&text))?;
         Ok(())
     }
 

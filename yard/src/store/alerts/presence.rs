@@ -117,7 +117,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".to_string(),
                 addressee: Some("surveyor".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "on it".to_string(),

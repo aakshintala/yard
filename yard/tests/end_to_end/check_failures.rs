@@ -107,7 +107,7 @@ fn a_conflict_merging_main_after_a_ci_failure_is_repaired_every_time() {
         .posts_after(0)
         .unwrap()
         .into_iter()
-        .filter(|post| post.kind == PostKind::Report && post.ticket == Some(ticket))
+        .filter(|post| post.kind == PostKind::Post && post.ticket == Some(ticket))
         .collect();
     let [report] = &reports[..] else {
         panic!("one report: {reports:?}");
@@ -158,7 +158,7 @@ fn a_commit_by_hand_while_ci_is_failed_is_moved_not_taken_for_the_merge_and_gets
 
 #[test]
 fn a_merge_of_main_a_pass_died_before_recording_is_recorded_before_green_ci_is_trusted() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = ci_failed_after_main_moved(&world);
     // The pass merged main and died before recording it; the failed check
     // then turned green on the old head.
@@ -181,7 +181,7 @@ fn a_merge_of_main_a_pass_died_before_recording_is_recorded_before_green_ci_is_t
 
 #[test]
 fn a_check_failed_on_a_merge_before_a_rerun_sends_the_fix_the_findings_it_was_sent() {
-    let world = World::new();
+    let world = World::publish_first();
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
@@ -252,7 +252,7 @@ fn a_test_that_passes_on_rerun_is_recorded_and_its_second_sighting_files_one_fla
 /// green first time on a later fix commit sights nothing.
 #[test]
 fn ci_green_on_a_fix_after_a_rerun_sights_no_flake() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),

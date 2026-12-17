@@ -321,6 +321,10 @@ pub enum HeldBack {
     /// [`START_SPACING`] ago: the next waits, so the reading it is admitted
     /// on holds the last start's load (repos.md, Amendment 2026-12-12).
     Spacing { left_secs: u64 },
+    /// yardd restarted and the host's worker has not registered since, so
+    /// the holds kept from before the restart are not yet restored: a slot
+    /// given now could be one a running build still holds (t-922).
+    Restoring,
 }
 
 impl HeldBack {
@@ -347,6 +351,7 @@ impl HeldBack {
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
             HeldBack::Spacing { .. } => "spacing",
+            HeldBack::Restoring => "restoring",
         }
     }
 }
@@ -389,6 +394,10 @@ impl std::fmt::Display for HeldBack {
                 f,
                 "a build started on this host less than {} seconds ago; the next may start in {left_secs} s",
                 START_SPACING.as_secs()
+            ),
+            HeldBack::Restoring => write!(
+                f,
+                "yardd restarted and the host's worker has not registered since, so its running builds' slots are not yet restored"
             ),
         }
     }

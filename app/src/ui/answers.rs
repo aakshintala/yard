@@ -263,15 +263,13 @@ fn tag(a: &Recorded, k: &Kit) -> El {
 fn fact(name: &str, value: String, k: &Kit) -> El {
     let name = text(name.to_owned()).font(k.ty.small).color(k.c.text_muted);
     let value = text(value).font(k.ty.ui).color(k.c.text_base).wrap();
-    // At the largest text sizes the name goes above its value, which keeps the width to read.
-    if k.text_scale() > 1.5 {
-        return col().w_full().child(name.wrap()).child(value);
-    }
+    // The value goes under its name when beside it would leave it less than a short line's width.
     row()
         .w_full()
+        .flex_wrap()
         .gap(12.0)
-        .child(name.w(k.text_size(96.0)))
-        .child(value.grow(1.0).min_w(0.0))
+        .child(name.w(k.text_size(96.0)).wrap())
+        .child(value.grow(1.0).min_w(0.0).flex_basis(k.text_size(120.0)))
 }
 
 /// The second press: what the write does, and the button that sends it.
@@ -320,32 +318,29 @@ fn asked(c: &Cards, a: &Recorded, confirm: bool, k: &Kit) -> El {
                 .w_full(),
         )
         .child(
-            // Stacked at large text, as the card's own buttons are.
-            if k.text_scale() > 1.0 {
-                col().items_start()
-            } else {
-                row()
-            }
-            .gap(8.0)
-            .child(
-                Button::new(label)
-                    .variant(if confirm {
-                        ButtonVariant::Neutral
-                    } else {
-                        ButtonVariant::Danger
-                    })
-                    .disabled(c.sending)
-                    .on_press(send)
-                    .build(k)
-                    .key(format!("confirm-send-{d}")),
-            )
-            .child(
-                Button::new("Cancel")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(cancel)
-                    .build(k)
-                    .key(format!("confirm-cancel-{d}")),
-            ),
+            // The second button goes under the first when the two do not fit side by side.
+            row()
+                .flex_wrap()
+                .gap(8.0)
+                .child(
+                    Button::new(label)
+                        .variant(if confirm {
+                            ButtonVariant::Neutral
+                        } else {
+                            ButtonVariant::Danger
+                        })
+                        .disabled(c.sending)
+                        .on_press(send)
+                        .build(k)
+                        .key(format!("confirm-send-{d}")),
+                )
+                .child(
+                    Button::new("Cancel")
+                        .variant(ButtonVariant::Ghost)
+                        .on_press(cancel)
+                        .build(k)
+                        .key(format!("confirm-cancel-{d}")),
+                ),
         )
 }
 
@@ -425,13 +420,8 @@ pub(super) fn card(c: &Cards, a: &Recorded, k: &Kit) -> El {
     match &c.asking {
         Some((on, confirm)) if on == d => out = out.child(asked(c, a, *confirm, k)),
         _ => {
-            // Stacked at large text: two buttons side by side run past a phone's width.
-            let mut pair = if k.text_scale() > 1.0 {
-                col().items_start()
-            } else {
-                row()
-            }
-            .gap(8.0);
+            // The second button goes under the first when the two do not fit side by side.
+            let mut pair = row().flex_wrap().gap(8.0);
             if pending {
                 pair = pair.child(
                     Button::new("Confirm")

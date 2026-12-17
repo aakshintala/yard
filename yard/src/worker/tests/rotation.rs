@@ -461,7 +461,6 @@ fn a_register_refused_while_the_host_is_connected_keeps_both_files() {
         host: "lane-host".to_string(),
         token: OLD.to_string(),
         version: protocol::VERSION.to_string(),
-        protocol: protocol::PROTOCOL,
         build: protocol::BUILD.to_string(),
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("worktrees"),

@@ -865,12 +865,20 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 }
                 sampler.replace(Some(Sampler::watch(group)));
                 let (config, key) = (config.to_os_string(), key.clone());
-                within(GROUP_RECORD_WAIT, move || {
+                let recorded = within(GROUP_RECORD_WAIT, move || {
                     let group = vec!["--pid".to_string(), group.to_string()];
                     retried(3, Duration::from_secs(1), || {
                         slot_call(&config, "claim", &key, &group)
                     })
-                })
+                });
+                // The restart suite's signal (t-934): yardd's answer to the
+                // group's record has reached the guard, so a kill of yardd
+                // from here on is one the guard has heard the claim go
+                // through before.
+                if recorded && let Some(mark) = std::env::var_os(ACKED_MARK_ENV) {
+                    let _ = std::fs::write(mark, "");
+                }
+                recorded
             },
             // The command is over and its group may be empty before `free`
             // runs: publish the copy-back now, while the group still counts,
@@ -924,6 +932,10 @@ fn record_guard(worktrees: &Result<PathBuf, String>, key: &str, pids: &[u32]) ->
     }
     written.is_ok()
 }
+
+/// The path the guard writes once yardd has answered its record of the
+/// command's group; set only by the restart suite (tests/restarts.rs).
+const ACKED_MARK_ENV: &str = "YARD_TEST_GUARD_ACKED";
 
 /// How long yardd has to take the command's group: the request has no
 /// timeout of its own, and a yardd that accepts it and never answers must not

@@ -1,5 +1,7 @@
 //! `GET /api/topics` in started order: a channel's threads, open and done (console-api.md,
 //! Amendment 2026-12-05 (5) and 2026-12-06 (10)); and `POST /api/topics`, which starts a thread.
+//!
+//! [`start`] sends its JSON body as `Method::Json`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -62,6 +64,17 @@ pub struct Page {
     /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
     #[serde(default)]
     pub standing: Option<u64>,
+    /// A channel's unread threads over every page (console-api.md, `GET /api/topics`); none
+    /// from a console that does not say, and on a read that is not a channel's.
+    #[serde(default)]
+    pub unread: Option<Unread>,
+}
+
+/// The unread threads of a whole channel: how many, and the root of the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Unread {
+    pub count: u32,
+    pub oldest: Option<u64>,
 }
 
 /// One thread as an entry draws it.
@@ -105,6 +118,13 @@ impl Row {
     pub fn new_replies(&self) -> bool {
         self.unread
     }
+}
+
+/// `POST <origin>/api/seen?in=<within>`: marks every thread in a channel or role's page read.
+/// `within` is a work's slug, `general`, or `role:<name>`.
+pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in={}", escape(within));
+    picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
 }
 
 /// `to` of a new thread: one role, or several.

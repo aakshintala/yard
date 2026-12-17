@@ -170,6 +170,7 @@ impl World {
                 file_flake_tickets: true,
                 ci_verdict: None,
                 close_issue: Default::default(),
+                overlap_wait: std::time::Duration::from_secs(240 * 60),
                 limits: Default::default(),
             },
         };
@@ -2189,6 +2190,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,

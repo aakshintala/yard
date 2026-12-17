@@ -1,3 +1,9 @@
+//! The fake job runner: jobs that end as a test scripts them, with the specs
+//! they were started with kept for the test to read.
+//!
+//! Edit it for: A change to the `JobRunner` port, in the same PR as `mod.rs`, or
+//! a new ending a test needs to stage.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
@@ -364,6 +370,12 @@ impl FakeJobRunner {
     /// The harness session the job `handle` ran in.
     pub fn session_of(&self, handle: &str) -> Option<String> {
         self.sessions.borrow().get(handle).cloned()
+    }
+
+    /// Make the host know a job under `key` that never started here, as a
+    /// job a restart left: `find` gives it.
+    pub fn know(&self, key: &str) {
+        self.keys.borrow_mut().push(key.to_string());
     }
 
     /// Make the next `stop` fail, as a job that will not end would.
