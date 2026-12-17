@@ -162,7 +162,7 @@ impl World {
     /// follows shares its millisecond.
     fn activation_now(&self) -> i64 {
         let note = self.value(&[
-            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
         ]);
         let subject = crate::store::Subject::parse(&format!("post:{}", note["id"])).unwrap();
         let store = Store::open(&self.config.database, self.clock.clone())
@@ -870,7 +870,7 @@ fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(addressee.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: body.to_string(),
@@ -925,7 +925,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
             "--to",
             "flywheel",
             "--kind",
-            "note",
+            "post",
             "--text",
             "a new thread",
         ])
@@ -936,7 +936,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
         "--from",
         "owner",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--text",
@@ -1043,7 +1043,7 @@ fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, P
             &NewPost {
                 sender: "owner".to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(question.id),
                 body: "This doesn't tell me what the change is!".to_string(),
@@ -1102,10 +1102,8 @@ fn decide_on_ticket(world: &World, id: i64, role: &str, text: &str) {
                 "decision",
                 "--ticket",
                 "t-1",
-                "--headline",
-                "Rule on the ticket",
                 "--text",
-                text,
+                &format!("Rule on the ticket\n{text}"),
             ],
         )
         .unwrap();
@@ -1136,10 +1134,8 @@ fn decide_in_repo(
         repo,
         "--doc",
         "d.md",
-        "--headline",
-        "Rule for the repo",
         "--text",
-        text,
+        &format!("Rule for the repo\n{text}"),
     ];
     let output = match id {
         Some(id) => world.yard_in(id, role, &args),

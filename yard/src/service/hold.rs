@@ -578,7 +578,7 @@ mod tests {
             .posts_since(crate::types::Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| post.kind == crate::store::PostKind::Report)
+            .filter(|post| post.kind == crate::store::PostKind::Post)
             .map(|post| post.body)
             .collect();
         assert_eq!(

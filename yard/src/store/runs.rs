@@ -390,13 +390,16 @@ impl Store {
         tier: Tier,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, tier = ?5 WHERE id = ?1",
+            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, tier = ?5,
+                 harness = COALESCE(?6, harness)
+             WHERE id = ?1",
             params![
                 job.0,
                 model.model,
                 model.family,
                 model.provider,
-                tier.to_string()
+                tier.to_string(),
+                model.harness,
             ],
         )?;
         Ok(())
@@ -599,7 +602,9 @@ impl Store {
         self.finish_job_using(job, state, log, tokens, &Usage::default())
     }
 
-    /// Record how a job ended and what it used.
+    /// Record how a job ended and what it used. The harness is the one
+    /// `usage` names, else the one recorded at the pick, else, for a job
+    /// with a model, `unknown`: a model job never ends with no harness.
     pub fn finish_job_using(
         &self,
         job: JobId,
@@ -612,7 +617,10 @@ impl Store {
             "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
-                 session_id = ?12, harness = ?13, harness_version = ?14,
+                 session_id = ?12,
+                 harness = COALESCE(?13, harness,
+                     CASE WHEN model IS NOT NULL THEN 'unknown' END),
+                 harness_version = ?14,
                  model_reported = ?15, retries = ?16, sends_refused = ?17,
                  cost_source = ?18, worktree_build_mb = ?19
              WHERE id = ?1",

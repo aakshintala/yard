@@ -2438,17 +2438,17 @@ fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
         }
         world.yard_as(caller, &args)
     };
-    let refused = to_lane("lane:t-1", "note", Some("t-1"))
+    let refused = to_lane("lane:t-1", "post", Some("t-1"))
         .unwrap_err()
         .to_string();
     assert!(refused.contains("never a lane"), "{refused}");
     let refused = to_lane("surveyor", "alert", Some("t-1"))
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("--kind note"), "{refused}");
-    let refused = to_lane("surveyor", "note", None).unwrap_err().to_string();
+    assert!(refused.contains("--kind post"), "{refused}");
+    let refused = to_lane("surveyor", "post", None).unwrap_err().to_string();
     assert!(refused.contains("--ticket"), "{refused}");
-    let note = to_lane("surveyor", "note", Some("t-1")).unwrap().value["id"]
+    let note = to_lane("surveyor", "post", Some("t-1")).unwrap().value["id"]
         .as_i64()
         .unwrap();
 
