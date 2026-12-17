@@ -590,10 +590,15 @@ pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<Pa
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
-    // Let what fades in finish, so the drawing holds the colours the screen settles on.
-    for _ in 0..60 {
+    // Rune paints text under a time budget: stop at a quiet frame drawn as the last quiet one was.
+    let mut last = String::new();
+    for _ in 0..120 {
         if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
-            break;
+            let d = drawing(rt);
+            if d == last {
+                break;
+            }
+            last = d;
         }
     }
     clear_of_the_window_buttons(rt, name);
