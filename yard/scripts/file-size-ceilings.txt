@@ -1652,3 +1652,5 @@
 2001 yard/docs/design/console-api.md
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs
+# t-949: a test that the drawing's colour count by runs matches a count of each pixel
+2002 app/src/ui_tests.rs
