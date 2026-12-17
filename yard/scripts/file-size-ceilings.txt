@@ -9,7 +9,7 @@
 # t-308: the test that pressing the words of a check or a pick option toggles it stays beside the form card's helpers
 2253 app/src/ui/cards.rs
 # t-919: the folded question draws the owner's answer's receipt tick, and its test checks both receipt states, the time and the filled fill
-2321 app/src/ui/cards.rs
+2319 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
 # t-785: the channel lists strictly by start with no Done; the diagnosis's order test, the closed-thread test and the header count test stay with the channel's test helpers (the header itself moved to channel/head.rs)
@@ -28,7 +28,7 @@
 # t-761: grew 2944 -> 2950 lines (a thread keeps its owner card's line and draws the card's controls under the post)
 2943 app/src/ui/thread.rs
 # t-834: grew 2950 -> 2951 lines
-2951 app/src/ui/thread.rs
+2947 app/src/ui/thread.rs
 2947 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
