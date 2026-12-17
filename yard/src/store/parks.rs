@@ -125,8 +125,13 @@ pub fn open_stop(events: &[EventRow]) -> Option<usize> {
 /// (`ticket.not_harness`) names where it does not, a run mark
 /// (`ticket.run_marked`) says roles work it by hand, an approval
 /// (`second_review.approved`) says a role accepts a head, a wip save records
-/// where a job's work is kept, and a clear (`build.cleared`) deleted its
-/// build output; none is the ticket doing anything.
+/// where a job's work is kept, a clear (`build.cleared`) deleted its
+/// build output, and a block (`ticket.blocked`), unblock
+/// (`ticket.unblocked`), notes change (`ticket.notes`) or priority change
+/// (`ticket.priority`) is a role's triage; none is the ticket doing
+/// anything, so a park before one stays answerable (t-989). Unblock and
+/// notes write no record today; their names are here so one that does is
+/// still looked past.
 pub fn is_annotation(name: &str) -> bool {
     [
         PARK_MOVED,
@@ -142,6 +147,10 @@ pub fn is_annotation(name: &str) -> bool {
         super::MAIN_FIX_NOTED,
         super::TICKET_MERGE_HOLD,
         super::TICKET_MARKED,
+        "ticket.blocked",
+        "ticket.unblocked",
+        "ticket.notes",
+        "ticket.priority",
         SECOND_REVIEW_APPROVED,
         crate::dispatcher::PLACEMENT_MOVED,
         super::TICKET_NOT_HARNESS,
@@ -159,9 +168,9 @@ pub fn is_annotation(name: &str) -> bool {
     .contains(&name)
 }
 
-/// The last record of a ticket that is not `park.moved`,
-/// `decision.retracted`, `ticket.edited`, `ticket.fixes_main` or
-/// `ticket.marked`, so a check
+/// The last record of a ticket that is not an annotation
+/// ([`is_annotation`]: a move, a retraction, an edit, a block, a mark and
+/// the like), so a check
 /// that the last record is a given park
 /// looks past them.
 pub fn last_record(rows: &[EventRow]) -> Option<&EventRow> {

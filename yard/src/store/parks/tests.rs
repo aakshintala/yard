@@ -1581,3 +1581,30 @@ fn t941_opening_the_store_resolves_stale_parks_once() {
     let again = Store::open_configured(&file, clock).unwrap();
     assert_eq!(posts(&again), before);
 }
+
+/// A block, edit, hold, mark, note or priority change written after a
+/// questions park leaves it the last record, so `yard answer` finds it.
+#[test]
+fn the_last_record_looks_past_a_block_and_the_other_triage_records() {
+    for name in [
+        "ticket.blocked",
+        "ticket.unblocked",
+        "ticket.edited",
+        "ticket.merge_hold",
+        "ticket.marked",
+        "ticket.notes",
+        "ticket.priority",
+    ] {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store.append_event(id, name, &json!({})).unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, name);
+        assert_eq!(
+            last_record(&events).unwrap().name,
+            "parked",
+            "{name} hides the park"
+        );
+    }
+}
