@@ -52,8 +52,7 @@ pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> 
         }
     } else if !slice && !asking && estimate.is_none() {
         faults.push(
-            "`estimate`: required: the lines you expect the change to add plus delete"
-                .to_string(),
+            "`estimate`: required: the lines you expect the change to add plus delete".to_string(),
         );
     } else if over && !slice && !asking {
         faults.push(format!(
