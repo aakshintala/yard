@@ -136,6 +136,7 @@ impl Conductor<'_> {
         step: Step,
         worktree: &Worktree,
     ) -> Result<bool, Halt> {
+        self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
@@ -183,6 +184,7 @@ impl Conductor<'_> {
             }
             self.git.reset(worktree, pushed)?;
         }
+        self.settle_overlap(ticket.id)?;
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),
             MergeMain::Merged(commit) => {

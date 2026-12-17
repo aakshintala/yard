@@ -6,16 +6,29 @@ use super::check_failures::times;
 use super::*;
 use yard::conductor::ParkReport;
 use yard::config::Generated;
+use yard::store::ReviewKind;
+use yard::types::ReviewId;
 
-/// A ticket driven to the CI wait with PR 1 open, past its reviews, whose
-/// branch changes `files` against main: ahead of any ticket whose PR opens
-/// after it.
+/// The head the ticket last pushed.
+fn pushed(world: &World, ticket: TicketId) -> CommitSha {
+    let events: Vec<Event> = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .map(|row| Event::from_row(row).unwrap())
+        .collect();
+    yard::conductor::Facts::fold(&events).pushed.unwrap()
+}
+
+/// A ticket driven to the CI wait with the next PR open, past its reviews,
+/// whose pushed head changes `files` against main: ahead of any ticket whose
+/// PR opens after it.
 fn ahead(world: &World, files: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
-    let worktree = world.git.worktree(REPO, ticket).unwrap();
-    world.git.set_changed_paths_of(&worktree.branch, files);
+    world.git.set_pushed_paths_of(&pushed(world, ticket), files);
     ticket
 }
 
@@ -30,16 +43,22 @@ fn behind(world: &World, paths: &[&str]) -> TicketId {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
-    let head = world.git.current_head(&world.worktree(ticket)).unwrap();
+    conflicting(world, ticket, 2, paths);
+    ticket
+}
+
+/// PR `pr` of `ticket` conflicts with main; merging main conflicts in
+/// `paths`.
+fn conflicting(world: &World, ticket: TicketId, pr: i64, paths: &[&str]) {
+    let head = pushed(world, ticket);
     let mut snapshot = FakeGitHub::snapshot(&head, CheckState::Pending);
     snapshot.checks.clear();
     snapshot.mergeable = Mergeable::Conflicting;
-    world.github.set_pr(PrNumber(2), snapshot).unwrap();
+    world.github.set_pr(PrNumber(pr), snapshot).unwrap();
     world.git.set_merge_main(MergeMain::Conflict {
         main: sha("main1"),
         paths: paths.iter().map(|path| path.to_string()).collect(),
     });
-    ticket
 }
 
 fn overlap_detail(report: &Report) -> Option<&str> {
@@ -192,4 +211,151 @@ fn no_two_tickets_wait_on_each_other() {
     assert!(overlap_detail(&report).is_none(), "{report:?}");
     assert_eq!(times(&world, b, "merge.overlap_wait"), 0);
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
+}
+
+/// A's pushed head still changes the file, though A's worktree no longer
+/// does (an unpushed commit removed it): B waits.
+#[test]
+fn the_overlap_is_read_from_the_pushed_head_not_the_worktree() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    // What A's worktree holds now does not touch the file.
+    world.git.set_changed_paths(&["src/other.rs"]);
+    let b = behind(&world, &["src/widget.rs"]);
+    assert!(overlap_detail(&world.run(b)).is_some());
+    assert_eq!(times(&world, b, "merge.repair_started"), 0);
+
+    // And the reverse: only the worktree has it, the pushed head does not.
+    let world = World::new();
+    let a2 = ahead(&world, &["src/other.rs"]);
+    world.git.set_changed_paths(&["src/widget.rs"]);
+    let b2 = behind(&world, &["src/widget.rs"]);
+    let report = world.run(b2);
+    assert!(overlap_detail(&report).is_none(), "{report:?}");
+    assert_eq!(times(&world, b2, "merge.overlap_wait"), 0);
+    let _ = (a, a2);
+}
+
+/// The wait ends when A merges and the next merge of main is clean: the end
+/// is recorded and no repair starts.
+#[test]
+fn a_wait_that_ends_before_a_clean_merge_is_recorded() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let b = behind(&world, &["src/widget.rs"]);
+    assert!(overlap_detail(&world.run(b)).is_some());
+
+    append(
+        &world,
+        a,
+        &Event::Merged {
+            pr: PrNumber(1),
+            commit: sha("main1"),
+        },
+    );
+    world.git.set_merge_main(MergeMain::UpToDate);
+    world.run(b);
+
+    assert_eq!(done_reasons(&world, b), ["merged"]);
+    assert_eq!(times(&world, b, "merge.repair_started"), 0);
+}
+
+/// Two stalled tickets ahead cannot hold B for ever: when the wait for the
+/// first times out, B repairs and does not wait for the second.
+#[test]
+fn a_timed_out_wait_is_not_followed_by_a_wait_for_another_ticket() {
+    let world = World::new();
+    ahead(&world, &["src/widget.rs"]);
+    ahead(&world, &["src/widget.rs"]);
+    let b = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(b);
+    conflicting(&world, b, 3, &["src/widget.rs"]);
+    assert!(overlap_detail(&world.run(b)).is_some());
+
+    world.clock.advance(Duration::from_secs(240 * 60));
+    let report = world.run(b);
+
+    assert!(overlap_detail(&report).is_none(), "{report:?}");
+    assert_eq!(done_reasons(&world, b), ["timeout"]);
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
+    assert_eq!(times(&world, b, "merge.repair_started"), 1);
+}
+
+/// A's PR opened first, but A has a finding open and B has passed its
+/// reviews: A is not ahead of B, so B repairs and does not wait.
+#[test]
+fn a_ticket_past_its_reviews_is_not_behind_one_whose_pr_opened_first() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    append(
+        &world,
+        a,
+        &Event::Reviewed {
+            job: JobId(900),
+            review: ReviewId(900),
+            commit: pushed(&world, a),
+            findings: vec![FindingId(900)],
+            kind: ReviewKind::Code,
+            causes: Vec::new(),
+            node: None,
+        },
+    );
+    let b = behind(&world, &["src/widget.rs"]);
+
+    let report = world.run(b);
+
+    assert!(overlap_detail(&report).is_none(), "{report:?}");
+    assert_eq!(times(&world, b, "merge.overlap_wait"), 0);
+    assert_eq!(times(&world, b, "merge.repair_started"), 1);
+}
+
+/// A fixed set of three tickets that change one file. The last waits for the
+/// first; when that merges it waits for the second, not repairing against a
+/// main the second is about to change; when the second merges it repairs
+/// once. (The fake git holds one head for every worktree, so the other two
+/// are not driven again.)
+#[test]
+fn the_last_of_three_overlapping_tickets_repairs_once_after_the_two_ahead_merge() {
+    let world = World::new();
+    let files = ["src/widget.rs"];
+    let t1 = ahead(&world, &files);
+    let t2 = ahead(&world, &files);
+    let t3 = behind3(&world, &files);
+
+    let report = world.run(t3);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {t1} (src/widget.rs)").as_str()),
+        "{report:?}"
+    );
+    let merged = |pr| Event::Merged {
+        pr: PrNumber(pr),
+        commit: sha("main1"),
+    };
+    append(&world, t1, &merged(1));
+    let report = world.run(t3);
+    assert_eq!(
+        overlap_detail(&report),
+        Some(format!("waits for {t2} (src/widget.rs)").as_str()),
+        "{report:?}"
+    );
+    assert_eq!(times(&world, t3, "merge.repair_started"), 0);
+
+    append(&world, t2, &merged(2));
+    let report = world.run(t3);
+    assert!(overlap_detail(&report).is_none(), "{report:?}");
+    assert_eq!(done_reasons(&world, t3), ["merged", "merged"]);
+    assert_eq!(times(&world, t3, "merge.overlap_wait"), 2);
+    assert_eq!(times(&world, t3, "merge.repair_started"), 1);
+}
+
+/// A ticket at the CI wait whose PR, opened after two others, is PR 3 and
+/// conflicts with main in `paths`.
+fn behind3(world: &World, paths: &[&str]) -> TicketId {
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.github.open_with(CheckState::Pending);
+    world.run(ticket);
+    conflicting(world, ticket, 3, paths);
+    ticket
 }

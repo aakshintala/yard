@@ -62,21 +62,29 @@ impl Conductor<'_> {
         worktree: &Worktree,
         files: &[String],
     ) -> Result<(), Halt> {
-        // A wait that ended is recorded, and this conflict goes through the
-        // rule afresh: the ticket it waited for has merged, closed or
-        // parked, or is passed over once for its timeout.
-        let mut timed_out = None;
-        if let Some(open) = open_overlap(&self.store.events(ticket)?) {
-            let Some(reason) = self.overlap_end(&open)? else {
-                self.git.abort_merge(worktree)?;
-                return Err(overlap_wait(step, open.behind, &open.files));
-            };
-            self.append(ticket, &Event::MergeOverlapDone { reason })?;
-            if reason == OverlapDone::Timeout {
-                timed_out = Some(open.behind);
-            }
+        // A wait that ended was recorded before this merge (`settle_overlap`).
+        // One that ended on its timeout is followed by the repair, as H4 has
+        // it, with no other ticket picked to wait for: two stalled tickets
+        // cannot hold this one for ever. One that ended because the ticket
+        // ahead merged, closed or parked goes through the rule again, so a
+        // fixed set of N tickets repairs at most N-1 times.
+        let record = self.store.events(ticket)?;
+        if let Some(open) = open_overlap(&record) {
+            self.git.abort_merge(worktree)?;
+            return Err(overlap_wait(step, open.behind, &open.files));
         }
-        let Some((ahead, overlap)) = self.overlap_ahead(ticket, files, timed_out)? else {
+        let last = record.iter().rev().find(|row| {
+            matches!(
+                row.name.as_str(),
+                "merge.overlap_done" | "merge.repair_started"
+            )
+        });
+        if last.is_some_and(|row| {
+            row.name == "merge.overlap_done" && row.payload["reason"] == "timeout"
+        }) {
+            return Ok(());
+        }
+        let Some((ahead, overlap)) = self.overlap_ahead(ticket, files, worktree)? else {
             return Ok(());
         };
         self.git.abort_merge(worktree)?;
@@ -86,6 +94,19 @@ impl Conductor<'_> {
         };
         self.append(ticket, &event)?;
         Err(overlap_wait(step, ahead, &overlap))
+    }
+
+    /// Before a merge of main: end the ticket's open overlap wait when the
+    /// ticket ahead has merged, closed or parked or the timeout has passed,
+    /// recording `merge.overlap_done` whether or not the merge then
+    /// conflicts.
+    pub(super) fn settle_overlap(&self, ticket: TicketId) -> Result<(), ConductorError> {
+        if let Some(open) = open_overlap(&self.store.events(ticket)?)
+            && let Some(reason) = self.overlap_end(&open)?
+        {
+            self.append(ticket, &Event::MergeOverlapDone { reason })?;
+        }
+        Ok(())
     }
 
     /// Why `open` ends now, if it does: the ticket ahead merged, closed or
@@ -117,12 +138,14 @@ impl Conductor<'_> {
     /// `ticket` has not, or, when both or neither have, its PR opened first.
     /// Of several, the one furthest ahead. A ticket whose own overlap waits
     /// lead back to `ticket` is never ahead of it, so no two wait on each
-    /// other; nor is `passed_over`, whose wait just timed out.
+    /// other. A candidate's files are those of its pushed commits, read in
+    /// `worktree`, not of its local worktree; a read that fails is an error,
+    /// not an absence of overlap.
     fn overlap_ahead(
         &self,
         ticket: TicketId,
         files: &[String],
-        passed_over: Option<TicketId>,
+        worktree: &Worktree,
     ) -> Result<Option<(TicketId, Vec<String>)>, ConductorError> {
         let generated = self.generated_files(files);
         let conflicted: Vec<&String> = files
@@ -143,16 +166,11 @@ impl Conductor<'_> {
         let my_passed = passed(&me, &mine);
         let mut ahead: Vec<Candidate> = Vec::new();
         for other in self.store.list_tickets()? {
-            if other.id == ticket
-                || Some(other.id) == passed_over
-                || other.repo != me.repo
-                || other.state != TicketState::Open
-            {
+            if other.id == ticket || other.repo != me.repo || other.state != TicketState::Open {
                 continue;
             }
             let facts = Facts::fold(&self.events(other.id)?);
-            let (Some(pr), Some(_), Some(worktree)) = (facts.pr, &facts.pushed, &facts.worktree)
-            else {
+            let (Some(pr), Some(pushed)) = (facts.pr, &facts.pushed) else {
                 continue;
             };
             if facts.merged || facts.finished || facts.close_reason.is_some() {
@@ -167,11 +185,7 @@ impl Conductor<'_> {
             if !is_ahead || self.store.parked(other.id)? || self.waits_on(other.id, ticket)? {
                 continue;
             }
-            // A worktree that cannot be read now is no overlap: the repair
-            // goes on, as H4 has it.
-            let Ok(changed) = self.git.changed_paths(worktree) else {
-                continue;
-            };
+            let changed = self.git.pushed_paths(worktree, &pushed.0)?;
             let overlap: Vec<String> = conflicted
                 .iter()
                 .filter(|file| changed.contains(file))

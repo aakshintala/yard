@@ -394,6 +394,7 @@ impl Conductor<'_> {
         // `behind` that is stale is a refused merge to try again, not
         // a conflict (#172).
         let behind = matches!(pr, Some(PrRead::Ready(read)) if read.behind && !read.conflicting());
+        self.settle_overlap(ticket.id)?;
         let seen = match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket.id, worktree, &commit, |commit| Event::MainMerged {
