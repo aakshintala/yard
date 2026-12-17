@@ -386,6 +386,11 @@ impl Gated<'_> {
         {
             eprintln!("yardd: ending {ticket}'s wait: {error}");
         }
+        // The check may have been stopped while it waited for the slot.
+        if !self.jobs.awaits_test(job) {
+            self.slots.free_test(&key);
+            return Ok(());
+        }
         let started = self.jobs.start_test(job, number, self.slots.test_threads());
         if started.is_err() {
             self.slots.free_test(&key);

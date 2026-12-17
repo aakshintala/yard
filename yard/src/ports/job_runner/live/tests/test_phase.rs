@@ -77,6 +77,34 @@ fn a_build_alone_ends_and_its_tests_run_in_a_test_slot_from_its_archive() {
     assert!(!archive(&setup).exists(), "the archive goes with the check");
 }
 
+/// A restarted yardd asks the runner which test slot a surviving test half
+/// runs in: none before the tests start or after they end, the slot they
+/// were given while they run.
+#[test]
+fn a_running_test_half_names_its_test_slot() {
+    let setup = Setup::new("phase-test-slot");
+    let go = setup.root.join("go");
+    let (runner, spec) = build_alone(
+        &setup,
+        "echo built > {archive}",
+        &format!("while [ ! -e '{}' ]; do sleep 0.05; done", go.display()),
+    );
+    let job = runner.start(KEY, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(runner.test_slot_of(&job), None, "no tests have started");
+    runner.start_test(&job, 2, None).unwrap();
+    assert_eq!(runner.test_slot_of(&job), Some(2));
+    fs::write(&go, "").unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(runner.test_slot_of(&job), None, "the tests ended");
+}
+
 /// A failed test with no test named reruns `check_test` alone, from the
 /// archive the build left: the build does not run again.
 #[test]
@@ -112,6 +140,42 @@ fn a_test_slots_rerun_runs_only_check_test() {
     let log = rerun_log(&setup, &format!("{KEY}-test"));
     assert!(log.contains("built\npassed"), "{log}");
     assert_eq!(fs::read_to_string(&builds).unwrap(), "building\n");
+}
+
+/// A split check's tests that still fail on the rerun get a base run that
+/// builds its own archive and then runs `check_test` at the base: the test
+/// reads the archive, which only a base build makes there.
+#[test]
+fn a_split_check_s_base_run_builds_and_tests_from_its_own_archive() {
+    let setup = Setup::new("phase-base");
+    let builds = setup.root.join("builds");
+    let (runner, spec) = build_alone(
+        &setup,
+        &format!(
+            "echo building >> '{}'; echo \"built $(pwd -P)\" > {{archive}}",
+            builds.display()
+        ),
+        "cat {archive}; echo 'test widgets::a ... FAILED'; exit 101",
+    );
+    let mut config = runner.config.clone();
+    config.check_tests = Some("echo no archive here; exit 7".to_string());
+    let runner = LiveJobRunner::new(config);
+    let job = runner.start(KEY, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    runner.start_test(&job, 1, None).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    // The branch's build, then the base run's own.
+    assert_eq!(fs::read_to_string(&builds).unwrap(), "building\nbuilding\n");
+    let base =
+        fs::read_to_string(setup.root.join(format!("state/{KEY}-test-base/stdout"))).unwrap();
+    assert!(base.contains("built "), "{base}");
+    assert!(!base.contains("no archive here"), "{base}");
 }
 
 /// A failed build ends the check: no rerun, nothing waits for tests, and

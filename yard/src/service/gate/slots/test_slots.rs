@@ -21,9 +21,10 @@ pub(in crate::service::gate) struct TestPool {
     /// 1, and what it was promised.
     held: HashMap<String, (u32, Need)>,
     /// The checks launched to build alone, by handle, each with its key and
-    /// need: each asks for a test slot when its build passes. In memory
-    /// only: after a restart a check found running asks with its handle as
-    /// its key and promises nothing.
+    /// need: each asks for a test slot when its build passes. In memory;
+    /// after a restart `reserve_unfinished` marks the checks it finds
+    /// waiting for tests again, and restores the test slot of each it finds
+    /// testing ([`BuildSlots::restore_test`]).
     split: HashMap<JobHandle, (String, Need)>,
 }
 
@@ -120,7 +121,7 @@ impl BuildSlots {
 
     /// The check `key`, launched under `handle`, builds alone: when its
     /// build passes it asks for a test slot needing `need`.
-    pub(in crate::service::gate) fn mark_split(&self, handle: &JobHandle, key: &str, need: Need) {
+    pub(in crate::service) fn mark_split(&self, handle: &JobHandle, key: &str, need: Need) {
         let mut taken = self.lock();
         taken
             .tests
@@ -128,9 +129,21 @@ impl BuildSlots {
             .insert(handle.clone(), (key.to_string(), need));
     }
 
+    /// A split check found running after a restart is in its test half, in
+    /// test slot `number`: hold the slot for it as before the restart, with
+    /// what it was promised, so no other check takes its checkout.
+    pub fn restore_test(&self, handle: &JobHandle, key: &str, number: u32, need: Need) {
+        let mut taken = self.lock();
+        taken
+            .tests
+            .split
+            .insert(handle.clone(), (key.to_string(), need.clone()));
+        taken.tests.held.insert(key.to_string(), (number, need));
+    }
+
     /// The key and need of the split check under `handle`: its handle's
     /// own name, needing nothing, for one launched before a restart.
-    pub(in crate::service::gate) fn split_of(&self, handle: &JobHandle) -> (String, Need) {
+    pub(in crate::service) fn split_of(&self, handle: &JobHandle) -> (String, Need) {
         let taken = self.lock();
         match taken.tests.split.get(handle) {
             Some(split) => split.clone(),
@@ -142,7 +155,7 @@ impl BuildSlots {
     /// one is full or a guard holds it, with `noted` told each new cause.
     /// The slot's number, from 1, or what held it at the bound. A key that
     /// holds one already has it again.
-    pub(in crate::service::gate) fn take_test(
+    pub(in crate::service) fn take_test(
         &self,
         key: &str,
         need: &Need,

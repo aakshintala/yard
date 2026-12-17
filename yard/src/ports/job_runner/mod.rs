@@ -596,6 +596,13 @@ pub struct BuildMeasure {
     pub run_ms: Option<u32>,
     #[serde(default)]
     pub base_ms: Option<u32>,
+    /// A split check's test half (ci-throughput.md section 7, measure 7):
+    /// the most memory its test job's process group held, MB, and the bytes
+    /// of the test slot's checkout when the check's result was read, MB.
+    #[serde(default)]
+    pub test_peak_mem_mb: Option<u32>,
+    #[serde(default)]
+    pub test_disk_mb: Option<u32>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -998,6 +1005,10 @@ impl JobRunner for FreshJobs<'_> {
         self.held.awaits_test(job)
     }
 
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.held.test_slot_of(job)
+    }
+
     fn start_test(
         &self,
         job: &JobHandle,
@@ -1145,6 +1156,13 @@ pub trait JobRunner {
     fn awaits_test(&self, job: &JobHandle) -> bool {
         let _ = job;
         false
+    }
+
+    /// The test slot the test half of the split check `job` runs in, when
+    /// it is running: how a restarted yardd restores the slot's hold.
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        let _ = job;
+        None
     }
 
     /// Start the test half of the split check `job`, whose build passed, in

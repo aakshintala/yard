@@ -1165,10 +1165,22 @@ impl LiveJobRunner {
             // its command runs, so a change to the script governs the base
             // run too (D-864-11).
             overlay_check_files(tests, &self.lane(key)?, &checkout)?;
-            let script = format!("{tests} \"$@\"");
-            let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
-            shell.extend(names.iter().cloned());
-            let mut command = self.base_command(base, &dir, &checkout, &shell, &check)?;
+            let mut command = if check.split.is_some() && check.phase.is_some() {
+                // A split check's tests read an archive the branch's build
+                // made: the base run builds its own, then runs `check_test`,
+                // each half under the base timeout (ci-throughput.md
+                // section 5). It names no tests: `check_test` has no place
+                // for them, as in its rerun.
+                let mut order = check.clone();
+                order.check_timeout_ms = order.base_timeout_ms.unwrap_or(order.check_timeout_ms);
+                let total = Duration::from_millis(order.check_timeout_ms) * 2;
+                self.whole_check_command(base, &dir, &checkout, Some(total), &order)?
+            } else {
+                let script = format!("{tests} \"$@\"");
+                let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
+                shell.extend(names.iter().cloned());
+                self.base_command(base, &dir, &checkout, &shell, &check)?
+            };
             // The base run uses its check's tools.
             self.tools_env(&mut command, &self.dir(key), &[]);
             let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;

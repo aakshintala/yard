@@ -311,7 +311,16 @@ pub fn reserve_unfinished(
             // slot for. The wait on it ends it as `lost`.
             continue;
         } else if let Some(handle) = find(&job.key)? {
-            if gate::takes_a_slot(job.kind) {
+            if job.kind == JobKind::Check
+                && let Some(number) = jobs.test_slot_of(&handle)
+            {
+                // Its build slot was freed when its build passed: it holds
+                // a test slot, and the promise it made for it.
+                slots.restore_test(&handle, &job.key, number, need(&job)?);
+            } else if job.kind == JobKind::Check && jobs.awaits_test(&handle) {
+                // Its build passed and its tests wait for a test slot.
+                slots.mark_split(&handle, &job.key, need(&job)?);
+            } else if gate::takes_a_slot(job.kind) {
                 slots.reserve_numbered(&job.key, Some(&handle), need(&job)?, slot(&job));
             }
             if gate::takes_a_job(job.kind) {
@@ -797,6 +806,9 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn awaits_test(&self, job: &JobHandle) -> bool {
         self.held().awaits_test(job)
+    }
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.held().test_slot_of(job)
     }
     fn start_test(
         &self,

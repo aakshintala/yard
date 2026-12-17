@@ -10,6 +10,9 @@
 use super::*;
 use crate::ports::job_runner::split::{self, ARCHIVE_FILE, CheckPhase, CheckSplit};
 
+/// The file in a test job's directory naming its test slot's checkout.
+pub(super) const TEST_CHECKOUT: &str = "checkout";
+
 impl LiveJobRunner {
     /// The command of one half of a split check under `key` (the check's
     /// key, its rerun's, or its test job's): `check_build` writing the
@@ -64,6 +67,16 @@ impl LiveJobRunner {
         self.dir(&test).join("lock").exists().then_some(test)
     }
 
+    /// The test slot the test job of the check `key` runs in, when it was
+    /// started and has not ended.
+    pub(super) fn running_test_slot(&self, key: &str) -> Option<u32> {
+        let test = self.started_test(key)?;
+        if self.dir(&test).join("exit").exists() {
+            return None;
+        }
+        self.recorded_order(&test).ok().flatten()?.slot
+    }
+
     /// Start the test job of the check `key`, whose build passed, in test
     /// slot `slot`: its order is the check's, marked [`CheckPhase::Test`],
     /// with the check's token. A check whose token this runner lost in a
@@ -104,6 +117,8 @@ impl LiveJobRunner {
         }
         let rev = order.head.as_ref().map(|head| head.0.clone());
         let (cwd, check) = self.ready_slot(&test, &order, &check, rev.as_deref())?;
+        // Where the test slot's checkout is, so the check's measure reads its size.
+        let _ = fs::write(dir.join(TEST_CHECKOUT), cwd.as_os_str().as_encoded_bytes());
         let mut command = self.whole_check_command(&test, &dir, &cwd, None, &check)?;
         // The test job uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);

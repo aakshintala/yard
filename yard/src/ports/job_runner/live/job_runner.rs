@@ -129,6 +129,11 @@ impl JobRunner for LiveJobRunner {
         check_key(&job.0).is_ok() && self.build_awaits_test(&job.0)
     }
 
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        check_key(&job.0).ok()?;
+        self.running_test_slot(&job.0)
+    }
+
     fn start_test(
         &self,
         job: &JobHandle,

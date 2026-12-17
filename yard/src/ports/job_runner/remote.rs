@@ -1004,6 +1004,10 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).awaits_test(job)
     }
 
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.by_key(&job.0).test_slot_of(job)
+    }
+
     fn start_test(
         &self,
         job: &JobHandle,

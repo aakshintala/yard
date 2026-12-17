@@ -26,6 +26,10 @@ type OnStart = Box<dyn FnOnce(&str) + Send>;
 /// output (a review approves, a verify closes every finding) unless a test
 /// scripted that kind's next job with [`FakeJobRunner::script`].
 pub struct FakeJobRunner {
+    /// The split checks, by handle, whose tests run in a test slot, and
+    /// those whose build passed and waits for one.
+    test_halves: RefCell<HashMap<String, u32>>,
+    awaiting_tests: RefCell<std::collections::HashSet<String>>,
     scripted: RefCell<HashMap<JobKind, VecDeque<Scripted>>>,
     /// The next job of a kind's error output, as a test scripted it, and
     /// where each started job's is.
@@ -117,8 +121,23 @@ impl FakeJobRunner {
         *self.unread.borrow_mut() = kinds.to_vec();
     }
 
+    /// Say that the check under `handle` is in its test half, in test slot
+    /// `slot`, as one found running after a restart.
+    pub fn test_half(&self, handle: &str, slot: u32) {
+        self.test_halves
+            .borrow_mut()
+            .insert(handle.to_string(), slot);
+    }
+
+    /// Say that the check under `handle` built alone and waits for tests.
+    pub fn awaits_tests(&self, handle: &str) {
+        self.awaiting_tests.borrow_mut().insert(handle.to_string());
+    }
+
     pub fn new() -> FakeJobRunner {
         FakeJobRunner {
+            test_halves: RefCell::new(HashMap::new()),
+            awaiting_tests: RefCell::new(std::collections::HashSet::new()),
             through_tool: std::cell::Cell::new(false),
             tool_kinds: RefCell::new(None),
             unread: RefCell::new(Vec::new()),
@@ -610,6 +629,14 @@ fn default_output(kind: JobKind) -> JobOutput {
 }
 
 impl JobRunner for FakeJobRunner {
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.awaiting_tests.borrow().contains(&job.0)
+    }
+
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.test_halves.borrow().get(&job.0).copied()
+    }
+
     fn reads_result(&self, kind: JobKind) -> bool {
         !self.unread.borrow().contains(&kind)
     }

@@ -102,7 +102,10 @@ impl JobRunner for Split {
     }
     fn awaits_test(&self, job: &JobHandle) -> bool {
         let state = self.state.lock().unwrap();
-        state.build_only(&job.0) && state.built.contains(&job.0) && !state.testing(&job.0)
+        state.build_only(&job.0)
+            && state.built.contains(&job.0)
+            && !state.testing(&job.0)
+            && !state.ended.contains(&job.0)
     }
     fn start_test(
         &self,
@@ -212,6 +215,41 @@ fn a_guard_holds_the_test_slot_and_the_next_wait_starts_the_tests() {
         Some(JobState::Succeeded)
     );
     assert_eq!(slots.test_number("c1"), None);
+}
+
+/// A check stopped while its passed build waits for a test slot starts no
+/// tests when the slot frees, and holds no test slot.
+#[test]
+fn a_stopped_check_waiting_for_a_test_slot_starts_no_tests() {
+    let jobs = Arc::new(Split::default());
+    let slots = Arc::new(BuildSlots::new(1));
+    slots.set_test_caps(1, None);
+    slots.set_gauges(Some(reading(6_000, 100)));
+    let waiting = {
+        let (jobs, slots) = (jobs.clone(), slots.clone());
+        std::thread::spawn(move || {
+            let store = claimed();
+            let wants = Need {
+                test_mem_mb: 8_000,
+                ..need("a/b", 0, 0)
+            };
+            let gate = Gated {
+                need: &|_| wants.clone(),
+                ..split_gate(&jobs, &slots, &store)
+            };
+            let handle = gate.start("c1", &spec(JobKind::Check)).unwrap();
+            jobs.build_ends("c1");
+            gate.wait_for(&handle, Duration::from_secs(20)).unwrap()
+        })
+    };
+    // The check is in its wait for the guard when it is stopped.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!waiting.is_finished());
+    jobs.end("c1");
+    slots.set_gauges(Some(reading(12_000, 100)));
+    assert_eq!(waiting.join().unwrap(), None);
+    assert!(jobs.state.lock().unwrap().tests.is_empty());
+    assert_eq!(slots.test_number("c1"), None, "no test slot is held");
 }
 
 /// With no test slots a check is launched whole and holds its build slot
