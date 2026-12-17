@@ -290,6 +290,14 @@ fn a_green_run_that_skipped_the_named_jobs_does_not_end_the_hold() {
 #[test]
 fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_fix_as_on_any_day() {
     let mut world = release_world("release-fix-round", "");
+    // The fix round's brief is read from the world's own briefs directory.
+    let briefs = world.dir.join("briefs");
+    std::fs::create_dir_all(&briefs).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix-ci.md"),
+        briefs.join("fix-ci.md"),
+    )
+    .unwrap();
     release_run(
         &world,
         1,
@@ -343,6 +351,25 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_fix_as
         .rfind(|event| event.name == "wait_ci.failed")
         .expect("no CI failure");
     assert_eq!(failed.payload["checks"], serde_json::json!(["ci"]));
+    world.clock.advance(WAIT);
+    world.tick();
+    let events = world.store.events(a).unwrap();
+    let failed = events
+        .iter()
+        .rposition(|event| event.name == "wait_ci.failed")
+        .expect("no CI failure");
+    assert_eq!(events[failed].payload["checks"], serde_json::json!(["ci"]));
+    // The fix round starts: a job follows the failure, and nothing waits.
+    world.clock.advance(WAIT);
+    world.tick();
+    let events = world.store.events(a).unwrap();
+    assert!(
+        events[failed..]
+            .iter()
+            .any(|event| event.name == "job.started"),
+        "no fix_ci job started: {:?}",
+        events[failed..].iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
     assert!(!events.iter().any(|event| event.name == "parked"));
     assert_eq!(release_holders(&world), Some(vec![]));
     assert_eq!(main_holders(&world), None);
