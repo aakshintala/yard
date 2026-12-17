@@ -656,6 +656,14 @@ impl Git for LiveGit {
         Ok(())
     }
 
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        self.git(
+            &worktree.path,
+            &["reset", "--quiet", "--keep", to.0.as_str()],
+        )?;
+        Ok(())
+    }
+
     fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.stray_paths_in(worktree)
     }
@@ -1314,8 +1322,24 @@ impl Git for LiveGit {
         {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
-            let target = self.upstream(path, &worktree.branch)?;
-            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+            // Commits the clone already holds are used as they are: the
+            // branch may have been rewritten or deleted since it was read
+            // (t-914). The branch is fetched only when one of the two is
+            // missing, and a commit it does not bring is fetched by its own
+            // name; a failed branch fetch is an error only if that fails.
+            let held = |sha: &CommitSha| -> Result<bool, PortError> {
+                let probe = format!("{}^{{commit}}", sha.0);
+                Ok(self.run(path, &["cat-file", "-e", &probe])?.code == Some(0))
+            };
+            if !(held(ancestor)? && held(descendant)?) {
+                let target = self.upstream(path, &worktree.branch)?;
+                let _ = self.git(path, &["fetch", "--quiet", REMOTE, &target]);
+                for sha in [descendant, ancestor] {
+                    if !held(sha)? {
+                        self.git(path, &["fetch", "--quiet", REMOTE, &sha.0])?;
+                    }
+                }
+            }
         }
         self.contains(path, &ancestor.0, &descendant.0)
     }
