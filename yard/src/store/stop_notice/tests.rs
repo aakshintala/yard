@@ -116,7 +116,7 @@ fn an_environment_park_leads_with_the_job_s_summary_and_ends_with_the_whole_titl
     let id = parked_after_job(&store, &title, &form, "environment");
     let post = notice(&store, id);
     let head = format!("{id} stopped in build: the box was overloaded");
-    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert_eq!(Some(post.headline().as_str()), Some(head.as_str()));
     assert_eq!(
         post.body,
         format!(
@@ -147,7 +147,7 @@ fn an_environment_park_from_a_verify_names_the_failed_command() {
     let head = format!(
         "{id} stopped in build: the host or a tool failed: `cargo test widget`: signal: 9, SIGKILL: kill"
     );
-    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert_eq!(Some(post.headline().as_str()), Some(head.as_str()));
     assert!(
         post.body.contains(
             "The verify says the host or a tool failed, not the change:\n\
@@ -170,7 +170,7 @@ fn a_merge_conflict_park_names_the_first_file_and_how_many_more() {
     );
     let post = notice(&store, id);
     assert_eq!(
-        post.headline.as_deref(),
+        Some(post.headline().as_str()),
         Some(
             format!("{id} stopped in build: conflicts with main in src/a.rs and 2 more files")
                 .as_str()
@@ -196,7 +196,7 @@ fn an_unknown_reason_leads_with_the_reason_s_headline() {
     park(&store, id, "something_new", "it happened");
     let post = notice(&store, id);
     let head = format!("{id} stopped in build: Work stopped and needs a decision");
-    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert_eq!(Some(post.headline().as_str()), Some(head.as_str()));
     assert_eq!(
         post.body,
         format!(
@@ -222,7 +222,7 @@ fn a_summary_from_an_earlier_job_is_not_the_cause_of_a_later_stop() {
     park(&store, id, "job_failed", "it crashed");
     let post = notice(&store, id);
     assert_eq!(
-        post.headline.as_deref(),
+        Some(post.headline().as_str()),
         Some(format!("{id} stopped in build: The build job failed").as_str())
     );
 }
@@ -241,7 +241,7 @@ fn a_stop_moved_to_the_owner_gives_next_then_the_two_controls_then_the_title() {
     let post = notice(&store, id);
     assert_eq!(post.addressee, OWNER);
     let head = format!("{id} stopped in build: the box was overloaded");
-    assert_eq!(post.headline.as_deref(), Some(head.as_str()));
+    assert_eq!(Some(post.headline().as_str()), Some(head.as_str()));
     let paragraphs: Vec<&str> = post.body.split("\n\n").collect();
     let [_, happened, moved, next, cont, hand, last] = paragraphs[..] else {
         panic!("{}", post.body);
@@ -403,7 +403,7 @@ fn the_parks_no_job_wrote_get_the_cause_the_console_api_table_gives() {
         park(&store, id, reason, seen);
         let post = notice(&store, id);
         assert_eq!(
-            post.headline.as_deref(),
+            Some(post.headline().as_str()),
             Some(format!("{id} stopped in build: {cause}").as_str()),
             "{reason}"
         );
@@ -441,7 +441,7 @@ fn a_spend_stop_and_a_round_limit_park_lead_with_their_cause_from_the_real_recor
     store.append_event(id, "spend.stopped", &payload).unwrap();
     let post = notice(&store, id);
     assert_eq!(
-        post.headline.as_deref(),
+        Some(post.headline().as_str()),
         Some(format!("{id} stopped: reached its spending limit of $16.00").as_str())
     );
     assert!(post.body.contains("It has spent $40.00"), "{}", post.body);
@@ -450,14 +450,14 @@ fn a_spend_stop_and_a_round_limit_park_lead_with_their_cause_from_the_real_recor
     park(&store, other, "round_limit", "");
     let post = notice(&store, other);
     assert_eq!(
-        post.headline.as_deref(),
+        Some(post.headline().as_str()),
         Some(format!("{other} stopped in build: 6 rounds without progress").as_str())
     );
 
     let moved = ticket(&store, "Moved", &[]).id;
     park(&store, moved, "head_moved", "GitHub shows head abc");
     let post = notice(&store, moved);
-    assert!(post.headline.unwrap().contains("someone else pushed to"));
+    assert!(post.headline().contains("someone else pushed to"));
     assert!(post.body.contains("GitHub shows head abc"));
 }
 

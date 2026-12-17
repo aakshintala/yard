@@ -33,7 +33,7 @@ fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// System opened over `body`, drawn.
-fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+pub(crate) fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", body);
     let rt = home_on(&fake, size);

@@ -32,29 +32,6 @@
       "ticket": "t-58"
     },
     {
-      "at": 1796212320000,
-      "decision": null,
-      "id": 16,
-      "kind": "report",
-      "lines": [
-        "t-58 touches 2 modules: status bar, git watcher",
-        "Plan first, then ready"
-      ],
-      "sender": "surveyor",
-      "ticket": "t-58"
-    },
-    {
-      "at": 1796202120000,
-      "decision": null,
-      "id": 12,
-      "kind": "report",
-      "lines": [
-        "Triage: 3 issues in; 2 ticketed (t-55, t-58), 1 duplicate of t-47"
-      ],
-      "sender": "surveyor",
-      "ticket": null
-    },
-    {
       "at": 1796200260000,
       "decision": {
         "id": "D-39-1",

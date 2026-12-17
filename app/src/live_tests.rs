@@ -265,7 +265,7 @@ impl Live {
     fn note(&self, id: u64, text: &str) -> u64 {
         let read = thread::get(&*self.http, &self.origin, id).unwrap();
         let to = read.posts.last().unwrap().id.to_string();
-        self.post(&["--kind", "reply", "--reply-to", &to, "--text", text])
+        self.post(&["--kind", "post", "--reply-to", &to, "--text", text])
     }
 
     /// Opens a piece of work as the console's New channel does: its slug.

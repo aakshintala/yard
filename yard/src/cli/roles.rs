@@ -116,7 +116,6 @@ pub fn by_of(command: &mut Command) -> Option<&mut Option<String>> {
                 TopicCommand::Place { by, .. }
                 | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
-                | TopicCommand::Reopen { by, .. }
                 | TopicCommand::Detach { by, .. }
                 | TopicCommand::Subscribe { by, .. }
                 | TopicCommand::Unsubscribe { by, .. },

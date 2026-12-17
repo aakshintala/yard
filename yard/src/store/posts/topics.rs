@@ -40,8 +40,20 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    /// Write the `event` in the closed topic of root `from` that says the
-    /// topic of root `to` continues it.
+    /// Point root `to` at the thread of root `from` it continues: its
+    /// `reply_to`, the plain pointer a root may carry (console-api.md,
+    /// `POST /api/topics`). A post in a thread names no addressee, so a
+    /// root is written with none and pointed here after.
+    pub fn point_continues(&self, to: i64, from: i64) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE posts SET reply_to = ?2 WHERE id = ?1 AND topic IS NULL AND reply_to IS NULL",
+            params![to, from],
+        )?;
+        Ok(())
+    }
+
+    /// Write the `event` in the thread of root `from` that says the thread
+    /// of root `to` continues it.
     pub fn note_continued(&self, from: i64, to: i64) -> Result<Post, StoreError> {
         let root = self.post(from)?;
         self.topic_event(&root, Some(to), format!("Continues in #{to}"))
@@ -63,7 +75,6 @@ impl Store {
             kind: PostKind::Event,
             ticket: root.ticket,
             reply_to,
-            headline: Some(fit_headline(&body)),
             body,
             topic: Some(root.id),
             tags: Vec::new(),
@@ -120,7 +131,6 @@ impl Store {
                     kind: PostKind::Event,
                     ticket: topic.root.ticket,
                     reply_to: Some(topic.root.id),
-                    headline: Some(fit_headline(&body)),
                     body,
                     topic: Some(topic.root.id),
                     tags: Vec::new(),
@@ -225,17 +235,18 @@ impl Store {
         }
     }
 
-    /// Whether `post`, in no topic, is a root: a question, a note or a
-    /// park, or a decision or alert recorded as a root when written (an
-    /// alert to the owner written since topics had members, or one from
-    /// `yardd` to a role written since Amendment 15).
+    /// Whether `post`, in no topic, is a root: a question, a park or a
+    /// permission request, or a post, decision or alert recorded as a root
+    /// when written (an alert to the owner written since topics had
+    /// members, or one from `yardd` to a role written since Amendment 15).
+    /// A post recording a press of a button is no root.
     pub fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
-                kind if kind.opens_topic() => true,
+                PostKind::Question | PostKind::Park | PostKind::Permission => true,
                 // A decision written since R19 (roles.md section 2b) is a
                 // root: its ratification and objections reply in it.
-                PostKind::Decision | PostKind::Alert => self.conn.query_row(
+                PostKind::Post | PostKind::Decision | PostKind::Alert => self.conn.query_row(
                     "SELECT EXISTS (SELECT 1 FROM topic_roots WHERE root = ?1)",
                     [post.id],
                     |row| row.get(0),
@@ -244,23 +255,35 @@ impl Store {
             })
     }
 
-    /// Close the topic `id` is in, by appending a `closed` post with `text`
-    /// (empty when none) that replies to `id` and carries the root's ticket.
-    /// The root's author closes a topic; in a topic of two names its
-    /// recipient may too. The owner may close any topic, and `yardd` closes
-    /// by its own rules. A subscribed role closes a topic once its work there is
-    /// finished ([`Self::check_role_may_finish`]), which
-    /// appends the event "<Role> marked this thread done". Fails, writing nothing, on a closed topic and on a
-    /// post in no topic.
-    pub fn close_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
-        self.close_topic_seen(id, by, text, None)
+    /// Whether `post` records a press of a button ([`Store::action_post`]):
+    /// a `post` to `all` in no thread that is no root.
+    pub fn is_press(&self, post: &Post) -> Result<bool, StoreError> {
+        Ok(post.kind == PostKind::Post
+            && post.topic.is_none()
+            && post.addressee == "all"
+            && !self.is_root(post)?)
     }
 
-    /// [`Store::close_topic`], refused with [`StoreError::Stale`] when the
+    /// Resolve the thread `id` is in: `yardd`'s `event` with detail
+    /// [`RESOLVED_DETAIL`] and `text` (when given) as its clearing line,
+    /// replying to `id`. A thread is never closed (console-api.md, The
+    /// board): this settles it, so its park, permission request or alert
+    /// leaves Needs you and the thread reads as resolved, and posts into it
+    /// go on. `yardd` resolves by its own rules when a cause ends. Beside
+    /// it, a stand-up's chair (and the owner) resolves the stand-up, which
+    /// applies its changes (roles.md section 4), and a role resolves an
+    /// alert to it whose cause `yardd` does not see. Every other resolution
+    /// is refused, and so is one of a thread already settled, writing
+    /// nothing.
+    pub fn resolve_topic(&self, id: i64, by: &str, text: Option<&str>) -> Result<Post, StoreError> {
+        self.resolve_topic_seen(id, by, text, None)
+    }
+
+    /// [`Store::resolve_topic`], refused with [`StoreError::Stale`] when the
     /// topic holds a post after `seen` that is not an `event` and not
-    /// `by`'s own. With no `seen`, an activation's close is checked against
-    /// what its session has read ([`Store::activation_seen`]).
-    pub fn close_topic_seen(
+    /// `by`'s own. With no `seen`, an activation's resolution is checked
+    /// against what its session has read ([`Store::activation_seen`]).
+    pub fn resolve_topic_seen(
         &self,
         id: i64,
         by: &str,
@@ -270,139 +293,81 @@ impl Store {
         check_sender(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
-        self.refuse_closed_seen(root.id, seen)?;
-        self.refuse_standing_close(root.id)?;
+        self.given_seen(root.id, seen)?;
+        self.refuse_settled(root.id)?;
         let yardd = by == super::super::commitments::YARDD;
-        // A park's topic lives as long as the park: only `yardd` closes it.
-        if root.kind == PostKind::Park && !yardd {
-            return Err(StoreError::ParkClosedByHand(root.id));
-        }
-        // A stand-up is closed by its chair (roles.md section 4).
         let standup = self.standup_of_topic(root.id)?;
-        // A subscribed role finishes a thread the owner started (console-api.md,
-        // Amendment 2026-12-08 (22), "Who closes").
-        // `yardd`'s own roots (alerts) keep their close rules.
-        let finishes = standup.is_none()
-            && root.sender != "yardd"
-            && self.routing.roles.iter().any(|role| role == by)
-            && self.is_subscribed(root.id, by)?;
-        match standup {
-            Some(_) => self.check_standup_close(by)?,
-            None if finishes => self.check_role_may_finish(&root, by)?,
-            None => self.check_may_close(&root, by)?,
+        if !yardd {
+            match standup {
+                Some(_) => self.check_standup_close(by)?,
+                None => self.check_may_resolve(&root, by)?,
+            }
+            // An activation resolves only what it has read, as it replies.
+            self.check_seen(by, Some(root.id), seen)?;
         }
-        self.check_alert_close(&root, by)?;
-        // An activation closes only what it has read, as it replies.
-        self.check_seen(by, Some(root.id), seen)?;
-        let post = self.insert_post(Post {
+        let text = text.map(str::trim).filter(|text| !text.is_empty());
+        let body = match (yardd, text) {
+            (true, Some(text)) => text.to_string(),
+            (true, None) => "Resolved".to_string(),
+            (false, Some(text)) => format!("{} resolved this: {text}", role_name(by)),
+            (false, None) => format!("{} resolved this", role_name(by)),
+        };
+        let body = self.redacted(&body);
+        let event = self.insert_post(Post {
             id: 0,
             at: self.now(),
-            sender: by.to_string(),
+            sender: super::super::commitments::YARDD.to_string(),
             addressee: "all".to_string(),
-            kind: PostKind::Closed,
+            kind: PostKind::Event,
             ticket: root.ticket,
             reply_to: Some(id),
-            body: text.unwrap_or_default().to_string(),
+            body,
             topic: Some(root.id),
             tags: Vec::new(),
             decision: None,
-            headline: Some(closed_headline(by, text)),
-            detail: None,
+            detail: Some(RESOLVED_DETAIL.to_string()),
             card: None,
             card_text: None,
             card_answer: None,
         })?;
-        if finishes {
-            let body = format!("{} marked this thread done", role_name(by));
-            self.topic_event(&root, Some(post.id), body)?;
-        }
         self.detach_closed(root.id)?;
-        // The close applies the unobjected changes and drops the rest, in
-        // this transaction.
+        // The resolution applies the unobjected changes and drops the rest,
+        // in this transaction.
         if let Some(standup) = standup {
             self.close_standup(standup)?;
         }
         self.alert_closed(&root, by, text)?;
-        self.fire_on_post(&post)?;
-        if let Some(tx) = tx {
-            tx.commit()?;
-        }
-        Ok(post)
-    }
-
-    /// Reopen the closed topic `id` is in, by appending an `event` from
-    /// `yardd` whose `reply_to` is the post that closed it. Every post and
-    /// subscriber stays; the event starts nothing, and an unanswered
-    /// question is open again (console-api.md, Amendment 2026-12-05 (3)). The owner reopens any topic, with no why;
-    /// a configured role reopens one it is subscribed to and says why. Fails,
-    /// writing nothing, on an open topic and on a keyed thread whose key its
-    /// stream holds open in another thread.
-    pub fn reopen_topic(&self, id: i64, by: &str, why: Option<&str>) -> Result<Post, StoreError> {
-        check_sender(by)?;
-        let tx = self.join()?;
-        let topic = self.topic(id)?;
-        let root = &topic.root;
-        if topic.open {
-            return Err(StoreError::TopicOpen(root.id));
-        }
-        // A closed stand-up applied or dropped its changes: it stays closed.
-        if self.standup_of_topic(root.id)?.is_some() {
-            return Err(StoreError::Board(
-                "a stand-up is not reopened: its close applied or dropped its changes".into(),
-            ));
-        }
-        let body = match by {
-            OWNER => OWNER_REOPENED.to_string(),
-            role => {
-                if !self.routing.roles.iter().any(|known| known == role) {
-                    return Err(StoreError::Board(format!(
-                        "{role} may not reopen a thread: only a configured role or the owner may"
-                    )));
-                }
-                if !self.is_subscribed(root.id, role)? {
-                    return Err(StoreError::NotAParty {
-                        name: role.to_string(),
-                        topic: root.id,
-                    });
-                }
-                let why = why.map(str::trim).unwrap_or_default();
-                if why.is_empty() {
-                    return Err(StoreError::BlankWhy);
-                }
-                let mut name = role.chars();
-                let name: String = name
-                    .next()
-                    .map(|first| first.to_uppercase().chain(name).collect())
-                    .unwrap_or_default();
-                format!("{name} reopened this thread: {why}")
-            }
-        };
-        let close = topic
-            .replies
-            .iter()
-            .rev()
-            .find(|post| closes(post, root, &topic.replies))
-            .ok_or(StoreError::TopicOpen(root.id))?;
-        let key: Option<String> =
-            self.conn
-                .query_row("SELECT key FROM posts WHERE id = ?1", [root.id], |row| {
-                    row.get(0)
-                })?;
-        if let (Some(key), Some(work)) = (key, self.work_of(root.id)?) {
-            self.check_key(Some(&work), &key, Some(root.id))?;
-        }
-        let event = self.topic_event(root, Some(close.id), body)?;
+        self.fire_on_post(&event)?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(event)
     }
 
+    /// Who besides `yardd` may resolve the thread of `root`, outside a
+    /// stand-up: the role an alert at its root is sent to, while `yardd`
+    /// does not see the alert's cause ([`Store::check_alert_close`]).
+    fn check_may_resolve(&self, root: &Post, by: &str) -> Result<(), StoreError> {
+        let own_alert = root.kind == PostKind::Alert
+            && root.sender == super::super::commitments::YARDD
+            && root.addressee == by
+            && by != OWNER;
+        if !own_alert {
+            return Err(StoreError::Board(format!(
+                "thread {} is not resolved by {by}: a thread never closes; yardd resolves it \
+                 when its cause ends, a stand-up's chair resolves the stand-up, and a role \
+                 resolves an alert sent to it",
+                root.id
+            )));
+        }
+        self.check_alert_close(root, by)
+    }
+
     /// Rename the thread `id` is in: store `title` on its root, trimmed,
     /// and append an `event` naming who renamed it and the old title. The
     /// owner renames any thread; a role, one it is subscribed to. Posts stay
     /// as written. Fails, writing nothing, on a title [`check_title`]
-    /// refuses and on a closed topic.
+    /// refuses.
     pub fn rename_topic(&self, id: i64, by: &str, title: &str) -> Result<Post, StoreError> {
         let title = self.redacted(&check_title(title).map_err(StoreError::Board)?);
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
@@ -413,7 +378,6 @@ impl Store {
         let tx = self.join()?;
         let topic = self.topic(id)?;
         let root = &topic.root;
-        self.refuse_closed(root.id)?;
         if by != OWNER && !self.is_subscribed(root.id, by)? {
             return Err(StoreError::NotAParty {
                 name: by.to_string(),
@@ -424,15 +388,7 @@ impl Store {
             "UPDATE posts SET title = ?2 WHERE id = ?1",
             params![root.id, title],
         )?;
-        let who = match by {
-            OWNER => "The owner".to_string(),
-            role => {
-                let mut chars = role.chars();
-                chars.next().map_or(String::new(), |first| {
-                    first.to_uppercase().chain(chars).collect()
-                })
-            }
-        };
+        let who = role_name(by);
         let body = format!("{who} renamed this thread from {}", topic.title());
         let event = self.topic_event(root, Some(root.id), body)?;
         if let Some(tx) = tx {
@@ -525,15 +481,16 @@ impl Store {
         self.topics_of(name, true)
     }
 
-    /// The closed topics `name` is subscribed to, oldest first.
-    pub fn closed_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
+    /// The settled topics `name` is subscribed to: a root question
+    /// answered, or resolved by `yardd`; oldest first.
+    pub fn settled_topics(&self, name: &str) -> Result<Vec<Topic>, StoreError> {
         self.topics_of(name, false)
     }
 
     fn topics_of(&self, name: &str, open: bool) -> Result<Vec<Topic>, StoreError> {
         check_name(name)?;
-        // One snapshot for the roots and their replies, so a close that lands
-        // between the two reads cannot leave a closed topic in the list; the
+        // One snapshot for the roots and their replies, so a resolution that
+        // lands between the two reads cannot leave a settled topic in the list; the
         // caller's own transaction when one is open.
         let _snapshot = match self.conn.is_autocommit() {
             true => Some(rusqlite::Transaction::new_unchecked(
@@ -577,7 +534,7 @@ impl Store {
 
     pub(in crate::store) fn topic_replies(&self, root: i64) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts WHERE topic = ?1 ORDER BY id"
+            "SELECT {COLUMNS} FROM posts WHERE topic = ?1 AND kind <> 'closed' ORDER BY id"
         ))?;
         let rows = statement.query_map([root], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -585,7 +542,11 @@ impl Store {
 
     /// The `--seen` given for a post into the topic of root `root`, or why it
     /// is refused: it names no post, or a post of another topic.
-    fn given_seen(&self, root: i64, seen: Option<i64>) -> Result<Option<i64>, StoreError> {
+    pub(super) fn given_seen(
+        &self,
+        root: i64,
+        seen: Option<i64>,
+    ) -> Result<Option<i64>, StoreError> {
         let Some(id) = seen else {
             return Ok(None);
         };
@@ -599,17 +560,6 @@ impl Store {
             )));
         }
         Ok(Some(id))
-    }
-
-    /// [`Store::refuse_closed`], after a bad `seen` is refused: a usage
-    /// error is the same on a closed topic as on an open one.
-    pub(super) fn refuse_closed_seen(
-        &self,
-        root: i64,
-        seen: Option<i64>,
-    ) -> Result<(), StoreError> {
-        self.given_seen(root, seen)?;
-        self.refuse_closed(root)
     }
 
     /// Refuse a post by `sender` into the topic of root `topic` when the
@@ -762,14 +712,16 @@ impl Store {
         Ok(rows.collect::<Result<_, _>>()?)
     }
 
-    pub(in crate::store) fn refuse_closed(&self, root: i64) -> Result<(), StoreError> {
-        let closed: bool = self.conn.query_row(
+    /// Refused with [`StoreError::Settled`] when the thread of root `root`
+    /// is settled: its root question answered, or resolved by `yardd`.
+    pub(in crate::store) fn refuse_settled(&self, root: i64) -> Result<(), StoreError> {
+        let settled: bool = self.conn.query_row(
             &format!("SELECT EXISTS (SELECT 1 FROM posts c WHERE c.topic = ?1 AND {CLOSES})"),
             [root],
             |row| row.get(0),
         )?;
-        match closed {
-            true => Err(StoreError::TopicClosed(root)),
+        match settled {
+            true => Err(StoreError::Settled(root)),
             false => Ok(()),
         }
     }
@@ -791,4 +743,18 @@ fn not_alert(id: i64) -> StoreError {
     StoreError::Board(format!(
         "post {id} is not an alert to the owner: only an alert leaves Needs you by a dismiss"
     ))
+}
+
+/// `by` as a thread's event names it: "The owner", or the role's name
+/// with its first letter upper case.
+fn role_name(by: &str) -> String {
+    match by {
+        OWNER => "The owner".to_string(),
+        role => {
+            let mut chars = role.chars();
+            chars.next().map_or(String::new(), |first| {
+                first.to_uppercase().chain(chars).collect()
+            })
+        }
+    }
 }

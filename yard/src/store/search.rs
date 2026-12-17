@@ -658,7 +658,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "surveyor".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: Some(t.id),
                 reply_to: None,
                 body: "the plan for the rollout".to_string(),
@@ -754,7 +754,7 @@ mod tests {
         let store = two_journals(store, "flywheel");
         for (sql, why) in [
             (
-                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES (0, 'x', 'y', 'note', 'z')",
+                "INSERT INTO posts (at, sender, addressee, kind, body) VALUES (0, 'x', 'y', 'post', 'z')",
                 "INSERT is refused",
             ),
             ("DELETE FROM posts", "DELETE is refused"),

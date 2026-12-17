@@ -46,7 +46,7 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "tags": [],
       "reply_to": null,
       "repo": null,
@@ -154,7 +154,7 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "Yes, drop the per-answer touch.",
       "tags": [
         "design",
         "switchyard"
