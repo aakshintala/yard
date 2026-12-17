@@ -210,8 +210,10 @@ pub fn lock_slot(
 /// SIGKILL the guard that holds slot `slot`'s lock while it copies back, the
 /// holder the lock file names, once its start time says it is that process:
 /// its process group when it leads one (a guard does), else the process. Whether
-/// anything was signalled.
-fn stop_copying_guard(cache: &Path, slot: u32) -> bool {
+/// anything was signalled. `theirs` is asked after the note is read and just
+/// before the signal: whether the slot still belongs to the command being
+/// expired, since a later build's guard names itself the same way.
+fn stop_copying_guard(cache: &Path, slot: u32, theirs: impl Fn() -> bool) -> bool {
     let Ok(text) = fs::read_to_string(lock_path(cache, slot)) else {
         return false;
     };
@@ -222,7 +224,7 @@ fn stop_copying_guard(cache: &Path, slot: u32) -> bool {
     ) else {
         return false;
     };
-    if pid <= 1 || process_identity(pid).as_deref() != Some(recorded) {
+    if pid <= 1 || process_identity(pid).as_deref() != Some(recorded) || !theirs() {
         return false;
     }
     // SAFETY: getpgid and kill take plain integers; the pid's start time was
@@ -421,9 +423,19 @@ pub fn expire_slot(
     wait: std::time::Duration,
 ) -> io::Result<Expired> {
     let mut cut = false;
+    // The guard to stop is this hold's own: a later build's group marker, or
+    // none, means the slot is no longer the hold's and nothing is signalled
+    // (D-848-8). The marker is read after the lock note, which a build writes
+    // after its marker.
+    let theirs = || {
+        held.is_none_or(|held| {
+            read_marker(&current_dir(cache, slot))
+                .is_some_and(|(group, job, _)| group == held.group && job == held.job)
+        })
+    };
     let lock = match lock_slot(cache, slot, std::time::Duration::ZERO)? {
         Some(lock) => Some(lock),
-        None if kill && stop_copying_guard(cache, slot) => {
+        None if kill && stop_copying_guard(cache, slot, theirs) => {
             cut = true;
             lock_slot(cache, slot, wait)?
         }
@@ -1510,6 +1522,59 @@ mod tests {
         assert!(!paths.slot_dir.join("partial").exists());
     }
 
+    /// A late expiry for hold A, arriving while a later build B holds the slot
+    /// and its guard copies back under a named lock, signals nothing: the
+    /// slot's group marker names B, not A (D-848-8). B's copy completes.
+    #[test]
+    fn a_late_expiry_does_not_stop_the_next_builds_copy_back() {
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+        let root = crate::testing::TempDir::new("slots", "late-copy");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let a_group = 4_000_000;
+        mark_group(&paths.slot_dir, a_group, "t-1-build-1").unwrap();
+        let held = Held {
+            group: a_group,
+            job: "t-1-build-1",
+            started_ms: Some(now_ms()),
+        };
+        // A frees its slot; B takes it, runs its command and copies back.
+        unmark_group(&paths.slot_dir, a_group);
+        paths.make(None).unwrap();
+        mark_group(&paths.slot_dir, 4_000_001, "t-2-build-1").unwrap();
+        let lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
+        let fd = lock._file.as_raw_fd();
+        let mut command = crate::testing::command("sh");
+        command
+            .arg("-c")
+            .arg("cat > /dev/null")
+            .stdin(std::process::Stdio::piped())
+            .process_group(0);
+        // SAFETY: only fcntl on a descriptor the child inherited.
+        unsafe {
+            command.pre_exec(move || {
+                libc::fcntl(fd, libc::F_SETFD, 0);
+                Ok(())
+            });
+        }
+        let mut guard = command.spawn().unwrap();
+        let pipe = guard.stdin.take();
+        write_holder(&lock_path(&paths.cache, 1), guard.id()).unwrap();
+        let guard_group = guard.id() as libc::pid_t;
+        drop(lock);
+
+        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(left.busy, "{left:?}");
+        assert!(alive(-guard_group), "B's guard was signalled");
+        assert!(guard.try_wait().unwrap().is_none());
+        assert!(paths.slot_dir.is_dir(), "B's directory was set aside");
+
+        // B's copy ends on its own.
+        drop(pipe);
+        assert!(guard.wait().unwrap().success(), "B's copy was cut short");
+    }
+
     /// A guard names itself in the lock file while it holds the lock, with
     /// its start time, and clears the note when it lets go, so a later expiry
     /// never signals a pid that is no longer the guard.
@@ -1528,7 +1593,7 @@ mod tests {
         );
         drop(lock);
         assert_eq!(fs::read_to_string(lock_path(&paths.cache, 1)).unwrap(), "");
-        assert!(!stop_copying_guard(&paths.cache, 1));
+        assert!(!stop_copying_guard(&paths.cache, 1, || true));
     }
 
     /// A lock file that names a process which is not the one that wrote it

@@ -1495,4 +1495,4 @@
 # t-848 (review fixes): the tests of the identity rule: a started hold with no guard file, and the restart and expiry tests that record their command's identity
 2227 yard/src/service/slot.rs
 # t-848 (D-848-5): the slot module holds the copy-back lock note, the stop of a copying guard, the no-identity set-aside and the generation counter outside the cache, with their tests
-1665 yard/src/ports/job_runner/slots.rs
+1730 yard/src/ports/job_runner/slots.rs
