@@ -1498,9 +1498,13 @@ impl Store {
                 }
                 !topic.open
             }
+            // A post nobody can reply to (no topic, not a root: a notice)
+            // settles on the clean exit; any other, on the role's reply.
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
-                                AND (reply_to = ?2 OR topic = ?2))",
+                                AND (reply_to = ?2 OR topic = ?2))
+                     OR EXISTS (SELECT 1 FROM posts p WHERE p.id = ?2 AND p.topic IS NULL
+                                AND p.id NOT IN (SELECT root FROM topic_roots))",
                 params![row.role, id],
                 |row| row.get(0),
             )?,

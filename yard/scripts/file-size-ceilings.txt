@@ -1689,3 +1689,5 @@
 1649 yard/src/conductor/event.rs
 # t-697: the merge of main; a park's decisions notice
 1504 yard/src/store/decisions.rs
+# t-697: an unthreaded notice settles on the role's clean exit
+1732 yard/src/store/activations.rs
