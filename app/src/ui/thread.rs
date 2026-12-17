@@ -1086,11 +1086,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(
-                Button::new(if open { "Hide the detail" } else { "Show the detail" })
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(toggle(|t| &mut t.detail, t.id, p.id))
-                    .build(k)
-                    .key(format!("show-detail-{}", p.id)),
+                super::wrapping(
+                    (if open { "Hide the detail" } else { "Show the detail" }).to_owned(),
+                    k,
+                    |b| {
+                        b.variant(ButtonVariant::Ghost)
+                            .on_press(toggle(|t| &mut t.detail, t.id, p.id))
+                    },
+                )
+                .key(format!("show-detail-{}", p.id)),
             ),
         );
         if open {
@@ -1108,7 +1112,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
 
 /// The tick on the owner's post: grey once stored, filled blue once every role that owes has
 /// picked it up, and named in words either way.
-fn tick_mark(p: &Post, k: &Kit) -> El {
+pub(super) fn tick_mark(p: &Post, k: &Kit) -> El {
     let label = if p.picked_up.is_empty() {
         "Sent".to_owned()
     } else {

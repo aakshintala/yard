@@ -44,7 +44,16 @@ const launch = async c => {
 const marker = async file => {
   for (let i = 0; !fs.existsSync(file); i++) { assert.ok(i < 400, `${path.basename(file)}: the fake started within 10 s`); await new Promise(r => setTimeout(r, 25)); }
 };
-const alive = pid => { try { process.kill(pid, 0); return true; } catch { return false; } };
+// A zombie is dead: under a systemd lane an orphan goes to a subreaper that may be slow to reap it (t-923).
+const alive = pid => {
+  try { process.kill(pid, 0); } catch { return false; }
+  try {
+    const state = process.platform === "linux"
+      ? (s => s.slice(s.lastIndexOf(")") + 2, s.lastIndexOf(")") + 3))(fs.readFileSync(`/proc/${pid}/stat`, "utf8"))
+      : execFileSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).trim();
+    return !state.startsWith("Z");
+  } catch { return false; }
+};
 
 (async () => {
   try {
@@ -119,7 +128,7 @@ wait
     await silentLaunch;
     assert.ok(!alive(Number(fs.readFileSync(pidFile, "utf8"))), "devtools: Chrome is dead when the launch rejects, though it ignored SIGTERM");
     const helper = Number(fs.readFileSync(childFile, "utf8"));
-    for (let i = 0; alive(helper) && i < 200; i++) await new Promise(r => setTimeout(r, 25)); // init reaps it a moment after the kill
+    for (let i = 0; alive(helper) && i < 200; i++) await new Promise(r => setTimeout(r, 25)); // it dies with Chrome; its reaper may lag, so a zombie counts as dead
     assert.ok(!alive(helper), "devtools: Chrome's helper process is dead too");
 
     // Chrome that writes its port and then dies of a launch failure before it serves a page is retried (t-685).

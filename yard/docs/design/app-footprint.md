@@ -53,7 +53,7 @@ The footprint by category:
 
 Clean memory (the binary's `__TEXT`, 14 MB, and mapped files, 4 MB) is not counted in the footprint: the system drops it at no cost.
 
-So the store of posts read, avatars and the glyph atlas together are under 25 MB at rest. Three quarters of the footprint is the swap chain. The 150 MB the owner saw is consistent with this plus a few screens' images; it does not point at a leak. UNVERIFIED: that the swap chain stays three surfaces while the window is hidden or minimised.
+So the store of posts read, avatars and the glyph atlas together are under 25 MB at rest. Three quarters of the footprint is the swap chain. The 150 MB the owner saw is consistent with this plus a few screens' images; it does not point at a leak. Hidden, one surface stays; minimised, two do (Hidden and minimised, below).
 
 The 259 MB peak at start is transient; what holds it (UNVERIFIED: the first frames at full size before the swap chain settles, or decoding pictures) needs a run under Allocations.
 
@@ -107,9 +107,25 @@ No caller holds more than 1 MB. UNVERIFIED: how much the app was used in that ho
 
 Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, never above 1.8%; `top`'s energy impact tracks CPU (0.3 average). The samples are zero except for a short burst about every 10 seconds, which matches the app's periodic reads. Nine threads. No idle wakeups were counted by `top`.
 
+## Hidden and minimised
+
+Taken on 2026-12-16 (t-739) by step 4, with a release build of main at `3f065659b`, signed ad hoc, against the running console. Window 3600 × 2260 pixels (maximised on a 16-inch Retina screen), scale 2. Footprint read every 15 seconds for 4 minutes after the `measuring` line; CPU over 30 samples of 2 seconds.
+
+| State | Footprint | IOSurface | CPU, average (max) |
+|---|---|---|---|
+| At rest, window open, the same build | 127 MB | 95 MB: three drawables of 31.7 MB | not taken |
+| Hidden, a window hide (`--measure-state hidden`) | 67 MB, reached 15 to 60 seconds after the hide | 32 MB: one drawable | 0.02% (0.1%) |
+| Minimised (`--measure-state minimised`) | 99 MB, unchanged over 4 minutes | 63 MB: two drawables | 0.02% (0.1%) |
+
+`vmmap` names each surface `CAMetalLayer Display Drawable`, 3600x2260, shared with WindowServer. Without the surfaces both states would be about 35 MB.
+
+The surfaces are Rune's. Rune makes the window's `CAMetalLayer` and sets its `maximumDrawableCount` to 3 (`rune-gpu`, `metal/surface.rs`). The app never touches the layer. On a window hide Rune shrinks the layer's `drawableSize` to 1 × 1 (`HiddenDrawable` in `rune` `window/surface/hidden_drawable.rs`), so Core Animation drops the drawables nobody holds. The last one presented stays, held with WindowServer. On a minimise Rune only stops asking for drawables (`SurfaceStatus::Occluded`) and keeps two. Command-H is not measured: Rune has no whole-app hide (`app.md`, The toolkit).
+
+Rune has an option, `App::release_gpu_when_closed`, that drops the surface, the renderer and the GPU device when the window closes or hides. A trial build with it set reached 25 MB hidden, with no IOSurface. It is not taken. It does nothing on a minimise, it rebuilds the window and the device on every reopen, and no person has checked whether that return flickers. The fix that meets the target for both states is Rune's (below).
+
 ## Not yet measured
 
-- OPEN: hidden, minimised and scrolling: footprint, CPU and energy. Step 4 now measures them with `--data-dir` and `--measure-state` (t-763); no run has been recorded yet, and t-826 records it on the Mac. The hidden row stays OPEN after that run until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN: scrolling: footprint, CPU and energy; t-826 records it on the Mac. A window hide and a minimise are measured (Hidden and minimised, above). Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN, t-753: measured sizes by owner. The tables above give measured totals and bounds from the code: the GPU memory, the heap by node size, avatars. What an attach cannot show is which texture or which caller owns a block: the per-resource trace and the malloc-caller history need a fresh start of the app, which a job could not do while the owner's copy is running, as a second copy shared its settings file; `--data-dir` now gives a copy its own (t-763).
 - OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
 
@@ -119,5 +135,7 @@ Each is step 4 above, taken by the owner or by a job once a script may press key
 
 | Cause | At rest | Target | Ticket |
 |---|---|---|---|
-| Triple-buffered swap chain sized to the window | 88 MB of 121 MB | Release the drawable surfaces while the window is hidden or minimised; footprint hidden ≤ 40 MB | t-739. The swap chain is Rune's, so the fix may be a Rune issue, shown to the owner first (`app.md`, The toolkit) |
+| Triple-buffered swap chain sized to the window | 88 MB of 121 MB; 32 MB hidden, 63 MB minimised | Release the drawable surfaces while the window is hidden or minimised; footprint hidden and minimised ≤ 40 MB | Measured in t-739: the swap chain is Rune's. The fix is the Rune issue below; t-924 meets the target once Rune ships it |
 | malloc fragmentation | 8 MB | None yet: below the budget's margin | |
+
+Rune issue for the owner to read before it goes out (not filed; design shows it to the owner and files it, and t-924 links it). Title: "Release a hidden or minimised macOS window's drawables". Body: "A window's `CAMetalLayer` holds three drawables at its full pixel size (`maximumDrawableCount` 3, set in `rune-gpu` `metal/surface.rs`). For a window of 3600 × 2260 pixels that is 95 MB of a 127 MB app. When the window hides, Rune shrinks `drawableSize` to 1 × 1 (`HiddenDrawable`), and Core Animation drops two of them, but the last one presented stays, shared with WindowServer: 32 MB, and the app holds 67 MB hidden. When the window is minimised, Rune keeps the layer as it is and two drawables stay: 63 MB, 99 MB in all, unchanged after 4 minutes. Measured with `footprint -p` and `vmmap`, which names each one `CAMetalLayer Display Drawable`, 3600x2260. Without them the app would hold about 35 MB in either state. `App::release_gpu_when_closed` reaches 25 MB hidden, but it rebuilds the window and the GPU device on every reopen and does nothing on a minimise. Ask: while a window is hidden or minimised, let the layer hold no window-sized drawable (on hide and on minimise; for example by also clearing the layer's `contents`, or unconfiguring the surface while keeping the window and the device), and restore the size before the next show so the first frame back is drawn at full size with no flicker. On by default or an `App` option, either serves." OPEN until filed.

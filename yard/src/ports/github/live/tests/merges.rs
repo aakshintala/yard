@@ -43,7 +43,7 @@ fn one_ticket_router(line: &str) -> Reply {
 /// merge, on fake git and a fake job runner, against the live adapter on the
 /// HTTP stub. Every row logged for the ticket is counted.
 #[test]
-fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
+fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     let stub = Stub::serve(one_ticket_router);
     let h = harness(&stub, "conductor");
     let ticket = h
@@ -121,13 +121,14 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_seven_calls() {
         .iter()
         .filter(|(_, call)| call.ticket == Some(ticket))
         .count();
-    // The behaviour review is a second pass at the review step: one more PR read.
+    // The reviews run before the push, so they read no PR: the first PR read is
+    // the CI wait's.
     // Green CI with no rerun recorded lists the commit's Actions runs once.
     // The build brief reads main's CI once for its known failing tests: two
     // more, and two for main's head and its push runs, as checks that all
     // finished are not main's state while a push run on the head waits (t-717).
     // The merge step writes the PR's title and body again: two more.
-    assert_eq!(for_ticket, 27, "{:?}", stub.lines());
+    assert_eq!(for_ticket, 21, "{:?}", stub.lines());
     assert_eq!(calls.len(), for_ticket, "a call was logged for no ticket");
 }
 
