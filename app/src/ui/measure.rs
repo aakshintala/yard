@@ -649,7 +649,8 @@ mod tests {
             serve_threads(fake, "flaky-tests", 75)
         });
         rt.update(|st, _| home::refresh(st));
-        until(&mut rt, |st| {
+        // Only a hang should end this wait, not a busy host.
+        until_within(&mut rt, std::time::Duration::from_secs(300), |st| {
             matches!(st.measure.as_ref().map(|r| r.step), Some(Step::In { .. }))
         });
         assert_eq!(
@@ -659,13 +660,30 @@ mod tests {
         );
         // The list is sent back to the foot only with every page in and the list at its top.
         let offset = |rt: &mut Rt| rt.scroll_offset_f64("channel-list").map(|o| o.1);
-        // The budget is counted in frames, not seconds: turning round takes three trips of EVERY
-        // simulated seconds (about 900 frames), and a busy host slows each frame, not their number.
-        // Ten trips leave room for a page read that lands a trip late.
+        let out = |rt: &mut Rt| {
+            let mut out = false;
+            rt.update(|st, _| out = channel::older_out(st));
+            out
+        };
+        // Simulated time moves only when no older page is being read: a read runs on a worker
+        // thread and lands on a frame, so a frame drawn meanwhile would count a trip that the
+        // page could not yet answer, and a busy host would decide the outcome. The frame count
+        // is also bounded: turning round takes three trips of EVERY simulated seconds (about 900
+        // frames); ten trips leave room for a page that lands a trip late.
         let budget = (10.0 * EVERY * 60.0) as usize;
         let mut frames = 0;
         let mut before = offset(&mut rt);
         while !matches!(step_of(&mut rt), Step::In { up: true, .. }) {
+            let waited = std::time::Instant::now();
+            while out(&mut rt) {
+                // A frame that moves no time delivers the landed page.
+                rt.frame(0.0);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                assert!(
+                    waited.elapsed() < std::time::Duration::from_secs(300),
+                    "the older page never landed"
+                );
+            }
             before = offset(&mut rt);
             rt.frame(1.0 / 60.0);
             std::thread::sleep(std::time::Duration::from_millis(5));

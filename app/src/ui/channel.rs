@@ -325,6 +325,12 @@ pub(super) fn list_reach(st: &mut State) -> Option<([f32; 2], bool)> {
     Some((c.reach.get()?, c.next_before.is_some() || c.older))
 }
 
+/// Whether a read of older threads is out: a test waits for it to land before the next frame.
+#[cfg(test)]
+pub(super) fn older_out(st: &mut State) -> bool {
+    find(st).is_some_and(|c| c.older)
+}
+
 /// Opens `place` from Home, and reads its threads.
 pub fn open(st: &mut State, place: Place) {
     open_as(st, place, false);
