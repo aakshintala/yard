@@ -368,7 +368,7 @@ pub(in crate::ports::job_runner) struct Left {
     pub running: Vec<i32>,
     /// Orphans of this user that began while the check ran and whose
     /// environment the host would not show, so they could not be told from
-    /// the check's own.
+    /// the check's own. Always empty on Linux ([`may_be_the_checks`]).
     pub unread: Vec<i32>,
 }
 
@@ -539,8 +539,8 @@ fn process_table() -> Result<Vec<Row>, PortError> {
 }
 
 /// The live processes of this user, zombies and this one left out, whose
-/// environment holds the entry `mark`; and, with `since`, those orphaned to
-/// init that began within `since` of now and whose environment cannot be read.
+/// environment holds the entry `mark`; and, with `since`, those whose
+/// environment cannot be read that may be the check's ([`may_be_the_checks`]).
 fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), PortError> {
     let out = Command::new("ps")
         .args(["-A", "-o", "pid=,ppid=,uid=,stat=,etime="])
@@ -574,18 +574,28 @@ fn marked(mark: &[u8], since: Option<Duration>) -> Result<(Vec<i32>, Vec<i32>), 
         match environ(pid) {
             Some(env) if env.split(|b| *b == 0).any(|e| e == mark) => found.push(pid),
             Some(_) => {}
-            None => {
-                // One second of slack: `ps` gives the age in whole seconds.
-                let young = since
-                    .zip(etime_secs(age))
-                    .is_some_and(|(since, age)| age <= since.as_secs() + 1);
-                if ppid == 1 && young {
-                    unread.push(pid);
-                }
-            }
+            None if may_be_the_checks(ppid, age, since) => unread.push(pid),
+            None => {}
         }
     }
     Ok((found, unread))
+}
+
+/// Whether a process whose environment could not be read may still be one
+/// the check left: an orphan of init that began within `since` of now, `ps`
+/// giving its parent `ppid` and its age `age`. Never on Linux: the check's
+/// supervisor adopts its orphans ([`adopt_orphans`]), so none of them is
+/// handed to init, and an unread environment there is mostly a process that
+/// ended between `ps` and the read, often another check's or test's (t-995).
+fn may_be_the_checks(ppid: i32, age: &str, since: Option<Duration>) -> bool {
+    if cfg!(target_os = "linux") {
+        return false;
+    }
+    // One second of slack: `ps` gives the age in whole seconds.
+    let young = since
+        .zip(etime_secs(age))
+        .is_some_and(|(since, age)| age <= since.as_secs() + 1);
+    ppid == 1 && young
 }
 
 /// The seconds in a `ps` elapsed time, `[[dd-]hh:]mm:ss`.
@@ -725,6 +735,22 @@ mod tree_tests {
         assert_eq!(etime_secs("01:02:03"), Some(3723));
         assert_eq!(etime_secs("2-01:02:03"), Some(2 * 86_400 + 3723));
         assert_eq!(etime_secs("x"), None);
+    }
+
+    /// t-995: on Linux a young orphan of init whose environment cannot be
+    /// read is not the check's (its supervisor adopts the check's orphans):
+    /// it is most often another test's process that ended mid-scan. Elsewhere
+    /// it may be, and is told; an old one or one with a parent never is.
+    #[test]
+    fn an_unread_orphan_counts_for_the_check_only_off_linux() {
+        let ran = Some(Duration::from_secs(5));
+        assert_eq!(
+            may_be_the_checks(1, "00:03", ran),
+            !cfg!(target_os = "linux")
+        );
+        assert!(!may_be_the_checks(1, "00:30", ran));
+        assert!(!may_be_the_checks(42, "00:03", ran));
+        assert!(!may_be_the_checks(1, "00:03", None));
     }
 
     #[test]
