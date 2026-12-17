@@ -34,10 +34,12 @@ fn open_overlap(rows: &[EventRow]) -> Option<OpenOverlap> {
 
 /// The wait a ticket behind `ahead` takes, at `step`.
 fn overlap_wait(step: Step, ahead: TicketId, files: &[String]) -> Halt {
-    Halt::Wait(
-        step,
-        Wait::Overlap(format!("waits for {ahead} ({})", files.join(", "))),
-    )
+    Halt::Wait(step, overlap_on(ahead, files))
+}
+
+/// What a ticket waiting for `ahead` over `files` waits on.
+fn overlap_on(ahead: TicketId, files: &[String]) -> Wait {
+    Wait::Overlap(format!("waits for {ahead} ({})", files.join(", ")))
 }
 
 /// A ticket that may be ahead of the one deciding, as it stands now.
@@ -92,6 +94,24 @@ impl Conductor<'_> {
         };
         self.append(ticket, &event)?;
         Err(overlap_wait(step, ahead, &overlap))
+    }
+
+    /// The wait a ticket in an open overlap wait shows at `step` in place of
+    /// a wait for checks, after ending the wait if it ends now. GitHub starts
+    /// no run on its conflicting PR and the ticket does not merge main on
+    /// purpose, so no CI-missing timer runs while it waits (t-991).
+    pub(super) fn overlap_holds(
+        &self,
+        ticket: TicketId,
+        step: Step,
+    ) -> Result<Option<Position>, ConductorError> {
+        self.settle_overlap(ticket)?;
+        Ok(
+            open_overlap(&self.store.events(ticket)?).map(|open| Position::Wait {
+                step,
+                on: overlap_on(open.behind, &open.files),
+            }),
+        )
     }
 
     /// Before a merge of main: end the ticket's open overlap wait when the

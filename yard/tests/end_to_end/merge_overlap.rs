@@ -417,3 +417,29 @@ fn a_wait_that_ends_on_a_merge_is_followed_by_the_repair_not_another_wait() {
     assert_eq!(times(&world, b, "merge.overlap_wait"), 1);
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
 }
+
+/// t-991: a ticket in an overlap wait runs no CI-missing timer. GitHub has
+/// no run for its conflicting PR and the ticket waits on purpose, so a read
+/// of the PR as no checks with an unknown mergeable state, past the window,
+/// stays the overlap wait.
+#[test]
+fn a_ticket_in_an_overlap_wait_does_not_park_ci_missing() {
+    let world = World::new();
+    let a = ahead(&world, &["src/widget.rs"]);
+    let b = behind(&world, &["src/widget.rs"]);
+    let report = world.run(b);
+    assert!(overlap_detail(&report).is_some(), "{report:?}");
+
+    // GitHub shows the PR's mergeable state as unknown again, no checks.
+    let mut snapshot = FakeGitHub::snapshot(&pushed(&world, b), CheckState::Pending);
+    snapshot.checks.clear();
+    snapshot.mergeable = Mergeable::Unknown;
+    world.github.set_pr(PrNumber(2), snapshot).unwrap();
+
+    world.clock.advance(Duration::from_secs(2 * 60 * 60));
+    let report = world.run(b);
+    assert!(
+        !matches!(report.outcome, Outcome::Park(_)),
+        "parked while waiting for {a}: {report:?}"
+    );
+}

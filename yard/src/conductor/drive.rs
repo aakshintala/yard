@@ -666,19 +666,23 @@ impl Conductor<'_> {
             }
             // Position is pure, so the window is judged here, against the
             // record the park is written to: a PR with no check is a wait until
-            // the window since the push has run out.
+            // the window since the push has run out. A ticket in an overlap
+            // wait shows that wait and runs no window (t-991).
             let position = match derived.position {
                 Position::Wait {
                     step: Step::WaitCi,
                     on: Wait::Pr(PrWait::NoChecks { mergeable }),
-                } => match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                    Some(report) => {
-                        return Ok(Report {
-                            outcome: Outcome::Park(report),
-                            alerts,
-                        });
-                    }
-                    None => derived.position,
+                } => match self.overlap_holds(ticket.id, Step::WaitCi)? {
+                    Some(wait) => wait,
+                    None => match self.park_ci_missing(ticket.id, &facts, mergeable)? {
+                        Some(report) => {
+                            return Ok(Report {
+                                outcome: Outcome::Park(report),
+                                alerts,
+                            });
+                        }
+                        None => derived.position,
+                    },
                 },
                 position => position,
             };
