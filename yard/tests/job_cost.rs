@@ -5,6 +5,7 @@
 //! tests use). The job's result is stored as the conductor stores it, and
 //! the row is read back: `cost_usd`, `cost_source` and `harness`.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -14,8 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use yard::config::Harness;
 use yard::ports::clock::SystemClock;
-use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner};
+use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner, Model};
 use yard::ports::job_runner::{JobHandle, JobKind, JobRunner, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::Tier;
@@ -31,6 +33,15 @@ fn streams() -> PathBuf {
 
 /// A live runner over the job dirs under `root/state`.
 fn runner(root: &Path) -> LiveJobRunner {
+    runner_with(root, Default::default(), Default::default())
+}
+
+/// A live runner over `models`, with the harnesses of `table`.
+fn runner_with(
+    root: &Path,
+    models: HashMap<(JobKind, Tier), Vec<Model>>,
+    table: BTreeMap<String, Harness>,
+) -> LiveJobRunner {
     hermetic::no_rustc_wrapper(root);
     LiveJobRunner::new(LiveConfig {
         builds: None,
@@ -46,7 +57,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         path: "/usr/bin:/bin".into(),
         state: root.join("state"),
         briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
-        models: Default::default(),
+        models,
         check: "true".to_string(),
         check_tests: None,
         format: None,
@@ -65,7 +76,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         job_timeout: None,
         session_keep_days: 60,
         harness: Harnesses {
-            table: Default::default(),
+            table,
             idle_secs: 3600,
             tool_idle_secs: 3600,
             refuse: Vec::new(),
@@ -441,14 +452,41 @@ fn a_review_job_with_a_picked_model_that_never_started_records_a_harness() {
     assert!(row.1.is_some(), "model set, harness null: {row:?}");
 }
 
-/// t-932: a review or verify job picked on either harness, ended before its
-/// runner reported, keeps the harness recorded at the pick, and its cost
-/// reads as unknown: `cost_usd` null with `cost_source` `none`.
+/// t-932: a review or verify job whose model the real picker chose on either
+/// harness, ended before its runner reported, keeps the harness the pick
+/// named, and its cost reads as unknown: `cost_usd` null with `cost_source`
+/// `none`. The pick runs through `LiveJobRunner`, not a hand-made model.
 #[test]
 fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
-    use yard::ports::job_runner::JobModel;
+    use yard::ports::job_runner::{JobSpec, LaneJob, QuotaView};
     use yard::store::Held;
     let root = scratch("picked");
+    let entry = |model: &str, harness: &str| Model {
+        model: model.to_string(),
+        effort: None,
+        family: model.to_string(),
+        provider: format!("model:{model}"),
+        quota_key: None,
+        harness: Some(harness.to_string()),
+    };
+    let harness = |prefix: &str| Harness {
+        program: "true".to_string(),
+        models: vec![prefix.to_string()],
+        carries_env: true,
+    };
+    let mut models = HashMap::new();
+    for kind in [JobKind::Review, JobKind::Verify] {
+        let list = vec![
+            entry("claude-haiku-5-5", "claude"),
+            entry("fiber/m", "fiber"),
+        ];
+        models.insert((kind, Tier::Normal), list);
+    }
+    let table = BTreeMap::from([
+        ("claude".to_string(), harness("claude-")),
+        ("fiber".to_string(), harness("fiber/")),
+    ]);
+    let runner = runner_with(&root, models, table);
     let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
     let ticket = store
         .new_ticket(&NewTicket {
@@ -469,13 +507,39 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
     let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
     let mut rows = Vec::new();
     for kind in [JobKind::Review, JobKind::Verify] {
-        for (harness, model) in [("claude", "claude-haiku-5-5"), ("fiber", "fiber/m")] {
-            let job = store.new_job(run, ticket, kind).unwrap();
-            let picked = JobModel {
-                harness: Some(harness.to_string()),
-                ..JobModel::of(model, "f")
+        // Marking one harness out leaves the pick the other's entry.
+        for (harness, skip) in [("claude", "fiber"), ("fiber", "claude")] {
+            let tier = Tier::Normal;
+            let spec = JobSpec {
+                ticket,
+                ticket_kind: TicketKind::Task,
+                kind,
+                worktree: root.join("worktree"),
+                brief: "Add the widget".to_string(),
+                revision: 1,
+                findings: Vec::new(),
+                authors: Vec::new(),
+                builder: None,
+                tier,
+                repair: None,
+                conflict: None,
+                merge_review: None,
+                activation: None,
+                docs: String::new(),
+                not_harness: vec![skip.to_string()],
+                token: None,
+                quota: QuotaView::default(),
+                models: None,
+                head: None,
+                slot: None,
+                command: None,
+                builds: None,
+                lane: LaneJob::default(),
+                token_limit: None,
             };
-            store.set_job_model(job.id, &picked, Tier::Normal).unwrap();
+            let picked = runner.pick(&spec).unwrap().chosen.unwrap();
+            let job = store.new_job(run, ticket, kind).unwrap();
+            store.set_job_model(job.id, &picked, tier).unwrap();
             let held = Held {
                 ticket,
                 holder: "host",
@@ -495,6 +559,7 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
         }
     }
     let _ = fs::remove_dir_all(&root);
+    assert_eq!(rows.len(), 4);
     for (kind, harness, row) in rows {
         assert_eq!(row.0.as_deref(), Some(harness), "{kind:?} on {harness}");
         assert_eq!(
