@@ -639,5 +639,9 @@
       "activity": []
     }
   ],
-  "next_before": null
+  "next_before": null,
+  "unread": {
+    "count": 5,
+    "oldest": 1
+  }
 }
