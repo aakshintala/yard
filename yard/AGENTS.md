@@ -4,7 +4,7 @@
 
 ## Before editing a module
 
-Read its entry in `docs/contracts.md`, the module map. Each entry says what the module holds and what it may be edited for, and the file holds the rules for changing a contract, a port, `src/types.rs` or a migration. Put new code where the map says it belongs.
+Read the module's `//!` header before editing it: it says what the file holds and what it may be edited for. Put new code where a header says it belongs. The rules for changing a contract, a port, `src/types.rs` or a migration are in `docs/contracts.md`.
 
 `briefs/` holds every word a job or activation is told, with `{{placeholders}}`; `docs/design/repos.md` lists which brief is added to what.
 

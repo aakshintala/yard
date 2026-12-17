@@ -1,3 +1,9 @@
+//! The arguments of `yard ticket` and of the board's commands (`post`, `read`,
+//! `answer`, `react`, `unpark`, `search`, ...): what clap parses for each.
+//!
+//! Edit it for: A new `yard ticket` subcommand or a new flag on one of these
+//! commands.
+
 use super::*;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

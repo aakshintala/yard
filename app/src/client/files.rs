@@ -1,6 +1,8 @@
 //! Files on a post (console-api.md, Amendment 2026-12-06 (12)): what a read lists of each,
 //! `POST /api/files` to upload one, `GET /api/files/{id}` for an image's bytes, and the viewer's
 //! address for any other kind.
+//!
+//! An upload goes through `Fetch::upload`.
 
 use serde::Deserialize;
 

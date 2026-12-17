@@ -5,6 +5,12 @@
 //! The file gives each default; a stored value replaces it at its next use.
 //! A pass takes the config in force when it starts, so a running job keeps
 //! what it started with and the next job takes the new value.
+//!
+//! Holds: Operating settings (`docs/design/settings.md`): the keys `yard set`
+//! takes and their bounds, the pool, the config in force (the file with every
+//! set value), the check at start.
+//!
+//! Edit it for: A key joining the list, a bound.
 
 use std::collections::BTreeSet;
 

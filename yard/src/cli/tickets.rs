@@ -1,3 +1,9 @@
+//! The `yard ticket` and `yard commitment` commands: create, show, mark, hold,
+//! set and list tickets, their waits and holds, `ready`, `flake list`, and the
+//! lines they print.
+//!
+//! Edit it for: A change to what a ticket command does or prints.
+
 use super::*;
 
 pub(super) fn commitment_command(

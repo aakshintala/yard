@@ -9,6 +9,9 @@
 //! reads of the listed tables and refuses everything else. A role's journal
 //! lines are its own: a role's search shows only its own, and its query
 //! reads `journal` only through the view `journal_own`.
+//!
+//! Edit it for: What can be searched or queried (`docs/design/roles.md`,
+//! section 10).
 
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};

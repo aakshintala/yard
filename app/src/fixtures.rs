@@ -1,5 +1,7 @@
 //! The console's own fixtures, one file per read under `src/fixtures/`, and a fake console that
 //! serves them.
+//!
+//! Tests only. `reads!` lists the reads it serves.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
