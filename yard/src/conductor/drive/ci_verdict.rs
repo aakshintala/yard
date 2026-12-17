@@ -180,7 +180,7 @@ impl Conductor<'_> {
     }
 
     /// The last verdict recorded on `head`.
-    fn last_verdict(
+    pub(super) fn last_verdict(
         &self,
         ticket: TicketId,
         head: &CommitSha,

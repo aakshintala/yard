@@ -528,7 +528,9 @@ fn parked_on_failed(name: &str, kind: JobKind) -> World {
 fn parked_after_the_pr_opens(name: &str) -> World {
     use crate::ports::github::CheckState;
 
-    let world = World::new(name);
+    let mut world = World::new(name);
+    // Red CI starts a fix_ci job, whose brief the world's own directory lacks.
+    world.config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     world.new_ticket("Work", &[]);
     world.github.open_with(CheckState::Failed);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
