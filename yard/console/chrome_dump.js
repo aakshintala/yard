@@ -55,9 +55,24 @@ async function stop(proc, exited, graceMs) {
    launches in all, `log`, `portMs` to wait for the port, `graceMs` between SIGTERM and SIGKILL, and `signal`, which
    ends the wait for the port early the way the timeout does. `probe(port)`, when given, must resolve once Chrome serves
    a page: Chrome that exits with a launch failure after it wrote its port, before the probe resolves, is retried too
-   (t-685). */
+   (t-685).
+   A Chrome that stays up and writes no port in `portMs` (seen on CI runners under load, t-993) is stopped and started
+   once more, in a fresh profile dir beside `profile` that replaces it in the --user-data-dir argument; `stop()`, or the
+   failure, removes that dir. When that second start fails too, the error has `infra` set and names both tries: Chrome
+   did not start, which is the host's fault and not the page's. */
 function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, portMs = 20000, graceMs = 2000, signal, probe } = {}) {
+  let first = null, fresh = null;   // the first try's failure, and the profile dir made for the second
+  const cleanup = () => { if (fresh) fs.rmSync(fresh, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }); };
   const attempt = async n => {
+    try { return await launch(n); } catch (e) {
+      if (!first) throw e;
+      cleanup();
+      const infra = new Error(`Chrome never started: first try: ${first.message}; second try, in a fresh profile dir: ${e.message}`);
+      infra.infra = true;
+      throw infra;
+    }
+  };
+  const launch = async n => {
     fs.rmSync(path.join(profile, "DevToolsActivePort"), { force: true });
     const proc = spawn(chrome, args, { stdio: ["ignore", "ignore", "pipe"], detached: true });
     let err = "";
@@ -76,11 +91,21 @@ function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, p
         got = { exit };
       } else if (served !== true) got = served;
     }
-    if (got.port) return { proc, port: got.port, stop: () => stop(proc, exited, graceMs) };
+    if (got.port) return { proc, port: got.port, stop: async () => { await stop(proc, exited, graceMs); cleanup(); } };
     if (got.error) {
       // No port in time: stop Chrome and wait for it to go, so no process outlives the caller's profile cleanup.
       await stop(proc, exited, graceMs);
-      throw got.error;
+      if (first || (signal && signal.aborted)) throw got.error;
+      first = got.error;
+      // Only a dir the arguments name can be swapped; with none, Chrome starts again in `profile`.
+      const old = `--user-data-dir=${profile}`;
+      if (args.includes(old)) {
+        fresh = fs.mkdtempSync(profile.replace(/\/+$/, "") + "-retry-");
+        args = args.map(a => a === old ? `--user-data-dir=${fresh}` : a);
+        profile = fresh;
+      }
+      log(`browser.test.js: Chrome wrote no DevTools port in ${portMs} ms, starting it once more in a fresh profile dir: ${got.error.message}`);
+      return launch(n);
     }
     // Let stderr drain after the exit, without waiting on a helper that may hold it open.
     await within(new Promise(r => proc.once("close", r)), 1000);
@@ -88,7 +113,7 @@ function launchDevtools(chrome, args, profile, { tries = 3, log = console.log, p
     e.stderr = err;
     if (n < tries && launchFailed(e)) {
       log(`browser.test.js: Chrome failed to launch (launch ${n} of ${tries}), retrying: ${err.split("\n").filter(l => LAUNCH_FAILURE.test(l))[0]}`);
-      return attempt(n + 1);
+      return launch(n + 1);
     }
     throw e;
   };
@@ -164,4 +189,8 @@ async function dumpPage(port, url, { budget, media = [], ms }) {
   } finally { if (tab) tab.close(); await page.close(); }
 }
 
-module.exports = { dumpDom, launchDevtools, launchFailed, openPage, dumpPage };
+/* The line browser.test.js prints for a failed run: INFRA when Chrome never started on either try (the host's fault),
+   FAIL for a page's (t-993). */
+const failureLine = e => `${e && e.infra ? "INFRA" : "FAIL"} headless Chrome: ${e && e.message}`;
+
+module.exports = { failureLine, dumpDom, launchDevtools, launchFailed, openPage, dumpPage };
