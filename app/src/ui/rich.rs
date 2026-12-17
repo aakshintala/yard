@@ -1265,6 +1265,29 @@ mod tests {
         }
         // An empty paragraph between two lists is the box's own and stays.
         round("- a\n\n\n- b");
+        // A loose list is one list of its items with no empty paragraph, written tight.
+        for (md, kind, tight) in [
+            ("- one\n\n- two", Block::Bullet(0), "- one\n- two"),
+            ("1. one\n\n2. two", Block::Numbered(0), "1. one\n2. two"),
+            (
+                "- one\n\n- two\n\n- three",
+                Block::Bullet(0),
+                "- one\n- two\n- three",
+            ),
+        ] {
+            let edit = from_markdown(md, &roles());
+            assert!(edit.blocks().iter().all(|b| *b == kind), "{md:?}");
+            assert!(!edit.text.split('\n').any(str::is_empty), "{md:?}");
+            let md_out = to_markdown(&edit);
+            assert_eq!(md_out, tight, "{md:?}");
+            assert!(!md_out.contains("\n\n"), "{md:?}");
+        }
+        assert_eq!(from_markdown("- one\n\n- two", &roles()).text, "one\ntwo");
+        // A list then a paragraph is one blank line apart, however many were read.
+        assert_eq!(
+            to_markdown(&from_markdown("- a\n\n- b\n\ntext", &roles())),
+            "- a\n- b\n\ntext"
+        );
         // The box counts a numbered list from 1, so a list that starts higher is read from 1.
         assert_eq!(
             to_markdown(&from_markdown("5. first\n6. second", &roles())),

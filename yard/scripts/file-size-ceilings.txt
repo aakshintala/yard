@@ -1667,7 +1667,7 @@
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 1928 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
-1600 app/src/ui/rich.rs
+1623 app/src/ui/rich.rs
 # t-978: grew 1500 -> 1502 lines
 1502 yard/tests/end_to_end.rs
 # t-978: grew 1546 -> 1584 lines: the git port reads a directory of main (`files_in`)
