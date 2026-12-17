@@ -250,6 +250,7 @@ fn reread(st: &mut State) {
         match answer {
             Ok(mut lists) => {
                 let origin = home.origin.clone();
+                channel::direct::hold(st, &mut lists.nav);
                 mark::want(st, &origin, &lists.nav);
                 let Some(home) = find(st) else {
                     return;
