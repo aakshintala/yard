@@ -127,13 +127,15 @@ impl Conductor<'_> {
 
     /// Merge main into the worktree before a check runs again: a clean
     /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
-    /// goes to the merge repair, the merge left in progress for its job.
+    /// goes to the merge repair, the merge left in progress for its job, or
+    /// waits at `step` for an overlapping ticket ahead.
     /// `false` when the branch already holds main's head.
     pub(super) fn merge_main_before_rerun(
         &self,
         ticket: TicketId,
+        step: Step,
         worktree: &Worktree,
-    ) -> Result<bool, ConductorError> {
+    ) -> Result<bool, Halt> {
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
@@ -142,7 +144,7 @@ impl Conductor<'_> {
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket, worktree, main, paths)?;
+                self.start_merge_repair(ticket, step, worktree, main, paths)?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -167,6 +169,7 @@ impl Conductor<'_> {
         facts: &Facts,
         pushed: &CommitSha,
         command: &str,
+        step: Step,
     ) -> Result<bool, Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         // A merge of main a pass made for an earlier merge check and died
@@ -201,7 +204,7 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, worktree, main, paths)?;
+                self.start_merge_repair(ticket.id, step, worktree, main, paths)?;
                 return Ok(false);
             }
         };
@@ -345,13 +348,19 @@ impl Conductor<'_> {
     /// conflicted file the repo's `generated` matches is first resolved to
     /// main's copy, never merged as text: the repair regenerates it
     /// (repos.md section 2).
+    ///
+    /// An open ticket ahead that changes one of the other files holds the
+    /// repair: the merge is dropped and the ticket waits at `step`
+    /// (conductor-holes.md section 4, "Overlap waits for the ticket ahead").
     pub(super) fn start_merge_repair(
         &self,
         ticket: TicketId,
+        step: Step,
         worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
-    ) -> Result<(), ConductorError> {
+    ) -> Result<(), Halt> {
+        self.overlap_gate(ticket, step, worktree, &files)?;
         let generated = self.generated_files(&files);
         let after_job = self.store.jobs(ticket)?.last().map(|job| job.id);
         // Recorded before the index changes: a pass that stops after this

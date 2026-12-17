@@ -1489,3 +1489,7 @@
 1925 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
+# t-948: the fake git answers changed_paths per branch, for the overlap wait tests
+1836 yard/src/ports/git/fake.rs
+# t-948: the conductor config literal gains overlap_wait
+2903 yard/tests/job_end.rs

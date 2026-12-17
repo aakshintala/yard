@@ -121,7 +121,7 @@ impl Conductor<'_> {
                 );
                 return Err(Halt::Wait(step, Wait::MainRed(what)));
             }
-            if self.merge_main_before_rerun(ticket.id, worktree)? {
+            if self.merge_main_before_rerun(ticket.id, step, worktree)? {
                 return Ok(());
             }
         }
@@ -236,7 +236,11 @@ impl Conductor<'_> {
     /// [`Self::step`]'s `RerunCi` arm, in its own frame (t-470).
     pub(super) fn rerun_ci_step(&self, at: StepRun<'_>) -> Result<(), Halt> {
         let StepRun {
-            ticket, facts, pr, ..
+            step,
+            ticket,
+            facts,
+            pr,
+            ..
         } = at;
         let worktree = need(&facts.worktree, "a worktree")?;
         // A head the record does not give comes first: a merge a pass
@@ -294,7 +298,7 @@ impl Conductor<'_> {
                 }
             }
         }
-        if self.merge_main_before_rerun(ticket.id, worktree)? {
+        if self.merge_main_before_rerun(ticket.id, step, worktree)? {
             return Ok(());
         }
         // Main is in the branch: a check no rerun can help goes to yardd's
@@ -345,6 +349,7 @@ impl Conductor<'_> {
     /// [`Self::step`]'s `MergeMain` arm, in its own frame (t-470).
     pub(super) fn merge_main_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun {
+            step,
             ticket,
             run,
             facts,
@@ -397,7 +402,7 @@ impl Conductor<'_> {
                 return Ok(());
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, worktree, main, paths)?;
+                self.start_merge_repair(ticket.id, step, worktree, main, paths)?;
                 return Ok(());
             }
             // The ruling's merge of main found main already in the

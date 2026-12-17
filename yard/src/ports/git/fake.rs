@@ -75,6 +75,8 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// `changed_paths` for one branch, over the list above.
+    changed_paths_of: RefCell<HashMap<String, Vec<String>>>,
     workflows: RefCell<Vec<String>>,
     /// What `workflow_files` returns.
     workflow_files: RefCell<Vec<WorkflowFile>>,
@@ -259,6 +261,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            changed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             remote_head: RefCell::new(None),
@@ -580,6 +583,14 @@ impl FakeGit {
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
         *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// What `changed_paths` returns for `branch` from now on.
+    pub fn set_changed_paths_of(&self, branch: &str, paths: &[&str]) {
+        let paths = paths.iter().map(|path| path.to_string()).collect();
+        self.changed_paths_of
+            .borrow_mut()
+            .insert(branch.to_string(), paths);
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
@@ -1123,7 +1134,10 @@ impl Git for FakeGit {
         Ok(self.worktree_diff.borrow().clone())
     }
 
-    fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
+    fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
+        if let Some(paths) = self.changed_paths_of.borrow().get(&worktree.branch) {
+            return Ok(paths.clone());
+        }
         Ok(self.changed_paths.borrow().clone())
     }
 
