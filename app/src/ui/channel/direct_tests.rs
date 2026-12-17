@@ -330,11 +330,19 @@ fn fifty() -> Vec<(u64, i64, &'static str, &'static str)> {
 /// Home's nav as the console gives it, with the coordinator's count of Direct threads holding an
 /// unread post at `unread`.
 fn nav_unread(unread: u32) -> String {
+    nav_counts(unread, 0)
+}
+
+/// [`nav_unread`] with the design role's count at `design`, a count the open conversation's hold
+/// does not touch.
+fn nav_counts(unread: u32, design: u32) -> String {
     let mut nav: Value =
         serde_json::from_str(include_str!("../../../../yard/console/fixtures/nav.json")).unwrap();
     for d in nav["direct"].as_array_mut().unwrap() {
-        if d["role"] == "coordinator" {
-            d["unread"] = unread.into();
+        match d["role"].as_str() {
+            Some("coordinator") => d["unread"] = unread.into(),
+            Some("design") => d["unread"] = design.into(),
+            _ => {}
         }
     }
     nav.to_string()
@@ -342,9 +350,14 @@ fn nav_unread(unread: u32) -> String {
 
 /// The coordinator's unread count as Home last read it, which its row and the sidebar draw.
 fn drawn_unread(rt: &mut Runtime<State>) -> Option<u32> {
-    read(rt, |st| {
+    drawn_role(rt, "coordinator")
+}
+
+/// `role`'s unread count as Home last read it.
+fn drawn_role(rt: &mut Runtime<State>, role: &'static str) -> Option<u32> {
+    read(rt, move |st| {
         home::nav_now(st)
-            .and_then(|n| n.direct.iter().find(|d| d.role == "coordinator"))
+            .and_then(|n| n.direct.iter().find(|d| d.role == role))
             .map(|d| d.unread)
     })
 }
@@ -488,6 +501,10 @@ fn a_post_that_arrives_at_the_foot_is_marked_seen_when_drawn_and_never_counted_u
         more.push((last + 1, 60, "coordinator", "New."));
         fake.serve("/api/topics/90", standing(&more));
         fake.serve("/api/nav", nav_unread(1));
+        // The nav read once the new post's tell has answered: the post is not unread, and the
+        // design role's count is 2, a change the hold of the coordinator's count does not touch,
+        // so it shows only if that read's answer is applied.
+        fake.after_write("POST /api/topics/90/seen", "/api/nav", nav_counts(0, 2));
         fake.hold_reads("/api/topics/90");
         rt.update(|st, _| {
             home::tick(st);
@@ -511,8 +528,14 @@ fn a_post_that_arrives_at_the_foot_is_marked_seen_when_drawn_and_never_counted_u
             }
             assert!(start.elapsed().as_secs() < 10, "long={long} size={size:?}: not marked seen");
         }
-        // And the nav is read again after the answer, which says it is not unread.
-        until(&mut rt, |st| !home::reading(st));
+        // And the nav is read again after the answer, and that answer is what Home draws: the
+        // design role's count changed in it. Before the tell of the new post it was 0.
+        assert_eq!(drawn_role(&mut rt, "design"), Some(0), "long={long} size={size:?}");
+        until(&mut rt, |st| {
+            home::nav_now(st)
+                .and_then(|n| n.direct.iter().find(|d| d.role == "design"))
+                .is_some_and(|d| d.unread == 2)
+        });
         assert_eq!(drawn_unread(&mut rt), Some(0), "long={long} size={size:?}: count at the end");
         assert!(navs(&fake) > before + 1, "long={long} size={size:?}: nav read again after seen");
         assert!(read(&mut rt, laid_out) == Some(last + 1));
