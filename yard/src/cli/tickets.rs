@@ -314,8 +314,18 @@ pub(super) fn ticket_command(
             ticket,
             note,
             into,
+            split,
             by,
         }) => {
+            if let Some(split) = split {
+                guard().map_err(CliError::Service)?;
+                let slices: serde_json::Value = serde_json::from_str(split)
+                    .map_err(|error| CliError::Usage(format!("--split is not JSON: {error}")))?;
+                let filed = store.split_by_hand(*ticket, named(by)?, &slices)?;
+                let names: Vec<String> = filed.iter().map(ToString::to_string).collect();
+                let text = format!("{ticket} split into {}", names.join(", "));
+                return Output::new(json!({"ticket": ticket, "slices": filed}), text);
+            }
             let event = Event::CloseRequested {
                 reason: note.clone(),
                 by: named(by)?.to_string(),

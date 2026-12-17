@@ -161,7 +161,68 @@ impl Store {
         close: impl FnOnce(&[TicketId]) -> Vec<(String, Value)>,
     ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
-            let parent = self.ticket(held.ticket)?;
+            self.file_slices(held.ticket, rows, slices, estimate, close)
+        })
+    }
+
+    /// The triage role's split by hand, at a `too_big` park: the same filing
+    /// as [`Store::file_split`], in one transaction with the parent's close
+    /// request, so the slices are recorded as slices (no questions step
+    /// splits them again), the parent's dependents wait on the last slice,
+    /// and the parent closes "split into ...". Only the repo's triage role
+    /// may, and only while `ticket` is parked `too_big`. `slices` is the
+    /// questions form's `split` list. Returns the slices in order.
+    pub fn split_by_hand(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        slices: &Value,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        let refuse = |reason: String| StoreError::Refused { ticket, reason };
+        let faults = slice_faults(slices);
+        if !faults.is_empty() {
+            return Err(refuse(faults.join("; ")));
+        }
+        let slices: Vec<Slice> = serde_json::from_value(slices.clone())?;
+        let tx = self.transaction()?;
+        let rows = self.events(ticket)?;
+        if super::decisions::open_park(&rows) != Some(crate::conductor::ParkReason::TooBig) {
+            return Err(refuse(format!(
+                "{ticket} is not parked too_big: only a ticket parked too_big is split by hand"
+            )));
+        }
+        let repo = self.ticket(ticket)?.repo;
+        let taker = self.routing.taker_in("too_big", None, Some(&repo));
+        if by != taker {
+            return Err(refuse(format!(
+                "{ticket} is parked too_big: only {taker}, the repo's triage role, splits it"
+            )));
+        }
+        let filed = self.file_slices(ticket, &[], &slices, 0, |filed| {
+            let named: Vec<String> = filed.iter().map(ToString::to_string).collect();
+            let close = crate::conductor::Event::CloseRequested {
+                reason: format!("split into {}", named.join(", ")),
+                by: by.to_string(),
+            };
+            close.to_record().into_iter().collect()
+        })?;
+        tx.execute("DELETE FROM claims WHERE ticket_id = ?1", [ticket.0])?;
+        tx.commit()?;
+        Ok(filed)
+    }
+
+    /// The filing of [`Store::file_split`], inside the caller's transaction.
+    fn file_slices(
+        &self,
+        parent: TicketId,
+        rows: &[(String, Value)],
+        slices: &[Slice],
+        estimate: u32,
+        close: impl FnOnce(&[TicketId]) -> Vec<(String, Value)>,
+    ) -> Result<Vec<TicketId>, StoreError> {
+        {
+            let held_ticket = parent;
+            let parent = self.ticket(parent)?;
             let mut filed: Vec<TicketId> = Vec::new();
             for (n, slice) in slices.iter().enumerate() {
                 let body = format!(
@@ -224,14 +285,14 @@ impl Store {
                 self.append_event(*slice, TICKET_SPLIT, &split)?;
             }
             for (name, payload) in rows {
-                self.append_event(held.ticket, name, payload)?;
+                self.append_event(held_ticket, name, payload)?;
             }
-            self.append_event(held.ticket, TICKET_SPLIT, &split)?;
+            self.append_event(held_ticket, TICKET_SPLIT, &split)?;
             for (name, payload) in close(&filed) {
-                self.append_event(held.ticket, &name, &payload)?;
+                self.append_event(held_ticket, &name, &payload)?;
             }
             Ok(filed)
-        })
+        }
     }
 }
 

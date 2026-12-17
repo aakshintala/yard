@@ -205,3 +205,60 @@ fn the_questions_job_is_told_the_repos_split_lines() {
 struct GeneratedList {
     generated: Vec<yard::config::Generated>,
 }
+
+#[test]
+fn a_hand_split_at_the_too_big_park_files_slices_that_stay_slices_and_keeps_dependents() {
+    let world = World::new();
+    let parent = world.ticket(TicketKind::Task, &[]);
+    let dependent = world.ticket(TicketKind::Task, &[parent]);
+    world.git.set_branch_lines(&[("src/widget.rs", 1_500, 500)]);
+    let Outcome::Park(report) = world.run(parent).outcome else {
+        panic!("expected a park: {:?}", world.record(parent));
+    };
+    assert_eq!(report.reason, ParkReason::TooBig);
+    let slices = serde_json::json!([
+        {"title": "the store", "body": "Build it.", "leaves": "main green"},
+        {"title": "the step", "body": "Use it.", "leaves": "main green"},
+    ]);
+    // Only the repo's triage role splits.
+    let refused = world
+        .store
+        .split_by_hand(parent, "flywheel", &slices)
+        .unwrap_err();
+    assert!(refused.to_string().contains("triage role"), "{refused}");
+    let triage = ParkRouting::default().taker_in("too_big", None, Some(REPO));
+    let filed = world.store.split_by_hand(parent, &triage, &slices).unwrap();
+
+    assert_eq!(filed.len(), 2);
+    // The slices are slices, so the questions step never splits them again.
+    assert!(filed.iter().all(|id| world.store.is_slice(*id).unwrap()));
+    assert!(
+        world
+            .store
+            .blocked_by(filed[1])
+            .unwrap()
+            .contains(&filed[0])
+    );
+    assert!(
+        world
+            .store
+            .blocked_by(dependent)
+            .unwrap()
+            .contains(&filed[1])
+    );
+    assert!(
+        world
+            .record(parent)
+            .contains(&"close.requested".to_string())
+    );
+    // Not at any other time.
+    let other = world.ticket(TicketKind::Task, &[]);
+    let refused = world
+        .store
+        .split_by_hand(other, &triage, &slices)
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("not parked too_big"),
+        "{refused}"
+    );
+}
