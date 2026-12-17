@@ -295,7 +295,7 @@ Two larger designs were weighed and left until the data asks for them:
 | contracts.md Store | Waiting cause `release_red` on reason `merge`; condition `release:<repo>` |
 | contracts.md Service | A red main holds merges and no start, unless the repo's `red_main_holds_merges` is `false`; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Service | A red release run holds a repo's merges until a later counting run passes; a `fixes_main` ticket merges through it; the read and its limits |
-| contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
+| `src/conductor/event.rs` | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones` (read once, to seed the `milestones` table); `[repos."<owner>/<name>"] red_main_holds_merges`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels`; `[repos."<owner>/<name>".release_hold]` `workflow`, `events`, `jobs` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |

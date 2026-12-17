@@ -4,6 +4,12 @@
 //! Every component holds a [`Live`] and reads the config in force at each
 //! use with [`Live::get`], never a copy taken at start. What one use reads
 //! it keeps to its end: a running job keeps the config it started with.
+//!
+//! Holds: The config in force (`Live`), which every component of `yardd` reads
+//! at each use; `yard config reload` and its `config.reloaded` record
+//! (`docs/design/settings.md`).
+//!
+//! Edit it for: What a reload checks, refuses or records.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, PoisonError, RwLock};

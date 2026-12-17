@@ -1,3 +1,10 @@
+//! The live adapters a command runs a ticket with outside `yardd`: git, GitHub
+//! and the job runner for a repo, built from the config, and the name a
+//! `--direct` record carries.
+//!
+//! Edit it for: A new port the command line builds, or a change to how one is
+//! built from the config.
+
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.

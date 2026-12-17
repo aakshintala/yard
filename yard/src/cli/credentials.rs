@@ -1,3 +1,9 @@
+//! `yard credential`, git's credential helper: it answers git's request for
+//! `github.com` with a token from `yardd`, read from the caller's token only when
+//! the request uses it.
+//!
+//! Edit it for: A change to how git is given a token.
+
 use super::*;
 
 /// `yard credential`: read git's request from `input` and answer it through

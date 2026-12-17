@@ -2,6 +2,12 @@
 //! settles its ticket (`ticket`), or sets a rule every ticket in a repo must
 //! follow (`repo`) until the change that writes it into the repo's document
 //! merges. A `repo` decision's state is read from the store, never stored.
+//!
+//! Holds: A decision post's reach: the checks of `yard post --kind
+//! decision --reach`, the document ticket filed in the post's transaction,
+//! `repo` decision states.
+//!
+//! Edit it for: Decision reach (`docs/design/roles.md`, section 2b).
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

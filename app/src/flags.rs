@@ -1,6 +1,8 @@
 //! The app's own command-line flags (`app.md`, The toolkit): `--data-dir <dir>` keeps every file
 //! the app writes under `<dir>`, and `--measure-state <state>` puts the app's own window in a
 //! state to measure (`app-footprint.md`, How to measure). Every other argument is Rune's.
+//!
+//! They are read as OS strings; an empty `--data-dir` is an error.
 
 use std::ffi::OsString;
 use std::path::PathBuf;

@@ -5,6 +5,13 @@
 //! `RATIFIED <id>`; until then the decision it replaces stays live. Every
 //! decision written since R19 is a topic root, so its ratification and its
 //! objections are replies in its topic.
+//!
+//! Holds: Minor and major decisions: `--major`, the default ratifier, the `Read
+//! at` line, `RATIFIED` and `OBJECTION` replies and whether a decision stands;
+//! the charter-change record and the unified-diff parser
+//! (`major/charter_diff.rs`).
+//!
+//! Edit it for: Minor and major decisions (`docs/design/roles.md`, section 2b).
 
 mod charter_changes;
 pub mod charter_diff;

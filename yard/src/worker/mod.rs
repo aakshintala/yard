@@ -11,6 +11,10 @@
 //! once the connection that carried it is gone. The runner takes the
 //! ticket's lock and checks the fences of section 5; the worker keeps the
 //! lease, which the runner and each job read and cannot write.
+//!
+//! Holds: `yard worker` and its messages with `yardd` (`protocol.rs`).
+//!
+//! Edit it for: The worker protocol; `docs/design/worker.md`.
 
 mod logs;
 pub mod protocol;

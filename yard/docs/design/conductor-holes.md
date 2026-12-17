@@ -89,12 +89,12 @@ Rejected: keeping a higher cap, such as three per ticket. Any number is reached 
 | Where | Change |
 |---|---|
 | contracts.md Conductor | A merge of main keeps the reviews only when `git merge-tree` of its parents gives its tree; otherwise `merge.resolved` and one review of the resolution |
-| contracts.md Events | New `merge.resolved` (`commit`, `conflicted[]`, `differs[]`); `job.retried` `rule` gained `no_block`, removed since (section 2) |
+| `src/conductor/event.rs` | New `merge.resolved` (`commit`, `conflicted[]`, `differs[]`); `job.retried` `rule` gained `no_block`, removed since (section 2) |
 | contracts.md Service | A panic in a pass is a failed pass |
 | briefs | New `review-merge.md` |
 | contracts.md Config, Conductor, Git (t-838) | `[repos.<name>] generated`; `Git::take_main`; a merge of main takes main's copy of a generated file and regenerates it |
 | briefs (t-838) | New `merge-generated.md`; `merge.md` gains `{{generated}}` |
-| contracts.md Conductor, Events, Config (t-948) | A conflict with an overlapping open ticket ahead waits (`Wait::Overlap`, cause `overlap`) instead of repairing; new `merge.overlap_wait` {`behind`, `files`} and `merge.overlap_done` {`reason`}; `[repos.<name>] overlap_wait_minutes` (default 240) |
+| `src/conductor/` and `src/conductor/event.rs`; contracts.md Config (t-948) | A conflict with an overlapping open ticket ahead waits (`Wait::Overlap`, cause `overlap`) instead of repairing; new `merge.overlap_wait` {`behind`, `files`} and `merge.overlap_done` {`reason`}; `[repos.<name>] overlap_wait_minutes` (default 240) |
 
 ## Old amendment numbers
 
