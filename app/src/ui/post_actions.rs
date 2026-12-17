@@ -1,5 +1,6 @@
 //! A post's actions (console-api.md, Screens, "A post's actions", "Reactions" and "Quoting a
-//! part of a post"), on a post in a thread and on a channel entry's root: the hover bar on the
+//! part of a post"), on a post in a thread, on a channel entry's root and on a message of a
+//! Direct conversation: the hover bar on the
 //! Mac, Rune's `SwipeRow` for the swipe to reply and for the one menu a long press, a right
 //! click and the menu key open, the reaction chips, Quote, Share and Forward.
 
@@ -28,6 +29,9 @@ pub struct At {
     pub entry: bool,
     /// The root of a thread that is not Direct, which has no Reply (`Thread::is_root`).
     pub root: bool,
+    /// A message of a role's standing topic, drawn on the role's page (app.md, Direct): it has
+    /// no thread screen, so Reply and Quote write into the page's box.
+    pub direct: bool,
 }
 
 impl At {
@@ -350,6 +354,20 @@ fn said(st: &State, at: At) -> Option<Said> {
                     cut: false,
                 });
             }
+            Screen::Channel(c) if at.direct && c.standing == Some(at.thread) => {
+                let Some(p) = c.messages.iter().find(|p| p.id == at.post) else {
+                    continue;
+                };
+                return Some(Said {
+                    origin: st.kept()?,
+                    words: p.text.clone(),
+                    name: home::name(&p.sender),
+                    place: c.place.title(),
+                    title: c.place.title(),
+                    reactions: p.reactions.clone(),
+                    cut: false,
+                });
+            }
             Screen::Channel(c) if at.entry => {
                 let Some(r) = c.rows.iter().find(|r| r.id == at.post) else {
                     continue;
@@ -373,7 +391,7 @@ fn said(st: &State, at: At) -> Option<Said> {
     None
 }
 
-/// Every post `post` drawn, in a thread or as an entry, shows `add` of the owner's `emoji`.
+/// Every post `post` drawn, in a thread, as an entry or as a Direct message, shows `add` of the owner's `emoji`.
 fn mark(st: &mut State, post: u64, emoji: &str, add: bool) {
     for (_, s) in &mut st.screens {
         match s {
@@ -387,6 +405,9 @@ fn mark(st: &mut State, post: u64, emoji: &str, add: bool) {
             Screen::Channel(c) => {
                 for r in c.rows.iter_mut().filter(|r| r.id == post) {
                     r.reactions = reactions::toggled(&r.reactions, emoji, add);
+                }
+                for p in c.messages.iter_mut().filter(|p| p.id == post) {
+                    p.reactions = reactions::toggled(&p.reactions, emoji, add);
                 }
             }
             _ => {}
@@ -457,9 +478,14 @@ fn send(st: &mut State, origin: String, at: At, emoji: String, add: bool) {
 }
 
 /// Reply in thread: on an entry it opens the thread with its box in focus; on a post it answers
-/// that post (`reply_to`), keeping what the box holds.
+/// that post (`reply_to`), keeping what the box holds. On a Direct message the role's box, which
+/// carries no `reply_to`, gets the message as a quote.
 pub(super) fn reply(st: &mut State, at: At, tx: &mut Tx) {
     close(st);
+    if at.direct {
+        let Some(s) = said(st, at) else { return };
+        return super::channel::add_quote(st, &quote(&s.words), tx);
+    }
     if at.entry {
         let Some(s) = said(st, at) else { return };
         super::thread::open(st, s.origin, at.thread, s.title);
@@ -476,6 +502,10 @@ pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     let Some((at, words)) = st.acts.selected.take() else {
         return;
     };
+    if at.direct {
+        tx.clear_text_selection();
+        return super::channel::add_quote(st, &quote(&words), tx);
+    }
     super::thread::add_quote(st, at.thread, at.post, &quote(&words));
     tx.clear_text_selection();
     super::thread::focus_reply(st, tx);

@@ -303,6 +303,7 @@ A role's page is one conversation (console-api.md, Direct). How the app draws it
 - A thread split out of the standing topic is an entry, with its root, its fold and its own thread screen, as on a channel. Its entry sits at its root's start time (`at`), the order the read gives, and does not move when the thread gets replies; a new reply shows as the fold's unread count, and Needs you or the role's own post in the conversation brings it to the owner's attention (D-844-1). A conversation whose old parts jumped about would be harder to read than a chat list.
 - The page reads the standing topic with each read of its newest page, so a reply that lands there, and a message sent from the box (stored as a reply in the standing topic), shows at the foot of the conversation. A read that shows a post newer than the last one marked sends `POST /api/topics/{id}/seen` for it, since the conversation on screen shows it.
 - The header's count is of the split threads; the standing topic is not counted.
+- A message of the conversation carries a post's actions as a thread's post does (Thread and post controls): on iPhone the swipe right and the long press's sheet with its reaction row, on the Mac the hover bar and the right-click menu, and reaction chips under it (t-1007). The box sends no `reply_to`, so Reply, and Quote on selected text, put the message into the box as a quote and focus it, opening the box on iPhone.
 
 ## A reply that is sent
 

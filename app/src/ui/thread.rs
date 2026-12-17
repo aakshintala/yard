@@ -1279,6 +1279,7 @@ fn at(t: &Thread, p: &Post) -> post_actions::At {
         post: p.id,
         entry: false,
         root,
+        direct: false,
     }
 }
 

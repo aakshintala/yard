@@ -4,16 +4,18 @@
 //! note, is not drawn. A thread split out of it stays an entry with its fold, at its root's `at`
 //! (D-844-1).
 
-use rune::{El, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
-use super::{find, hm, home, mark_of};
+use super::{find, hm, home, keep, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{Page, Row};
 use crate::client::{Fetch, ReadError};
-use crate::ui::{Fit as _, State, links};
+use crate::ui::attach::Target;
+use crate::ui::post_actions::{self, At};
+use crate::ui::{Fit as _, Screen, State, links};
 
 /// What a read of the standing topic found: its posts after the root.
 pub(super) struct Standing {
@@ -116,8 +118,24 @@ pub(super) fn merged<'a>(rows: &'a [Row], messages: &'a [Post]) -> Vec<Item<'a>>
     out
 }
 
-/// One message: who wrote it, the time, its text and its files. It opens nothing.
-pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+/// One message of standing topic `standing`: who wrote it, the time, its text, its files and its
+/// reactions. It opens nothing. It carries a post's actions (`post_actions::wrap`): a swipe right
+/// or Reply quotes it in the box, and a long press or a right click opens its menu.
+pub(super) fn message(
+    p: &Post,
+    standing: u64,
+    newest: bool,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> El {
+    let at = At {
+        thread: standing,
+        post: p.id,
+        entry: false,
+        root: false,
+        direct: true,
+    };
     let head = row()
         .gap(8.0)
         .center_y()
@@ -133,9 +151,12 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
         .min_w(0.0)
         .gap(4.0)
         .child(head)
-        .child(markdown(p, nav, k));
+        .child(markdown(p, at, nav, k));
     if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
         body = body.child(files);
+    }
+    if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
+        body = body.child(chips);
     }
     let mut out = row()
         .key(format!("message-{}", p.id))
@@ -153,13 +174,40 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
             tx.live_only();
         });
     }
-    out
+    let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
+    post_actions::wrap(at, label, out, k)
+}
+
+/// Reply or Quote on a message: `quote` goes after what the role's box holds, with an empty line
+/// between and the caret after it, and the box takes focus. The box replies in the standing topic
+/// and carries no `reply_to`.
+pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
+    let Some(c) = find(st) else {
+        return;
+    };
+    let text = c.draft.text();
+    let tail = text.len() - text.trim_end_matches('\n').len();
+    if !text.is_empty() {
+        let gap = "\n".repeat(2usize.saturating_sub(tail));
+        c.draft.append(&gap);
+    }
+    c.draft.append(quote);
+    keep(st);
+    // On the iPhone the box is a line standing for the field until it is the focused one.
+    if st.device.phone && matches!(st.top(), Screen::Channel(_)) {
+        st.boxed = Some(Target::NewThread);
+    }
+    tx.focus("compose-text", true);
 }
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
-fn markdown(p: &Post, nav: Option<&Nav>, k: &Kit) -> El {
+fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
     let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
-    el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(
+    el().key(format!("body-{}", p.id))
+        .w_full()
+        .min_w(0.0)
+        .on_selection_change(post_actions::selected(at))
+        .child(
         Markdown::new(&shown)
             .scroll_wide(true)
             .html_as_text(true)
