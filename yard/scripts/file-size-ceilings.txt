@@ -1572,7 +1572,8 @@
 1583 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 # t-978: grew 1836 -> 1884 lines
-1884 yard/src/ports/git/fake.rs
+# t-978: grew 1884 -> 1901 lines
+1901 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
 # t-967: the remote copy lets a job that ended `stopped` with no files through, like `lost`

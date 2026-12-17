@@ -133,7 +133,8 @@ impl Conductor<'_> {
     /// Each test the quarantine list names, with its ticket, as main holds
     /// the list now: a branch cut before a line landed still runs the test,
     /// and its flake is main's listed ticket's, not a new one (t-978). When
-    /// main's list cannot be read, the branch's own at `commit` (D-978-3);
+    /// main's list cannot be read or main has none, the branch's own at
+    /// `commit` (D-978-3);
     /// when neither can, or the ticket has no worktree, none.
     fn quarantined(
         &self,
@@ -143,13 +144,16 @@ impl Conductor<'_> {
         let Some(worktree) = self.worktree_of(ticket)? else {
             return Ok(Vec::new());
         };
-        let text = self
-            .git
-            .main_text(&worktree, QUARANTINE_LIST)
-            .or_else(|_| self.git.text_at(&worktree, commit, QUARANTINE_LIST))
-            .ok()
-            .flatten()
-            .unwrap_or_default();
+        let text = match self.git.main_text(&worktree, QUARANTINE_LIST) {
+            Ok(Some(text)) => text,
+            // Main has no list, or its read failed: the branch's own.
+            _ => self
+                .git
+                .text_at(&worktree, commit, QUARANTINE_LIST)
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+        };
         Ok(quarantine_lines(&text))
     }
 

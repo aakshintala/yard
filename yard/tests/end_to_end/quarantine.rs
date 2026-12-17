@@ -109,3 +109,39 @@ fn when_main_cannot_be_read_the_branchs_own_list_quarantines() {
     assert!(flake_tickets(&world).is_empty());
     assert_eq!(noted(&world, fixing).len(), 2);
 }
+
+#[test]
+fn when_main_has_no_list_the_branchs_own_list_quarantines() {
+    let world = World::new();
+    let fixing = listed(&world);
+    // Main answers, with no such file: that is not a list that clears the test.
+    world.git.set_branch_text(QUARANTINE_LIST, &list(fixing));
+
+    sight_twice(&world);
+
+    assert!(flake_tickets(&world).is_empty());
+    assert_eq!(noted(&world, fixing).len(), 2);
+}
+
+#[test]
+fn the_fallback_reads_the_list_at_the_sighted_commit_not_the_branchs_later_head() {
+    let world = World::new();
+    let fixing = listed(&world);
+    world.git.set_main_unreadable(true);
+    // The branch's head reads a list without the line; only the commits the
+    // checks ran on, the fake's first two, hold it.
+    world
+        .git
+        .set_branch_text(QUARANTINE_LIST, "# Flaky tests\n");
+    for sighted in ["c1", "c2"] {
+        let sighted = CommitSha(sighted.to_string());
+        world
+            .git
+            .set_text_at(&sighted, QUARANTINE_LIST, &list(fixing));
+    }
+
+    sight_twice(&world);
+
+    assert!(flake_tickets(&world).is_empty());
+    assert_eq!(noted(&world, fixing).len(), 2);
+}

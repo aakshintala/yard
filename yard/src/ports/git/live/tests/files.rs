@@ -101,6 +101,9 @@ fn main_text_reads_main_as_it_is_now_and_text_at_reads_the_commit() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.write(&worktree.path, "scripts/list.txt", "branch t-2\n");
     let head = sandbox.git.commit(&worktree, "t-7: list").unwrap();
+    // The branch moves on after the sighting: `head` still reads as it was.
+    sandbox.write(&worktree.path, "scripts/list.txt", "later t-5\n");
+    let later = sandbox.git.commit(&worktree, "t-7: list again").unwrap();
     sandbox.push_to_main("second", "scripts/list.txt", "a t-1\nb t-3\n");
     let main = |path: &str| sandbox.git.main_text(&worktree, path).unwrap();
     assert_eq!(main("scripts/list.txt").as_deref(), Some("a t-1\nb t-3\n"));
@@ -109,6 +112,14 @@ fn main_text_reads_main_as_it_is_now_and_text_at_reads_the_commit() {
     let at = |path: &str| sandbox.git.text_at(&worktree, &head, path).unwrap();
     assert_eq!(at("scripts/list.txt").as_deref(), Some("branch t-2\n"));
     assert_eq!(at("scripts/gone.txt"), None);
+    let list = |commit: &CommitSha| {
+        sandbox
+            .git
+            .text_at(&worktree, commit, "scripts/list.txt")
+            .unwrap()
+    };
+    assert_eq!(list(&head).as_deref(), Some("branch t-2\n"));
+    assert_eq!(list(&later).as_deref(), Some("later t-5\n"));
     let unknown = CommitSha("0".repeat(40));
     assert!(
         sandbox

@@ -115,6 +115,9 @@ pub struct FakeGit {
     main_unreadable: Cell<bool>,
     /// What `text_at` reads at any commit, by path.
     branch_texts: RefCell<HashMap<String, String>>,
+    /// What `text_at` reads at one commit, by commit and path: it wins over
+    /// `branch_texts`, as a branch whose head moved on reads the old commit.
+    commit_texts: RefCell<HashMap<(String, String), String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -286,6 +289,7 @@ impl FakeGit {
             main_texts: RefCell::new(HashMap::new()),
             main_unreadable: Cell::new(false),
             branch_texts: RefCell::new(HashMap::new()),
+            commit_texts: RefCell::new(HashMap::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             taken: RefCell::new(Vec::new()),
@@ -606,6 +610,14 @@ impl FakeGit {
         self.branch_texts
             .borrow_mut()
             .insert(path.to_string(), text.to_string());
+    }
+
+    /// What `text_at` reads for `path` at `commit` from now on, whatever
+    /// `set_branch_text` says of the other commits.
+    pub fn set_text_at(&self, commit: &CommitSha, path: &str, text: &str) {
+        self.commit_texts
+            .borrow_mut()
+            .insert((commit.0.clone(), path.to_string()), text.to_string());
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -1244,10 +1256,15 @@ impl Git for FakeGit {
     fn text_at(
         &self,
         _worktree: &Worktree,
-        _commit: &CommitSha,
+        commit: &CommitSha,
         path: &str,
     ) -> Result<Option<String>, PortError> {
-        Ok(self.branch_texts.borrow().get(path).cloned())
+        let at = self
+            .commit_texts
+            .borrow()
+            .get(&(commit.0.clone(), path.to_string()))
+            .cloned();
+        Ok(at.or_else(|| self.branch_texts.borrow().get(path).cloned()))
     }
 
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {

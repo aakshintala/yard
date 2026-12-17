@@ -727,3 +727,64 @@ fn a_push_for_an_imported_ticket_goes_to_its_imported_branch_whatever_the_config
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// t-978: `main_text` and `text_at` cross the wire: main's file as it is
+/// now (not the branch's), the file at the commit asked for (not a later
+/// head), a file that is not there as none and an unknown commit as an error.
+#[test]
+fn main_text_and_text_at_read_main_now_and_the_commit_asked_for() {
+    use crate::ports::git::Worktree;
+    use crate::types::CommitSha;
+
+    let dir = temp_dir("text-reads");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let list = "scripts/list.txt".to_string();
+
+    let worktree: Worktree = git_ok(
+        &mut yardd,
+        1,
+        GitCall::Worktree {
+            repo: "example/widgets".to_string(),
+        },
+    );
+    let mut commit = |id: u64, text: &str| -> CommitSha {
+        fs::create_dir_all(worktree.path.join("scripts")).unwrap();
+        fs::write(worktree.path.join(&list), text).unwrap();
+        let (worktree, message) = (worktree.clone(), "t-1: list".to_string());
+        git_ok(&mut yardd, id, GitCall::Commit { worktree, message })
+    };
+    let sighted = commit(2, "branch t-2\n");
+    let later = commit(3, "later t-4\n");
+    // Main moves on after the branch was cut: its list differs from both.
+    let clone = dir.join("worker/clones/example/widgets");
+    fs::create_dir_all(clone.join("scripts")).unwrap();
+    fs::write(clone.join(&list), "main t-3\n").unwrap();
+    git(&clone, &["add", &list]);
+    git(&clone, &["commit", "--quiet", "-m", "main list"]);
+    git(&clone, &["push", "--quiet", "origin", "main"]);
+
+    let main_text = |path: &str| GitCall::MainText {
+        worktree: worktree.clone(),
+        path: path.to_string(),
+    };
+    let text_at = |commit: &CommitSha, path: &str| GitCall::TextAt {
+        worktree: worktree.clone(),
+        commit: commit.clone(),
+        path: path.to_string(),
+    };
+    let read: Option<String> = git_ok(&mut yardd, 4, main_text(&list));
+    assert_eq!(read.as_deref(), Some("main t-3\n"));
+    let read: Option<String> = git_ok(&mut yardd, 5, main_text("scripts/gone.txt"));
+    assert_eq!(read, None);
+    let read: Option<String> = git_ok(&mut yardd, 6, text_at(&sighted, &list));
+    assert_eq!(read.as_deref(), Some("branch t-2\n"));
+    let read: Option<String> = git_ok(&mut yardd, 7, text_at(&later, &list));
+    assert_eq!(read.as_deref(), Some("later t-4\n"));
+    let read: Option<String> = git_ok(&mut yardd, 8, text_at(&sighted, "scripts/gone.txt"));
+    assert_eq!(read, None);
+    let unknown = CommitSha("0".repeat(40));
+    git_err(&mut yardd, 9, text_at(&unknown, &list));
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
