@@ -135,7 +135,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             reach: None,
             tags,
             ..
-        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty(),
+        }) => chair && to.len() == 1 && to[0] == OWNER && tags.is_empty(),
         Command::Resolve(ResolveArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,

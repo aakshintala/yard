@@ -406,12 +406,17 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "hand-60",
         "dismiss-60",
         "owner-line-60",
-        "dismiss-215",
-        "dismiss-alerts",
-        "dismiss-alerts-ask",
-        "dismiss-alerts-confirm",
-        "dismiss-alerts-cancel",
-        "dismiss-line",
+        "needs-select",
+        "needs-done",
+        "swipe-215-content",
+        "row-line-215",
+        "select-215",
+        "select-217",
+        "dismissed-215",
+        "dismissed-217",
+        "select-bar",
+        "select-line",
+        "dismiss-chosen",
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
@@ -456,17 +461,14 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     let mut out = String::new();
     let all = rt.elements();
     // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
-    // dialog covers the screen behind it. What is drawn before the panel and inside it is not
-    // seen, and the pixels at its places are the panel's, which differ with the host's text
-    // measure and rasteriser. Its words are left out; its keyed elements stay.
+    // dialog, sheet or popover (role "dialog") covers the screen behind it. What is drawn before
+    // the panel and inside it is not seen; the pixels at its places are the panel's, which differ
+    // with the host's rasteriser and the toolkit's layout. Its words are left out; keys stay.
+    let rail_or_dialog = |k: &str| k == "rail" || k.ends_with("-dialog");
     let covers: Vec<(usize, [f32; 4])> = all
         .iter()
         .enumerate()
-        .filter(|(_, e)| {
-            e.key
-                .as_deref()
-                .is_some_and(|k| k == "rail" || k.ends_with("-dialog"))
-        })
+        .filter(|(_, e)| e.role == "dialog" || e.key.as_deref().is_some_and(rail_or_dialog))
         .map(|(at, e)| {
             let [rx, ry, rw, rh] = e.rect;
             (at, [rx, ry, rx + rw, ry + rh])

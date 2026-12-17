@@ -216,9 +216,14 @@ pub fn read_failures(runs: &[RunRead], test_jobs: &[TestJob]) -> Result<Failures
                 binary: binary.to_string(),
                 test: test.to_string(),
             };
+            // A suite with no case ran nothing of its binary. A job that
+            // passed vouches for every binary: with no fail-fast, nextest
+            // exits 0 only when each test it was asked to run passed, so a
+            // binary it did not report had none to run (ci-throughput.md,
+            // section 1, Prerequisites).
+            let vouched = conclusion == Some("success");
             for binary in &report.binaries {
-                // A suite with no case ran nothing of its binary.
-                if !report.cases.iter().any(|(on, _, _)| on == binary) {
+                if !vouched && !report.cases.iter().any(|(on, _, _)| on == binary) {
                     failures
                         .other
                         .push(format!("{named}: binary {binary} has no result"));
@@ -310,24 +315,58 @@ pub fn read_report(files: &BTreeMap<String, String>) -> Result<Report, String> {
     Ok(report)
 }
 
-/// The binary-ids `cargo nextest list --list-type binaries-only
-/// --message-format json` lists.
+/// The binary-ids a test job was asked to run, from `binaries.json`. The
+/// full listing (`cargo nextest list --message-format json`, `rust-suites`)
+/// gives each binary with at least one test the run's filter matches, so a
+/// binary with no tests, or none left by the filter, is not on it. The
+/// older binaries-only listing (`rust-binaries`) gives every binary built.
 pub fn parse_binaries(text: &str) -> Result<Vec<String>, String> {
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|e| format!("{BINARIES_FILE} is not JSON: {e}"))?;
-    let Some(binaries) = value.get("rust-binaries").and_then(|b| b.as_object()) else {
-        return Err(format!("{BINARIES_FILE} has no rust-binaries"));
-    };
     let mut ids = Vec::new();
-    for (key, binary) in binaries {
-        let id = binary
-            .get("binary-id")
-            .and_then(|id| id.as_str())
-            .unwrap_or(key);
-        ids.push(id.to_string());
+    if let Some(suites) = value.get("rust-suites").and_then(|s| s.as_object()) {
+        for (key, suite) in suites {
+            let Some(cases) = suite.get("testcases").and_then(|c| c.as_object()) else {
+                return Err(format!("{BINARIES_FILE}: suite {key} has no testcases"));
+            };
+            let mut runs = false;
+            for (name, case) in cases {
+                match case
+                    .pointer("/filter-match/status")
+                    .and_then(|s| s.as_str())
+                {
+                    Some("matches") => runs = true,
+                    Some("mismatch") => {}
+                    other => {
+                        return Err(format!(
+                            "{BINARIES_FILE}: test {name} in {key} has filter-match status {other:?}"
+                        ));
+                    }
+                }
+            }
+            if runs {
+                ids.push(binary_id(key, suite));
+            }
+        }
+    } else if let Some(binaries) = value.get("rust-binaries").and_then(|b| b.as_object()) {
+        for (key, binary) in binaries {
+            ids.push(binary_id(key, binary));
+        }
+    } else {
+        return Err(format!(
+            "{BINARIES_FILE} has no rust-suites or rust-binaries"
+        ));
     }
     ids.sort();
     Ok(ids)
+}
+
+fn binary_id(key: &str, entry: &serde_json::Value) -> String {
+    entry
+        .get("binary-id")
+        .and_then(|id| id.as_str())
+        .unwrap_or(key)
+        .to_string()
 }
 
 /// Nextest's JUnit: one `<testsuite name="<binary-id>">` per binary, one
