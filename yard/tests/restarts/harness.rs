@@ -116,7 +116,11 @@ impl Build {
         for entry in entries.flatten() {
             if entry.file_name().to_string_lossy().starts_with(&prefix) {
                 let text = fs::read_to_string(entry.path()).unwrap_or_default();
-                return text.lines().filter_map(|pid| pid.parse().ok()).collect();
+                // Each line is a pid, then the process's start time (t-848).
+                return text
+                    .lines()
+                    .filter_map(|line| line.split_whitespace().next()?.parse().ok())
+                    .collect();
             }
         }
         Vec::new()

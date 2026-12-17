@@ -773,6 +773,10 @@ fn t849_runner(
                     id,
                     ok: serde_json::to_value(&ended).unwrap(),
                 },
+                Message::Cancel { id, .. } if cancel_error.is_empty() => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
                 // The job is not there (t-888: a stop that failed asks first).
                 Message::Find { id, .. } => Message::Reply {
                     id,
@@ -819,8 +823,8 @@ fn t849_ended(files: Vec<crate::worker::protocol::JobFile>) -> crate::worker::pr
 }
 
 /// t-849: a stop of a job on a remote host that fails names the worker's own
-/// error, and a result that cannot be copied names the host; neither names a
-/// path of yardd's own `jobs/` dir.
+/// error, not a path of yardd's own `jobs/` dir. A job it ended with no files
+/// is collected, not an error (t-920).
 #[test]
 fn a_failed_stop_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
     use crate::ports::job_runner::{JobHandle, JobRunner};
@@ -834,13 +838,8 @@ fn a_failed_stop_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
     let stop = runner.stop(key).unwrap_err().to_string();
     assert!(stop.contains("lane-host"), "{stop}");
     assert!(!stop.contains("jobs/"), "{stop}");
-    // No files and no local dir: the worker's, naming its host.
-    let error = runner
-        .result(&JobHandle(key.to_string()))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("lane-host"), "{error}");
-    assert!(!error.contains("jobs/"), "{error}");
+    // No files and no local dir: collected, as the worker ended it.
+    assert!(runner.result(&JobHandle(key.to_string())).is_ok());
 }
 
 /// t-849: a job with no files whose local dir exists (a partial copy before)
@@ -877,6 +876,106 @@ fn a_remote_job_ended_lost_with_no_files_and_no_local_dir_is_read_as_lost() {
     assert!(runner.recorded_lost(&job));
     let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
     assert_eq!(exit, "lost");
+}
+
+/// t-920: a job its worker ended `stopped` with no files, and no local dir,
+/// is collected like a `lost` one, not an error on every pass.
+#[test]
+fn a_remote_job_ended_stopped_with_no_files_and_no_local_dir_is_collected() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-stopped");
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "x");
+    let key = "t-1-build-1000-1";
+    let result = runner.result(&JobHandle(key.to_string()));
+    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.to_string()));
+    let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
+    assert_eq!(exit, "stopped");
+}
+
+/// t-920: a job its worker ended with an exit other than `stopped` or `lost`
+/// (a code, a signal) and no files, and no local dir, is collected too, and
+/// its copy of `exit` is the worker's. Before t-920 each was an error.
+#[test]
+fn a_remote_job_ended_with_any_other_exit_and_no_files_is_collected_with_that_exit() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-other-exits");
+    for (n, exit) in ["1", "137", "failed", "timeout"].into_iter().enumerate() {
+        let mut ended = t849_ended(Vec::new());
+        ended.exit = exit.to_string();
+        let sub = dir.join(n.to_string());
+        std::fs::create_dir_all(&sub).unwrap();
+        let runner = t849_runner(&sub, ended, "x");
+        let key = "t-1-build-1000-1";
+        let result = runner.result(&JobHandle(key.to_string()));
+        assert!(result.is_ok(), "{exit}: {:?}", result.err());
+        let mark = runner.policy.state().join(key).join("exit");
+        assert_eq!(std::fs::read_to_string(mark).unwrap(), exit);
+    }
+}
+
+/// t-920: a check, a fix and a questions job its worker ended `stopped` with
+/// no files are each collected, and read again the same way: no pass after
+/// the first errors on them.
+#[test]
+fn stopped_remote_jobs_of_each_kind_with_no_files_are_collected_on_every_pass() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-kinds");
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "x");
+    for key in ["t-1-check-1000-1", "t-1-fix-1000-2", "t-1-questions-1000-3"] {
+        for pass in 0..2 {
+            let result = runner.result(&JobHandle(key.to_string()));
+            assert!(result.is_ok(), "{key}, pass {pass}: {:?}", result.err());
+            let exit = runner.policy.state().join(key).join("exit");
+            assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
+        }
+    }
+}
+
+/// t-920: the stop of a ticket's jobs ends, in the store, a job of each kind
+/// its worker ended `stopped` with no files: it leaves the unfinished list
+/// and is not left to fail on every pass.
+#[test]
+fn stop_jobs_ends_each_kind_of_job_its_worker_ended_stopped_with_no_files() {
+    use crate::ports::job_runner::JobKind;
+    use crate::service::Shared;
+    use crate::service::pass::stop_jobs;
+    use crate::store::Store;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-stop-jobs");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let kinds = [JobKind::Check, JobKind::Fix, JobKind::Questions];
+    let mut keys = Vec::new();
+    for kind in kinds {
+        let job = store.new_job(run, ticket, kind).unwrap();
+        store.set_job_handle(job.id, &job.key).unwrap();
+        keys.push(job.key);
+    }
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "");
+    let shared = Shared::new(1);
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert!(
+        shared.lock().unstopped.is_empty(),
+        "{:?}",
+        shared.lock().unstopped
+    );
+    assert!(store.unfinished_jobs_on("lane-host").unwrap().is_empty());
+    // A second pass has nothing to fail on.
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    for key in &keys {
+        let exit = runner.policy.state().join(key).join("exit");
+        assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
+    }
 }
 
 /// t-849: an exit mark that cannot be written names the job and the host.

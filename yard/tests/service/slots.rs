@@ -139,6 +139,7 @@ fn a_restart_keeps_a_running_checks_kept_slot_number_with_no_check_started_event
             until_ms: None,
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         })
         .unwrap();
     let shared = Shared::new(2);
