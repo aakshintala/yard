@@ -333,11 +333,11 @@ pub struct Expired {
     pub busy: bool,
 }
 
-/// The command a persisted hold names: its process group, its job, and when
-/// it started.
+/// The command a persisted hold names: its process group (none when the hold
+/// never recorded one), its job, and when it started.
 #[derive(Debug, Clone, Copy)]
 pub struct Held<'a> {
-    pub group: u32,
+    pub group: Option<u32>,
     pub job: &'a str,
     pub started_ms: Option<i64>,
 }
@@ -429,8 +429,9 @@ pub fn expire_slot(
     // after its marker.
     let theirs = || {
         held.is_none_or(|held| {
-            read_marker(&current_dir(cache, slot))
-                .is_some_and(|(group, job, _)| group == held.group && job == held.job)
+            read_marker(&current_dir(cache, slot)).is_some_and(|(group, job, _)| {
+                held.group.is_none_or(|held| held == group) && job == held.job
+            })
         })
     };
     let lock = match lock_slot(cache, slot, std::time::Duration::ZERO)? {
@@ -469,19 +470,36 @@ fn expire_locked(
         set_aside: None,
         busy: false,
     };
+    // A hold with no group recorded owns the slot's marker only when the
+    // marker names its job; any other marker is a later build's, which is
+    // left alone (D-848-8).
+    let held = match held {
+        Some(Held {
+            group: None, job, ..
+        }) => match &marker {
+            Some((_, marked_job, _)) if marked_job == job => None,
+            _ => return Ok(left),
+        },
+        held => held,
+    };
     // Whose command, and whether the directory is that command's.
     let (group, job, started_ms, own_dir) = match (held, &marker) {
         (Some(held), Some((marked, marked_job, _)))
-            if *marked != held.group || marked_job != held.job =>
+            if Some(*marked) != held.group || marked_job != held.job =>
         {
-            (held.group, held.job.to_string(), held.started_ms, false)
+            (
+                held.group.unwrap_or(0),
+                held.job.to_string(),
+                held.started_ms,
+                false,
+            )
         }
         (Some(held), marker) => {
             let started = marker
                 .as_ref()
                 .and_then(|(_, _, started)| *started)
                 .or(held.started_ms);
-            (held.group, held.job.to_string(), started, true)
+            (held.group.unwrap_or(0), held.job.to_string(), started, true)
         }
         (None, Some((marked, marked_job, started))) if *marked > 1 => {
             (*marked, marked_job.clone(), *started, true)
@@ -1180,7 +1198,7 @@ mod tests {
         let mut survivor = spawn_group_on_pipe("exec cat > /dev/null");
         let group = survivor.id();
         let held = Held {
-            group,
+            group: Some(group),
             job: "t-1-build-1",
             started_ms: Some(now_ms()),
         };
@@ -1236,7 +1254,7 @@ mod tests {
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
 
         let held = Held {
-            group,
+            group: Some(group),
             job: "t-1-build-1",
             started_ms: Some(now_ms()),
         };
@@ -1270,7 +1288,7 @@ mod tests {
         fs::write(aside.join("blocker"), "x").unwrap();
 
         let held = Held {
-            group,
+            group: Some(group),
             job: "t-1-build-1",
             started_ms: None,
         };
@@ -1361,7 +1379,7 @@ mod tests {
         let mut b = spawn_group_on_pipe("exec cat > /dev/null");
         let b_group = b.id();
         let held = Held {
-            group: a_group,
+            group: Some(a_group),
             job: "t-1-build-1",
             started_ms: started,
         };
@@ -1440,7 +1458,7 @@ mod tests {
         let done = reaper(survivor);
         mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
         let held = Held {
-            group,
+            group: Some(group),
             job: "t-1-build-1",
             started_ms: Some(now_ms()),
         };
@@ -1522,25 +1540,23 @@ mod tests {
         assert!(!paths.slot_dir.join("partial").exists());
     }
 
-    /// A late expiry for hold A, arriving while a later build B holds the slot
-    /// and its guard copies back under a named lock, signals nothing: the
-    /// slot's group marker names B, not A (D-848-8). B's copy completes.
-    #[test]
-    fn a_late_expiry_does_not_stop_the_next_builds_copy_back() {
+    /// Hold A, arriving late while a later build B holds the slot and its
+    /// guard copies back under a named lock, is expired with `a_group`: it
+    /// signals nothing, and B's copy completes.
+    fn late_expiry_leaves_the_next_build_alone(a_group: Option<u32>) {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slots", "late-copy");
         let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
-        let a_group = 4_000_000;
-        mark_group(&paths.slot_dir, a_group, "t-1-build-1").unwrap();
+        mark_group(&paths.slot_dir, 4_000_000, "t-1-build-1").unwrap();
         let held = Held {
             group: a_group,
             job: "t-1-build-1",
             started_ms: Some(now_ms()),
         };
         // A frees its slot; B takes it, runs its command and copies back.
-        unmark_group(&paths.slot_dir, a_group);
+        unmark_group(&paths.slot_dir, 4_000_000);
         paths.make(None).unwrap();
         mark_group(&paths.slot_dir, 4_000_001, "t-2-build-1").unwrap();
         let lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
@@ -1573,6 +1589,21 @@ mod tests {
         // B's copy ends on its own.
         drop(pipe);
         assert!(guard.wait().unwrap().success(), "B's copy was cut short");
+    }
+
+    /// A late expiry for hold A, arriving while a later build B holds the slot
+    /// and its guard copies back under a named lock, signals nothing: the
+    /// slot's group marker names B, not A (D-848-8). B's copy completes.
+    #[test]
+    fn a_late_expiry_does_not_stop_the_next_builds_copy_back() {
+        late_expiry_leaves_the_next_build_alone(Some(4_000_000));
+    }
+
+    /// The same when A's hold never recorded a group (F-4447): its job still
+    /// says whose slot it was, so B's guard is not signalled.
+    #[test]
+    fn a_late_expiry_of_a_hold_with_no_group_does_not_stop_the_next_builds_copy_back() {
+        late_expiry_leaves_the_next_build_alone(None);
     }
 
     /// A guard names itself in the lock file while it holds the lock, with
@@ -1635,7 +1666,7 @@ mod tests {
         let group = survivor.id();
         mark_group(&first, group, "t-1-build-1").unwrap();
         let held = Held {
-            group,
+            group: Some(group),
             job: "t-1-build-1",
             started_ms: Some(now_ms()),
         };

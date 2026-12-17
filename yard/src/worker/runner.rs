@@ -404,7 +404,7 @@ impl Runner {
                 started_ms,
             } => {
                 let paths = slots::SlotPaths::new(&self.config.worktrees, Path::new(&repo), slot);
-                let held = group.map(|group| slots::Held {
+                let held = Some(slots::Held {
                     group,
                     job: job.as_str(),
                     started_ms,

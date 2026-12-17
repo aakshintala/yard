@@ -424,7 +424,7 @@ pub fn deadline_passed(
 pub fn expire_here(config: &Config, hold: &crate::store::SlotHold) -> Option<slots::Expired> {
     let paths = slots::SlotPaths::new(&config.worktrees, Path::new(&hold.repo), hold.slot);
     let group = hold.guard_pid.and_then(|pid| u32::try_from(pid).ok());
-    let held = group.map(|group| slots::Held {
+    let held = Some(slots::Held {
         group,
         job: hold.job(),
         started_ms: hold.started_ms,
