@@ -46,6 +46,34 @@ fn the_hosts_check_env_naming_test_threads_goes_with_a_model_job() {
     assert!(runner.with_host_env(&order).thread_env.is_empty());
 }
 
+/// The worker's entry goes last even when the repo's list holds the same
+/// text earlier, so its value wins (section 6c); seen twice, it is not added
+/// again.
+#[test]
+fn the_workers_test_threads_entry_wins_over_an_equal_repo_entry_before_a_later_one() {
+    let dir = temp_dir("host-thread-env-last");
+    let mut config = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    config.check_env = vec!["RUST_TEST_THREADS=2".to_string()];
+    let runner = runner::Runner::new(config);
+    let mut order = check_order(&dir);
+    order.check = None;
+    order.kind = JobKind::Build;
+    order.thread_env = vec![
+        "RUST_TEST_THREADS=2".to_string(),
+        "RUST_TEST_THREADS=8".to_string(),
+    ];
+    let once = runner.with_host_env(&order);
+    assert_eq!(
+        once.thread_env,
+        [
+            "RUST_TEST_THREADS=2",
+            "RUST_TEST_THREADS=8",
+            "RUST_TEST_THREADS=2"
+        ]
+    );
+    assert_eq!(runner.with_host_env(&once).thread_env, once.thread_env);
+}
+
 /// A receipt's command is what the worker runs: a host entry the repo's list
 /// already holds is not appended, so repo `A=1 A=2` with host `A=1` is
 /// `A=1 A=2`, not the list of repo `A=1 A=2 A=1`.

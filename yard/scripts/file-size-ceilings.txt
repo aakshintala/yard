@@ -1540,8 +1540,8 @@
 # t-446: an order's test fixture names the new thread_env, the check_env entries that keep the host's test_threads off a model job
 1593 yard/src/worker/protocol.rs
 # t-446: the worker adds its own check_env entries naming RUST_TEST_THREADS to a model job's order
-# t-446: merge of main; set to the size after the merge (1904 lines)
-1904 yard/src/worker/runner.rs
+# t-446: merge of main, and the worker's test-threads entries kept in order after the repo's (1911 lines)
+1911 yard/src/worker/runner.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper

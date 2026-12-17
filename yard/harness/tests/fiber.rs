@@ -808,6 +808,7 @@ fn the_hosts_test_threads_reach_the_session_in_its_environment() {
         .unwrap()
         .to_string();
     assert!(prompt.starts_with("do it"), "{prompt}");
+    assert!(prompt.contains("STATUS: NEEDS_CONTEXT."), "{prompt}");
     assert!(!prompt.contains("RUST_TEST_THREADS"), "{prompt}");
 
     let h = hub(vec![Turn::Play(stream("fiber-clean-end"))]);
