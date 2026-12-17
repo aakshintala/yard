@@ -1503,7 +1503,8 @@
 # t-697: grew 1911 -> 1912 lines: the triage notice is in no thread
 1912 yard/src/sync/tests.rs
 # t-697: grew 1499 -> 1528 lines: the repeated-conflict notice to the coordinator lists each repair's files
-1528 yard/tests/end_to_end/merge_conflicts.rs
+# t-697: its tests grew one more line (1528 -> 1529)
+1529 yard/tests/end_to_end/merge_conflicts.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
