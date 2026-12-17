@@ -1,0 +1,78 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 357 21 bg=#e0e0e0 ink=#202020
+needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 142 320 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 680 131 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 701 231 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 212 460 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 323 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 231 61 12 bg=#e0e0e0 ink=#808080
+rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
+thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
+thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
+back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "General" 884 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
+thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
+thread-top "" 776 487 408 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 936 515 88 12 bg=#e0e0e0 ink=#606060
+- "Y" 786 551 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 814 543 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 848 547 28 12 bg=#e0e0e0 ink=#808080
+dismiss-60 "Dismiss" 1143 547 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
+- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 814 565 370 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 826 616 96 20 bg=#e0e0e0 ink=#202020
+- "Surveyor added flywheel." 776 644 408 12 bg=#e0e0e0 ink=#808080
+- "Flywheel" 814 672 56 20 bg=#e0e0e0 ink=#202020
+- "13:00" 876 676 28 12 bg=#e0e0e0 ink=#808080
+- "Undoing the merge." 814 694 370 22 bg=#e0e0e0 ink=#202020
+reply "" 828 741 304 51 bg=#e0e0e0 ink=#808080
+send "" 1140 741 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

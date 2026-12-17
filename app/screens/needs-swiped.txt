@@ -1,0 +1,35 @@
+needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Needs you" 68 14 235 21 bg=#e0e0e0 ink=#202020
+needs-select "" 311 12 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 323 14 39 20 bg=#e0e0e0 ink=#202020
+needs-recorded "" 0 48 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 16 56 358 40 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 112 250 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 50 134 250 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 310 123 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 162 253 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 50 184 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 173 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 223 41 12 bg=#e0e0e0 ink=#a04040
+swipe-215-content "" -76 204 390 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." -26 212 253 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" -26 234 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 237 223 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 273 41 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 50 262 253 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 50 284 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 273 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 331 323 41 12 bg=#e0e0e0 ink=#808080
+- "Fiber's main is red" 50 312 253 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 50 334 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 323 61 12 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Inbox"
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#2080e0
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
