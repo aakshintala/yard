@@ -142,13 +142,18 @@ fn hub(home: &Path, lines: Vec<String>, hold: Option<&'static str>) {
 
 /// A job dir for `harness` on model `model`, as yardd writes one.
 fn job_dir(root: &Path, key: &str, harness: Value, model: &str) -> PathBuf {
+    job_dir_of(root, key, "review", harness, model)
+}
+
+/// A job dir for a job of `kind` (`review` or `verify`).
+fn job_dir_of(root: &Path, key: &str, kind: &str, harness: Value, model: &str) -> PathBuf {
     let dir = root.join("state").join(key);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("kind"), "review").unwrap();
+    fs::write(dir.join("kind"), kind).unwrap();
     fs::write(dir.join("findings"), "[]").unwrap();
     fs::write(dir.join("prompt.md"), "# Review t-1\n\nReview it.\n").unwrap();
     let order = json!({
-        "kind": "review", "ticket": "t-1", "worktree": root, "findings": [],
+        "kind": kind, "ticket": "t-1", "worktree": root, "findings": [],
         "model": model, "start_within_secs": null, "harness": harness,
     });
     fs::write(dir.join("order.json"), order.to_string()).unwrap();
@@ -170,6 +175,10 @@ fn supervise(dir: &Path, home: &Path) -> std::process::Child {
 type Row = (Option<f64>, String, Option<String>, Option<i64>);
 
 fn stored(root: &Path, key: &str, handle: &JobHandle) -> Row {
+    stored_as(root, key, handle, JobKind::Review)
+}
+
+fn stored_as(root: &Path, key: &str, handle: &JobHandle, kind: JobKind) -> Row {
     let result = runner(root).result(handle).unwrap();
     let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
     let ticket = store
@@ -186,7 +195,7 @@ fn stored(root: &Path, key: &str, handle: &JobHandle) -> Row {
         .unwrap()
         .id;
     let run = store.start_run(ticket, "lane-host").unwrap();
-    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+    let job = store.new_job(run, ticket, kind).unwrap();
     store
         .finish_job_using(job.id, JobState::Failed, key, result.tokens, &result.usage)
         .unwrap();
@@ -286,6 +295,58 @@ fn a_fiber_jobs_cost_is_stored() {
     assert_eq!(row.1, "estimated");
     assert_eq!(row.2.as_deref(), Some("fiber"));
     assert_eq!(row.3, Some(5712));
+}
+
+/// t-932: a verify job run through the real supervisor on each harness
+/// stores its harness and the usage it reported, as a review job does, and
+/// a verify that reported no usage stores no cost with its harness named.
+#[test]
+fn a_verify_job_on_each_harness_stores_its_harness_and_cost() {
+    let root = scratch("verify-claude");
+    let key = "t-1-verify-1-1";
+    let program = claude(&root, Some("clean-end"));
+    let dir = job_dir_of(
+        &root,
+        key,
+        "verify",
+        claude_order(&program, "claude-haiku-5-5"),
+        "claude-haiku-5-5",
+    );
+    assert!(supervise(&dir, &root).wait().unwrap().success());
+    let claude_row = stored_as(&root, key, &ended(&root, key), JobKind::Verify);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(claude_row.0, Some(0.00446546));
+    assert_eq!(claude_row.1, "reported");
+    assert_eq!(claude_row.2.as_deref(), Some("claude"));
+
+    let root = scratch("verify-fiber");
+    let key = "t-1-verify-1-2";
+    let dir = job_dir_of(&root, key, "verify", fiber_order(), "fiber/m");
+    let home = root.join("h");
+    hub(&home, fiber_lines(), None);
+    assert!(supervise(&dir, &home).wait().unwrap().success());
+    let fiber_row = stored_as(&root, key, &ended(&root, key), JobKind::Verify);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(fiber_row.0, Some(0.000603378));
+    assert_eq!(fiber_row.1, "estimated");
+    assert_eq!(fiber_row.2.as_deref(), Some("fiber"));
+    assert_eq!(fiber_row.3, Some(5712));
+
+    let root = scratch("verify-none");
+    let key = "t-1-verify-1-3";
+    let program = claude(&root, None);
+    let dir = job_dir_of(
+        &root,
+        key,
+        "verify",
+        claude_order(&program, "claude-sonnet-5-5"),
+        "claude-sonnet-5-5",
+    );
+    let _ = supervise(&dir, &root).wait().unwrap();
+    let none_row = stored_as(&root, key, &ended(&root, key), JobKind::Verify);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!((none_row.0, none_row.1.as_str()), (None, "none"));
+    assert_eq!(none_row.2.as_deref(), Some("claude"));
 }
 
 /// A run that reported no usage has no cost, even on a priced model: not an
