@@ -3,6 +3,7 @@
 
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use super::*;
 use crate::config::Live;
@@ -28,15 +29,11 @@ fn a_worker_that_connects_mid_pass_changes_the_refusals_under_one_config() {
         config: &config,
         live: Some(&live),
         shared: &shared,
-        repo: &row.repo,
-        host: "elsewhere",
-        held_by: "yardd",
         row: &row,
-        cache: Default::default(),
     };
 
     // Not connected yet: the ticket may wait for it.
-    assert_eq!(settings.read().host_marks.get(&host), Some(&None));
+    assert_eq!(settings.read().marks.get(&host), Some(&None));
 
     // It connects and lists no repo: the same config now refuses it.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -56,6 +53,6 @@ fn a_worker_that_connects_mid_pass_changes_the_refusals_under_one_config() {
     });
     assert!(shared.workers.insert(connection));
 
-    let refusal = settings.read().host_marks.get(&host).cloned().unwrap();
+    let refusal = settings.read().marks.get(&host).cloned().unwrap();
     assert_eq!(refusal, Some(format!("{host} does not list {}", row.repo)));
 }

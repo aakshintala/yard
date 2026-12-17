@@ -101,7 +101,9 @@ The parser also reports a compaction when the stream shows one, and roles.md sec
 
 Every harness yard drives runs through the layer. A `[harness.<name>]` that names a harness yard has no driver for, or sets `via`, fails config load. Yard has no `[jobs] delegate`, no `worker.toml` `delegate`, no `doctor` check for it, and a tools version is a commit alone (worker.md section 9). A job directory that holds a `delegate` job id and no `session` is not resumable: `can_resume` is false and the caller starts a fresh session.
 
-Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt end with the brief `every-job.md` (repos.md (A repo's own briefs)), after `ending.md`'s lines where it gets them and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness.
+Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt end with the brief `every-job.md` (repos.md (A repo's own briefs)), after `ending.md`'s lines where it gets them and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). The brief `host-cpu.md`, which follows it in the same prompt, forbids loading the host's CPU on purpose, since other lanes build and test on it: no busy loop, stress tool or `nproc`-wide spawn; a flake that needs load is reproduced inside `yard slot run` with a higher `RUST_TEST_THREADS` or repeated runs, so its build slot counts it (t-979). `yard slot run` does not refuse such commands: it runs arbitrary commands and cannot see a build it did not start, so the brief is the guard. A repo's own briefs may replace `every-job.md` but not `host-cpu.md`, which is read from `[jobs] briefs` alone, so the rule reaches every lane. Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness.
+
+A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`.
 
 `delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
 
@@ -314,7 +316,7 @@ The owner learns of a waiting card from Needs you. The console has no way to rea
 | worker.md section 2 | Adds `send` and `log.append` |
 | worker.md section 9 | A version is the commit alone. Harness programs are installed per host and are not pinned; the job row records the version that ran |
 | contracts.md Store | `session_runs`, `session_events`; jobs gain `session_id`, `harness`, `harness_version`, `model_reported`, `retries`, `parent`; kind `helper` |
-| contracts.md Events | `message.delivered` |
+| `src/conductor/event.rs` | `message.delivered` |
 | contracts.md Config | `[harness.<name>]` (`program`, `models`, `carries_env`); `[jobs] idle_secs`, `tool_idle_secs`; `worker.toml` `refuse_harness`; `[hosts.<name>] send_mid_run`; `[session_log]` (`keep_days`, `remove`, `tool_input_max_bytes`, `tool_result_max_lines`) |
 | contracts.md CLI | `yard job run`, `yard job wait`, `yard session list`, `show`, `search`; `yard post --to lane` |
 

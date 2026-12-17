@@ -332,6 +332,12 @@ fn every_wait_maps_to_its_reason() {
             Reason::Merge,
             Some("second_review"),
         ),
+        (
+            Wait::Overlap("waits for t-3 (src/a.rs)".into()),
+            false,
+            Reason::Merge,
+            Some("overlap"),
+        ),
     ];
     for (wait, queued, reason, cause) in cases {
         let waiting = wait_waiting(&wait, queued, Some("box"));

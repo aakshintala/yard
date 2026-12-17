@@ -1054,6 +1054,10 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         }
         Event::CiPassed { .. } => "CI green".to_string(),
         Event::RerunRequested { .. } => "CI failed: rerun asked".to_string(),
+        Event::CiFailed { checks, .. } => format!("CI failed: fix_ci on {}", checks.join(", ")),
+        Event::FixCiBlocked { kind, .. } => format!("fix_ci job blocked: {kind}"),
+        Event::FlakeRerunAsked { .. } => "fix_ci asks CI for a flake rerun".to_string(),
+        Event::FlakeSuspected { .. } => "fix_ci suspects a flake: CI rerun".to_string(),
         Event::CiFixSent { tests, .. } if tests.is_empty() => {
             "CI failed again: fix round sent".to_string()
         }
@@ -1070,6 +1074,11 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 plural(files.len(), "file")
             )
         }
+        Event::MergeOverlapWait { behind, files } => format!(
+            "Merging main conflicts with {behind}: waits for it ({})",
+            plural(files.len(), "file")
+        ),
+        Event::MergeOverlapDone { reason } => format!("Overlap wait ended: {}", reason.name()),
         Event::MergeRepaired { .. } => "Merge of main repaired".to_string(),
         Event::MergeResolved { full: None, .. } => {
             "Merge of main resolved: its resolution is reviewed".to_string()

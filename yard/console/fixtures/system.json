@@ -22,7 +22,6 @@
       "worker": {
         "version": "0.1.0",
         "build": "1232c6ff",
-        "protocol": 1,
         "refused": null,
         "threads": 4
       },
@@ -69,7 +68,6 @@
       "worker": {
         "version": "0.1.0",
         "build": "1232c6ff",
-        "protocol": 1,
         "refused": null,
         "threads": 2
       },
@@ -114,6 +112,7 @@
     "reason": null,
     "since": null
   },
+  "paused_repos": [],
   "merging": {
     "now": 1,
     "waiting": 2

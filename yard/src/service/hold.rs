@@ -418,6 +418,31 @@ impl GitHub for HoldMerges<'_> {
         self.github.post_ci_status(repo, commit, state, description)
     }
 
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.github.base_commits(repo, n)
+    }
+
+    fn commit_ci(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<crate::ports::github::CommitCi, PortError> {
+        self.github.commit_ci(repo, commit)
+    }
+
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.github.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.github.commit_failed(repo, commit)
+    }
+
     fn set_ticket(&self, ticket: Option<TicketId>) {
         self.github.set_ticket(ticket);
     }
@@ -586,6 +611,41 @@ mod tests {
             [format!(
                 "{ticket} merged while main is red, as its fix (marked by surveyor: the base is broken)"
             )]
+        );
+    }
+
+    #[test]
+    fn hold_merges_passes_base_commits_and_commit_ci_through() {
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let hold = HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+            pass: None,
+            red_main_holds: &|_| true,
+        };
+        assert!(hold.base_commits("r", 5).is_ok());
+        // Main's commits and their CI reach the verdict through every
+        // wrapper the service puts round the live port (t-950).
+        let sha = CommitSha("c1".to_string());
+        fake.set_history(vec![(sha.clone(), crate::ports::github::CommitCi::Green)]);
+        let redactor = crate::ports::github::redact::Redactor::new(
+            Vec::new(),
+            Box::new(|_| false),
+            None,
+            Vec::new(),
+        );
+        let redacting = crate::ports::github::redact::Redacting {
+            github: &hold,
+            redactor: &redactor,
+        };
+        let outer: &dyn GitHub = &redacting;
+        let scoped = outer.for_ticket(TicketId(1));
+        assert_eq!(scoped.base_commits("r", 5).unwrap(), [sha]);
+        assert_eq!(
+            scoped.commit_ci("r", "c1").unwrap(),
+            crate::ports::github::CommitCi::Green
         );
     }
 }

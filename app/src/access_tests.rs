@@ -3,6 +3,8 @@
 //! drawing is also a walk of that screen's accessibility tree and a render at each text size,
 //! scrolled from its top to its foot. The binary's own `--text-scale` flag is run in
 //! `tests/text_scale.rs`.
+//!
+//! A Mac screen is also drawn at the app's 115%.
 
 use rune::Runtime;
 
@@ -330,10 +332,10 @@ fn text_follows_the_devices_text_size() {
         let roles = rt
             .elements()
             .into_iter()
-            .find(|e| e.text.as_deref() == Some("Roles"));
+            .find(|e| e.text.as_deref() == Some("Direct"));
         roles
             .and_then(|e| e.text_size)
-            .expect("Home draws the Roles heading")[1]
+            .expect("Home draws the Direct heading")[1]
     };
     let mut heights = Vec::new();
     for scale in SIZES {

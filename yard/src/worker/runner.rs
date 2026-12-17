@@ -386,12 +386,35 @@ impl Runner {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
             super::protocol::CacheCall::Guards => {
+                // A build directory set aside at a deadline goes once its
+                // survivors have (D-848-1); yardd asks every heartbeat.
+                slots::sweep_set_aside(&self.config.worktrees);
                 // Null when the host cannot say (no guard directory, no
                 // process list): yardd then keeps every hold.
                 let guards = slots::running_guards(&self.config.worktrees)
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)
+            }
+            super::protocol::CacheCall::Expire {
+                repo,
+                slot,
+                group,
+                job,
+                started_ms,
+            } => {
+                let paths = slots::SlotPaths::new(&self.config.worktrees, Path::new(&repo), slot);
+                let held = Some(slots::Held {
+                    group,
+                    job: job.as_str(),
+                    started_ms,
+                });
+                let left =
+                    slots::expire_slot(&paths.cache, slot, held, true, slots::EXPIRE_LOCK_WAIT)
+                        .map_err(|error| {
+                            failed(format!("expiring {repo}'s slot {slot}: {error}"))
+                        })?;
+                serde_json::to_value(left)
             }
         };
         value
@@ -469,6 +492,22 @@ impl Runner {
                 if !check.check_env.contains(name) {
                     check.check_env.push(name.clone());
                 }
+            }
+        } else if order.kind != JobKind::Activation {
+            // A model job's `RUST_TEST_THREADS` is the host's `test_threads`
+            // unless a `check_env` entry names it (worker.md section 6c).
+            // The worker's entries go after the repo's and the last value
+            // wins, so one the repo's list also holds is still appended; a
+            // list that already ends with them (this order seen twice) is not.
+            let own: Vec<String> = self
+                .config
+                .check_env
+                .iter()
+                .filter(|entry| crate::ports::job_runner::live::names(entry, "RUST_TEST_THREADS"))
+                .cloned()
+                .collect();
+            if !order.thread_env.ends_with(&own) {
+                order.thread_env.extend(own);
             }
         }
         order
@@ -1417,6 +1456,9 @@ impl Runner {
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }
+                GitCall::ResetKeep { worktree, to } => {
+                    json(serde_json::to_value(git.reset_keep(&worktree, &to)?))
+                }
                 GitCall::StrayPaths { worktree } => {
                     json(serde_json::to_value(git.stray_paths(&worktree)?))
                 }
@@ -1468,6 +1510,9 @@ impl Runner {
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
+                GitCall::DifferFrom { worktree, commit } => {
+                    json(serde_json::to_value(git.differ_from(&worktree, &commit)?))
+                }
                 GitCall::PushedPaths { worktree, source } => {
                     json(serde_json::to_value(git.pushed_paths(&worktree, &source)?))
                 }
@@ -1504,6 +1549,14 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.main_holds(&worktree, &path, &quotes)?,
                 )),
+                GitCall::MainDir { worktree, dir } => {
+                    json(serde_json::to_value(git.main_dir(&worktree, &dir)?))
+                }
+                GitCall::DirAt {
+                    worktree,
+                    commit,
+                    dir,
+                } => json(serde_json::to_value(git.dir_at(&worktree, &commit, &dir)?)),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }

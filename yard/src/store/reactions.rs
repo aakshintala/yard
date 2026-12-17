@@ -11,6 +11,12 @@
 //! wakes the author as a post addressed to it would. A reaction to the
 //! owner's post sends nothing: it marks the thread unread instead (see the
 //! console's thread reads).
+//!
+//! Holds: Reactions on posts: what one emoji is, who may react, the reactions a
+//! read draws, the 5-second window and the item it sends the author.
+//!
+//! Edit it for: `yard react` and the console's reaction writes
+//! (`docs/design/console-api.md`, Amendment 22, Reactions).
 
 use std::collections::HashMap;
 

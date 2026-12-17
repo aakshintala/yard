@@ -236,7 +236,7 @@ pub struct Facts {
     pub merge_repair: Option<MergeRepair>,
     /// Every merge of main a fix job finished, oldest first, with the
     /// measure of its resolution. There is no cap: every conflict is sent to
-    /// a repair.
+    /// a repair, once no overlapping ticket ahead holds it.
     pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
@@ -378,6 +378,38 @@ pub struct Facts {
     /// placement, in order, `true` for a pass: each visit of a `check` node
     /// in a cycle is the outcome of its own.
     pub check_results: Vec<bool>,
+    /// The CI failure a `fix_ci` job answers: one that stood on its commit
+    /// after wait_ci's own rerun, its merge of main and its repair
+    /// (`wait_ci.failed`). Cleared when CI passes, a rerun is asked on its
+    /// commit, or a `fix_ci` job ends.
+    pub ci_failure: Option<CiFailure>,
+    /// The `fix_ci` rounds so far: each `fix_ci` job that ended done, and
+    /// each that ended `blocked` with kind `flake` (ci-throughput.md,
+    /// section 3). Its node's `limit` counts these.
+    pub fix_ci_rounds: u32,
+    /// The commit a `fix_ci` job's suspected flake had its failed jobs
+    /// rerun on: a failure that stands there again is the rerun's.
+    pub flake_rerun: Option<CommitSha>,
+    /// The commit a `fix_ci` job suspected a flake on whose rerun GitHub
+    /// has not yet taken: the next pass asks again, with no new fix job.
+    pub flake_owed: Option<CommitSha>,
+    /// The commit GitHub was asked to rerun for a suspected flake, with no
+    /// answer recorded: the request may have been taken, so it is not sent
+    /// again.
+    pub flake_asked: Option<CommitSha>,
+}
+
+/// A CI failure that stood on `commit` after wait_ci's own rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFailure {
+    pub commit: CommitSha,
+    /// The failed checks main's own red does not name: the new failures.
+    pub checks: Vec<String>,
+    /// The flake rerun the last `fix_ci` round asked failed too.
+    pub rerun_failed: bool,
+    /// The failing tests the `ci_verdict` did not forgive, each by full
+    /// identity; empty for a repo with no verdict.
+    pub new: Vec<String>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -385,6 +417,12 @@ pub struct Facts {
 pub const REPAIRED_MERGE_FAILED: &str = "the repaired merge fails the local check";
 
 impl Facts {
+    /// Whether a CI failure that stood after wait_ci's own rerun is
+    /// recorded on `head` (`wait_ci.failed`).
+    pub fn ci_failed_on(&self, head: Option<&CommitSha>) -> bool {
+        head.is_some() && self.ci_failure.as_ref().map(|failure| &failure.commit) == head
+    }
+
     /// What a brake says yardd was about to do, in the one wording: a CI fix
     /// round for the failed checks (D-847-1). With `live` checks, the ones
     /// just read from CI, it names them. With none (the admission brake,

@@ -53,14 +53,22 @@ pub fn page(threads: &str, query: &str) -> String {
             Some(slug) => t["work"].as_str() == Some(slug),
             None => general && !direct(t) && t["work"].is_null(),
         })
-        .filter(|t| t["id"].as_i64().unwrap_or(0) < before)
         .cloned()
         .collect();
+    // Every thread of the list that is unread, and the oldest, as the console gives them across
+    // its pages.
+    let unread: Vec<i64> = rows
+        .iter()
+        .filter(|t| t["unread"] == true)
+        .filter_map(|t| t["id"].as_i64())
+        .collect();
+    let unread = serde_json::json!({"count": unread.len(), "oldest": unread.iter().min()});
+    rows.retain(|t| t["id"].as_i64().unwrap_or(0) < before);
     rows.sort_by_key(|t| t["id"].as_i64());
     let start = rows.len().saturating_sub(30);
     let next = (start > 0).then(|| rows[start]["id"].clone());
     let rows = rows.split_off(start);
-    serde_json::json!({"topics": rows, "next_before": next}).to_string()
+    serde_json::json!({"topics": rows, "next_before": next, "unread": unread}).to_string()
 }
 
 pub fn serve(path: &str) -> Option<&'static str> {

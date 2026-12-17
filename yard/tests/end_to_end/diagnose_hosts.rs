@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 
+use yard::conductor::HostFacts;
 use yard::ports::job_runner::Diagnosis;
 
 use super::*;
@@ -32,11 +33,16 @@ fn mac_only(world: &World, host: Option<&str>) {
 /// `[hosts]` and why the ticket may not be marked for each.
 fn run_on(world: &World, ticket: TicketId, on: &str, marks: &[(&str, Option<&str>)]) -> Report {
     let mut conductor = world.conductor(&format!("run@{on}"));
-    conductor.config.host = on.to_string();
-    conductor.config.host_marks = marks
-        .iter()
-        .map(|(host, why)| (host.to_string(), why.map(str::to_string)))
-        .collect::<BTreeMap<_, _>>();
+    conductor.host = on.to_string();
+    let facts = HostFacts {
+        marks: marks
+            .iter()
+            .map(|(host, why)| (host.to_string(), why.map(str::to_string)))
+            .collect::<BTreeMap<_, _>>(),
+        kinds: BTreeMap::new(),
+    };
+    let read = || facts.clone();
+    conductor.hosts = Some(&read);
     conductor.run(ticket).unwrap()
 }
 
@@ -242,12 +248,15 @@ fn the_diagnose_brief_names_each_hosts_os() {
     let ticket = world.ticket(TicketKind::Bug, &[]);
     mac_only(&world, None);
     let mut conductor = world.conductor("run@test-host");
-    conductor.config.host_marks =
-        BTreeMap::from([("mac".to_string(), None), ("box".to_string(), None)]);
-    conductor.config.host_kinds = BTreeMap::from([
-        ("mac".to_string(), Some(HostKind::Mac)),
-        ("box".to_string(), None),
-    ]);
+    let facts = HostFacts {
+        marks: BTreeMap::from([("mac".to_string(), None), ("box".to_string(), None)]),
+        kinds: BTreeMap::from([
+            ("mac".to_string(), Some(HostKind::Mac)),
+            ("box".to_string(), None),
+        ]),
+    };
+    let read = || facts.clone();
+    conductor.hosts = Some(&read);
     conductor.run(ticket).unwrap();
 
     let brief = world
@@ -317,7 +326,7 @@ fn a_hand_mark_mending_a_refusal_makes_the_check_on_that_host_the_proof() {
     // The mark still names mac: the other host cannot take the ticket to
     // run a check, so a check there never starts and is no proof.
     let mut other = world.conductor("run@test-host");
-    other.config.host = "test-host".to_string();
+    other.host = "test-host".to_string();
     let refused = other.run(ticket).unwrap_err().to_string();
     assert!(refused.contains("marked for host mac"), "{refused}");
     assert!(!world.job_kinds().contains(&JobKind::Check));

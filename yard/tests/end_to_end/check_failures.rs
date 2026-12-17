@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn a_failed_check_that_is_not_an_actions_job_merges_main_that_moved_before_parking() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = ci_failed_after_main_moved(&world);
     let mut failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
     failed.checks[0].run = None;
@@ -903,6 +903,7 @@ fn a_repair_that_changes_nothing_then_a_timeout_parks_naming_the_hang() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1145,6 +1146,7 @@ pub(super) fn drive_receipts(
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1205,6 +1207,7 @@ fn a_flaky_check_leaves_no_receipt_when_its_sighting_is_not_recorded() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

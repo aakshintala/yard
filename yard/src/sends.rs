@@ -15,6 +15,12 @@
 //! job's supervisor answers; a send whose job ended first is answered
 //! `ended`. Messages for one job go one at a time, in the order they were
 //! queued.
+//!
+//! Holds: What `yardd` sends a running job or activation
+//! (`docs/design/harness.md` section 2): the deliverer thread,
+//! `message.delivered`, notes to the lane.
+//!
+//! Edit it for: What reaches a running session, and how.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};

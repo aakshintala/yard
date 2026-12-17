@@ -1,5 +1,12 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
+//!
+//! Holds: The `yard` command; one JSON value per command. `yard ticket mark <t>
+//! run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`,
+//! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
+//! hand, no lane`.
+//!
+//! Edit it for: A new subcommand.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -1347,7 +1354,10 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
-    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
+    // The ports read the config in force, as yardd's do: a `yard set` value
+    // is the file's here too.
+    let in_force = crate::settings::in_force(&config, &store)?;
+    let live = live_ports(&in_force, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,

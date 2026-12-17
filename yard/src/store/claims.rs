@@ -1,4 +1,10 @@
 //! Claims: who is working a ticket, and until when.
+//!
+//! Holds: `claim`, `claim_for_close` (the same claim, ignoring open blockers;
+//! the conductor uses it only for a requested close), `renew_claim`,
+//! `release_claim`, `Held` (the claim a write is made under).
+//!
+//! Edit it for: Leases, sweep path claims.
 
 use std::sync::Arc;
 use std::time::Duration;
