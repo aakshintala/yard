@@ -77,11 +77,6 @@ pub struct Console {
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
     pub session_days: u32,
-    /// Days with no post after which `yardd` closes a topic the owner
-    /// started, or its own alert to the owner, that holds no unanswered
-    /// question. 0, the default, is off.
-    #[serde(default = "idle_close_days")]
-    pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
     /// need a fresh passkey assertion (identities.md section 4). Off, they
     /// run on the session and a one-use challenge.
@@ -346,12 +341,6 @@ pub const DEFAULT_TRIAGE: &str = "surveyor";
 
 fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
-}
-
-/// Off: Done closes a thread, so nothing is closed for being idle
-/// (console-api.md, Amendment 2026-12-06 (10)).
-pub(super) fn idle_close_days() -> u32 {
-    0
 }
 
 fn session_days() -> u32 {

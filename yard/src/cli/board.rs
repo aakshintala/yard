@@ -23,7 +23,6 @@ pub(super) fn post_command(
         tags,
         work,
         key,
-        headline,
         seen,
         files,
         file_ids,
@@ -88,7 +87,7 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(*kind, to, tags)?;
+    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, to, tags)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -124,7 +123,6 @@ pub(super) fn post_command(
         let post = store.write_post_seen(
             &new,
             tags,
-            headline.as_deref(),
             (work.as_deref(), key.as_deref()),
             asked.as_ref(),
             *seen,
@@ -169,7 +167,7 @@ pub(super) fn post_command(
     // A reply that asks the owner something tags the owner
     // (console-api.md): a question mark is not always a question, so
     // this only says so.
-    if post.kind == PostKind::Reply
+    if post.kind == PostKind::Post
         && post.body.contains('?')
         && !post.tags.iter().any(|tag| tag == OWNER)
         && config.role_names().contains(&post.sender.as_str())
@@ -202,6 +200,7 @@ pub(super) type Recipients = (Option<String>, Vec<String>, Option<String>);
 
 pub(super) fn recipients(
     kind: PostKind,
+    reply_to: Option<i64>,
     to: &[String],
     tagged: &[String],
 ) -> Result<Recipients, CliError> {
@@ -222,7 +221,7 @@ pub(super) fn recipients(
         ));
     }
     let (addressee, tags) = match kind {
-        PostKind::Reply => (None, names),
+        PostKind::Post if reply_to.is_some() => (None, names),
         // `--tag` on an answer stays a tag, as it was.
         PostKind::Answer => match to {
             [] => (None, tagged.to_vec()),

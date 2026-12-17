@@ -25,7 +25,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
             "--to",
             "switchyard",
             "--kind",
-            "note",
+            "post",
             "--text",
             "hi",
         ],
@@ -52,7 +52,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
             "--to",
             "flywheel",
             "--kind",
-            "note",
+            "post",
             "--text",
             "again",
         ],
@@ -64,7 +64,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
     let one = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "one",
+            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "one",
         ],
     )
     .unwrap();
@@ -76,7 +76,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
 }
 
 #[test]
-fn all_stands_alone_and_a_post_in_no_thread_takes_one_name() {
+fn all_stands_alone() {
     let world = World::new("all-alone");
     let refused = post(
         &world,
@@ -105,19 +105,6 @@ fn all_stands_alone_and_a_post_in_no_thread_takes_one_name() {
             .addressee,
         "all"
     );
-    // A report belongs to no thread: a second name is refused, writing nothing.
-    let report = post(
-        &world,
-        &[
-            "--from", "surveyor", "--to", "owner", "--to", "flywheel", "--kind", "report",
-            "--text", "done",
-        ],
-    )
-    .unwrap_err();
-    assert!(
-        report.to_string().contains("valid only on a topic root"),
-        "{report}"
-    );
 }
 
 #[test]
@@ -126,13 +113,13 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap()
     .text;
     let reply = |to: &[&str]| {
-        let mut args = vec!["--from", "surveyor", "--kind", "reply", "--reply-to", &root];
+        let mut args = vec!["--from", "surveyor", "--kind", "post", "--reply-to", &root];
         for name in to {
             args.extend(["--to", name]);
         }
@@ -154,7 +141,7 @@ fn to_on_a_reply_brings_a_name_in_and_one_subscribed_changes_nothing() {
             "--from",
             "lane-t-1",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--to",
@@ -173,7 +160,7 @@ fn an_answer_takes_its_questions_writer_or_none() {
     let question = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "question", "--text", body,
+            "--from", "surveyor", "--to", "owner", "--kind", "question", "--text", body,
         ],
     )
     .unwrap()
@@ -181,7 +168,7 @@ fn an_answer_takes_its_questions_writer_or_none() {
     let answer = |to: &[&str]| {
         let mut args = vec![
             "--from",
-            "flywheel",
+            "owner",
             "--kind",
             "answer",
             "--reply-to",
@@ -229,7 +216,7 @@ fn a_roles_to_of_a_role_with_no_budget_is_refused_and_the_owners_is_not() {
                 "--to",
                 "flywheel",
                 "--kind",
-                "note",
+                "post",
                 "--text",
                 "hi",
             ],
@@ -248,7 +235,7 @@ fn a_roles_to_of_a_role_with_no_budget_is_refused_and_the_owners_is_not() {
             "--from",
             "surveyor",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &owners.text,
             "--to",
@@ -267,7 +254,7 @@ fn tag_is_taken_as_to_with_a_deprecation_line() {
     let root = post(
         &world,
         &[
-            "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
         ],
     )
     .unwrap()
@@ -278,7 +265,7 @@ fn tag_is_taken_as_to_with_a_deprecation_line() {
             "--from",
             "surveyor",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--tag",
@@ -306,7 +293,7 @@ fn tag_is_taken_as_to_with_a_deprecation_line() {
 #[test]
 fn an_older_clients_single_to_still_reads() {
     let args: PostArgs = serde_json::from_value(serde_json::json!({
-        "from": "surveyor", "to": "flywheel", "kind": "note", "ticket": null,
+        "from": "surveyor", "to": "flywheel", "kind": "post", "ticket": null,
         "reply_to": null, "text": "hi", "text_file": null, "reach": null, "repo": null,
         "doc": null, "doc_ticket": null, "replaces": null, "major": false, "tags": [],
         "work": null, "key": null, "headline": null, "seen": null,
@@ -314,7 +301,7 @@ fn an_older_clients_single_to_still_reads() {
     .unwrap();
     assert_eq!(args.to, ["flywheel"]);
     let none: PostArgs = serde_json::from_value(serde_json::json!({
-        "from": "surveyor", "to": null, "kind": "reply", "ticket": null,
+        "from": "surveyor", "to": null, "kind": "post", "ticket": null,
         "reply_to": 1, "text": "hi", "text_file": null, "reach": null, "repo": null,
         "doc": null, "doc_ticket": null, "replaces": null, "major": false, "tags": [],
         "work": null, "key": null, "headline": null, "seen": null,

@@ -219,12 +219,12 @@ mod tests {
         let new = crate::store::NewPost {
             sender: "surveyor".to_string(),
             addressee: Some("coordinator".to_string()),
-            kind: crate::store::PostKind::Note,
+            kind: crate::store::PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "Look.".to_string(),
         };
-        let post = store.new_post_headed(&new, &[], Some("Look")).unwrap();
+        let post = store.new_post_headed(&new, &[], "Look").unwrap();
         let subject = crate::store::Subject::parse(&format!("post:{}", post.id)).unwrap();
         let built = crate::brief::build(
             &store,

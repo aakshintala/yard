@@ -396,6 +396,7 @@ mod tests {
                 model: model.to_string(),
                 family: "f".to_string(),
                 provider: provider.to_string(),
+                harness: None,
             };
             store.set_job_model(job, &entry, Tier::Normal).unwrap();
             store

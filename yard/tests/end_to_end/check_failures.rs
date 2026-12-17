@@ -107,7 +107,7 @@ fn a_conflict_merging_main_after_a_ci_failure_is_repaired_every_time() {
         .posts_after(0)
         .unwrap()
         .into_iter()
-        .filter(|post| post.kind == PostKind::Report && post.ticket == Some(ticket))
+        .filter(|post| post.kind == PostKind::Post && post.ticket == Some(ticket))
         .collect();
     let [report] = &reports[..] else {
         panic!("one report: {reports:?}");

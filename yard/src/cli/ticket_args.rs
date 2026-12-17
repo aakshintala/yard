@@ -126,13 +126,13 @@ pub struct PostArgs {
     pub from: String,
     /// Who it is for: a name, or `all` alone. Repeat for each name. On a
     /// thread's root each name is an addressee and is subscribed; with
-    /// more than one, each is a configured role or `owner`. On a reply
+    /// more than one, each is a configured role or `owner`. In a thread
     /// each name not yet subscribed is brought in and gets this post and
     /// the rest; one already subscribed changes nothing. An answer goes
     /// to its question's writer, so needs none, and when given it must
     /// be that. Only a role or the owner names a recipient of a reply
     /// or several of a root; nothing in the body does. `lane` with
-    /// `--kind note --ticket <id>` is a note for the job doing the
+    /// `--kind post --ticket <id>` is a note for the job doing the
     /// ticket's work now: sent to it while it runs, or put in the next
     /// author-side job's brief, once. A role or the owner writes one,
     /// never a lane.
@@ -199,12 +199,6 @@ pub struct PostArgs {
     /// thread with the same key, which the refusal names.
     #[arg(long)]
     pub key: Option<String>,
-    /// One line of at most 140 bytes saying in plain words what the post
-    /// changes for its reader. Needed on a role's post unless the body
-    /// is one such line. A question's headline is its title, and the
-    /// owner's posts carry none: both refuse it.
-    #[arg(long)]
-    pub headline: Option<String>,
     /// The newest post in the thread you have read (`seen:` of `yard
     /// read --topic` or `yard wait`): a reply, answer or question in a
     /// thread is refused, exit 3, while a newer post by someone else

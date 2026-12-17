@@ -127,6 +127,7 @@ pub fn pick_from(list: &[Model], spec: &JobSpec) -> Pick {
             model: list[i].name(),
             family: list[i].family.clone(),
             provider: list[i].provider.clone(),
+            harness: None,
         }),
         skipped,
         list: listed,

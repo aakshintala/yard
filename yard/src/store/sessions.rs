@@ -180,7 +180,7 @@ const WRITES: &str = "
       AND (w.kind != 'post'
            OR w.post_kind = 'decision'
            OR (w.reply_to IS NULL
-               AND w.post_kind IN ('question', 'note', 'alert', 'report')))
+               AND w.post_kind IN ('question', 'post', 'alert')))
       AND NOT (w.kind = 'lesson' AND w.op = 'retired'
                AND EXISTS (SELECT 1 FROM lessons WHERE replaces = w.ref))";
 
