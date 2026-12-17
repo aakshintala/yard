@@ -78,20 +78,8 @@ pub fn of(store: &Store, topic: &Topic) -> Result<Vec<Value>, StoreError> {
 enum Name {
     /// `t-<n>`.
     Ticket(TicketId),
-    /// The address of an issue: `github.com/<owner>/<repo>/issues/<n>`.
+    /// The address of an issue: `https://github.com/<owner>/<repo>/issues/<n>`.
     Issue(String, IssueNumber),
-}
-
-/// Whether a `github.com` host starts right after `before`: at the start of
-/// the text, after a space or punctuation, after `www.`, or after `//` (a
-/// URL's scheme), and not inside `notgithub.com`, `x.github.com` or a path.
-fn host_starts_at(before: &str) -> bool {
-    let before = before.strip_suffix("www.").unwrap_or(before);
-    match before.chars().next_back() {
-        None => true,
-        Some('/') => before.ends_with("//") && !before.ends_with("///"),
-        Some(c) => !(c.is_alphanumeric() || matches!(c, '_' | '-' | '.' | '@' | ':')),
-    }
 }
 
 /// The ticket names in `body`, in order. `t-45` is not read out of `t-451`,
@@ -121,11 +109,25 @@ fn names(body: &str) -> Vec<Name> {
     }
     // ASCII lowercasing keeps every byte offset, so `at` indexes `body`.
     let lower = body.to_ascii_lowercase();
-    for (at, _) in lower.match_indices("github.com/") {
-        if !host_starts_at(&body[..at]) {
+    for (colon, _) in lower.match_indices("://") {
+        let before = &lower[..colon];
+        let Some(scheme) = ["https", "http"].into_iter().find(|s| before.ends_with(s)) else {
+            continue;
+        };
+        let at = colon - scheme.len();
+        if body[..at].chars().next_back().is_some_and(word) {
             continue;
         }
-        let rest = &body[at + "github.com/".len()..];
+        let from = colon + 3;
+        let Some(slash) = body[from..].find('/') else {
+            continue;
+        };
+        let host = &body[from..from + slash];
+        if !(host.eq_ignore_ascii_case("github.com") || host.eq_ignore_ascii_case("www.github.com"))
+        {
+            continue;
+        }
+        let rest = &body[from + slash + 1..];
         let parts: Vec<&str> = rest.splitn(4, '/').collect();
         let [owner, repo, "issues", tail] = parts[..] else {
             continue;
@@ -164,7 +166,7 @@ mod tests {
     fn names_skips_a_name_inside_a_word_or_number() {
         assert_eq!(names("at-4 t-45x t-4_"), vec![]);
         assert_eq!(
-            names("github.com/a/b/issues/3a github.com/a/b/pull/3"),
+            names("https://github.com/a/b/issues/3a https://github.com/a/b/pull/3"),
             vec![]
         );
         assert_eq!(names("t-"), vec![]);
@@ -174,10 +176,15 @@ mod tests {
     fn names_reads_the_github_host_not_a_longer_one_and_in_any_case() {
         let issue = |s: &str| names(s) == vec![Name::Issue("a/b".into(), IssueNumber(3))];
         assert!(issue("https://GITHUB.COM/a/b/issues/3"));
-        assert!(issue("see github.com/a/b/issues/3"));
+        assert!(issue("see http://github.com/a/b/issues/3."));
         assert!(issue("https://www.github.com/a/b/issues/3"));
         assert!(!issue("https://notgithub.com/a/b/issues/3"));
         assert!(!issue("https://x.github.com/a/b/issues/3"));
         assert!(!issue("https://evil.test/github.com/a/b/issues/3"));
+        assert!(!issue("https://evil.test/?github.com/a/b/issues/3"));
+        assert!(!issue(
+            "https://evil.test/?u=https://github.com.evil.test/a/b/issues/3"
+        ));
+        assert!(!issue("github.com/a/b/issues/3"));
     }
 }
