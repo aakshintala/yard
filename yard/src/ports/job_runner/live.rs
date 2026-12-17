@@ -619,6 +619,18 @@ pub struct ReviewOrder {
     pub commit: crate::types::CommitSha,
     /// The repo's base branch, fetched beside it for the diff.
     pub base_branch: String,
+    /// The private ref the head was saved under before its first push
+    /// (`refs/yard/wip/<branch>`). The review worker fetches it, and takes
+    /// the head from it only when it names `commit`; a head already pushed
+    /// is fetched by its sha. `None`, in older orders: the sha alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wip_ref: Option<String>,
+    /// Whether a push already carried `commit` to its branch. When it did
+    /// not, the head is only on `wip_ref`: a missing ref, or one at another
+    /// commit, fails the order as a host error and the sha is never
+    /// fetched in its place. Absent, in older orders: not published.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub published: bool,
     /// A 1-hour `contents` read token the review worker asked `yardd` for
     /// and adds as it forwards the launch: set only in the `git fetch`'s
     /// environment, and never written to disk.
@@ -845,6 +857,10 @@ pub struct LiveJobRunner {
     /// before a job may each run: [`sccache::START_WAIT`], but in tests that
     /// give their own.
     sccache_wait: Duration,
+    /// The peak memory sampler's interval its supervisors are told, for a
+    /// test whose measured runs are shorter than the second it takes.
+    #[cfg(test)]
+    sample_every: Option<Duration>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -1064,6 +1080,7 @@ fn rerun_key(key: &str) -> String {
     format!("{key}{RERUN_SUFFIX}")
 }
 
+mod cgroup;
 mod job_runner;
 mod launch;
 mod pick;
@@ -1072,6 +1089,7 @@ mod record;
 mod runner;
 mod worktree_build;
 
+pub(in crate::ports::job_runner) use self::cgroup::CheckCgroup;
 pub use self::pick::*;
 pub use self::process::*;
 pub use self::record::*;

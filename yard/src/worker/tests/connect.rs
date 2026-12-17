@@ -1124,3 +1124,44 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
 }
+
+#[test]
+fn a_job_the_registering_worker_no_longer_has_ends_as_lost_t857() {
+    let dir = temp_dir("lostjob");
+    // yardd already served this host once: no start-up wait is left.
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    store.new_job(run, ticket, JobKind::Build).unwrap();
+    // The worker's state holds no dir for the job: the host was rebooted.
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
+    assert!(unfinished.is_empty(), "still running: {unfinished:?}");
+}

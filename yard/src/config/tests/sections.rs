@@ -366,16 +366,15 @@ fn the_triage_role_is_surveyor_unless_console_names_a_configured_role() {
 }
 
 #[test]
-fn the_idle_sweep_is_off_unless_idle_close_days_is_set() {
+fn idle_close_days_is_gone_so_a_config_that_sets_it_is_refused() {
+    // Threads never close (console-api.md, The board), so nothing closes
+    // one for being idle (t-695).
     let text = testing::text("yard.db");
-    let none = Config::parse(&text, Path::new("")).unwrap();
-    assert_eq!(none.idle_close_days(), 0, "no console section");
     let on = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n");
-    let omitted = Config::parse(&on, Path::new("")).unwrap();
-    assert_eq!(omitted.idle_close_days(), 0, "console without the key");
+    Config::parse(&on, Path::new("")).unwrap();
     let set = format!("{on}idle_close_days = 14\n");
-    let config = Config::parse(&set, Path::new("")).unwrap();
-    assert_eq!(config.idle_close_days(), 14, "an explicit value is kept");
+    let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("idle_close_days"), "{error}");
 }
 
 #[test]
@@ -399,39 +398,15 @@ fn yardd_replies_to_names_a_role_and_the_diff_cut_is_at_least_20_lines() {
     assert!(error.contains("workflow_diff_max_lines"), "{error}");
 }
 
+/// `quota_warn_pct` is gone (console-api.md, System, "Fuel"): System says
+/// which subscription runs out before its reset instead, so a config that
+/// sets it is refused as an unknown key.
 #[test]
-fn quota_warn_pct_defaults_to_20_and_is_set_from_1_to_100() {
+fn quota_warn_pct_is_no_longer_a_console_key() {
     let text = testing::text("yard.db");
-    assert_eq!(
-        Config::parse(&text, Path::new(""))
-            .unwrap()
-            .quota_warn_pct(),
-        20
-    );
-    let console = |more: &str| format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\n{more}");
-    assert_eq!(
-        Config::parse(&console(""), Path::new(""))
-            .unwrap()
-            .quota_warn_pct(),
-        20
-    );
-    for pct in [1, 35, 100] {
-        let set = console(&format!("quota_warn_pct = {pct}\n"));
-        assert_eq!(
-            Config::parse(&set, Path::new("")).unwrap().quota_warn_pct(),
-            pct
-        );
-    }
-    for pct in [0, 101] {
-        let error = Config::parse(
-            &console(&format!("quota_warn_pct = {pct}\n")),
-            Path::new(""),
-        )
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("[console] quota_warn_pct is"), "{error}");
-        assert!(error.contains("1 to 100"), "{error}");
-    }
+    let set = format!("{text}\n[console]\nlisten = \"127.0.0.1:7878\"\nquota_warn_pct = 20\n");
+    let error = Config::parse(&set, Path::new("")).unwrap_err().to_string();
+    assert!(error.contains("quota_warn_pct"), "{error}");
 }
 
 #[test]

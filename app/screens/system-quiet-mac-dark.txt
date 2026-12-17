@@ -41,7 +41,6 @@ main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "System" 316 42 50 21 bg=#202020 ink=#e0e0e0
 - "running" 374 42 47 20 bg=#202020 ink=#a0a0a0
-- "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "✓" 338 81 10 12 bg=#60c080 ink=#202020
 - "Yard is running." 358 76 806 21 bg=#202020 ink=#e0e0e0
@@ -94,29 +93,13 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "0 min" 1135 410 29 12 bg=#202020 ink=#a0a0a0
 - "Fuel" 336 446 28 21 bg=#202020 ink=#e0e0e0
 - "0 of 2 run out before their reset" 372 451 792 12 bg=#202020 ink=#a0a0a0
-- "Codex" 336 475 90 20 bg=#202020 ink=#e0e0e0
-- "44% left" 436 479 64 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 510 479 82 12 bg=#202020 ink=#a0a0a0
-- "Claude" 336 503 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 436 507 64 12 bg=#202020 ink=#e0e0e0
-- "resets Mon 09:00" 510 507 92 12 bg=#202020 ink=#a0a0a0
-- "Answers recorded for you" 336 539 828 21 bg=#202020 ink=#e0e0e0
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 576 828 24 bg=#202020 ink=#a0a0a0
-- "Ship t-118 with the flag, or without it?" 348 628 804 20 bg=#202020 ink=#e0e0e0
-- "Yes, ship it without the flag." 348 656 804 22 bg=#202020 ink=#e0e0e0
-- "Covers" 348 686 96 20 bg=#202020 ink=#a0a0a0
-- "merging t-118 without the feature flag, for t-118 only." 456 686 696 20 bg=#202020 ink=#e0e0e0
-- "Lasts" 348 714 96 20 bg=#202020 ink=#a0a0a0
-- "Once" 456 714 696 20 bg=#202020 ink=#e0e0e0
-- "Recorded by" 348 742 96 20 bg=#202020 ink=#a0a0a0
-- "Surveyor, said 2 Dec 11:13" 456 742 696 20 bg=#202020 ink=#e0e0e0
-confirm-state-D-118-2 "Holds" 348 770 804 20 bg=#202020 ink=#a0a0a0
-- "Which disk should nightly backups go to?" 348 830 804 20 empty
-- "Use the second disk for backups." 348 858 804 22 empty
-- "Covers" 348 889 96 20 empty
-- "pointing nightly backups at the second disk." 456 889 696 20 empty
-- "Lasts" 348 917 96 20 empty
-- "Once" 456 917 696 20 empty
-- "Recorded by" 348 945 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 945 696 20 empty
-- "Not what I said" 348 973 804 20 empty
+- "Claude" 336 476 90 20 bg=#202020 ink=#e0e0e0
+- "58% left" 436 480 64 12 bg=#202020 ink=#e0e0e0
+- "now" 510 485 134 12 bg=#202020 ink=#808080
+- "reset" 644 485 26 12 bg=#202020 ink=#808080
+- "lasts, 17% to spare" 680 480 97 12 bg=#202020 ink=#a0a0a0
+- "resets Mon 09:00" 787 480 92 12 bg=#202020 ink=#a0a0a0
+- "Codex" 336 505 90 20 bg=#202020 ink=#e0e0e0
+- "44% left" 436 509 64 12 bg=#202020 ink=#e0e0e0
+- "lasts, 32% to spare" 680 509 100 12 bg=#202020 ink=#a0a0a0
+- "resets Fri 00:00" 790 509 82 12 bg=#202020 ink=#a0a0a0

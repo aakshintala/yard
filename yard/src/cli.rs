@@ -221,6 +221,11 @@ pub enum Command {
     Approve(ApproveArgs),
 
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
+    ///
+    /// An unpark of a `job_failed` park at the check runs the check again
+    /// with no repair job: the repair's park limit is spent. To get a
+    /// repair after a ruling, run `yard ticket place <ticket> repair
+    /// --decision <id>` first, then unpark.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -276,8 +281,10 @@ pub enum Command {
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
-    /// Close the topic a post is in, appending a post of kind `closed`.
-    Close(CloseArgs),
+    /// Resolve an alert sent to you when its cause ends, or, as its chair,
+    /// a stand-up: `yardd` writes the resolving line in the thread
+    /// (console-api.md, The board). A thread never closes.
+    Resolve(ResolveArgs),
 
     /// React to a post in a thread with one emoji, or `+1` to agree
     /// (console-api.md Amendment 22): the post's author gets one item for
@@ -947,7 +954,14 @@ fn send_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
-    send_to_within(config, request, std::env::var("YARD_URL").ok(), within)
+    // A test names its own address, by `config` or `send_to`: the `YARD_URL`
+    // it inherited is a lane's, which names the live `yardd` (t-905).
+    let inherited = if cfg!(test) {
+        None
+    } else {
+        std::env::var("YARD_URL").ok()
+    };
+    send_to_within(config, request, inherited, within)
 }
 
 /// [`send`], with `env` standing for `YARD_URL`.
@@ -1723,14 +1737,14 @@ pub fn execute_store_on(
                 format!("{word} {emoji} on {post}"),
             )
         }
-        Command::Close(CloseArgs { id, by, text, seen }) => {
-            let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
+        Command::Resolve(ResolveArgs { id, by, text, seen }) => {
+            let post = match store.resolve_topic_seen(*id, by, text.as_deref(), *seen) {
                 Err(StoreError::Stale {
                     seen,
                     newest,
                     newer,
                 }) => return stale_output(store, seen, newest, &newer),
-                closed => closed?,
+                resolved => resolved?,
             };
             let text = post.id.to_string();
             Output::new(post, text)
@@ -1897,11 +1911,24 @@ pub fn execute_store_on(
             )
         }
         Command::Topic {
-            command: TopicCommand::Reopen { topic, why, by },
+            command: TopicCommand::Subscribe { topic, by },
         } => {
-            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
-            let text = event.body.clone();
-            Output::new(event, text)
+            let by = named(by)?;
+            let root = store.subscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": true }),
+                format!("{by} subscribed to topic {root}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Unsubscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.unsubscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": false }),
+                format!("{by} unsubscribed from topic {root}"),
+            )
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },

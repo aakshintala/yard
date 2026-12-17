@@ -276,7 +276,7 @@ impl Store {
     pub(in crate::store) fn continuations(&self, root: i64) -> Result<Vec<String>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT body FROM posts
-             WHERE topic = ?1 AND reply_to = ?1 AND kind = 'reply' AND sender = ?2
+             WHERE topic = ?1 AND reply_to = ?1 AND kind = 'post' AND sender = ?2
                AND body GLOB 'Part [0-9]* of [0-9]*.*'
              ORDER BY id",
         )?;
@@ -300,7 +300,7 @@ impl Store {
                 self.new_post(&NewPost {
                     sender: crate::store::commitments::YARDD.to_string(),
                     addressee: None,
-                    kind: PostKind::Reply,
+                    kind: PostKind::Post,
                     ticket: post.ticket,
                     reply_to: Some(post.id),
                     body: text.clone(),
@@ -444,7 +444,7 @@ mod tests {
         all.push_str(topic.root.detail.as_deref().unwrap());
         for reply in &topic.replies {
             assert_eq!(reply.sender, "yardd");
-            assert_eq!(reply.addressee, "surveyor");
+            assert_eq!(reply.addressee, "all");
             all.push('\n');
             all.push_str(&reply.body);
         }
@@ -548,7 +548,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("surveyor".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "Look at this.".to_string(),
@@ -672,7 +672,7 @@ mod tests {
                 .unwrap(),
         )
         .unwrap();
-        store.close_topic(copy.id, "pace", Some("fixed")).unwrap();
+        store.resolve_topic(copy.id, "pace", Some("fixed")).unwrap();
         assert!(store.open_alert(&key).unwrap().is_none());
         assert!(!store.topic(alert.id).unwrap().open);
         assert!(!store.topic(card.id).unwrap().open);

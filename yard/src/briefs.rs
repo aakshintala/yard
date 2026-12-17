@@ -192,6 +192,19 @@ mod tests {
         assert!(crate::cli::doctor::brief_files().contains(&CARDS_FILE.to_string()));
     }
 
+    /// The shipped preamble carries console-api.md's paragraph on when a
+    /// role posts, word for word (The board, "Who gets a post").
+    #[test]
+    fn the_activation_preamble_says_to_post_only_when_adding_something() {
+        let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+        let preamble = activation_preamble(&shipped).unwrap();
+        let said = "Post only when you add something. Do not acknowledge, and do not restate \
+                    agreement or which side you are on: a post that says only that you agree \
+                    is not posted.";
+        assert!(preamble.contains(said), "{preamble}");
+        assert!(!preamble.contains("--quiet"), "{preamble}");
+    }
+
     /// A briefs directory of any length the host allows still builds the
     /// brief: the path in `{{cards}}` is not part of part 1's budget.
     #[test]
@@ -206,12 +219,12 @@ mod tests {
         let new = crate::store::NewPost {
             sender: "surveyor".to_string(),
             addressee: Some("coordinator".to_string()),
-            kind: crate::store::PostKind::Note,
+            kind: crate::store::PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "Look.".to_string(),
         };
-        let post = store.new_post_headed(&new, &[], &[], Some("Look")).unwrap();
+        let post = store.new_post_headed(&new, &[], "Look").unwrap();
         let subject = crate::store::Subject::parse(&format!("post:{}", post.id)).unwrap();
         let built = crate::brief::build(
             &store,

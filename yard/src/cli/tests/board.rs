@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
+fn yard_topic_rename_titles_a_thread_its_role_is_subscribed_to() {
     let world = World::new("rename");
     let root = world
         .yard(&[
@@ -11,11 +11,9 @@ fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
             "--to",
             "flywheel",
             "--kind",
-            "note",
+            "post",
             "--text",
             "hi\nthere",
-            "--headline",
-            "hi",
         ])
         .unwrap()
         .text;
@@ -33,33 +31,32 @@ fn yard_topic_rename_titles_a_thread_its_role_is_a_member_of() {
         .unwrap()
         .text;
     assert!(open.ends_with("\tGreeting"), "{open}");
-    // Not a member, and a title over the bound: refused, nothing written.
+    // Not subscribed, and a title over the bound: refused, nothing written.
     assert!(rename("switchyard", "Mine").is_err());
     assert!(rename("flywheel", &"x".repeat(121)).is_err());
     let topic = world.store.topic(root.parse().unwrap()).unwrap();
     assert_eq!(topic.title(), "Greeting");
     assert_eq!(topic.replies.len(), 1);
-    // A closed topic is refused too, and keeps its title.
+    // A settled thread is renamed too: a thread never closes.
     let id = root.parse().unwrap();
-    world.store.close_topic(id, "owner", None).unwrap();
-    let error = rename("flywheel", "Again").unwrap_err().to_string();
-    assert!(error.contains("closed"), "{error}");
-    assert_eq!(world.store.topic(id).unwrap().title(), "Greeting");
+    world.store.resolve_topic(id, "yardd", None).unwrap();
+    rename("flywheel", "Again").unwrap();
+    assert_eq!(world.store.topic(id).unwrap().title(), "Again");
 }
 
 #[test]
-fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
+fn a_tag_subscribes_and_reads_print_subscribers_comma_separated_and_unread() {
     let world = World::new("tags");
     let post = |args: &[&str]| world.yard(&[&["post"], args].concat()).map(|out| out.text);
     let root = post(&[
-        "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+        "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
     ])
     .unwrap();
     post(&[
         "--from",
         "surveyor",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--tag",
@@ -74,12 +71,12 @@ fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
         .text;
     assert_eq!(
         open,
-        format!("{root}\tnote\t-\tsurveyor,switchyard\tflywheel,switchyard\thi")
+        format!("{root}\tpost\t-\tsurveyor,switchyard\tunread\thi")
     );
     let topic = world.yard(&["read", "--topic", &root]).unwrap().text;
     assert_eq!(
         topic.lines().next().unwrap(),
-        format!("topic\t{root}\topen\tflywheel,switchyard")
+        format!("topic\t{root}\topen\tflywheel,surveyor,switchyard")
     );
     // An unknown name is refused, and so is a lane's tag.
     for (from, tag) in [("surveyor", "nobody"), ("lane-t-1", "flywheel")] {
@@ -87,7 +84,7 @@ fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
             "--from",
             from,
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--tag",
@@ -101,7 +98,7 @@ fn a_tag_adds_a_member_and_reads_print_members_and_owes_comma_separated() {
     assert!(
         !world
             .store
-            .members(root.parse().unwrap())
+            .subscribers(root.parse().unwrap())
             .unwrap()
             .contains(&"owner".to_string())
     );
@@ -166,7 +163,9 @@ fn a_commitment_is_added_listed_fired_to_a_waiter_and_closed() {
         posts[0]["body"]
             .as_str()
             .unwrap()
-            .starts_with("C-1: rebase t-2\ntrigger: ticket:1:merged\n")
+            .starts_with("surveyor has owed a reply here for 1 minute\n\nC-1: rebase t-2\ntrigger: ticket:1:merged\n"),
+        "{}",
+        posts[0]["body"]
     );
 
     let listed = world
@@ -255,7 +254,7 @@ fn lessons_are_added_listed_by_subject_rescoped_and_retired() {
             "--to",
             "flywheel",
             "--kind",
-            "note",
+            "post",
             "--ticket",
             "t-1",
             "--text",
@@ -420,7 +419,7 @@ fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
     let world = World::new("seen-stale");
     let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
     let root = post(&[
-        "--from", "owner", "--to", "all", "--kind", "note", "--text", "which?",
+        "--from", "owner", "--to", "all", "--kind", "post", "--text", "which?",
     ])
     .unwrap()
     .text;
@@ -428,13 +427,11 @@ fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
         "--from",
         "surveyor",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--text",
         "A",
-        "--headline",
-        "Pick A",
     ])
     .unwrap()
     .text;
@@ -443,13 +440,11 @@ fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
             "--from",
             "flywheel",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--text",
             "B",
-            "--headline",
-            "Pick B",
             "--seen",
             seen,
         ])
@@ -499,13 +494,11 @@ fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
         "--from",
         "surveyor",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--text",
         "C",
-        "--headline",
-        "Pick C",
     ])
     .unwrap();
     assert_eq!(unchecked.code, 0);
@@ -518,7 +511,7 @@ fn a_reply_with_a_stale_seen_is_refused_with_the_newer_posts() {
 fn a_bad_seen_is_refused_and_stores_nothing() {
     let world = World::new("seen-bad");
     let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
-    let note = ["--to", "all", "--kind", "note", "--text", "n"];
+    let note = ["--to", "all", "--kind", "post", "--text", "n"];
     let root = post(&[&["--from", "owner"][..], &note].concat())
         .unwrap()
         .text;
@@ -531,13 +524,11 @@ fn a_bad_seen_is_refused_and_stores_nothing() {
             "--from",
             "flywheel",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--text",
             "B",
-            "--headline",
-            "Pick B",
             "--seen",
             seen,
         ])
@@ -575,7 +566,7 @@ fn a_stale_seen_with_a_file_stores_no_file() {
     let page = world.dir.join("page.html");
     std::fs::write(&page, "<p>hi</p>").unwrap();
     let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
-    let note = ["--to", "all", "--kind", "note", "--text", "n"];
+    let note = ["--to", "all", "--kind", "post", "--text", "n"];
     let root = post(&[&["--from", "owner"][..], &note].concat())
         .unwrap()
         .text;
@@ -583,13 +574,11 @@ fn a_stale_seen_with_a_file_stores_no_file() {
         "--from",
         "flywheel",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--text",
         "B",
-        "--headline",
-        "Pick B",
         "--seen",
         "999",
         "--file",
@@ -619,15 +608,15 @@ fn a_stale_seen_with_a_file_or_an_upload_stores_no_file() {
     let page = world.dir.join("page.html");
     std::fs::write(&page, "<p>hi</p>").unwrap();
     let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
-    let note = ["--to", "all", "--kind", "note", "--text", "n"];
+    let note = ["--to", "all", "--kind", "post", "--text", "n"];
     let root = post(&[&["--from", "owner"][..], &note].concat())
         .unwrap()
         .text;
     let reply = |who: &str, extra: &[&str]| {
         post(
             &[
-                &["--from", who, "--kind", "reply", "--reply-to", &root][..],
-                &["--text", "B", "--headline", "Pick B"],
+                &["--from", who, "--kind", "post", "--reply-to", &root][..],
+                &["--text", "B"],
                 extra,
             ]
             .concat(),
@@ -660,33 +649,31 @@ fn a_stale_seen_with_a_file_or_an_upload_stores_no_file() {
     assert_eq!(world.store.files_used_bytes().unwrap(), 0, "bytes kept");
 }
 
-/// A bad `--seen` on a closed topic is the usage error, not `closed`
-/// (D-364-1, 4); a good one still gets `closed`.
+/// A bad `--seen` on a resolved thread is the usage error (D-364-1, 4); a
+/// good one is taken, since a settled thread still takes posts.
 #[test]
-fn a_bad_seen_on_a_closed_topic_is_a_usage_error_not_closed() {
+fn a_bad_seen_on_a_resolved_thread_is_a_usage_error_and_a_good_one_is_taken() {
     let world = World::new("seen-bad-closed");
     let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat());
     let root = post(&[
-        "--from", "owner", "--to", "all", "--kind", "note", "--text", "n",
+        "--from", "owner", "--to", "all", "--kind", "post", "--text", "n",
     ])
     .unwrap()
     .text;
     world
         .store
-        .close_topic(root.parse().unwrap(), "owner", None)
+        .resolve_topic(root.parse().unwrap(), "yardd", None)
         .unwrap();
     let reply = |seen: &str| {
         post(&[
             "--from",
             "flywheel",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--text",
             "B",
-            "--headline",
-            "Pick B",
             "--seen",
             seen,
         ])
@@ -696,68 +683,7 @@ fn a_bad_seen_on_a_closed_topic_is_a_usage_error_not_closed() {
         matches!(bad, CliError::Store(StoreError::BadSeen(_))),
         "{bad}"
     );
-    let closed = reply(&root).unwrap_err();
-    assert!(
-        matches!(closed, CliError::Store(StoreError::TopicClosed(_))),
-        "{closed}"
-    );
-}
-
-/// A stale verdict reply in a closed decision thread names the newest
-/// real post, not the reopening event the refusal rolls back.
-#[test]
-fn a_stale_verdict_in_a_closed_thread_offers_no_rolled_back_event() {
-    let world = World::new("seen-verdict");
-    world.new_ticket("a", &[]);
-    let decision = world
-        .yard(&[
-            "post",
-            "--from",
-            "surveyor",
-            "--to",
-            "flywheel",
-            "--kind",
-            "decision",
-            "--major",
-            "--ticket",
-            "t-1",
-            "--text",
-            "Raise the round cap.",
-        ])
-        .unwrap()
-        .text;
-    let id: i64 = decision.parse().unwrap();
-    let closed = world.store.close_topic(id, OWNER, None).unwrap();
-    let before = post_ids(&world);
-    let ratify = format!("RATIFIED P-{decision}\nFor this repo only.");
-    let stale = world
-        .yard(&[
-            "post",
-            "--from",
-            "flywheel",
-            "--kind",
-            "reply",
-            "--reply-to",
-            &decision,
-            "--headline",
-            "Ratified",
-            "--text",
-            &ratify,
-            "--seen",
-            &decision,
-        ])
-        .unwrap();
-    assert_eq!(stale.code, 3, "{}", stale.text);
-    assert_eq!(stale.value["seen"], json!(closed.id));
-    assert!(
-        stale
-            .text
-            .ends_with(&format!("again with --seen {}", closed.id)),
-        "{}",
-        stale.text
-    );
-    assert_eq!(post_ids(&world), before, "nothing stored, no event kept");
-    assert!(!world.store.topic(id).unwrap().open);
+    reply(&root).unwrap();
 }
 
 /// A thread whose root the session was never shown and that has no
@@ -782,7 +708,7 @@ fn an_activations_reply_to_an_unshown_root_is_refused() {
             "--to",
             "flywheel",
             "--kind",
-            "note",
+            "post",
             "--text",
             "a new thread",
         ])
@@ -798,13 +724,11 @@ fn an_activations_reply_to_an_unshown_root_is_refused() {
                     "--from",
                     "flywheel",
                     "--kind",
-                    "reply",
+                    "post",
                     "--reply-to",
                     &root,
                     "--text",
                     "done",
-                    "--headline",
-                    "Done",
                 ][..],
                 more,
             ]
@@ -849,7 +773,7 @@ fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
             "--from",
             "owner",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &root,
             "--text",
@@ -867,13 +791,11 @@ fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
                     "--from",
                     "flywheel",
                     "--kind",
-                    "reply",
+                    "post",
                     "--reply-to",
                     &root,
                     "--text",
                     "done",
-                    "--headline",
-                    "Done",
                 ][..],
                 more,
             ]
@@ -894,7 +816,7 @@ fn an_activations_reply_is_checked_against_its_sessions_shown_seq() {
             id,
             "flywheel",
             &[
-                "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text",
+                "post", "--from", "flywheel", "--to", "owner", "--kind", "post", "--text",
                 "all done",
             ],
         )
@@ -920,13 +842,11 @@ fn an_activations_reply_in_a_thread_it_was_never_shown_is_checked() {
                     "--from",
                     "flywheel",
                     "--kind",
-                    "reply",
+                    "post",
                     "--reply-to",
                     &root,
                     "--text",
                     "done",
-                    "--headline",
-                    "Done",
                 ][..],
                 more,
             ]
@@ -968,13 +888,11 @@ fn a_post_delivered_to_the_session_counts_as_seen() {
                 "--from",
                 "flywheel",
                 "--kind",
-                "reply",
+                "post",
                 "--reply-to",
                 &root,
                 "--text",
                 "done",
-                "--headline",
-                "Done",
             ],
         )
     };
@@ -1008,13 +926,11 @@ fn a_ticketless_send_answered_ended_is_not_seen() {
                 "--from",
                 "flywheel",
                 "--kind",
-                "reply",
+                "post",
                 "--reply-to",
                 &root,
                 "--text",
                 "done",
-                "--headline",
-                "Done",
             ],
         )
     };
@@ -1045,89 +961,15 @@ fn a_ticketless_sent_or_held_delivery_counts_as_seen() {
                 "--from",
                 "flywheel",
                 "--kind",
-                "reply",
+                "post",
                 "--reply-to",
                 &root,
                 "--text",
                 "done",
-                "--headline",
-                "Done",
             ],
         );
         assert_eq!(reply.unwrap().code, 0);
     }
-}
-
-/// An activation's `yard close` is checked like its reply, and takes
-/// `--seen` to clear it.
-#[test]
-fn an_activations_close_is_refused_while_a_newer_post_is_unread() {
-    let mut world = World::new("seen-close");
-    world.activate_flywheel();
-    let id = world.activation();
-    let activation = world.store.activation(id).unwrap();
-    let shown = world.store.write_seq().unwrap();
-    world
-        .store
-        .record_prompt(activation.session_id.unwrap(), shown, "h", "j")
-        .unwrap();
-    // A thread the activation starts, and another role's reply in it.
-    let root = world
-        .yard_in(
-            id,
-            "flywheel",
-            &[
-                "post",
-                "--from",
-                "flywheel",
-                "--to",
-                "surveyor",
-                "--kind",
-                "note",
-                "--text",
-                "may I close this?",
-                "--headline",
-                "Close?",
-            ],
-        )
-        .unwrap()
-        .text;
-    let later = world
-        .yard(&[
-            "post",
-            "--from",
-            "surveyor",
-            "--kind",
-            "reply",
-            "--reply-to",
-            &root,
-            "--text",
-            "wait, one more thing",
-            "--quiet",
-        ])
-        .unwrap()
-        .text;
-    let close = |more: &[&str]| {
-        world.yard_in(
-            id,
-            "flywheel",
-            &[
-                &["close", &root, "--by", "flywheel", "--text", "done"][..],
-                more,
-            ]
-            .concat(),
-        )
-    };
-    let stale = close(&[]).unwrap();
-    assert_eq!(stale.code, 3, "{}", stale.text);
-    assert!(
-        stale.text.ends_with(&format!("again with --seen {later}")),
-        "{}",
-        stale.text
-    );
-    assert!(world.store.topic(root.parse().unwrap()).unwrap().open);
-    assert_eq!(close(&["--seen", &later]).unwrap().code, 0);
-    assert!(!world.store.topic(root.parse().unwrap()).unwrap().open);
 }
 
 /// The stale refusal carries the newer posts' files, as `read --topic`
@@ -1153,13 +995,11 @@ fn a_stale_refusal_carries_the_files_of_the_newer_posts() {
                 "--from",
                 "flywheel",
                 "--kind",
-                "reply",
+                "post",
                 "--reply-to",
                 &root,
                 "--text",
                 "done",
-                "--headline",
-                "Done",
             ],
         )
         .unwrap();
@@ -1191,16 +1031,16 @@ fn read_topic_and_wait_end_with_the_seen_ids() {
     let world = World::new("seen-lines");
     let post = |args: &[&str]| world.yard(&[&["post"][..], args].concat()).unwrap().text;
     let first = post(&[
-        "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "a",
+        "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "a",
     ]);
     let second = post(&[
-        "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "b",
+        "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "b",
     ]);
     let reply = post(&[
         "--from",
         "owner",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &first,
         "--text",
@@ -1266,7 +1106,7 @@ fn a_post_laid_out_as_plain_text_is_stored_with_one_warning() {
                 "--to",
                 "surveyor",
                 "--kind",
-                "note",
+                "post",
                 &format!("--text={body}"),
             ])
             .unwrap();
@@ -1320,7 +1160,7 @@ fn a_question_post_is_scanned_for_plain_text_layout_too() {
 }
 
 #[test]
-fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks_no_one() {
+fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds() {
     let mut world = World::new("unbudgeted");
     world
         .config
@@ -1331,7 +1171,7 @@ fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks
     world.store = Store::open(&world.config.database, clock)
         .unwrap()
         .with_routing(world.config.park_routing());
-    let note = ["--kind", "note", "--text", "look"];
+    let note = ["--kind", "post", "--text", "look"];
     let roles = world
         .yard(
             &[
@@ -1350,31 +1190,25 @@ fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds_and_quiet_asks
         .yard(&[&["post", "--from", "owner", "--to", "flywheel"][..], &note].concat())
         .unwrap();
     assert!(owners.notes.is_empty());
-    let reply = ["post", "--kind", "reply", "--reply-to", "1", "--text", "ok"];
-    let quiet = world
-        .yard(&[&reply[..], &["--from", "flywheel", "--quiet"]].concat())
-        .unwrap();
-    assert_eq!(quiet.value["addressee"], "all");
-    assert_eq!(quiet.value["quiet"], true);
-    assert!(quiet.notes.is_empty());
-    let refused = world
-        .yard(
-            &[
-                &["post", "--from", "surveyor", "--to", "flywheel", "--quiet"][..],
-                &note,
-            ]
-            .concat(),
-        )
-        .unwrap_err();
-    assert!(refused.to_string().contains("--quiet"), "{refused}");
+    // `--quiet` and `--cc` are gone: refused as unknown flags.
+    for gone in [&["--quiet"][..], &["--cc", "switchyard"]] {
+        let args = [
+            &["yard", "post", "--from", "surveyor", "--to", "flywheel"][..],
+            gone,
+            &note,
+        ]
+        .concat();
+        let refused = Cli::try_parse_from(args).err().unwrap();
+        assert!(refused.to_string().contains(gone[0]), "{refused}");
+    }
 }
 
 #[test]
-fn react_stores_and_removes_a_reaction_and_refuses_a_non_member_and_a_non_emoji() {
+fn react_stores_and_removes_a_reaction_and_refuses_an_unconfigured_name_and_a_non_emoji() {
     let world = World::new("react");
     world
         .yard(&[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
         ])
         .unwrap();
     let reacted = world
@@ -1388,7 +1222,7 @@ fn react_stores_and_removes_a_reaction_and_refuses_a_non_member_and_a_non_emoji(
     let on = |world: &World| world.store.reactions_on(&[1]).unwrap().remove(&1);
     assert_eq!(on(&world).unwrap().len(), 1);
     let stranger = world
-        .yard(&["react", "1", "+1", "--from", "switchyard"])
+        .yard(&["react", "1", "+1", "--from", "stranger"])
         .unwrap_err();
     assert!(
         matches!(stranger, CliError::Store(StoreError::NotAParty { .. })),
@@ -1419,21 +1253,13 @@ fn post_quote_stores_an_earlier_post_of_the_thread_and_refuses_one_elsewhere() {
     let world = World::new("quote");
     // `args` is split on spaces, after the sender, body and headline.
     let post = |args: &str| -> Result<i64, CliError> {
-        let base = [
-            "post",
-            "--from",
-            "surveyor",
-            "--text",
-            "x",
-            "--headline",
-            "Look",
-        ];
+        let base = ["post", "--from", "surveyor", "--text", "x"];
         let args: Vec<&str> = base.into_iter().chain(args.split(' ')).collect();
         Ok(world.yard(&args)?.text.parse().unwrap())
     };
-    let note = "--to flywheel --kind note";
+    let note = "--to flywheel --kind post";
     let (here, there) = (post(note).unwrap(), post(note).unwrap());
-    let reply = |root: i64| format!("--kind reply --reply-to {root}");
+    let reply = |root: i64| format!("--kind post --reply-to {root}");
     let first = post(&reply(here)).unwrap();
     let elsewhere = post(&reply(there)).unwrap();
     let quoted = post(&format!("{} --quote {first}", reply(here))).unwrap();
@@ -1459,7 +1285,7 @@ fn a_miss_marks_a_post_and_a_session_day_is_recorded_once() {
     let world = World::new("misses");
     world
         .yard(&[
-            "post", "--from", "flywheel", "--to", "owner", "--kind", "note", "--text", "x",
+            "post", "--from", "flywheel", "--to", "owner", "--kind", "post", "--text", "x",
         ])
         .unwrap();
     let miss = world
@@ -1592,7 +1418,7 @@ fn a_session_day_records_its_cost_with_the_documented_cost_flag() {
 }
 
 #[test]
-fn a_wait_returns_a_reply_and_a_close_addressed_to_the_waiter() {
+fn a_wait_returns_a_reply_and_a_resolve_addressed_to_the_waiter() {
     let (store, clock) = crate::store::testing::store();
     let pace = Pace {
         clock: clock.as_ref(),
@@ -1609,7 +1435,7 @@ fn a_wait_returns_a_reply_and_a_close_addressed_to_the_waiter() {
         )
         .unwrap()
     };
-    // A role's note: the owner did not start it, so the role may close it.
+    // A role's post to the owner opens a thread the owner is in.
     let root = store
         .new_post(&board_post("surveyor", "owner", "look"))
         .unwrap();
@@ -1617,18 +1443,15 @@ fn a_wait_returns_a_reply_and_a_close_addressed_to_the_waiter() {
     let reply = store
         .new_post(&NewPost {
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             reply_to: Some(root.id),
             ..board_post("surveyor", "all", "looked")
         })
         .unwrap();
     assert_eq!(wait(root.id), vec![reply.clone()]);
-    let closed = store.close_topic(root.id, "surveyor", None).unwrap();
-    // The close is followed by the event that the role marked it done.
-    let waited = wait(reply.id);
-    assert_eq!(waited.len(), 2, "{waited:?}");
-    assert_eq!(waited[0], closed);
-    assert_eq!(waited[1].body, "Surveyor marked this thread done");
+    let resolved = store.resolve_topic(root.id, "yardd", None).unwrap();
+    // The resolve is one event in the thread, and the wait returns it.
+    assert_eq!(wait(reply.id), vec![resolved]);
 }
 
 #[test]
@@ -1643,14 +1466,14 @@ fn a_read_of_questions_with_another_kind_is_a_usage_error_before_the_config_is_r
         "owner",
         "--open-questions",
         "--kind",
-        "note",
+        "post",
     ])
     .unwrap();
     assert!(matches!(run(&cli), Err(CliError::Usage(_))));
 }
 
 #[test]
-fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
+fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_subscribers() {
     let world = World::new("board-members");
     let root = world
         .store
@@ -1661,12 +1484,11 @@ fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
         .new_post_tagged(
             &NewPost {
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 reply_to: Some(root.id),
                 ..board_post("surveyor", "all", "flywheel, see this")
             },
             &["flywheel".to_string()],
-            &[],
         )
         .unwrap();
     assert_eq!(reply.addressee, "all");
@@ -1683,9 +1505,17 @@ fn read_for_and_wait_for_give_a_reply_to_all_only_to_its_topics_members() {
     for name in ["switchyard", "flywheel"] {
         let read = ids(&["read", "--for", name]);
         let wait = ids(&["wait", "--for", name, "--after", "0", "--timeout", "0"]);
-        let member = name == "flywheel";
-        assert_eq!(read.contains(&reply_id), member, "read {name}: {read:?}");
-        assert_eq!(wait.contains(&reply_id), member, "wait {name}: {wait:?}");
+        let subscribed = name == "flywheel";
+        assert_eq!(
+            read.contains(&reply_id),
+            subscribed,
+            "read {name}: {read:?}"
+        );
+        assert_eq!(
+            wait.contains(&reply_id),
+            subscribed,
+            "wait {name}: {wait:?}"
+        );
     }
     assert!(world.store.pickups_by("switchyard").unwrap().is_empty());
     assert_eq!(world.store.pickups_by("flywheel").unwrap().len(), 2);
@@ -1765,7 +1595,9 @@ fn a_wait_returns_at_once_with_posts_already_there_and_at_a_timeout_with_none() 
             .unwrap()
             .is_empty()
     );
-    let made = store.new_post(&board_post("owner", "all", "hi")).unwrap();
+    let made = store
+        .new_post(&board_post("surveyor", "all", "hi"))
+        .unwrap();
     assert_eq!(
         board_wait(&store, &clock, &idle, None).unwrap(),
         vec![made.clone()]

@@ -739,20 +739,23 @@ fn dots(key: String, used: u32, slots: u32, waiting: u32, what: &str, inline: bo
     out
 }
 
-/// Disk and Memory: a mark and "<n> GB free", bad past the host's floor and watch within twice it.
+/// Disk and Memory: a mark and "<n> GB free", or "not known".
 fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
-    let Some(g) = &h.gauges else {
-        return text("not known").font(k.ty.small).color(k.c.text_faint);
-    };
+    match reading(h, disk) {
+        Some((m, words)) => item(m, words, k),
+        None => text("not known").font(k.ty.small).color(k.c.text_faint),
+    }
+}
+
+/// Disk or Memory's mark and "<n> GB free", bad past the host's floor and watch within twice
+/// it; none when not known.
+fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
+    let g = h.gauges.as_ref()?;
     let (free_gb, floor) = if disk {
-        let Some(d) = g.disks.iter().find(|d| d.lanes).or(g.disks.first()) else {
-            return text("not known").font(k.ty.small).color(k.c.text_faint);
-        };
+        let d = g.disks.iter().find(|d| d.lanes).or(g.disks.first())?;
         (d.free_gb as f64, d.min_free_gb as f64)
     } else {
-        let Some(m) = &g.memory else {
-            return text("not known").font(k.ty.small).color(k.c.text_faint);
-        };
+        let m = g.memory.as_ref()?;
         let pct = g.min_avail_mem_pct.unwrap_or(10.0);
         (
             m.avail_mb as f64 / 1024.0,
@@ -768,36 +771,45 @@ fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
         _ if free_gb < 2.0 * floor => Mark::Watch,
         _ => Mark::Good,
     };
-    item(m, format!("{} GB free", free_gb.round() as i64), k)
+    Some((m, format!("{} GB free", free_gb.round() as i64)))
 }
 
 fn worker(h: &Host, k: &Kit) -> El {
     let mut out = col().gap(2.0);
-    out = out.child(match &h.worker {
-        Some(w) => text(match w.threads {
-            Some(n) => format!("{}, {n} threads", w.version),
-            None => w.version.clone(),
-        })
-        .font(k.ty.small)
-        .color(k.c.text_muted),
+    out = out.child(match version(h) {
+        Some(v) => text(v).font(k.ty.small).color(k.c.text_muted),
         None => text("not known").font(k.ty.small).color(k.c.text_faint),
     });
-    if let Some(t) = &h.worker_token {
-        let (m, words) = match t.state.as_str() {
-            "expired" => (Mark::Bad, "token expired".to_owned()),
-            "expires_soon" => (
-                Mark::Watch,
-                format!("token expires in {} days", t.days.unwrap_or(0)),
-            ),
-            "not_issued" => (Mark::Watch, "no token issued".to_owned()),
-            other => (Mark::Watch, format!("token {other}")),
-        };
+    if let Some((m, words)) = token(h) {
         out = out.child(item(m, words, k));
     }
     out
 }
 
-/// Machines' table columns: each one's name and width.
+/// The worker's version and threads, when known.
+fn version(h: &Host) -> Option<String> {
+    let w = h.worker.as_ref()?;
+    Some(match w.threads {
+        Some(n) => format!("{}, {n} threads", w.version),
+        None => w.version.clone(),
+    })
+}
+
+/// The worker token's mark and words, when there is one to say.
+fn token(h: &Host) -> Option<(Mark, String)> {
+    let t = h.worker_token.as_ref()?;
+    Some(match t.state.as_str() {
+        "expired" => (Mark::Bad, "token expired".to_owned()),
+        "expires_soon" => (
+            Mark::Watch,
+            format!("token expires in {} days", t.days.unwrap_or(0)),
+        ),
+        "not_issued" => (Mark::Watch, "no token issued".to_owned()),
+        other => (Mark::Watch, format!("token {other}")),
+    })
+}
+
+/// Machines' table columns: each one's name and least width.
 const COLS: [(&str, f32); 7] = [
     ("Machine", 80.0),
     ("Lanes", 110.0),
@@ -814,9 +826,51 @@ const WAIT_W: f32 = 72.0;
 /// The gap between the table's columns.
 const COL_GAP: f32 = 8.0;
 
+/// Each column's width at this text size: its least, or its widest text's where that is wider.
+/// Dots wrap within their column, so only the texts that may not wrap or truncate count.
+pub(super) fn widths(sys: &client::System, k: &Kit) -> [f32; 7] {
+    let small = k.ty.small;
+    let w = |words: &str, style| rune::text::measure(words, &[], style, None).0;
+    // A mark, 14 points, and its 5-point gap before the words.
+    let item = |words: &str| 19.0 + w(words, small);
+    let mut out = COLS.map(|(name, least)| least.max(w(name, k.ty.small_medium)));
+    for h in sys.hosts.iter().filter(|h| h.connected) {
+        let mut fit = [0.0; 7];
+        fit[0] = w(&h.name, k.ty.ui_medium);
+        let slots = [
+            (h.lanes, h.waiting.lanes),
+            (h.builds, h.waiting.builds),
+            (h.jobs.unwrap_or(1), h.waiting.jobs),
+        ];
+        for (i, (n, wait)) in slots.into_iter().enumerate() {
+            let none = if n == 0 { w("none", small) } else { 0.0 };
+            let waiting = if wait > 0 {
+                w(&format!("+{wait} waiting"), small)
+            } else {
+                0.0
+            };
+            fit[i + 1] = none.max(waiting);
+        }
+        if h.jobs.is_none() {
+            fit[3] = w(&format!("{} running, no cap", h.jobs_busy), small);
+        }
+        for (i, disk) in [(4, true), (5, false)] {
+            fit[i] = reading(h, disk).map_or_else(|| w("not known", small), |(_, s)| item(&s));
+        }
+        fit[6] = version(h).map_or_else(|| w("not known", small), |v| w(&v, small));
+        if let Some((_, t)) = token(h) {
+            fit[6] = fit[6].max(item(&t));
+        }
+        for (o, f) in out.iter_mut().zip(fit) {
+            *o = o.max(f);
+        }
+    }
+    out
+}
+
 /// The table's width: its columns and the gaps between them.
-pub(super) fn table() -> f32 {
-    COLS.iter().map(|(_, w)| w).sum::<f32>() + COL_GAP * (COLS.len() - 1) as f32
+pub(super) fn table(cols: &[f32; 7]) -> f32 {
+    cols.iter().sum::<f32>() + COL_GAP * (cols.len() - 1) as f32
 }
 
 /// The page's own width, in points: the main column's, at most `view`'s 860 wide, less its
@@ -831,15 +885,23 @@ pub(super) fn content(pane: f32) -> f32 {
     main.min(super::system::MOST_WIDE) - 32.0
 }
 
-/// Machines: one row per host. A table when the page is wide enough for all its columns; under
-/// that each host is its name, then a row per column with the label on its left.
-fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Kit) -> El {
+/// Machines: one row per host. A table when the page is wide enough for all its columns at
+/// `cols`' widths; under that each host is its name, then a row per column with the label on its
+/// left.
+fn machines(
+    sys: &client::System,
+    wide: bool,
+    cols: &[f32; 7],
+    down: Option<i64>,
+    at: i64,
+    k: &Kit,
+) -> El {
     let mut body = col().w_full().gap(6.0);
     if wide {
         let mut head = row().w_full().gap(COL_GAP);
-        for (name, w) in COLS {
+        for ((name, _), &w) in COLS.iter().zip(cols) {
             head = head.child(
-                text(name)
+                text(*name)
                     .font(k.ty.small_medium)
                     .color(k.c.text_faint)
                     .w(w),
@@ -918,8 +980,8 @@ fn machines(sys: &client::System, wide: bool, down: Option<i64>, at: i64, k: &Ki
                 .w_full()
                 .gap(COL_GAP)
                 .center_y()
-                .child(name.w(COLS[0].1));
-            for (cell, (_, w)) in cells.into_iter().zip(COLS.iter().skip(1)) {
+                .child(name.w(cols[0]));
+            for (cell, w) in cells.into_iter().zip(cols.iter().skip(1)) {
                 r = r.child(el().w(*w).child(cell));
             }
             body = body.child(r);
@@ -1076,12 +1138,14 @@ fn work(
         (List::Parked, "Parked", parked.len()),
         (List::Waiting, "Waiting", ready.len()),
     ];
-    let mut switch = row().key("work-switch").gap(2.0);
-    // Larger text leaves the three buttons no room on the heading's line: they take a line of
-    // their own and wrap onto more, none hidden.
-    if k.text_scale() > 1.0 {
-        switch = switch.w_full().flex_wrap();
-    }
+    // Where the heading's line leaves the three buttons no room, they wrap onto a line of their
+    // own and onto more, none hidden.
+    let mut switch = row()
+        .key("work-switch")
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0);
     for (list, name, n) in counts {
         switch = switch.child(
             Button::new(format!("{name} {n}"))
@@ -1315,7 +1379,9 @@ pub(super) fn page(
     // While `yardd` does not answer the page is as of its last read: its ages and runways do not
     // run on.
     let now = if down.is_some() { at } else { (device.now)() };
-    let wide = content(device.pane[0]) >= table() && k.text_scale() <= 1.0;
+    // A table where the page holds every column at its widest text at this text size.
+    let cols = widths(sys, k);
+    let wide = content(device.pane[0]) >= table(&cols);
     let mut out = vec![status(s, sys, down, now, k)];
     if let Some(note) = &s.note {
         out.push(
@@ -1361,7 +1427,7 @@ pub(super) fn page(
     if down.is_none() {
         out.push(attention_card(sys, now, k));
     }
-    out.push(machines(sys, wide, down, at, k));
+    out.push(machines(sys, wide, &cols, down, at, k));
     out.push(work(s, sys, now, down, at, device.pane[0] < super::WIDE, k));
     out.push(fuel(sys, now, wide, down, at, k));
     out
@@ -1390,6 +1456,8 @@ mod tests {
     #[test]
     fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_not_drawn() {
         let mut q = read(QUOTA).quota.remove(1);
+        q.rate = None;
+        q.resets_at = None;
         assert_eq!(runway(&q, NOW), Runway::Unknown);
         q.rate = Some(4.0);
         q.resets_at = Some(NOW + 2 * DAY);

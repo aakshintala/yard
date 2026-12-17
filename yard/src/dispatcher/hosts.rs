@@ -372,7 +372,18 @@ pub fn placement(
     let events = store.events(ticket.id)?;
     let placed_on = pinned(&events, config);
     let released = released_workflow_edit(store, ticket.id, &events)?;
+    // The repo's `host_for_label` (worker.md section 6): a labelled ticket
+    // only on a host of its kind, an unlabelled one on a named kind only when
+    // no other host has a lane free.
+    let rule = kinds::kind_rule(config, ticket);
+    if let KindRule::Both(kinds) = &rule {
+        return Ok(Err(Unplaced::KindHeld {
+            kinds: kinds.clone(),
+        }));
+    }
     let mut best: Option<(i64, String)> = None;
+    // The best of the hosts of a kind the rule spares for labelled tickets.
+    let mut spared: Option<(i64, String)> = None;
     let mut barred = false;
     // The best of the hosts past a guard, which are offered no ticket.
     let mut guarded: Option<(i64, String, Limit, String)> = None;
@@ -391,6 +402,10 @@ pub fn placement(
             || awaiting.contains(host)
             || !serves(config, shared, host, repo)
         {
+            continue;
+        }
+        let kind = kinds::host_kind(config, shared, host);
+        if !rule.admits(kind) {
             continue;
         }
         if mark_bars(config, shared, ticket, host, false).is_some() {
@@ -443,9 +458,22 @@ pub fn placement(
             }
             continue;
         }
-        if best.as_ref().is_none_or(|(most, _)| score > *most) {
-            best = Some((score, host.clone()));
+        let pick = match rule.spares(kind) {
+            true => &mut spared,
+            false => &mut best,
+        };
+        if pick.as_ref().is_none_or(|(most, _)| score > *most) {
+            *pick = Some((score, host.clone()));
         }
+    }
+    // A spared host takes the ticket when no other host that would has a
+    // lane free (a score under 2): none past a guard counts.
+    if let Some((score, _)) = &spared
+        && best
+            .as_ref()
+            .is_none_or(|(most, _)| *most < 2 && *score > *most)
+    {
+        best = spared;
     }
     let guarded_any = guarded.is_some();
     // A host past a guard that would have taken the ticket, where no other
@@ -494,8 +522,15 @@ pub fn placement(
             None => match (unread, fit_unread) {
                 (Some(host), _) => Unplaced::Unread(host.clone()),
                 (None, Some(host)) => Unplaced::FitUnread(host.clone()),
-                (None, None) => Unplaced::NoHost {
-                    repo: repo.to_string(),
+                (None, None) => match rule {
+                    KindRule::Needs { kind, label } => Unplaced::KindWait {
+                        kind,
+                        label,
+                        repo: repo.to_string(),
+                    },
+                    _ => Unplaced::NoHost {
+                        repo: repo.to_string(),
+                    },
                 },
             },
         }))
@@ -556,4 +591,40 @@ pub(super) fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str)
         .iter()
         .filter(|(on, other)| on == host && other.repo == repo)
         .count()
+}
+
+/// A repo's open ticket pull requests and its limit, the lane count: the
+/// sum of the lane caps of the connected hosts that serve it, read now, so
+/// a host gone lowers it at once (order.md section 3, Open pull requests
+/// limit new starts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPrs {
+    pub open: usize,
+    pub limit: u32,
+}
+
+impl OpenPrs {
+    /// Whether no unstarted ticket of the repo may start.
+    pub fn full(self) -> bool {
+        self.open >= self.limit as usize
+    }
+}
+
+/// [`OpenPrs`] of `repo` now.
+pub fn open_prs(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    repo: &str,
+) -> Result<OpenPrs, StoreError> {
+    let mut limit = 0;
+    for host in config.hosts.keys() {
+        if connected(config, shared, host) && serves(config, shared, host, repo) {
+            limit += caps(store, config, shared, host)?.lanes;
+        }
+    }
+    Ok(OpenPrs {
+        open: store.open_ticket_prs(repo)?,
+        limit,
+    })
 }

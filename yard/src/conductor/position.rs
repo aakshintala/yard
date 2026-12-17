@@ -6,7 +6,9 @@ use super::pipeline::Pipeline;
 use super::rounds::Rounds;
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::config::Limits;
-use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
+use crate::ports::github::{
+    Check, CheckState, Mergeable, PrRead, PrSnapshot, PrState, PrWait, RunAttempt,
+};
 use crate::store::{Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId};
 
@@ -62,7 +64,7 @@ impl Shape {
 
     /// The next round, about to start, under the limit of the pipeline's
     /// rounds node.
-    fn starting(self, facts: &Facts) -> Rounds {
+    pub(crate) fn starting(self, facts: &Facts) -> Rounds {
         self.pipeline
             .rounds_limit()
             .starting(self.round(facts) + 1, facts.acknowledged)
@@ -210,6 +212,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     facts.refused.as_ref().map_or("", |(_, message)| message)
                 ),
             ),
+            Step::Merge if conflicting_without_checks(pr) => Position::Run(Step::MergeMain),
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
@@ -360,6 +363,19 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
+/// A PR with no checks that GitHub knows conflicts with its base: GitHub
+/// starts no run on it, so a wait for checks would run out into a
+/// `ci_missing` park. It merges main instead. `Unknown` stays a wait, read
+/// again next pass, as GitHub computes it lazily.
+fn conflicting_without_checks(pr: Option<&PrRead>) -> bool {
+    matches!(
+        pr,
+        Some(PrRead::Wait(PrWait::NoChecks {
+            mergeable: Mergeable::Conflicting
+        }))
+    )
+}
+
 /// Conflicting with main: merge main, every time; a conflict goes to a
 /// repair.
 /// Green: record it. Failed: the rerun step first merges main when it moved;
@@ -371,6 +387,9 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
 /// at least the one asked for. A failed check that is not an Actions job
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
+    if conflicting_without_checks(pr) {
+        return Position::Run(Step::MergeMain);
+    }
     match trusted(Step::WaitCi, pr) {
         Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
         Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
@@ -444,7 +463,8 @@ fn judge_checks(step: Step, facts: &Facts, snapshot: &PrSnapshot) -> Position {
 /// The failed checks on the pushed head, sorted by what a rerun can do: the
 /// `seen` of a `ci_failed` park when some cannot be rerun (not an Actions job,
 /// or failed again on the attempt a rerun asked for), whether any has not
-/// been rerun, and whether any is a rerun's old attempt still showing. The
+/// been rerun, and whether any is a rerun's old attempt still showing or a
+/// run cancelled for a red main's fix. The
 /// rerun step merges main before it parks or reruns on this.
 pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
     let rerun: &[RunAttempt] = match &facts.rerun {
@@ -459,11 +479,28 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
         .iter()
         .filter(|check| check.state == CheckState::Failed)
     {
-        let Check { name, run, .. } = check;
+        let Check {
+            name,
+            run,
+            conclusion,
+            ..
+        } = check;
         let Some(run) = run else {
             cannot.push(name.as_str());
             continue;
         };
+        // A run cancelled for a red main's fix is no failure: it waits for
+        // its requeue, as a rerun's old attempt does. GitHub cancels whichever
+        // attempt is current, so a later attempt ended `cancelled` is that
+        // cancel too; one that failed is judged.
+        if facts
+            .cancelled_runs
+            .iter()
+            .any(|cancelled| cancelled.hides(*run, conclusion.as_deref()))
+        {
+            stale = true;
+            continue;
+        }
         match rerun.iter().find(|asked| asked.run == run.run) {
             Some(asked) if run.attempt >= asked.attempt => again.push(name.as_str()),
             Some(_) => stale = true,

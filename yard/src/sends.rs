@@ -5,7 +5,7 @@
 //!   ticket once it comes into force after that job's brief was built: a
 //!   minor one when recorded, a team decision when ratified. It is the line
 //!   the brief's Amendments carry for it.
-//! - A note to the lane (`yard post --kind note --ticket <id> --to lane`) is
+//! - A note to the lane (`yard post --kind post --ticket <id> --to lane`) is
 //!   sent to the ticket's running author-side job; with none running it
 //!   waits for the next author-side brief.
 //! - A post in an activation's subject is queued for it when the post is
@@ -239,7 +239,7 @@ mod tests {
         NewPost {
             sender: "surveyor".to_string(),
             addressee: Some(crate::store::LANE.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(ticket),
             reply_to: None,
             body: body.to_string(),
@@ -605,8 +605,6 @@ mod tests {
             .new_post_with(
                 &decision(t, "Read at: none.\nUse the new crate."),
                 &[],
-                &[],
-                Some("Decide it."),
                 (None, None),
                 Some(&major),
             )
@@ -621,7 +619,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(post.id),
                 body: format!("RATIFIED {}", post.id),

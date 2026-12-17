@@ -19,6 +19,7 @@ pub mod review_gate;
 pub(crate) mod rounds;
 mod step;
 mod supersede;
+mod verdict;
 mod workflow_edit;
 
 pub use adopt::adopt;
@@ -27,7 +28,10 @@ pub use drive::{
     ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};
-pub use event::{Event, default_review_node};
+pub use event::{
+    CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, TICKET_EVICTED, default_review_node,
+    is_fix_first_note,
+};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};

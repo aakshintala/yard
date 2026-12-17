@@ -524,3 +524,93 @@ fn a_merge_of_main_git_refuses_for_local_changes_parks_once_naming_the_files() {
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "two\n");
     let _ = std::fs::remove_dir_all(&root);
 }
+
+// t-909, D-909-1: GitHub refuses the App's merge of a PR that edits a
+// workflow file. One pass parks `merge_workflow` with the hand merge; an
+// unpark runs the merge pass again.
+
+/// A published ticket whose merge GitHub refuses for a workflow change,
+/// run once: it parks at once, with no retry and no `merge.refused`.
+fn parked_on_a_workflow_merge(world: &World) -> TicketId {
+    let ticket = world.published(false);
+    world.github.refuse_workflow_merges(true);
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::MergeWorkflow);
+    assert_eq!(report.step, Step::Merge);
+    assert!(
+        report.seen.contains("--match-head-commit c1"),
+        "{}",
+        report.seen
+    );
+    assert!(report.seen.contains("yard unpark"), "{}", report.seen);
+    let record = world.record(ticket);
+    assert_eq!(record.last().map(String::as_str), Some("parked"));
+    assert!(!record.iter().any(|name| name == "merge.refused"));
+    assert!(!record.iter().any(|name| name == "merge.done"));
+    assert!(world.github.squashes().is_empty());
+    ticket
+}
+
+#[test]
+fn a_workflow_editing_merge_parks_for_a_hand_merge_after_one_pass() {
+    let world = World::new();
+    parked_on_a_workflow_merge(&world);
+}
+
+#[test]
+fn an_unpark_after_a_hand_merge_of_a_workflow_change_closes_the_ticket() {
+    let world = World::new();
+    let ticket = parked_on_a_workflow_merge(&world);
+    let mut merged = FakeGitHub::snapshot(&sha("c1"), CheckState::Passed);
+    merged.state = PrState::Merged;
+    merged.merge_commit = Some(sha("m1"));
+    world.github.set_pr(PrNumber(1), merged).unwrap();
+    job_retries::unpark(&world, ticket);
+
+    assert_eq!(world.run(ticket), done());
+
+    assert!(world.record(ticket).contains(&"merge.done".to_string()));
+}
+
+#[test]
+fn an_unpark_with_the_pr_still_open_parks_merge_workflow_again() {
+    let world = World::new();
+    let ticket = parked_on_a_workflow_merge(&world);
+    job_retries::unpark(&world, ticket);
+
+    let Outcome::Park(report) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(report.reason, ParkReason::MergeWorkflow);
+    let parks = world.record(ticket);
+    assert_eq!(parks.iter().filter(|name| *name == "parked").count(), 2);
+}
+
+/// t-896: a repaired merge that changed the ceilings file, with the job's
+/// own commit after it, is clamped in a commit on top; the job's commits
+/// stay as they are.
+#[test]
+fn a_clamp_after_a_follow_up_lands_as_a_commit_on_top() {
+    let world = World::new();
+    let ticket = conflicting_at_ci_wait(&world);
+    conflict_in_widget(&world);
+    world.git.set_clamp();
+
+    let report = repair_then(&world, ticket, None, &|| commit_on_top(&world));
+
+    assert!(waits_for_ci(&report), "{report:?}");
+    // c2 is the job's merge, c3 its follow-up, c4 yard's clamp on c3.
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("c4")]);
+    assert_eq!(
+        world
+            .git
+            .parents(&world.worktree(ticket), &sha("c4"))
+            .unwrap(),
+        [sha("c3")]
+    );
+    let resolved = last_resolved(&world, ticket);
+    assert_eq!(resolved["commit"], "c4", "{resolved}");
+    assert_eq!(resolved["merge_commit"], "c2", "{resolved}");
+}

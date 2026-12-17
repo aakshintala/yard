@@ -89,6 +89,55 @@ fn a_parked_ticket_with_a_worktree_closes_on_the_next_pass_with_every_lane_full(
     requested_by(&world, a, "surveyor", "dup");
 }
 
+/// t-895: a ticket parked at its check with its PR open, then asked to
+/// close, is closed by the dispatcher's next tick: the PR is closed, the
+/// ticket is closed, and no job starts and main is not merged in, though a
+/// merge of main would conflict.
+#[test]
+fn a_parked_ticket_with_an_open_pr_closes_on_the_next_tick_with_no_job() {
+    let mut world = World::new("close-parked-pr");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    assert_eq!(world.tick(), [a]);
+    assert_eq!(world.last_event(a), "open_pr.done");
+    // Three errors in a row park it at wait_ci, its PR open.
+    world.lanes.errors.store(3, Ordering::SeqCst);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        assert_eq!(world.tick(), [a]);
+    }
+    assert_eq!(world.last_event(a), "parked");
+    let jobs_before = world.lanes.jobs.lock().unwrap().started().len();
+    let events_before = world.store.events(a).unwrap().len();
+    {
+        use yard::ports::git::MergeMain;
+        let git = world.lanes.git.lock().unwrap();
+        git.set_merge_main(MergeMain::Conflict {
+            main: yard::types::CommitSha("main1".to_string()),
+            paths: vec!["src/lib.rs".to_string()],
+        });
+    }
+
+    world.ask(&[
+        "ticket", "close", "t-1", "--note", "dup", "--by", "surveyor",
+    ]);
+    world.clock.advance(WAIT);
+    assert!(world.tick().contains(&a));
+
+    assert_eq!(world.store.ticket(a).unwrap().state, TicketState::Closed);
+    assert_eq!(
+        world.lanes.jobs.lock().unwrap().started().len(),
+        jobs_before
+    );
+    let events = world.store.events(a).unwrap();
+    let names: Vec<_> = events[events_before..]
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert!(names.contains(&"after_merge.pr_closed"), "{names:?}");
+    assert!(!names.iter().any(|n| n.starts_with("merge")), "{names:?}");
+}
+
 /// A save that fails leaves the ticket open and parks it `job_failed` for
 /// the closer.
 #[test]

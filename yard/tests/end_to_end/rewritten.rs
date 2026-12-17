@@ -32,7 +32,7 @@ fn adopted(world: &World, ticket: TicketId) -> serde_json::Value {
 
 #[test]
 fn a_rebased_branch_is_adopted_with_rewritten_and_both_reviews_run_on_it_again() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
@@ -133,7 +133,7 @@ fn rewritten_on_a_head_that_descends_adopts_as_without_it() {
 /// The names of the rows the pass after the unpark appends, and its outcome.
 fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outcome) {
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -152,7 +152,7 @@ fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outco
 
 #[test]
 fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let (rows, outcome) = amended(&world, ticket, "c1");
 
@@ -193,11 +193,26 @@ fn a_remote_head_this_ticket_did_not_push_last_parks_head_moved_and_pushes_nothi
     assert_eq!(world.git.pushed(), [sha("c1")]);
 }
 
+#[test]
+fn an_amended_head_beside_a_remote_head_with_the_same_parent_is_pushed_not_parked() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    // t-894: x1, not this ticket's last push, and the amended a1 share p0:
+    // the push sends b1, a merge of the two, not a park.
+    world.git.set_parents("x1", &["p0"]);
+    world.git.set_parents("a1", &["p0"]);
+    let (rows, outcome) = amended(&world, ticket, "x1");
+
+    assert!(matches!(outcome, Outcome::Wait { .. }), "{outcome:?}");
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert_eq!(world.git.pushed(), [sha("c1"), sha("b1")]);
+}
+
 /// t-798: the ticket is checked and parked at the push on `a1`, an amended
 /// `c1`, with the remote branch at `remote`.
 fn parked_at_push(world: &World, ticket: TicketId, remote: &str) {
     rerun_then(world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -216,7 +231,7 @@ fn a_failed_push_of_a_rebuild_leaves_the_branch_and_receipts_as_they_were_and_is
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
-    let failed = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    let failed = failed_not_actions("c1");
     world.github.set_pr(PrNumber(1), failed).unwrap();
     let Outcome::Park(_) = world.run(ticket).outcome else {
         panic!("expected a park");
@@ -289,4 +304,62 @@ fn a_rebuild_whose_branch_was_moved_but_event_lost_is_recorded_not_taken_for_new
     assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
     assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
     assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+}
+
+/// t-894: a push of a sibling head landed as `m1`, parents `x1` (not this
+/// ticket's last push, `c1`) and the amended `a1`, with `a1`'s tree.
+fn merged_sibling(world: &World, ticket: TicketId) {
+    parked_at_push(world, ticket, "x1");
+    world.git.set_parents("x1", &["p0"]);
+    world.git.set_parents("a1", &["p0"]);
+    world.git.set_parents("m1", &["x1", "a1"]);
+    world.git.set_tree("m1", "tree-a1");
+    world.git.set_remote_head(Some("m1"));
+}
+
+#[test]
+fn a_sibling_merge_that_landed_without_its_event_is_recorded_though_another_pushed_the_tip() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    merged_sibling(&world, ticket);
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(rows.contains(&"push.rebuilt".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+    let events = world.store.events(ticket).unwrap();
+    let rebuilt = events.iter().find(|e| e.name == "push.rebuilt").unwrap();
+    assert_eq!(rebuilt.payload["remote"], "x1");
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("m1")
+    );
+}
+
+#[test]
+fn a_sibling_merge_recorded_but_not_yet_moved_to_moves_the_branch_and_keeps_receipts() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    merged_sibling(&world, ticket);
+    receipts::append(
+        &world,
+        ticket,
+        &Event::PushRebuilt {
+            replaced: sha("a1"),
+            remote: sha("x1"),
+            commit: sha("m1"),
+        },
+    );
+    unpark(&world, ticket);
+    let before = world.record(ticket).len();
+    world.run(ticket);
+    let rows = world.record(ticket)[before..].to_vec();
+    assert!(!rows.contains(&"worktree.moved".to_string()), "{rows:?}");
+    assert!(!rows.contains(&"check.done".to_string()), "{rows:?}");
+    assert_eq!(
+        world.git.current_head(&world.worktree(ticket)).unwrap(),
+        sha("m1")
+    );
 }

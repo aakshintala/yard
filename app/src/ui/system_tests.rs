@@ -33,7 +33,7 @@ fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// System opened over `body`, drawn.
-fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+pub(crate) fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", body);
     let rt = home_on(&fake, size);
@@ -114,13 +114,15 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 
 #[test]
 fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
-    // None of the fixtures gives a rate: this variant of Quota has one subscription whose fuel
+    // This variant of Quota has one subscription whose fuel
     // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
     let runway = edited(QUOTA, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][2]["resets_at"] = serde_json::Value::Null;
     });
     for (body, name) in [
         (SYSTEM, "running"),
@@ -825,7 +827,7 @@ fn a_ticket_row_opens_the_ticket() {
 #[test]
 fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
@@ -875,9 +877,9 @@ fn memory_is_watched_within_twice_the_hosts_own_floor() {
 #[test]
 fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
     });
     let fake = Arc::new(Fake::console());
@@ -947,7 +949,7 @@ fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
 #[test]
 fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
     });
     let (_, mut rt) = system(&body, WIDE);
@@ -1019,7 +1021,16 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
 /// Whether Machines is drawn as a table (a header row above the hosts) in a window of `size`, and
 /// the right edge of the widest text drawn.
 fn machines_table(size: (f32, f32)) -> (bool, f32) {
+    machines_table_at(size, None)
+}
+
+/// As `machines_table`, with the app's text size at `step` percent when given.
+fn machines_table_at(size: (f32, f32), step: Option<u32>) -> (bool, f32) {
     let (_, mut rt) = system(SYSTEM, size);
+    if let Some(step) = step {
+        rt.update(move |st, _| st.text_size = step);
+        rt.frame(1.0 / 60.0);
+    }
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
     rt.frame(1.0 / 60.0);
     let row = rect(&rt, "machine-box")[1];
@@ -1051,8 +1062,17 @@ fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
     // Without the left column the phone's whole width is what there is.
     let (table, _) = machines_table(PHONE);
     assert!(!table);
-    assert!(super::system_page::content(900.0) < super::system_page::table());
-    assert!(super::system_page::content(1200.0) >= super::system_page::table());
+}
+
+#[test]
+fn machines_is_a_table_while_its_columns_fit_at_the_text_size() {
+    // The Mac's 115% still fits 828 points; 200% widens the columns past it.
+    let (table, right) = machines_table_at(WIDE, Some(115));
+    assert!(table, "no table at 115%");
+    assert!(right <= 1200.5, "{right}");
+    let (table, right) = machines_table_at(WIDE, Some(200));
+    assert!(!table, "a table at 200%");
+    assert!(right <= 1200.5, "{right}");
 }
 
 /// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the

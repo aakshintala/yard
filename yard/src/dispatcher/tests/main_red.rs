@@ -216,12 +216,20 @@ fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it
     assert!(alerts[0].contains(failed), "{alerts:?}");
     assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
 
-    // The alert is a topic root flywheel can reply on, closed when main
+    // The alert is a topic root flywheel can reply on, resolved when main
     // goes green (console-api.md Amendment 15).
+    let alert = store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()[0]
+        .id;
     *main.ci.lock().unwrap() = BaseCi::Green;
     dispatcher.tick().unwrap();
-    let notes = posts(PostKind::Closed);
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert!(!store.topic(alert).unwrap().open);
     assert!(store.open_conditions().unwrap().is_empty());
 }
 
@@ -694,15 +702,16 @@ fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
         .unwrap();
     dispatcher.tick().unwrap();
     assert!(store.open_conditions().unwrap().is_empty());
-    let notes = store
+    let alerts = store
         .read_posts(&PostFilter {
             addressee: "switchyard",
             after: 0,
-            kind: Some(PostKind::Closed),
+            kind: Some(PostKind::Alert),
             open_questions: false,
         })
         .unwrap();
-    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(!store.topic(alerts[0].id).unwrap().open);
 }
 
 #[test]
@@ -849,4 +858,185 @@ fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges(
         topic.replies[0].body,
         "Main is green again; 1 merges were held"
     );
+}
+
+/// Release runs that fail to read while `down` is set, and list none after.
+struct Releases {
+    down: Mutex<bool>,
+}
+
+impl Lanes for Releases {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn workflow_runs(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        match *self.down.lock().unwrap() {
+            true => Err(ConductorError::Port(crate::ports::PortError::Failed {
+                port: "github",
+                message: "no answer".to_string(),
+            })),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// t-904: one unanswered GitHub read opens `github` and `github:<repo>`; a
+/// later answered read, even after `yardd` restarted, closes them.
+#[test]
+fn a_github_condition_opened_by_one_unanswered_read_closes_when_a_read_answers() {
+    let (mut config, _dir) = config("github-closes");
+    let repo = config.repos.keys().next().unwrap().clone();
+    config.repos.get_mut(&repo).unwrap().release_hold = Some(crate::config::ReleaseHold {
+        workflow: "release.yml".to_string(),
+        events: vec!["schedule".to_string()],
+        jobs: Vec::new(),
+    });
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Releases {
+        down: Mutex::new(true),
+    });
+    let new = || {
+        Dispatcher::new(
+            config.clone(),
+            clock.clone(),
+            lanes.clone(),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap()
+    };
+    let mut dispatcher = new();
+    dispatcher.tick().unwrap();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let open = |store: &Store| -> Vec<String> {
+        let mut names: Vec<String> = store
+            .open_conditions()
+            .unwrap()
+            .into_iter()
+            .map(|open| open.name)
+            .filter(|name| name.starts_with("github"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(open(&store), ["github", format!("github:{repo}").as_str()]);
+    // GitHub answers again; yardd restarted in between.
+    drop(dispatcher);
+    *lanes.down.lock().unwrap() = false;
+    fake.advance(Duration::from_secs(6 * 60));
+    let mut dispatcher = new();
+    dispatcher.tick().unwrap();
+    assert_eq!(
+        open(&store),
+        Vec::<String>::new(),
+        "still open after an answered read"
+    );
+    // The threshold passes with GitHub answering: no alert.
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(open(&store), Vec::<String>::new());
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+fn github_alerts(store: &Store) -> Vec<String> {
+    use crate::store::{PostFilter, PostKind};
+    ["flywheel", "switchyard", "owner"]
+        .into_iter()
+        .flat_map(|role| {
+            store
+                .read_posts(&PostFilter {
+                    addressee: role,
+                    after: 0,
+                    kind: Some(PostKind::Alert),
+                    open_questions: false,
+                })
+                .unwrap()
+        })
+        .map(|post| post.body)
+        .filter(|body| body.contains("GitHub"))
+        .collect()
+}
+
+/// t-904: a ticket holding `github` whose wait is no longer on GitHub (its
+/// pass ended another way) is released by the sweep, which closes the
+/// condition; no alert follows at the threshold.
+#[test]
+fn a_github_condition_held_by_a_ticket_no_longer_waiting_on_github_closes() {
+    let (config, _dir) = config("github-holder-gone");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("t", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_hold(&name, id).unwrap();
+        store.condition_alert(&name, 30, None).unwrap();
+    }
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert!(
+        open.iter().all(|open| !open.name.starts_with("github")),
+        "{open:?}"
+    );
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+/// t-904: a holderless `github` condition of a repo with no `release_hold`
+/// closes when an ordinary read of main answers; no alert follows.
+#[test]
+fn an_answered_read_of_main_closes_a_holderless_github_condition() {
+    let (config, _dir) = config("github-main-answers");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_open(&name, None).unwrap();
+        store.condition_alert(&name, 30, None).unwrap();
+    }
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert!(
+        open.iter().all(|open| !open.name.starts_with("github")),
+        "{open:?}"
+    );
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
 }

@@ -223,6 +223,11 @@ pub struct LaneJob {
     pub restore: Option<String>,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
+    /// For a review or verify job: whether a push already carried its head
+    /// to the branch. A head not yet pushed is only on its wip ref, and the
+    /// review worker refuses it when the ref is missing or at another
+    /// commit; a published head may be fetched by its sha.
+    pub head_published: bool,
 }
 
 /// The quota readings as a pick reads them. A reading is keyed by its
@@ -378,12 +383,14 @@ pub struct CheckFailure {
 }
 
 /// The entry a job runs on: the model at its effort, written
-/// `<model>:<effort>`, its family and the provider it draws on.
+/// `<model>:<effort>`, its family, the provider it draws on and, when the
+/// runner knows it at the pick, the `[harness.<name>]` that serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
     pub provider: String,
+    pub harness: Option<String>,
 }
 
 impl JobModel {
@@ -393,6 +400,7 @@ impl JobModel {
             model: model.to_string(),
             family: family.to_string(),
             provider: format!("model:{model}"),
+            harness: None,
         }
     }
 }
@@ -968,6 +976,14 @@ impl JobRunner for FreshJobs<'_> {
         self.held.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held.recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.held.supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.held.same_harness(job, model)
     }
@@ -1097,6 +1113,23 @@ pub trait JobRunner {
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
+        false
+    }
+
+    /// Whether the job ended `lost`: its supervisor died with no `exit`
+    /// written, so no failure counts for it and its step runs again
+    /// (D-883-1). Read from the job's own `exit`, so it is no part of a
+    /// result, and worker messages stay as they were. Default: no.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Whether the job `key` has a lock naming a supervisor that no longer
+    /// runs and no `exit`: a stop of it ends it lost, not stopped (t-888,
+    /// D-883-1). Default: no.
+    fn supervisor_gone(&self, key: &str) -> bool {
+        let _ = key;
         false
     }
 

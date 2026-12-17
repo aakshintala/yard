@@ -264,6 +264,14 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.jobs.recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.jobs.supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.jobs.same_harness(job, model)
     }

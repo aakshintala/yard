@@ -58,6 +58,10 @@ pub struct Page {
     /// Pass as `before` for the page of older threads; none on the last.
     #[serde(default)]
     pub next_before: Option<i64>,
+    /// On a role's Direct page, the standing topic with the owner (console-api.md, `GET
+    /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
+    #[serde(default)]
+    pub standing: Option<u64>,
 }
 
 /// One thread as an entry draws it.
@@ -135,7 +139,6 @@ impl NewThread {
             "work": self.work,
             "to": to,
             "tags": self.tags,
-            "cc": self.cc,
             "files": self.files,
         })
     }
@@ -222,7 +225,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&written[0].2).unwrap();
         assert_eq!(
             body,
-            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": [], "files": []})
+            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "files": []})
         );
         fake.answer_writes(
             400,

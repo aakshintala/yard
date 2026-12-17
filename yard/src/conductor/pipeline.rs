@@ -259,12 +259,12 @@ impl Pipeline {
         &DEFAULT
     }
 
-    /// Today's order:
+    /// Review before the first push (ci-throughput.md, section 2):
     ///
     /// ```text
-    /// questions → diagnose (bugs) → build → check → publish → wait_ci → code_review → behaviour_review → second_review (named paths) → merge
-    ///                                        ↑                                                  │ findings         │ findings
-    ///                                        └──────────────────── fix ←────────────────────────┴──────────────────┘
+    /// questions → diagnose (bugs) → build → check → code_review → behaviour_review → second_review (named paths) → publish → wait_ci → merge
+    ///                                        ↑                          │ findings         │ findings
+    ///                                        └────────── fix ←──────────┴──────────────────┘
     /// ```
     fn built_in() -> Pipeline {
         let mut diagnose = Node::new(
@@ -294,7 +294,7 @@ impl Pipeline {
         let mut second_review = Node::new(
             "second_review",
             NodeType::Review(ReviewKind::Code),
-            &[("approved", "merge"), ("findings", "fix")],
+            &[("approved", "publish"), ("findings", "fix")],
         );
         second_review.when = Some(When::SecondReview);
         Pipeline {
@@ -306,11 +306,9 @@ impl Pipeline {
                 Node::new(
                     "check",
                     NodeType::Check,
-                    &[("pass", "publish"), ("fail", "repair")],
+                    &[("pass", "code_review"), ("fail", "repair")],
                 ),
                 repair,
-                Node::new("publish", NodeType::Publish, &[("done", "wait_ci")]),
-                Node::new("wait_ci", NodeType::WaitCi, &[("pass", "code_review")]),
                 Node::new(
                     "code_review",
                     NodeType::Review(ReviewKind::Code),
@@ -326,6 +324,8 @@ impl Pipeline {
                 ),
                 second_review,
                 fix,
+                Node::new("publish", NodeType::Publish, &[("done", "wait_ci")]),
+                Node::new("wait_ci", NodeType::WaitCi, &[("pass", "merge")]),
                 Node::new("merge", NodeType::Merge, &[]),
             ],
             rounds_node: Some("fix".to_string()),
@@ -527,6 +527,8 @@ impl Pipeline {
         // The `park` nodes this walk has passed: each is released by an
         // unpark of a park at a `park` node, in order.
         let mut parks = 0;
+        // A review's `findings` taken since the last job node.
+        let mut carried = false;
         let start = facts
             .placed
             .as_deref()
@@ -556,6 +558,18 @@ impl Pipeline {
                 State::Run(step) => return (step, Some(at)),
                 State::Done(outcome) => outcome,
             };
+            // A review's findings are held by the reviews its `findings`
+            // leads to, up to a job node: one approving after them does not
+            // send the ticket on to the push. The merge guard takes it, and
+            // sends it to the fix or the verify those findings are owed.
+            if matches!(at.kind, NodeType::Review(_)) && carried && outcome == "approved" {
+                return (self.guard(facts), None);
+            }
+            match at.kind {
+                NodeType::Job(_) => carried = false,
+                NodeType::Review(_) if outcome == "findings" => carried = true,
+                _ => {}
+            }
             match at.edge(outcome).and_then(|to| self.node(to)) {
                 Some(next) => at = next,
                 None => return (self.guard(facts), None),
@@ -603,10 +617,35 @@ impl Pipeline {
                 Some(_) if runs("build") => State::Done("done"),
                 _ => State::Run(Step::Build),
             },
-            // Reached only on a check failed on the head: the check step
-            // runs the repair.
+            // A walk placed here starts here: once a repair has ended
+            // since the placement, its first visit is done and the walk
+            // goes on to the check's own result.
+            NodeType::Job(Brief::Repair)
+                if visit == 1
+                    && facts.placed_repaired
+                    && facts.placed.as_deref() == Some(node.name.as_str()) =>
+            {
+                State::Done("done")
+            }
+            // Otherwise reached only on a check failed on the head: the
+            // check step runs the repair.
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
+            // The walk came round to a fix whose claims no verify has read
+            // yet: the verify judges them, not another fix (D-921-1). A walk
+            // placed at the fix reaches its review on a first visit, so the
+            // review's own verify arm never holds (t-921).
+            NodeType::Job(Brief::Fix) if facts.fix_unverified => State::Run(Step::Verify),
+            // A walk placed here starts here: once a fix has ended since
+            // the placement, its first visit is done and the walk goes on
+            // to the check (t-898).
+            NodeType::Job(Brief::Fix)
+                if visit == 1
+                    && facts.placed_fixed
+                    && facts.placed.as_deref() == Some(node.name.as_str()) =>
+            {
+                State::Done("done")
+            }
             // A fix answers open findings or a failing check (D-803-1): with
             // neither, on a head whose CI passed, it has nothing to answer
             // and the walk goes on.
@@ -772,38 +811,73 @@ impl Pipeline {
     /// The merge guard: the merge runs only on a head checked, pushed with a
     /// PR, green in CI, read by every `review` node of the pipeline, with
     /// any fix verified and no finding open. Otherwise the ticket goes back
-    /// to the first of these not done, whatever the edges say.
+    /// to the first of these not done, whatever the edges say: in the order
+    /// the pipeline runs them, so one that reviews before its `publish`
+    /// reviews, verifies and fixes before it pushes.
     fn guard(&self, facts: &Facts) -> Step {
         let head = facts.head.as_ref();
-        let mut reviews = self
+        if head.is_none() {
+            return Step::Build;
+        }
+        if facts.checked.as_ref() != head
+            && self.nodes.iter().any(|node| node.kind == NodeType::Check)
+        {
+            return Step::Check;
+        }
+        let published = || {
+            if facts.pushed.as_ref() != head {
+                Some(Step::Push)
+            } else if facts.pr.is_none() {
+                Some(Step::OpenPr)
+            } else if facts.ci_passed.as_ref() != head {
+                Some(Step::WaitCi)
+            } else {
+                None
+            }
+        };
+        let all_read = self
             .nodes
             .iter()
             .filter(|node| matches!(node.kind, NodeType::Review(_)))
             .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
-            .map(|node| &node.name);
-        if head.is_none() {
-            Step::Build
-        } else if facts.checked.as_ref() != head
-            && self.nodes.iter().any(|node| node.kind == NodeType::Check)
-        {
-            Step::Check
-        } else if facts.pushed.as_ref() != head {
-            Step::Push
-        } else if facts.pr.is_none() {
-            Step::OpenPr
-        } else if facts.ci_passed.as_ref() != head {
-            Step::WaitCi
-        } else if !reviews.all(|name| facts.reviewed_nodes.contains(name))
-            || !facts.resolution.is_empty()
-        {
-            Step::Review
-        } else if facts.fix_unverified {
-            Step::Verify
-        } else if !facts.open_findings.is_empty() {
-            Step::Fix
+            .all(|node| facts.reviewed_nodes.contains(&node.name));
+        let reviewed = || {
+            if !all_read || !facts.resolution.is_empty() {
+                Some(Step::Review)
+            } else if facts.fix_unverified {
+                Some(Step::Verify)
+            } else if !facts.open_findings.is_empty() {
+                Some(Step::Fix)
+            } else {
+                None
+            }
+        };
+        let step = if self.reviews_before_publish() {
+            reviewed().or_else(published)
         } else {
-            Step::Merge
+            published().or_else(reviewed)
+        };
+        step.unwrap_or(Step::Merge)
+    }
+
+    /// Whether the walk can come to a `review` node before any `publish`
+    /// node: the pipeline reviews a head before its first push.
+    fn reviews_before_publish(&self) -> bool {
+        let mut seen: Vec<&str> = Vec::new();
+        let mut queue: Vec<&Node> = self.nodes.first().into_iter().collect();
+        while let Some(node) = queue.pop() {
+            if seen.contains(&node.name.as_str()) {
+                continue;
+            }
+            seen.push(&node.name);
+            match node.kind {
+                NodeType::Review(_) => return true,
+                NodeType::Publish => continue,
+                _ => {}
+            }
+            queue.extend(node.edges.iter().filter_map(|(_, to)| self.node(to)));
         }
+        false
     }
 
     /// The node of this pipeline `event` is the result of, or the name it
@@ -956,7 +1030,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_default_is_today_s_order_with_its_edges_and_limits() {
+    fn the_default_reviews_before_the_first_push_with_its_edges_and_limits() {
         let pipeline = Pipeline::default_pipeline();
         let names: Vec<&str> = pipeline.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(
@@ -967,14 +1041,28 @@ mod tests {
                 "build",
                 "check",
                 "repair",
-                "publish",
-                "wait_ci",
                 "code_review",
                 "behaviour_review",
                 "second_review",
                 "fix",
+                "publish",
+                "wait_ci",
                 "merge"
             ]
+        );
+        // Review before the first push: the check leads to the review, the
+        // last review to the push, and CI's pass to the merge.
+        assert_eq!(
+            pipeline.node("check").unwrap().edge("pass"),
+            Some("code_review")
+        );
+        assert_eq!(
+            pipeline.node("second_review").unwrap().edge("approved"),
+            Some("publish")
+        );
+        assert_eq!(
+            pipeline.node("wait_ci").unwrap().edge("pass"),
+            Some("merge")
         );
         // Every edge leads to a node, and every outcome is the type's own.
         for node in &pipeline.nodes {
@@ -1011,9 +1099,9 @@ mod tests {
         assert!(table.starts_with("pipeline default\n"), "{table}");
         for line in [
             "questions         job (questions)     done → diagnose",
-            "check             check               pass → publish, fail → repair",
+            "check             check               pass → code_review, fail → repair",
             "behaviour_review  review (behaviour)  approved → second_review, findings → fix",
-            "second_review     review (code)       approved → merge, findings → fix  [second_review paths only]",
+            "second_review     review (code)       approved → publish, findings → fix  [second_review paths only]",
             "fix               job (fix)           done → check  [limit: alert 4, park 6 round_limit]",
             "merge             merge               merged → after-merge",
         ] {
@@ -1121,6 +1209,36 @@ mod tests {
         assert_eq!(pipeline.guard(&facts), Step::Check);
         pipeline.nodes.retain(|node| node.kind != NodeType::Check);
         assert_ne!(pipeline.guard(&facts), Step::Check);
+    }
+
+    /// A head checked and neither pushed nor reviewed: the default, which
+    /// reviews before its first push, goes back to the review; a pipeline
+    /// that publishes first goes back to the push.
+    #[test]
+    fn the_merge_guard_goes_back_in_the_pipeline_s_own_order() {
+        let mut facts = facts_with_a_behaviour_finding();
+        facts.open_findings.clear();
+        facts.raised_under.clear();
+        facts.reviewed.clear();
+        facts.reviewed_nodes.clear();
+        facts.pushed = None;
+        facts.pr = None;
+        facts.ci_passed = None;
+        let pipeline = Pipeline::default_pipeline();
+        assert_eq!(pipeline.guard(&facts), Step::Review);
+        facts.reviewed_nodes = vec!["code_review".to_string(), "behaviour_review".to_string()];
+        assert_eq!(pipeline.guard(&facts), Step::Push);
+        let mut publish_first = pipeline.clone();
+        for node in &mut publish_first.nodes {
+            if node.name == "check" {
+                node.edges = vec![
+                    ("pass".to_string(), "publish".to_string()),
+                    ("fail".to_string(), "repair".to_string()),
+                ];
+            }
+        }
+        facts.reviewed_nodes.clear();
+        assert_eq!(publish_first.guard(&facts), Step::Push);
     }
 
     /// An answer's `--then` runs that node whatever its `when` says and

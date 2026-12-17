@@ -55,6 +55,7 @@ impl JobRunner for Held {
             model,
             family,
             provider,
+            harness: None,
         });
         Some(Pick {
             chosen,
@@ -857,6 +858,7 @@ fn a_waiting_build_is_a_fix_as_of_when_the_slot_frees() {
 #[test]
 fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
     let slots = Arc::new(BuildSlots::new(1));
+    slots.set_refresh(Duration::from_millis(100));
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
     let marked = Arc::new(AtomicBool::new(false));
     let other_in = Arc::new(AtomicBool::new(false));
@@ -897,7 +899,7 @@ fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
                 ticket: Some(TicketId(2)),
                 ..need("r", 0, 0)
             };
-            // The first refresh with the slot full (after a second) reads
+            // The first refresh with the slot full (after 100 ms) reads
             // the mark unset, then is slow to apply what it read.
             let stale = AtomicBool::new(false);
             slots.take_refreshing(
@@ -955,6 +957,7 @@ fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
 #[test]
 fn an_older_read_applied_after_a_newer_one_is_dropped() {
     let slots = Arc::new(BuildSlots::new(1));
+    slots.set_refresh(Duration::from_millis(100));
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
     let in_read = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));

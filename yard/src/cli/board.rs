@@ -21,11 +21,8 @@ pub(super) fn post_command(
         replaces,
         major,
         tags,
-        cc,
         work,
         key,
-        headline,
-        quiet,
         seen,
         files,
         file_ids,
@@ -124,11 +121,8 @@ pub(super) fn post_command(
         let post = store.write_post_seen(
             &new,
             tags,
-            cc,
-            headline.as_deref(),
             (work.as_deref(), key.as_deref()),
             asked.as_ref(),
-            *quiet,
             *seen,
             &[],
         )?;
@@ -155,7 +149,7 @@ pub(super) fn post_command(
         written => written?,
     };
     let mut notes: Vec<String> = store
-        .post_activations(&post)
+        .post_activations(&post)?
         .into_iter()
         .filter_map(|activation| match activation {
             crate::store::PostActivation::Unbudgeted(role) => Some(format!(
@@ -170,18 +164,17 @@ pub(super) fn post_command(
     // A reply that asks the owner something tags the owner
     // (console-api.md): a question mark is not always a question, so
     // this only says so.
-    if post.kind == PostKind::Reply
-        && !post.quiet
+    if post.kind == PostKind::Post
         && post.body.contains('?')
         && !post.tags.iter().any(|tag| tag == OWNER)
         && config.role_names().contains(&post.sender.as_str())
         && let Some(root) = post.topic
-        && store.members(root)?.iter().any(|name| name == OWNER)
+        && store.subscribers(root)?.iter().any(|name| name == OWNER)
     {
         notes.push(
             "this reply holds a question mark and does not tag the owner, so the \
-             owner will not be shown as owing an answer; if it asks the owner \
-             anything, post it with --tag owner"
+             owner is not notified of it; if it asks the owner anything, post it \
+             with --tag owner"
                 .to_string(),
         );
     }
@@ -215,7 +208,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         (None, None, name) if let Some(slug) = work => {
             let mut topics = store.open_topics_in(slug)?;
             let name = name.as_deref().unwrap_or_default();
-            topics.sort_by_key(|topic| !topic.owed_by(name));
+            topics.sort_by_key(|topic| !topic.unread_by(name));
             let text = topics
                 .iter()
                 .map(|topic| open_topic_line(topic, name))
@@ -327,8 +320,8 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         }),
         (None, None, Some(name)) if *open_topics => {
             let mut topics = store.open_topics(name)?;
-            // The ones the name owes in first.
-            topics.sort_by_key(|topic| !topic.owed_by(name));
+            // The ones with a post the name has not read first.
+            topics.sort_by_key(|topic| !topic.unread_by(name));
             let text = topics
                 .iter()
                 .map(|topic| open_topic_line(topic, name))
@@ -745,15 +738,15 @@ pub(super) fn post_line(post: &Post) -> String {
     )
 }
 
-/// A topic as `yard read --topic` prints it: `topic`, the root's id, `open`
-/// and who owes the next post, or `closed` and `-`; then each post in the
-/// `read` format.
+/// A topic as `yard read --topic` prints it: `topic`, the root's id,
+/// `open` or `closed` and its subscribers (`-` with none); then each post
+/// in the `read` format.
 pub(super) fn topic_lines(topic: &Topic) -> String {
-    let state = match (topic.open, &topic.owes) {
-        (true, Some(owes)) => format!("open\t{owes}"),
-        (true, None) => "open\t-".to_string(),
-        (false, _) => "closed\t-".to_string(),
+    let state = match topic.open {
+        true => "open",
+        false => "closed",
     };
+    let state = format!("{state}\t{}", topic.others(""));
     let mut lines = vec![format!("topic\t{}\t{state}", topic.root.id)];
     lines.extend(
         std::iter::once(&topic.root)
@@ -764,9 +757,10 @@ pub(super) fn topic_lines(topic: &Topic) -> String {
 }
 
 /// One open topic as `yard read --open-topics` prints it for `name`: root
-/// id, kind, ticket or `-`, the other members comma-separated (`all` for a
-/// topic for `all` no one else has written in), who owes comma-separated or
-/// `-`, and the root's first line escaped, tab-separated.
+/// id, kind, ticket or `-`, the other subscribers comma-separated or `-`,
+/// `unread` when a post came after the name's own last one or `-` (always
+/// `-` when no name reads), and the
+/// root's first line escaped, tab-separated.
 pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
     let root = &topic.root;
     let ticket = root
@@ -782,7 +776,10 @@ pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
         root.id,
         root.kind.word(),
         topic.others(name),
-        topic.owes.as_deref().unwrap_or("-"),
+        match !name.is_empty() && topic.unread_by(name) {
+            true => "unread",
+            false => "-",
+        },
         escape(first)
     )
 }

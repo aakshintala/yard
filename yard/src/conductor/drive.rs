@@ -52,10 +52,13 @@ pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
 mod checks;
+mod ci_fix;
+mod ci_verdict;
 mod close;
 mod conditions;
 mod dispatch;
 mod filing;
+mod fix_cancel;
 mod forms;
 mod generated;
 mod merging;
@@ -111,6 +114,9 @@ pub struct Config {
     /// How many days a passed check's receipt answers a check of the same
     /// tree on this host; 0 uses none (pipeline.md section 5).
     pub receipt_days: u32,
+    /// The repo's keys on cancelling other PRs' CI for a red main's fix
+    /// (ci-throughput.md, section 6).
+    pub fix_cancel: crate::config::FixCancel,
     /// The repo's `merge_check`: a command the merge step runs on the
     /// pushed head merged with main before it merges. `None`: none runs.
     pub merge_check: Option<String>,
@@ -141,6 +147,8 @@ pub struct Config {
     pub pipelines: super::pipeline_load::RepoPipelines,
     /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
     pub pr_template: crate::templates::PrTemplate,
+    /// The repo's `pr_title` and `commit_message` (repos.md section 2).
+    pub subjects: crate::subjects::Subjects,
     /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
     /// for the job-facing text the conductor adds to a brief.
     pub briefs: crate::briefs::Briefs,
@@ -170,6 +178,9 @@ pub struct Config {
     /// The repo's `file_flake_tickets`: whether a test's second sighting
     /// files a flake ticket. Sightings are recorded either way.
     pub file_flake_tickets: bool,
+    /// The repo's `ci_verdict` and `ci_test_jobs`: set, yardd decides the
+    /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
+    pub ci_verdict: Option<crate::config::CiVerdictGate>,
 }
 
 pub struct Conductor<'a> {
@@ -700,6 +711,9 @@ impl Conductor<'_> {
                 }
                 (pr, _) => pr,
             };
+            // A repo that sets `ci_verdict` reads its CI from `yard/ci`,
+            // decided now and posted once the claim is held.
+            let (pr, verdict) = self.with_verdict(ticket, pr)?;
             let derived = place(self.shape(ticket), &facts, pr.as_ref());
             if derived.rounds.alert {
                 alerts.push(derived.rounds.round);
@@ -709,6 +723,9 @@ impl Conductor<'_> {
                 let closing = derived.position == Position::Run(Step::AfterMerge)
                     && facts.close_reason.is_some();
                 self.hold_claim(ticket.id, closing)?;
+                if let Some(verdict) = &verdict {
+                    self.post_verdict(ticket, verdict, facts.pr)?;
+                }
                 if facts.close_reason.is_some() && self.unparked_head(ticket, &facts)? {
                     continue;
                 }

@@ -490,7 +490,7 @@ fn the_import_refuses_a_lane_and_a_stranger_under_off_and_warn() {
 #[test]
 fn a_post_names_its_sender_so_warn_logs_a_mismatch() {
     let cli = crate::cli::Cli::try_parse_from([
-        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "note",
+        "yard", "--config", "c", "post", "--from", "surveyor", "--to", "all", "--kind", "post",
         "--text", "x",
     ])
     .unwrap();
@@ -619,6 +619,82 @@ fn an_unresolved_caller_is_logged() {
     );
 }
 
+/// Call `connect` until it succeeds, retrying a `ConnectionRefused` every
+/// 5 ms for up to `within`. Any other error, and a refusal after the deadline,
+/// is returned.
+fn retry_refused<T>(
+    within: Duration,
+    mut connect: impl FnMut() -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    let until = std::time::Instant::now() + within;
+    loop {
+        match connect() {
+            Err(error)
+                if error.kind() == std::io::ErrorKind::ConnectionRefused
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            done => return done,
+        }
+    }
+}
+
+/// Connect to `path`, retrying a refused connect for up to ten seconds. On
+/// macOS a connect to a unix socket whose listen backlog is full is refused
+/// rather than queued, and the accept loop drains the backlog one connection
+/// at a time; under load the test's 128 connects can outrun it.
+fn connect_retrying(path: &std::path::Path) -> UnixStream {
+    retry_refused(Duration::from_secs(10), || UnixStream::connect(path)).unwrap()
+}
+
+/// t-882: a refused connect is retried until it succeeds.
+#[test]
+fn a_refused_connect_is_retried_until_it_succeeds() {
+    let mut calls = 0;
+    let result = retry_refused(Duration::from_secs(10), || {
+        calls += 1;
+        if calls <= 3 {
+            Err(std::io::ErrorKind::ConnectionRefused.into())
+        } else {
+            Ok(calls)
+        }
+    });
+    assert_eq!(result.unwrap(), 4);
+    assert_eq!(calls, 4);
+}
+
+/// t-882: a connect refused past the deadline is returned, not retried
+/// forever.
+#[test]
+fn a_connect_refused_past_the_deadline_is_returned() {
+    let started = std::time::Instant::now();
+    let mut calls = 0;
+    let result: std::io::Result<()> = retry_refused(Duration::from_millis(50), || {
+        calls += 1;
+        Err(std::io::ErrorKind::ConnectionRefused.into())
+    });
+    assert_eq!(
+        result.unwrap_err().kind(),
+        std::io::ErrorKind::ConnectionRefused
+    );
+    assert!(calls > 1, "{calls}");
+    assert!(started.elapsed() >= Duration::from_millis(50));
+    assert!(started.elapsed() < Duration::from_secs(5));
+}
+
+/// t-882: an error other than a refusal is returned at once.
+#[test]
+fn a_connect_error_other_than_a_refusal_is_not_retried() {
+    let mut calls = 0;
+    let result: std::io::Result<()> = retry_refused(Duration::from_secs(10), || {
+        calls += 1;
+        Err(std::io::ErrorKind::NotFound.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    assert_eq!(calls, 1);
+}
+
 /// t-825: a connection past the cap on the socket is answered busy and
 /// logged, once a window.
 #[test]
@@ -634,12 +710,13 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
     let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
     std::thread::spawn(move || server.serve(listener));
     let held: Vec<UnixStream> = (0..MAX_CONNECTIONS)
-        .map(|_| UnixStream::connect(&path).unwrap())
+        .map(|_| connect_retrying(&path))
         .collect();
-    // The accept loop counts a connection before it takes the next, so by
-    // the time one past the cap is answered, the others are open.
+    // The accept loop counts a connection before it takes the next, and
+    // takes them in the order they connected, so by the time one past the
+    // cap is answered, the others are open.
     for _ in 0..2 {
-        let mut over = UnixStream::connect(&path).unwrap();
+        let mut over = connect_retrying(&path);
         over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         let mut answer = String::new();
         over.read_to_string(&mut answer).unwrap();
@@ -652,7 +729,7 @@ fn a_connection_past_the_cap_on_the_socket_is_answered_busy_and_logged() {
         "{lines:?}"
     );
     shared.drops.skip(crate::service::drops::WINDOW);
-    let mut over = UnixStream::connect(&path).unwrap();
+    let mut over = connect_retrying(&path);
     over.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let mut answer = String::new();
     over.read_to_string(&mut answer).unwrap();

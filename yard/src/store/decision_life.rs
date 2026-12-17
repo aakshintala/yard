@@ -625,8 +625,7 @@ impl Store {
                     ),
                 },
                 &[],
-                &[],
-                Some(FOR_HEADLINE),
+                FOR_HEADLINE,
             )?;
         }
         Ok(())
@@ -683,8 +682,7 @@ impl Store {
                     ),
                 },
                 &[],
-                &[],
-                Some(OLD_RECORDS_HEADLINE),
+                OLD_RECORDS_HEADLINE,
             )?;
         }
         self.conn.execute(
@@ -742,9 +740,7 @@ mod tests {
             .posts_since(Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| {
-                post.kind == PostKind::Alert && post.headline.as_deref() == Some(headline)
-            })
+            .filter(|post| post.kind == PostKind::Alert && post.headline() == headline)
             .map(|post| (post.addressee, post.body))
             .collect()
     }
@@ -956,7 +952,7 @@ mod tests {
             )
             .unwrap();
         let root = store.post(decision.topic.unwrap()).unwrap();
-        assert_eq!(root.headline.as_deref(), Some("Laptop installs"));
+        assert_eq!(root.headline(), "Laptop installs");
         assert_eq!(decision.name(), format!("D-P{}-1", root.id));
     }
 
@@ -1259,15 +1255,16 @@ mod tests {
             .new_post(&NewPost {
                 sender: "surveyor".into(),
                 addressee: Some("owner".into()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "About the workflow".into(),
             })
             .unwrap();
         let body = r#"{"topic": "t", "keep_list": true, "title": "May I?", "context": [], "options": [], "recommendation": "A."}"#;
+        // A question inside a thread, as one written before t-695 stands.
         let inner = store
-            .new_post(&NewPost {
+            .insert_old_post(&NewPost {
                 sender: "surveyor".into(),
                 addressee: Some("owner".into()),
                 kind: PostKind::Question,

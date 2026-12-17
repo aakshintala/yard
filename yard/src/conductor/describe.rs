@@ -33,6 +33,8 @@ pub struct Parts<'a> {
     /// Each merge of main that conflicted and a fix job repaired: the main
     /// commit, the files, the repair commit and its review.
     pub repairs: Option<&'a str>,
+    /// The tests the `yard/ci` verdict forgave as failing on main now.
+    pub forgiven: Option<&'a str>,
     pub note: Option<&'a str>,
 }
 
@@ -93,6 +95,7 @@ pub fn render(template: &PrTemplate, parts: &Parts<'_>) -> String {
             "decisions" => text(parts.decisions.join("\n")),
             "evidence" => text(evidence()),
             "repairs" => text(parts.repairs.unwrap_or_default().to_string()),
+            "forgiven" => text(parts.forgiven.unwrap_or_default().to_string()),
             "note" => text(
                 parts
                     .note
@@ -328,6 +331,7 @@ mod tests {
                 "200 of 200 runs passed".to_string(),
             )],
             repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
+            forgiven: None,
             note: Some("A note."),
         };
         // The shipped `pr.md` holds no `{decisions}` and no `{note}`; a
@@ -380,6 +384,7 @@ mod tests {
                 "200 of 200 runs passed".to_string(),
             )],
             repairs: Some("- main m1, conflicted in src/a.rs, repaired as c1: reviewed."),
+            forgiven: None,
             note: Some("A note."),
         }
     }

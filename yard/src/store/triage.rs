@@ -7,7 +7,7 @@
 
 use rusqlite::{OptionalExtension, params};
 
-use super::posts::{CLOSES, OWNER, Topic};
+use super::posts::{CLOSES, COLUMNS, OWNER, Topic, row_post};
 use super::works::{CURRENT_MS, Work, WorkKind};
 use super::{Store, StoreError};
 use crate::types::{TicketId, Timestamp};
@@ -173,13 +173,15 @@ impl Store {
                 (WorkKind::Work, true) => {
                     let headlines = self
                         .conn
-                        .prepare(
-                            "SELECT p.headline FROM posts p JOIN posts r
-                               ON r.id = coalesce(p.topic, p.id) AND r.topic IS NULL
-                             WHERE r.work = ?1 AND p.headline IS NOT NULL AND p.kind <> 'event'
-                             ORDER BY p.id DESC LIMIT ?2",
-                        )?
-                        .query_map(params![work.id, HEADLINES], |row| row.get(0))?
+                        .prepare(&format!(
+                            "SELECT {COLUMNS} FROM posts WHERE id IN
+                               (SELECT p.id FROM posts p JOIN posts r
+                                  ON r.id = coalesce(p.topic, p.id) AND r.topic IS NULL
+                                WHERE r.work = ?1 AND p.kind NOT IN ('event', 'closed'))
+                             ORDER BY id DESC LIMIT ?2"
+                        ))?
+                        .query_map(params![work.id, HEADLINES], row_post)?
+                        .map(|post| post.map(|post| post.headline()))
                         .collect::<Result<_, _>>()?;
                     let tickets = self
                         .conn
@@ -230,7 +232,7 @@ mod tests {
         NewPost {
             sender: OWNER.to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: body.to_string(),
@@ -241,7 +243,7 @@ mod tests {
         NewPost {
             sender: sender.to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(root),
             body: "Brought in flywheel".to_string(),
@@ -309,13 +311,13 @@ mod tests {
         store.place_topic(general, None, "surveyor").unwrap();
         assert!(store.is_placed(general).unwrap());
         store
-            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
+            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()])
             .unwrap();
         // A tag of the owner brings in no role.
         store
-            .new_post_tagged(&reply("surveyor", owner_tagged), &[OWNER.to_string()], &[])
+            .new_post_tagged(&reply("surveyor", owner_tagged), &[OWNER.to_string()])
             .unwrap();
-        store.close_topic(closed, OWNER, None).unwrap();
+        store.resolve_topic(closed, "yardd", None).unwrap();
         assert_eq!(untriaged(&store), [owner_tagged, waiting]);
     }
 
@@ -350,14 +352,14 @@ mod tests {
         // `gone` finished over 30 days ago, `old` within them.
         clock.advance(Duration::from_secs(31 * 24 * 60 * 60));
         let old = store
-            .new_post_placed(&note("old work"), &[], &[], Some("old"), None)
+            .new_post_placed(&note("old work"), &[], Some("old"), None)
             .unwrap();
-        store.close_topic(old.id, OWNER, None).unwrap();
+        store.resolve_topic(old.id, "yardd", None).unwrap();
         clock.advance(Duration::from_secs(8 * 24 * 60 * 60));
         let mut first = note("design thread");
         first.ticket = Some(ticket);
         let root = store
-            .new_post_placed(&first, &[], &[], Some("design"), None)
+            .new_post_placed(&first, &[], Some("design"), None)
             .unwrap()
             .id;
         for n in 1..=4 {
@@ -389,16 +391,16 @@ mod tests {
         let day = Duration::from_secs(24 * 60 * 60);
         clock.advance(day);
         let long = store
-            .new_post_placed(&note("a long thread"), &[], &[], Some("long"), None)
+            .new_post_placed(&note("a long thread"), &[], Some("long"), None)
             .unwrap();
         let stale = store
-            .new_post_placed(&note("another"), &[], &[], Some("stale"), None)
+            .new_post_placed(&note("another"), &[], Some("stale"), None)
             .unwrap();
         // `long` stays open for 60 days, `stale` closes after one.
         clock.advance(day);
-        store.close_topic(stale.id, OWNER, None).unwrap();
+        store.resolve_topic(stale.id, "yardd", None).unwrap();
         clock.advance(60 * day);
-        store.close_topic(long.id, OWNER, None).unwrap();
+        store.resolve_topic(long.id, "yardd", None).unwrap();
         let root = triaged(&store, "the new one");
         let facts = store.triage_facts(root).unwrap();
         let finished: Vec<&str> = facts.finished.iter().map(|w| w.slug.as_str()).collect();
@@ -418,7 +420,7 @@ mod tests {
         clock.advance(60 * MINUTE);
         store.new_post(&reply("surveyor", acknowledged)).unwrap();
         store
-            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()], &[])
+            .new_post_tagged(&reply("surveyor", tagged), &["flywheel".to_string()])
             .unwrap();
         assert_eq!(untriaged(&store), [acknowledged]);
     }
@@ -430,7 +432,7 @@ mod tests {
         work(&store, "other");
         let day = Duration::from_secs(24 * 60 * 60);
         let thread = store
-            .new_post_placed(&note("a long thread"), &[], &[], Some("long"), None)
+            .new_post_placed(&note("a long thread"), &[], Some("long"), None)
             .unwrap();
         clock.advance(60 * day);
         store

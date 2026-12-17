@@ -41,7 +41,6 @@ main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "System" 316 42 50 21 bg=#e0e0e0 ink=#202020
 - "down" 374 42 34 20 bg=#e0e0e0 ink=#606060
-- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "!" 341 81 3 12 bg=#a04040 ink=#e0e0e0
 - "yardd is not answering since 2 Dec 12:00. Nothing is running." 358 76 806 21 bg=#e0e0e0 ink=#202020
@@ -102,57 +101,20 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "0 min" 1135 446 29 12 bg=#e0e0e0 ink=#a0a0a0
 - "Fuel" 336 482 28 21 bg=#e0e0e0 ink=#808080
 - "0 of 4 run out before their reset, as of 2 Dec 12:00" 372 487 792 12 bg=#e0e0e0 ink=#a0a0a0
-- "Codex" 336 511 90 20 bg=#e0e0e0 ink=#808080
-- "31% left" 436 515 64 12 bg=#e0e0e0 ink=#808080
-- "resets Fri 00:00" 510 515 82 12 bg=#e0e0e0 ink=#a0a0a0
-- "Claude" 336 539 90 20 bg=#e0e0e0 ink=#808080
-- "58% left" 436 543 64 12 bg=#e0e0e0 ink=#808080
-- "resets Mon 09:00" 510 543 92 12 bg=#e0e0e0 ink=#a0a0a0
-- "OpenCode" 336 567 90 20 bg=#e0e0e0 ink=#808080
-- "74% left" 436 571 64 12 bg=#e0e0e0 ink=#808080
-- "resets in 3 h" 510 571 64 12 bg=#e0e0e0 ink=#a0a0a0
-- "Muse" 336 595 90 20 bg=#e0e0e0 ink=#808080
-- "88% left" 436 599 64 12 bg=#e0e0e0 ink=#808080
-- "resets Dec 14" 510 599 70 12 bg=#e0e0e0 ink=#a0a0a0
-- "Answers recorded for you" 336 631 828 21 bg=#e0e0e0 ink=#202020
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 336 668 828 24 bg=#e0e0e0 ink=#606060
-confirm-D-131-1 "" 336 708 828 190 bg=#e0e0e0 ink=#202020
-- "May I rotate the deploy key for the docs repo?" 348 720 804 20 bg=#e0e0e0 ink=#202020
-- "Yes, rotate the deploy key." 348 748 804 22 bg=#e0e0e0 ink=#202020
-- "Covers" 348 778 96 20 bg=#e0e0e0 ink=#606060
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 456 778 696 20 bg=#e0e0e0 ink=#202020
-- "Lasts" 348 806 96 20 empty
-- "Once" 456 806 696 20 empty
-- "Recorded by" 348 834 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 456 834 696 20 empty
-confirm-D-131-1-yes "" 348 862 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 360 864 50 20 empty
-confirm-D-131-1-no "" 430 862 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 442 864 92 20 empty
-- "Ship t-118 with the flag, or without it?" 348 926 804 20 empty
-- "Yes, ship it without the flag." 348 954 804 22 empty
-- "Covers" 348 985 96 20 empty
-- "merging t-118 without the feature flag, for t-118 only." 456 985 696 20 empty
-- "Lasts" 348 1013 96 20 empty
-- "Once" 456 1013 696 20 empty
-- "Recorded by" 348 1041 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 456 1041 696 20 empty
-confirm-state-D-118-2 "Holds" 348 1069 804 20 empty
-- "Which disk should nightly backups go to?" 348 1129 804 20 empty
-- "Use the second disk for backups." 348 1157 804 22 empty
-- "Covers" 348 1187 96 20 empty
-- "pointing nightly backups at the second disk." 456 1187 696 20 empty
-- "Lasts" 348 1215 96 20 empty
-- "Once" 456 1215 696 20 empty
-- "Recorded by" 348 1243 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 1243 696 20 empty
-- "Not what I said" 348 1271 804 20 empty
-- "Do docs-only tickets need your look before merging?" 348 1331 804 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 348 1359 804 22 empty
-- "Covers" 348 1390 96 20 empty
-- "merging docs-only tickets once their checks are green." 456 1390 696 20 empty
-- "Lasts" 348 1418 96 20 empty
-- "Standing, until the docs move to their own repo" 456 1418 696 20 empty
-- "Recorded by" 348 1446 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 456 1446 696 20 empty
-- "Holds" 348 1474 804 20 empty
+- "Claude" 336 512 90 20 bg=#e0e0e0 ink=#808080
+- "58% left" 436 516 64 12 bg=#e0e0e0 ink=#808080
+- "now" 510 521 134 12 bg=#e0e0e0 ink=#c0c0c0
+- "reset" 644 521 26 12 bg=#e0e0e0 ink=#c0c0c0
+- "lasts, 17% to spare" 680 516 97 12 bg=#e0e0e0 ink=#a0a0a0
+- "resets Mon 09:00" 787 516 92 12 bg=#e0e0e0 ink=#a0a0a0
+- "Codex" 336 541 90 20 bg=#e0e0e0 ink=#808080
+- "31% left" 436 545 64 12 bg=#e0e0e0 ink=#808080
+- "lasts, 19% to spare" 680 545 98 12 bg=#e0e0e0 ink=#a0a0a0
+- "resets Fri 00:00" 788 545 82 12 bg=#e0e0e0 ink=#a0a0a0
+- "OpenCode" 336 569 90 20 bg=#e0e0e0 ink=#808080
+- "74% left" 436 573 64 12 bg=#e0e0e0 ink=#808080
+- "lasts, 70% to spare" 680 573 99 12 bg=#e0e0e0 ink=#a0a0a0
+- "resets in 3 h" 789 573 64 12 bg=#e0e0e0 ink=#a0a0a0
+- "Muse" 336 597 90 20 bg=#e0e0e0 ink=#808080
+- "88% left" 436 601 64 12 bg=#e0e0e0 ink=#808080
+- "resets Dec 14" 510 601 70 12 bg=#e0e0e0 ink=#a0a0a0

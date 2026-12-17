@@ -4,6 +4,7 @@
 //! A drawing holds each text's place and size, so it measures text with nothing taken from the
 //! host (see [`headless`]): it is the same file on the Mac and on Linux.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -15,10 +16,11 @@ use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
+use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::thread::Read as ThreadRead;
+use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -50,6 +52,9 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         band: 0.0,
         unsaved: false,
         boxed: Default::default(),
+        // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
+        // the access check (`access_tests::check`).
+        text_size: 100,
     }
 }
 
@@ -69,6 +74,10 @@ pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
     rt.set_font_families("Inter", mono);
     rt.set_languages(["en-US"]);
     rt
+}
+
+pub(crate) fn device_for(size: (f32, f32)) -> Device {
+    device(size, Profile::None)
 }
 
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
@@ -98,6 +107,19 @@ fn runtime_with(
     rt
 }
 
+/// The app started as `main` starts it: its arguments through `Flags::parse` and `ui::start`.
+pub(crate) fn runtime_args(
+    fake: &Arc<Fake>,
+    args: &[&str],
+    device: Device,
+    size: (f32, f32),
+) -> Runtime<State> {
+    let flags = Flags::parse(args.iter().map(std::ffi::OsString::from)).unwrap();
+    let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
+    rt.frame(0.0);
+    rt
+}
+
 pub(crate) fn kept(origin: &str) -> Prefs {
     let mut prefs = Prefs::memory();
     prefs.set("origin", origin).unwrap();
@@ -113,6 +135,15 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    until_within(rt, Duration::from_secs(10), done);
+}
+
+/// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+pub(crate) fn until_within(
+    rt: &mut Runtime<State>,
+    limit: Duration,
+    done: impl Fn(&State) -> bool,
+) {
     let start = Instant::now();
     loop {
         rt.frame(1.0 / 60.0);
@@ -120,10 +151,7 @@ pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the read never landed"
-        );
+        assert!(start.elapsed() < limit, "the read never landed");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -236,7 +264,7 @@ fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
-fn drawing(rt: &mut Runtime<State>) -> String {
+pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -280,6 +308,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-version",
         "settings-yardd",
         "settings-address",
+        "text-size",
+        "text-size-sample",
+        "text-size-steps",
+        "text-size-actual",
         "notifications",
         "notifications-off",
         "section",
@@ -313,6 +345,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-bar",
         "thread-heading",
         "thread-place",
+        "thread-rail",
+        "thread-actions",
+        "thread-details",
+        "rail-panel",
+        "rail-body",
         "thread-top",
         "thread-about",
         "thread-continues",
@@ -451,7 +488,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k));
+        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
@@ -478,6 +515,20 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             Some((at, ly)) if i > at => below(e.rect, ly),
             _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
+        // A text that reaches past the window's foot is checked on the part inside it. A sliver of
+        // under half its height shows only glyph tips, whose inks differ with the host's
+        // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
+        // text is set in, not sampled.
+        let foot = screen[1] + screen[3];
+        let sliver = text.is_some()
+            && seen.is_some_and(|[_, y, _, h]| y < foot && (foot - y) < h * 0.5 - 0.5);
+        let seen = seen.map(|[x, y, w, h]| {
+            if text.is_some() && y + h > foot + 0.5 {
+                [x, y, w, (foot - y).max(0.0)]
+            } else {
+                [x, y, w, h]
+            }
+        });
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -485,6 +536,12 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if sliver {
+                // The text's own colour stands for the ink the sliver cannot show.
+                format!(
+                    "cut by the foot ink={}",
+                    e.text_color.map_or("none".to_owned(), |c| c.hex())
+                )
             } else if let Some(seen) = seen {
                 colours(w, h, &rgba, scale, seen)
             } else {
@@ -530,6 +587,11 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
 }
 
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
+    compare_with(rt, name, crate::shots::dir());
+}
+
+/// [`compare`] with the screenshot directory given, which `compare` takes from `SCREENSHOTS`.
+pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<PathBuf>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
@@ -542,6 +604,9 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     clear_of_the_window_buttons(rt, name);
     crate::ui::split::level(rt, name);
     let now = drawing(rt);
+    if let Some(dir) = shots {
+        crate::shots::write(rt, &dir, name);
+    }
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &now).unwrap();

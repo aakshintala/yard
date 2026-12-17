@@ -1152,7 +1152,7 @@ impl Store {
             self.new_post(&super::NewPost {
                 sender: super::commitments::YARDD.to_string(),
                 addressee: Some(OWNER.to_string()),
-                kind: super::PostKind::Report,
+                kind: super::PostKind::Post,
                 ticket: Some(id),
                 reply_to: None,
                 body: format!(
@@ -1423,9 +1423,10 @@ impl Store {
 
     /// The ready list with each ticket's [`Effective`] priority, in the
     /// order the dispatcher starts them (`docs/design/order.md`, section
-    /// 3): effectively `urgent` tickets first, those whose `fixes_main`
-    /// mark is in effect leading, by the time each was marked (section 4),
-    /// then by the time `urgent` was set, earliest first; then a
+    /// 3): those whose `fixes_main` mark is in effect first, urgent tickets
+    /// included, by the time each was marked (section 4, DECISION-t-863-1);
+    /// then effectively `urgent` tickets, by the time `urgent` was set,
+    /// earliest first; then a
     /// [started](Store::started) `normal` ticket before an unstarted one (the
     /// amendment of 2026-12-10 (2); a started `low` one is not first, so
     /// `normal` still goes before `low` in a milestone); then the effective milestone's rank (a
@@ -1455,10 +1456,12 @@ impl Store {
             // `normal` goes before `low`, started or not (order.md,
             // Amendment 2026-12-10 (2), as read with D-451-1).
             let leads = started.contains(&ticket.id) && effective.level != Priority::Low;
+            // A red main's fix goes first, before every urgent ticket
+            // (order.md section 3, DECISION-t-863-1).
             (
-                !urgent,
                 effective.fixes_main_at.is_none(),
                 effective.fixes_main_at,
+                !urgent,
                 effective.urgent_at,
                 !leads,
                 match urgent {
@@ -1488,6 +1491,36 @@ impl Store {
             })?
             .collect::<Result<_, _>>()?;
         Ok(ids)
+    }
+
+    /// How many open tickets of `repo` have an open pull request, by yard's
+    /// own record: an `open_pr.done` with no `merge.done` or
+    /// `after_merge.pr_closed` after it, and whose latest park or unpark is
+    /// not a `pr_closed` park (a PR seen closed without merging, until an
+    /// unpark says it was reopened). A pull request no ticket owns is not
+    /// counted (order.md section 3, Open pull requests limit new starts).
+    pub fn open_ticket_prs(&self, repo: &str) -> Result<usize, StoreError> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM tickets
+             WHERE state = ?1 AND repo = ?2
+               AND EXISTS (
+                   SELECT 1 FROM events opened
+                   WHERE opened.ticket_id = tickets.id AND opened.name = 'open_pr.done'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM events ended
+                         WHERE ended.ticket_id = tickets.id AND ended.seq > opened.seq
+                           AND ended.name IN ('merge.done', 'after_merge.pr_closed'))
+                     AND NOT COALESCE((
+                         SELECT latest.name = 'parked'
+                                AND json_extract(latest.payload, '$.reason') = 'pr_closed'
+                         FROM events latest
+                         WHERE latest.ticket_id = tickets.id AND latest.seq > opened.seq
+                           AND latest.name IN ('parked', 'unparked')
+                         ORDER BY latest.seq DESC LIMIT 1), 0))",
+            params![text(&TicketState::Open)?, repo],
+            |row| row.get(0),
+        )?;
+        Ok(count as usize)
     }
 
     /// The ready list, oldest first.
@@ -1523,9 +1556,8 @@ impl Store {
 
     /// Open tickets with a `close.requested` and no `after_merge.done`
     /// after it (a ticket reopened after a `quiet` close has one before),
-    /// blocked or not: the dispatcher launches these to run the close. A
-    /// close that parked after the last request (its work could not be
-    /// saved) waits for another request: an unpark ends the request.
+    /// blocked, parked or not. The close's own park (`after_merge`) or the
+    /// owner's Stop after it ends the request; another park does not (t-895).
     pub fn close_requested(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT id FROM tickets
@@ -1538,6 +1570,7 @@ impl Store {
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
                AND NOT EXISTS (SELECT 1 FROM events p
                    WHERE p.ticket_id = tickets.id AND p.name = 'parked'
+                     AND (json_extract(p.payload, '$.step') = 'after_merge' OR json_extract(p.payload, '$.reason') = 'stopped')
                      AND p.seq > (SELECT MAX(seq) FROM events
                          WHERE ticket_id = tickets.id AND name = 'close.requested'))
              ORDER BY id",

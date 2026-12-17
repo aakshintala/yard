@@ -41,7 +41,6 @@ main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 - "System" 316 42 50 21 bg=#202020 ink=#e0e0e0
 - "running" 374 42 47 20 bg=#202020 ink=#a0a0a0
-- "⋯" 1163 42 9 20 bg=#202020 ink=#e0e0e0
 system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "✓" 338 81 10 12 bg=#60c080 ink=#202020
 - "Yard is running." 358 76 806 21 bg=#202020 ink=#e0e0e0
@@ -108,23 +107,3 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "58% left" 436 559 64 12 bg=#202020 ink=#e0e0e0
 - "lasts, 48% to spare" 680 559 100 12 bg=#202020 ink=#a0a0a0
 - "resets Mon 09:00" 790 559 92 12 bg=#202020 ink=#a0a0a0
-- "Answers recorded for you" 336 591 828 21 bg=#202020 ink=#e0e0e0
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 336 628 828 24 bg=#202020 ink=#a0a0a0
-- "Ship t-118 with the flag, or without it?" 348 680 804 20 bg=#202020 ink=#e0e0e0
-- "Yes, ship it without the flag." 348 708 804 22 bg=#202020 ink=#e0e0e0
-- "Covers" 348 738 96 20 bg=#202020 ink=#a0a0a0
-- "merging t-118 without the feature flag, for t-118 only." 456 738 696 20 bg=#202020 ink=#e0e0e0
-- "Lasts" 348 766 96 20 bg=#202020 ink=#a0a0a0
-- "Once" 456 766 696 20 bg=#202020 ink=#e0e0e0
-- "Recorded by" 348 794 96 20 bg=#202020 ink=#a0a0a0
-- "Surveyor, said 2 Dec 11:13" 456 794 696 20 bg=#202020 ink=#e0e0e0
-confirm-state-D-118-2 "Holds" 348 822 804 20 empty
-- "Which disk should nightly backups go to?" 348 882 804 20 empty
-- "Use the second disk for backups." 348 910 804 22 empty
-- "Covers" 348 941 96 20 empty
-- "pointing nightly backups at the second disk." 456 941 696 20 empty
-- "Lasts" 348 969 96 20 empty
-- "Once" 456 969 696 20 empty
-- "Recorded by" 348 997 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 456 997 696 20 empty
-- "Not what I said" 348 1025 804 20 empty

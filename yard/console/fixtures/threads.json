@@ -19,10 +19,9 @@
       "last": "Create the 22 eval repos now?",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "eval",
       "headline": "Create the 22 eval repos now?",
-      "members": [
+      "subscribers": [
         "coordinator",
         "owner"
       ],
@@ -59,10 +58,9 @@
       "last": "Keep the touch off, given the browser gap?",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "identities",
       "headline": "Keep the touch off, given the browser gap?",
-      "members": [
+      "subscribers": [
         "owner",
         "surveyor",
         "design",
@@ -108,10 +106,9 @@
       "last": "A third slower is fine for a week. Go ahead, @flywheel.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "fiber-cutover",
-      "headline": null,
-      "members": [
+      "headline": "A third slower is fine for a week. Go ahead, @flywheel.",
+      "subscribers": [
         "owner",
         "surveyor",
         "flywheel",
@@ -165,10 +162,9 @@
       "last": "The path was too long for Linux. Fixed in the config.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "flaky-tests",
       "headline": "The path was too long for Linux. Fixed in the config.",
-      "members": [
+      "subscribers": [
         "switchyard",
         "flywheel"
       ],
@@ -206,10 +202,9 @@
       "last": "One sighting so far. Watching it.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "flaky-tests",
       "headline": "One sighting so far. Watching it.",
-      "members": [
+      "subscribers": [
         "flywheel"
       ],
       "root_tags": [],
@@ -243,10 +238,9 @@
       "last": "Fixed by pinning the time zone. Watching for a week.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "flaky-tests",
       "headline": "Fixed by pinning the time zone. Watching for a week.",
-      "members": [
+      "subscribers": [
         "coordinator"
       ],
       "root_tags": [],
@@ -282,12 +276,10 @@
       "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "closed_at": null,
       "closed_by": null,
-      "muted": true,
       "work": null,
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
-      "members": [
+      "subscribers": [
         "yardd",
-        "owner",
         "surveyor",
         "flywheel"
       ],
@@ -324,10 +316,9 @@
       "last": "Main was red on a flaky test. It's green again and four are merging.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
-      "members": [
+      "subscribers": [
         "owner",
         "flywheel",
         "surveyor"
@@ -367,11 +358,9 @@
       "last": "Good.",
       "closed_at": null,
       "closed_by": null,
-      "muted": true,
       "work": "identities",
-      "headline": null,
-      "members": [
-        "owner",
+      "headline": "Good.",
+      "subscribers": [
         "coordinator"
       ],
       "root_tags": [],
@@ -407,10 +396,9 @@
       "last": "",
       "closed_at": 1795977600000,
       "closed_by": "owner",
-      "muted": false,
       "work": "identities",
-      "headline": null,
-      "members": [
+      "headline": "",
+      "subscribers": [
         "owner",
         "design"
       ],
@@ -449,10 +437,9 @@
       "last": "The page on localhost still talks about passkeys that can't work there.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "identities",
-      "headline": null,
-      "members": [
+      "headline": "The page on localhost still talks about passkeys that can't work there.",
+      "subscribers": [
         "owner",
         "design"
       ],
@@ -493,10 +480,9 @@
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
-      "members": [
+      "subscribers": [
         "owner",
         "coordinator"
       ],
@@ -559,10 +545,9 @@
       "last": "flywheel wants to run Bash",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
-      "headline": null,
-      "members": [
+      "headline": "flywheel wants to run Bash",
+      "subscribers": [
         "flywheel",
         "owner"
       ],
@@ -596,10 +581,9 @@
       "last": "Denied: Find out who holds it first.",
       "closed_at": 1796212500000,
       "closed_by": "owner",
-      "muted": false,
       "work": null,
-      "headline": null,
-      "members": [
+      "headline": "Denied: Find out who holds it first.",
+      "subscribers": [
         "flywheel",
         "owner"
       ],
@@ -635,10 +619,9 @@
       "last": "Not answered",
       "closed_at": 1796214800000,
       "closed_by": "yardd",
-      "muted": false,
       "work": null,
-      "headline": null,
-      "members": [
+      "headline": "Not answered",
+      "subscribers": [
         "flywheel",
         "owner"
       ],

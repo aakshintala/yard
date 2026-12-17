@@ -412,7 +412,7 @@ impl Store {
         )?;
         self.continue_card(&post, &more)?;
         if let Some(role) = handed_by {
-            self.add_member(post.id, role, YARDD)?;
+            self.subscribe(post.id, role)?;
         }
         self.conn.execute(
             "UPDATE role_alerts SET owner = ?2, handed_by = ?3 WHERE id = ?1",
@@ -495,8 +495,8 @@ impl Store {
 
     /// Close topic `root` from `yardd` with `text` when it is open.
     pub(super) fn close_if_open(&self, root: i64, text: &str) -> Result<(), StoreError> {
-        if self.refuse_closed(root).is_ok() {
-            self.close_topic(root, YARDD, Some(text))?;
+        if self.refuse_settled(root).is_ok() {
+            self.resolve_topic(root, YARDD, Some(text))?;
         }
         Ok(())
     }

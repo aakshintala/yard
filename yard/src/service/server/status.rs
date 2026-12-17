@@ -515,6 +515,17 @@ pub fn status(
             (repo.clone(), value, line)
         })
         .collect();
+    // Each repo's open ticket PRs against its lane count (order.md section
+    // 3, Open pull requests limit new starts).
+    let mut open_prs = Vec::new();
+    for repo in config.repos.keys() {
+        let prs = dispatcher::open_prs(&store, config, shared, repo)?;
+        open_prs.push((
+            repo.clone(),
+            prs,
+            format!("open PRs: {} of {}", prs.open, prs.limit),
+        ));
+    }
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
     let (red_held, red_not_held): (Vec<String>, Vec<String>) =
@@ -531,6 +542,9 @@ pub fn status(
         "red": state.red,
         "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
+        "open_prs": open_prs.iter().map(|(repo, prs, _)| json!({
+            "repo": repo, "open": prs.open, "limit": prs.limit,
+        })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
         "parks": parks.iter().map(|park| json!({
@@ -587,6 +601,9 @@ pub fn status(
             .push("main: red, merges not held");
     }
     for (repo, _, line) in &releases {
+        repo_lines.entry(repo.as_str()).or_default().push(line);
+    }
+    for (repo, _, line) in &open_prs {
         repo_lines.entry(repo.as_str()).or_default().push(line);
     }
     for (repo, lines) in repo_lines {
@@ -647,6 +664,9 @@ pub fn status(
             age(minutes)
         );
     }
+    for (key, ticket) in &state.unstopped {
+        text += &stuck_stop_line(&store, now, key, *ticket, state.stuck_stops.get(key))?;
+    }
     for (ticket, hold) in &merge_held {
         let minutes = (now.0 - hold.since.0).max(0) / 60_000;
         text += &format!(
@@ -673,6 +693,31 @@ pub fn status(
         text += &format!("\n{}", stop.line());
     }
     Ok((value, text))
+}
+
+/// The line for a job yardd is still trying to stop (t-888): job, ticket,
+/// host, how long its stop has failed and the last error.
+fn stuck_stop_line(
+    store: &Store,
+    now: crate::types::Timestamp,
+    key: &str,
+    ticket: crate::types::TicketId,
+    stuck: Option<&crate::service::StuckStop>,
+) -> Result<String, StoreError> {
+    let job = store
+        .jobs(ticket)?
+        .into_iter()
+        .find(|job| job.key == key)
+        .map_or_else(|| key.to_string(), |job| job.id.to_string());
+    Ok(match stuck {
+        Some(stuck) => format!(
+            "\nstopping: job {job}\t{ticket}\t{}\t{}\t{}",
+            stuck.host,
+            age((now.0 - stuck.since.0).max(0) / 60_000),
+            stuck.error
+        ),
+        None => format!("\nstopping: job {job}\t{ticket}"),
+    })
 }
 
 /// An age in whole minutes, as `45m`, `3h 5m` or `2d 4h`.

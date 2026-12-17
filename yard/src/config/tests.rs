@@ -2,9 +2,11 @@
 
 use super::*;
 
+mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod sections;
+mod subjects;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
@@ -222,7 +224,7 @@ fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
     let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
     let error = Config::parse(&refused, dir).unwrap_err().to_string();
     assert!(
-        error.contains("only a review's `approved` leads to a merge"),
+        error.contains("only a review's `approved` or a wait_ci's `pass` leads to a merge"),
         "{error}"
     );
 }
@@ -243,7 +245,7 @@ fail = "repair"
 
 [pipeline.lint.check]
 type = "check"
-pass = "publish"
+pass = "review"
 fail = "repair"
 
 [pipeline.lint.repair]
@@ -252,19 +254,19 @@ brief = "repair"
 limit = { park = 2, reason = "job_failed" }
 done = "lint"
 
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "publish"
+findings = "fix"
+
 [pipeline.lint.publish]
 type = "publish"
 done = "wait_ci"
 
 [pipeline.lint.wait_ci]
 type = "wait_ci"
-pass = "review"
-
-[pipeline.lint.review]
-type = "review"
-kind = "code"
-approved = "merge"
-findings = "fix"
+pass = "merge"
 
 [pipeline.lint.fix]
 type = "job"
@@ -542,6 +544,38 @@ fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
 
     let unknown = set("flake = \"retry\"\n");
     assert!(Config::parse(&unknown, Path::new("")).is_err());
+}
+
+/// `host_for_label` loads a label's host kind (worker.md section 6),
+/// defaults to none, and refuses a kind that is not `mac` or `linux`.
+#[test]
+fn host_for_label_loads_and_refuses_an_unknown_kind() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].host_for_label.is_empty());
+
+    let set = |kind: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\nhost_for_label = {{ \"area:app\" = \"{kind}\" }}\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("mac"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Mac));
+    let config = Config::parse(&set("linux"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Linux));
+
+    for refused in ["windows", "macos", "Mac"] {
+        assert!(
+            Config::parse(&set(refused), Path::new("")).is_err(),
+            "{refused}"
+        );
+    }
 }
 
 /// `rerun_failed_checks` loads, default `true` (repos.md section 2).
@@ -1148,6 +1182,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         red_main_holds_merges: true,
         flake: FlakePolicy::PassOnRerun,
         file_flake_tickets: true,
+        ci_verdict: None,
+        ci_test_jobs: Vec::new(),
         close_issue: Default::default(),
         rerun_failed_checks: true,
         pull_requests: PullRequests::default(),
@@ -1160,11 +1196,16 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         pipeline: None,
         ticket_template: None,
         pr_template: None,
+        pr_title: None,
+        commit_message: None,
         briefs: None,
         job_build_dir: JobBuildDir::Slot,
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        fix_cancel_after_secs: 60,
+        fix_cancel_max_fraction: crate::config::Fraction(0.5),
+        host_for_label: Default::default(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

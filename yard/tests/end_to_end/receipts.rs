@@ -11,7 +11,7 @@ fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_confi
     assert_eq!(world.run(ticket), done());
     let checked = checks_done(&world, ticket);
     assert_eq!(checked[0]["job"], left.id.0);
-    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let command = check_key_command();
     let key = ReceiptKey {
         repo: REPO.to_string(),
         tree: "tree-c1".to_string(),
@@ -22,13 +22,22 @@ fn a_check_recovered_after_a_restart_writes_no_receipt_for_the_command_now_confi
     assert_eq!(world.store.receipt(&key, RECEIPT_DAYS).unwrap(), None);
 }
 
+/// What the check's receipt key hashes: its command line and environment,
+/// then where the head left main, the fake's base `c0`, and the head `c1`.
+pub(super) fn check_key_command() -> Vec<String> {
+    let mut command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    command.push("base=c0".to_string());
+    command.push("head=c1".to_string());
+    command
+}
+
 /// A receipt for the tree the build makes, as a check of `other`, another
 /// ticket, on `host` left it, and its key.
 pub(super) fn earlier_receipt(world: &World, host: &str) -> (JobId, impl Fn(&str) -> ReceiptKey) {
     let other = world.ticket(TicketKind::Task, &[]);
     let run = world.store.start_run(other, host).unwrap();
     let job = world.store.new_job(run, other, JobKind::Check).unwrap().id;
-    let command: Vec<String> = CHECK.iter().map(|part| part.to_string()).collect();
+    let command = check_key_command();
     let key = move |host: &str| ReceiptKey {
         repo: REPO.to_string(),
         tree: "tree-c1".to_string(),
@@ -48,6 +57,20 @@ fn a_receipt_on_this_host_answers_another_ticket_s_check_of_the_same_tree() {
     assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
     assert_eq!(jobs_of(&world, JobKind::Check).len(), 0);
     assert_eq!(checks_done(&world, ticket)[0]["receipt"], job.0);
+}
+
+/// The check's tests are chosen from its diff against the base
+/// (ci-throughput.md section 4), so the same tree checked against another
+/// base is checked again.
+#[test]
+fn a_receipt_of_the_same_tree_on_another_base_is_not_used() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let _ = earlier_receipt(&world, "test-host");
+    world.git.set_merge_base(Some("c9"));
+    assert_eq!(drive_receipts(&world, ticket, &|_| {}), Outcome::Done);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 1);
+    assert!(checks_done(&world, ticket)[0].get("receipt").is_none());
 }
 
 #[test]
@@ -125,7 +148,7 @@ pub(super) fn from_failure(record: &[String], count: usize) -> Vec<String> {
 fn a_check_failed_on_the_branch_alone_or_by_a_compile_error_sends_the_build_back_once() {
     // A test the base passes, and a compile error that names no test.
     for failed in [&["widgets::holds_three"][..], &[][..]] {
-        let world = World::new();
+        let world = World::publish_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let output = local_failure(failed, &[]);
         world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -164,7 +187,7 @@ pub(super) fn main_moves_after_the_claim(world: &World, merge: MergeMain) {
 /// (D-241-1).
 #[test]
 fn repro_stale_branch_check_failure_merges_main_first() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
     let output = local_failure(&["widgets::holds_three"], &[]);
@@ -226,7 +249,7 @@ fn a_stale_branch_whose_merge_of_main_conflicts_is_repaired_and_checked_again() 
 /// a second time.
 #[test]
 fn a_check_that_fails_after_main_is_merged_in_goes_to_the_check_repair() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     main_moves_after_the_claim(&world, MergeMain::Merged(sha("m1")));
     for _ in 0..2 {
@@ -356,7 +379,7 @@ fn a_check_that_fails_on_main_too_on_a_branch_holding_main_is_a_base_failure() {
 
 #[test]
 fn a_check_failed_after_a_fix_round_sends_the_fix_back_with_its_findings() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let finding = "The widget drops its fourth item without an error.";
     let review = JobOutput::Review {
@@ -500,7 +523,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
 /// park.
 #[test]
 fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let output = local_failure(&["widgets::holds_three"], &[]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -612,7 +635,7 @@ fn unpark_recheck(world: &World, ticket: TicketId, ruling: Option<&str>) {
 /// build job.
 #[test]
 fn a_recheck_whose_check_passes_goes_on_to_push_with_no_build_job() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_after_a_repair_that_changed_nothing(&world);
     let builds = jobs_of(&world, JobKind::Build).len();
     unpark_recheck(&world, ticket, None);
@@ -668,7 +691,7 @@ fn a_recheck_whose_check_fails_sends_the_build_back_to_repair() {
 fn a_recheck_with_a_ruling_gives_the_ruling_to_the_repair_only_when_the_check_fails() {
     let ruling = "the host's cache server is restarted";
 
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_after_a_repair_that_changed_nothing(&world);
     unpark_recheck(&world, ticket, Some(ruling));
     world.run(ticket);
@@ -682,7 +705,7 @@ fn a_recheck_with_a_ruling_gives_the_ruling_to_the_repair_only_when_the_check_fa
     assert_eq!(jobs_of(&world, JobKind::Build).len(), 2);
     assert_eq!(world.store.decisions(ticket).unwrap().len(), 1, "recorded");
 
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = parked_after_a_repair_that_changed_nothing(&world);
     let output = local_failure(&["widgets::holds_three"], &[]);
     world.jobs.script(JobKind::Check, JobState::Failed, output);
@@ -887,7 +910,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
 /// check runs again before any park, passes, and the ticket goes on to push.
 #[test]
 fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     for _ in 0..2 {
         let output = local_failure(&["widgets::holds_three"], &[]);
@@ -1422,4 +1445,31 @@ fn a_finding_held_for_surveyor_is_not_sent_to_the_next_fix() {
     assert!(fixes.len() >= 2, "{:?}", world.record(ticket));
     let sent: Vec<FindingId> = fixes[1].findings.iter().map(|f| f.id).collect();
     assert_eq!(sent, [FindingId(2)]);
+}
+
+/// t-912: a check that fails again after its repair parks with no failure
+/// recorded; a ruling on that park must start a fix/build job with it.
+#[test]
+fn a_ruling_on_a_check_that_failed_after_its_repair_starts_a_job_with_the_ruling() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..2 {
+        let output = local_failure(&["widgets::holds_three"], &[]);
+        world.jobs.script(JobKind::Check, JobState::Failed, output);
+    }
+    let Outcome::Park(report) = world.conductor("lane-a").run(ticket).unwrap().outcome else {
+        panic!("expected a park");
+    };
+    eprintln!("{}", report.seen);
+    let started = world.jobs.started().len();
+    unpark_ruling(&world, ticket, "t912 ruling text");
+    world.run(ticket);
+    let first = &world.jobs.started()[started];
+    assert!(
+        matches!(first.kind, JobKind::Build | JobKind::Fix)
+            && first.brief.contains("t912 ruling text"),
+        "the first job after the unpark was {:?}: {:?}",
+        first.kind,
+        world.record(ticket)
+    );
 }

@@ -887,7 +887,7 @@ impl Store {
                 && let Some(root) = self.standup_topic(standup)?
             {
                 let why = format!("{chair}, the chair, has no activations: yardd closed it");
-                self.close_topic(root, YARDD, Some(&why))?;
+                self.resolve_topic(root, YARDD, Some(&why))?;
             }
         }
         tx.commit()?;
@@ -934,7 +934,7 @@ impl Store {
                 .conn
                 .query_row(
                     "SELECT MAX(p.id) FROM posts p JOIN activations a ON a.id = p.activation
-                     WHERE a.standup = ?1 AND a.role = ?2 AND p.kind = 'report'
+                     WHERE a.standup = ?1 AND a.role = ?2 AND p.kind = 'post'
                        AND p.sender = ?2",
                     params![standup, role],
                     |row| row.get(0),
@@ -992,19 +992,19 @@ impl Store {
             at: now,
             sender: YARDD.to_string(),
             addressee: "all".to_string(),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
-            body,
+            body: super::headed(
+                &format!(
+                    "Stand-up {}: read the reports, object to a change or say nothing",
+                    standup_name(standup)
+                ),
+                &body,
+            ),
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
-            headline: Some(format!(
-                "Stand-up {}: read the reports, object to a change or say nothing",
-                standup_name(standup)
-            )),
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -1012,7 +1012,7 @@ impl Store {
         })?;
         let roles: Vec<String> = self.routing.activating.keys().cloned().collect();
         for role in &roles {
-            self.add_member(root.id, role, YARDD)?;
+            self.subscribe(root.id, role)?;
         }
         self.conn.execute(
             "UPDATE standups SET opened_at = ?2, topic = ?3, missing = ?4 WHERE id = ?1",
@@ -1237,12 +1237,8 @@ impl Store {
         standup: i64,
         sender: &str,
         (word, id): (StandupWord, i64),
-        quiet: bool,
     ) -> Result<(), StoreError> {
         let refuse = |why: String| Err(refused(format!("{} LC-{id} refused: {why}", word.word())));
-        if quiet {
-            return refuse("an objection or a withdrawal is never --quiet".to_string());
-        }
         let Ok(change) = self.lesson_change(id) else {
             return refuse(format!("LC-{id} is not a lesson change"));
         };
@@ -1324,11 +1320,14 @@ impl Store {
             .flatten())
     }
 
-    /// A `report` from a `standup` activation is the chair's summary: one
-    /// per stand-up, to `owner`, at most [`SUMMARY_MAX_BYTES`]. Returns the
-    /// stand-up whose summary it is.
+    /// A thread a `standup` activation starts to `owner` is the chair's
+    /// summary: one per stand-up, at most [`SUMMARY_MAX_BYTES`]. Returns
+    /// the stand-up whose summary it is.
     pub(super) fn check_summary(&self, new: &NewPost) -> Result<Option<i64>, StoreError> {
-        if new.kind != PostKind::Report {
+        if new.kind != PostKind::Post
+            || new.reply_to.is_some()
+            || new.addressee.as_deref() != Some(OWNER)
+        {
             return Ok(None);
         }
         let Some(standup) = self.standup_activation_of(&new.sender)? else {
@@ -1339,9 +1338,6 @@ impl Store {
             return Err(refused(format!(
                 "the stand-up's summary is the chair's, {chair}'s"
             )));
-        }
-        if new.addressee.as_deref() != Some(OWNER) {
-            return Err(refused("the stand-up's summary is a report to owner"));
         }
         if new.body.len() > SUMMARY_MAX_BYTES {
             return Err(refused(format!(
@@ -1589,26 +1585,26 @@ impl Store {
                 at: self.now(),
                 sender: YARDD.to_string(),
                 addressee: entry.by.clone(),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
-                body: format!(
-                    "{} {} {word}: {} ({}). Reverse it, or keep it and say why, in your next \
-                     `improve` run or at the next stand-up.\n\n{note}",
-                    entry.name(),
-                    entry.change,
-                    entry.figure_words(),
-                    text(&outcome)?,
+                body: super::headed(
+                    &format!(
+                        "{} {word}: reverse it or keep it with a reason",
+                        entry.name()
+                    ),
+                    &format!(
+                        "{} {} {word}: {} ({}). Reverse it, or keep it and say why, in your \
+                         next `improve` run or at the next stand-up.\n\n{note}",
+                        entry.name(),
+                        entry.change,
+                        entry.figure_words(),
+                        text(&outcome)?,
+                    ),
                 ),
                 topic: None,
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
-                headline: Some(format!(
-                    "{} {word}: reverse it or keep it with a reason",
-                    entry.name()
-                )),
-                quiet: false,
                 detail: None,
                 card: None,
                 card_text: None,
@@ -1704,7 +1700,7 @@ impl Store {
             }
             "unprompted_notes" => counted(count(
                 "SELECT count(*) FROM posts p JOIN activations a ON a.id = p.activation
-                 WHERE a.role = ?1 AND p.kind = 'note' AND p.reply_to IS NULL
+                 WHERE a.role = ?1 AND p.kind = 'post' AND p.reply_to IS NULL
                    AND p.at >= ?2 AND p.at < ?3",
             )?),
             "misses_by_self" | "misses_by_others" => {

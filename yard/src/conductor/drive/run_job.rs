@@ -3,6 +3,25 @@
 use super::*;
 
 impl Conductor<'_> {
+    /// Lays a save a reroot kept aside over the worktree of an author job.
+    /// Apart from `run_job`, whose frame it would grow past the stack limit.
+    #[inline(never)]
+    fn restore_kept_save(&self, spec: &JobSpec) -> Result<(), ConductorError> {
+        if author_node(spec).is_some()
+            && let Some(worktree) = self.worktree_of(spec.ticket)?
+        {
+            self.git.restore_saved(&worktree)?;
+        }
+        Ok(())
+    }
+
+    /// The ticket's facts, boxed and folded apart from `run_job`, whose
+    /// frame they would grow past the stack limit.
+    #[inline(never)]
+    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+    }
+
     pub(super) fn run_job(
         &self,
         step: Step,
@@ -20,6 +39,10 @@ impl Conductor<'_> {
                 step,
             })?;
         }
+        // Saved work a reroot kept aside is laid over the worktree now, at a
+        // job's start, and never before a step of yardd's (parks.md section
+        // 3, t-747).
+        self.restore_kept_save(spec)?;
         let mut filled = spec.clone();
         self.fill_pick(&mut filled, step, run)?;
         // The head the job judges: a review runner fetches it by itself.
@@ -29,6 +52,11 @@ impl Conductor<'_> {
         // move it to a build slot's checkout.
         if spec.command.is_some() {
             filled.head = None;
+        }
+        if is_reviewer(kind)
+            && let Some(head) = &filled.head
+        {
+            filled.lane.head_published = self.folded(spec.ticket)?.pushed_all.contains(head);
         }
         // The turn after one that recorded no result: a fresh job given
         // the brief, what the first left uncommitted, and the way to end.
@@ -101,7 +129,7 @@ impl Conductor<'_> {
             if let Some(author) = author_node(spec) {
                 use crate::conductor::pipeline::{Brief, NodeType};
                 let ticket = self.store.ticket(spec.ticket)?;
-                let facts = Facts::fold(&self.events(spec.ticket)?);
+                let facts = self.folded(spec.ticket)?;
                 // A build's result is of the node it was sent for, which a
                 // restart on a changed config must still read back.
                 if author == "build"
@@ -208,7 +236,15 @@ impl Conductor<'_> {
         // The merge lock is kept by its own keeper, not renewed here.
         let state = loop {
             let (holder, lease) = (&self.config().holder, self.config().lease);
-            match self.jobs.wait_for(&handle, lease / 2)? {
+            let waited = match self.jobs.wait_for(&handle, lease / 2) {
+                Ok(waited) => waited,
+                // The host registered again without the job and yardd ended
+                // it as lost: the host's doing, not the ticket's, so no
+                // failure counts and the next pass starts a new job
+                // (D-857-1).
+                Err(error) => return Err(self.wait_failed(step, spec, job, &key, error)),
+            };
+            match waited {
                 Some(state) => break state,
                 // The host marks are read at every renewal, so a mark set,
                 // changed or cleared while the job runs ends the pass at the
@@ -239,7 +275,8 @@ impl Conductor<'_> {
                 })?,
             }
         };
-        let result = self.jobs.result(&handle)?;
+        let result =
+            (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
         // An author's job that recorded its result with `yard job end` ends
         // by that result: nothing is read from its text.
         let (state, mut result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
@@ -281,6 +318,12 @@ impl Conductor<'_> {
             && state == JobState::Failed
             && handoff_park.is_none()
             && self.store.handoff(job)?.is_none();
+        // A job whose supervisor died with no `exit` written, so its runner
+        // recorded it `lost`, is lost as a job whose dir or `exit` is missing
+        // is, a check as much as a model job: it counts toward no failure
+        // limit and the step runs again with a new job (D-883-1).
+        let unfinished = state == JobState::Failed && handoff_park.is_none();
+        self.lost_if_recorded(step, spec, job, &handle, unfinished, &result)?;
         // A job `yard job stop` stopped parks, with no retry or check repair,
         // also when it ended well before the stop reached it.
         let stopped = self.stopped_jobs(spec.ticket)?;
@@ -792,6 +835,107 @@ impl Conductor<'_> {
                 _ => None,
             })
             == Some(true))
+    }
+
+    /// What a failed wait on, or read of, the job under `key` halts with.
+    /// A job its runner no longer finds, its dir or `exit` file gone with no
+    /// supervisor running it, is lost: it ends so in the store, counts toward
+    /// no failure limit, and the pass ends uncounted, so the next one starts
+    /// the step again with a new job (D-883-1, as D-857-1 for a host's
+    /// reboot). While the runner finds it, or cannot say, the error stands.
+    fn lost_or(&self, step: Step, spec: &JobSpec, job: JobId, key: &str, error: PortError) -> Halt {
+        if matches!(
+            error,
+            PortError::HostDown { .. } | PortError::RateLimited { .. }
+        ) {
+            return error.into();
+        }
+        // Only a read that found its job dir or `exit` file missing says the
+        // job is gone; any other failure keeps its own error.
+        let text = error.to_string().to_lowercase();
+        let missing = text.contains("no such file or directory") || text.contains("no job under");
+        if !missing || !matches!(self.jobs.find(key), Ok(None)) {
+            return error.into();
+        }
+        eprintln!("yardd: {key}: {error}");
+        self.end_lost(step, spec, job, key, None, &Usage::default())
+    }
+
+    /// What a failed wait on `job` halts with: a wait for a host that
+    /// registered again without the job (D-857-1), else [`Self::lost_or`].
+    #[inline(never)]
+    fn wait_failed(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        error: PortError,
+    ) -> Halt {
+        let rows = match self.store.jobs(spec.ticket) {
+            Ok(rows) => rows,
+            Err(error) => return error.into(),
+        };
+        let lost = rows
+            .iter()
+            .any(|row| row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER));
+        match lost {
+            true => Halt::Wait(step, Wait::HostDown(self.config().host.clone())),
+            false => self.lost_or(step, spec, job, key, error),
+        }
+    }
+
+    /// Ends the pass for a job its runner recorded `lost` (its supervisor
+    /// died with no `exit`), when it recorded no result either.
+    #[inline(never)]
+    fn lost_if_recorded(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        handle: &JobHandle,
+        unfinished: bool,
+        result: &JobResult,
+    ) -> Result<(), Halt> {
+        if !unfinished || !self.jobs.recorded_lost(handle) || self.store.handoff(job)?.is_some() {
+            return Ok(());
+        }
+        Err(self.end_lost(step, spec, job, &handle.0, result.tokens, &result.usage))
+    }
+
+    /// End `job` as lost: no failure counts, what it left in the lane is
+    /// saved as for any job that did not succeed, the job is stopped to free
+    /// its slot, and the pass ends so the next starts a new job.
+    #[inline(never)]
+    fn end_lost(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Halt {
+        let log = crate::store::LOST_UNREAD;
+        if !is_reviewer(spec.kind)
+            && let Err(saved) = self.save_wip_now(spec.ticket, job)
+        {
+            eprintln!("yardd: saving what lost job {key} left: {saved}");
+        }
+        if let Err(ended) = self
+            .store
+            .finish_job_using(job, JobState::Failed, log, tokens, usage)
+        {
+            return ended.into();
+        }
+        eprintln!("yardd: {key}: {log}");
+        // Stopping it frees the job slot it held and what is left of its
+        // checkout; a stop that fails leaves the slot to the host's next
+        // registration.
+        if let Err(stop) = self.jobs.stop(key) {
+            eprintln!("yardd: stopping lost job {key}: {stop}");
+        }
+        Halt::Wait(step, Wait::HostDown(self.config().host.clone()))
     }
 
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,

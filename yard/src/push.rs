@@ -5,9 +5,11 @@
 //!   in the key directory beside the database, never a row. Its private half
 //!   is never printed, exported or sent.
 //! - [`notice_for`]: what a new post sends, by the rules: an alert to the
-//!   owner or to all, a post that leaves the owner owing, and, with the
-//!   fourth switch on, any other post in a thread the owner is in. Never a
-//!   post the owner wrote, an `event` line or anything in a muted thread.
+//!   owner or to all, a post that puts its thread in Needs you or tags the
+//!   owner, and, with
+//!   the fourth switch on, any other post in a thread the owner is
+//!   subscribed to. Never a post the owner wrote, an `event` line or
+//!   anything in a thread the owner is not subscribed to.
 //! - [`Pusher`]: the thread that finds what to send and sends it, each
 //!   request held to [`SEND_LIMIT`], so a push service that never answers
 //!   delays no post and no read.
@@ -395,10 +397,8 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         // headline and no thread. Any other post in no thread is not the
         // owner's.
         Err(StoreError::NotInTopic(_)) if post.kind == PostKind::Alert && to_owner => {
-            let title = post
-                .headline
-                .as_deref()
-                .unwrap_or_else(|| post.body.lines().next().unwrap_or(""));
+            let title = post.headline();
+            let title = title.as_str();
             return Ok(Some(Notice::in_thread(
                 Why::Alert,
                 &post.sender,
@@ -410,18 +410,26 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         Err(err) => return Err(err),
     };
     let root = topic.root.id;
-    if store.muted(root, OWNER)? {
+    // A post reaches the owner only in a thread the owner is subscribed to
+    // (console-api.md, The board, Who gets a post).
+    if !topic.is_subscribed(OWNER) {
         return Ok(None);
     }
     let title = topic.title();
     let why = if post.kind == PostKind::Alert && to_owner {
         Why::Alert
-    } else if topic.entered_owing_at(post.id, OWNER) {
+    } else if topic.needs(OWNER).is_some_and(|needs| needs.id == post.id)
+        || (post.tags.iter().any(|tag| tag == OWNER)
+            && topic
+                .waiting_on(OWNER)
+                .is_some_and(|first| first.id == post.id))
+    {
+        // A thread entering Needs you, or a post tagging the owner
+        // (console-api.md, Notifications, What is sent): the first since
+        // the owner last wrote there, so a second tag sends nothing new.
         Why::NeedsYou
-    } else if topic.members.iter().any(|member| member == OWNER) {
-        Why::Reply
     } else {
-        return Ok(None);
+        Why::Reply
     };
     Ok(Some(Notice::in_thread(
         why,
@@ -803,15 +811,16 @@ impl Pusher {
             return Ok(());
         };
         // The rules are asked again: the owner may have switched the kind
-        // off, muted the thread or opened the console.
+        // off, unsubscribed from the thread or opened the console.
         if self.held_back(store, &retry.notice, Some(device.id), now)? {
             return Ok(());
         }
         self.send(store, key, &device, &retry.notice, retry.failed)
     }
 
-    /// Whether the rules hold `notice` back now: its switch is off, its
-    /// thread is muted (a permission card excepted), or, with `device`, that
+    /// Whether the rules hold `notice` back now: its switch is off, the
+    /// owner is no longer subscribed to its thread (a permission card
+    /// excepted), or, with `device`, that
     /// device's console is in view. A test is held back by none.
     fn held_back(
         &self,
@@ -824,7 +833,7 @@ impl Pusher {
             return Ok(true);
         }
         if let (Some(thread), Why::NeedsYou | Why::Alert | Why::Reply) = (notice.thread, notice.why)
-            && store.muted(thread, OWNER)?
+            && !store.is_subscribed(thread, OWNER)?
         {
             return Ok(true);
         }
@@ -832,7 +841,7 @@ impl Pusher {
     }
 
     /// Send `notice` to each device the rules let it reach: the switches and
-    /// mute, then one per thread in a minute, then the devices not in view.
+    /// subscription, then one per thread in a minute, then the devices not in view.
     /// A test passes every rule; a permission card passes the minute. The
     /// minute counts only a notification that is sent.
     pub fn notify(&mut self, store: &Store, notice: &Notice) -> Result<(), StoreError> {
@@ -1028,11 +1037,7 @@ fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>
         return Ok(Some(Notice::in_thread(Why::NeedsYou, role, &title, None)));
     };
     let topic = store.topic(thread)?;
-    let title = topic
-        .stored_title
-        .clone()
-        .or_else(|| topic.root.headline.clone())
-        .unwrap_or_else(|| topic.title());
+    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
     Ok(Some(Notice::in_thread(
         Why::NeedsYou,
         role,

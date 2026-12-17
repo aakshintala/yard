@@ -25,12 +25,18 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(crate) mod tick;
+pub(crate) mod rail;
+mod post_link;
+
+pub(super) use post_link::{fade, layer as menu};
+pub use post_link::open_at;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, mark};
+use super::{Device, Screen, State, cards, home, image, links, mark};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -91,10 +97,18 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Ticks whose words a long press has opened.
+    ticks: HashSet<u64>,
+    /// Its rail's panel is dropped under the bar (`rail.rs`).
+    rail_open: bool,
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
     quoting: Option<u64>,
+    /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
+    /// marked, with the time its mark goes (app.md, Links in a post).
+    goto: Option<u64>,
+    lit: Option<(u64, f64)>,
     /// What the owner has done to the thread's question, form and permission cards.
     pub(super) cards: super::cards::Cards,
     /// The controls on `yardd`'s cards to the owner: a write out, and what the last came to.
@@ -260,20 +274,21 @@ pub(super) fn find_uid(st: &mut State, id: u64, uid: u64) -> Option<&mut Thread>
 /// Opens thread `id` of the console at `origin`, named `title` until its read lands, with the
 /// draft it was left with.
 pub fn open(st: &mut State, origin: String, id: u64, title: String) {
-    open_with(st, origin, id, title, None);
+    open_with(st, origin, id, title, None, None);
 }
 
 /// Opens thread `id` from search: at the first post that holds `words`, with them marked.
 pub fn open_found(st: &mut State, origin: String, id: u64, title: String, words: &str) {
-    open_with(st, origin, id, title, Some(Find::new(words)));
+    open_with(st, origin, id, title, Some(Find::new(words)), None);
 }
 
-fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>) {
+fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Option<Find>, goto: Option<u64>) {
     if let Screen::Thread(t) = st.top_mut()
         && t.id == id
     {
-        if find.is_some() {
-            t.find = find;
+        if find.is_some() || goto.is_some() {
+            t.find = find.or(t.find.take());
+            t.goto = goto;
             refresh(st, id);
         }
         return;
@@ -319,8 +334,12 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        ticks: HashSet::new(),
+        rail_open: false,
         find,
         quoting: None,
+        goto,
+        lit: None,
         cards,
         owner: Default::default(),
     };
@@ -413,6 +432,7 @@ pub fn refresh(st: &mut State, id: u64) {
 /// The answer to read `seq` of screen `uid`, or `None` for none. A failed read after one that
 /// landed keeps what is drawn.
 fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client::Thread>, tx: &mut Tx) {
+    let now = st.clock;
     let Some(t) = find_uid(st, id, uid).filter(|t| t.seq == seq) else {
         return;
     };
@@ -430,7 +450,10 @@ fn landed(st: &mut State, id: u64, (uid, seq): (u64, u64), answer: Option<client
         };
     }
     let (first, answered) = match answer {
-        Some(thread) => land(t, thread),
+        Some(thread) => {
+            let (first, answered) = land(t, thread);
+            (first.or_else(|| post_link::arrive(t, now, tx)), answered)
+        }
         None if matches!(t.read, Read::Ready(_)) => (None, Vec::new()),
         None => {
             t.read = Read::Failed;
@@ -1024,22 +1047,40 @@ fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>,
         .collect()
 }
 
-fn body(t: &Thread, p: &Post, k: &Kit) -> El {
+/// The post's text, and whether its tick went after its last word.
+fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     let open = t.more.contains(&p.id);
     let shown = match cut(&p.text) {
         Some(head) if !open => head,
         _ => p.text.as_str(),
     };
-    let shown = super::ticket_link::link(shown);
-    let markdown = Markdown::new(&shown)
+    let ticket_repo = match &t.read {
+        Read::Ready(r) => r.ticket_repo.as_deref(),
+        _ => None,
+    };
+    let shown = links::link(
+        shown,
+        &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
+    );
+    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
+        .then(|| tick::after_last_word(&shown))
+        .flatten();
+    let (shown, ticked) = match ticked {
+        Some((s, mark)) => (s, Some(mark)),
+        None => (shown, None),
+    };
+    let mut markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(super::ticket_link::press)
-        .build(k);
+        .on_link_tx(links::press);
+    if let Some(mark) = ticked {
+        markdown = tick::hook(markdown, t, p, k, mark);
+    }
+    let markdown = markdown.build(k);
     let mut out = col()
         .w_full()
         .min_w(0.0)
@@ -1060,11 +1101,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(
-                Button::new(if open { "Hide the detail" } else { "Show the detail" })
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(toggle(|t| &mut t.detail, t.id, p.id))
-                    .build(k)
-                    .key(format!("show-detail-{}", p.id)),
+                super::wrapping(
+                    (if open { "Hide the detail" } else { "Show the detail" }).to_owned(),
+                    k,
+                    |b| {
+                        b.variant(ButtonVariant::Ghost)
+                            .on_press(toggle(|t| &mut t.detail, t.id, p.id))
+                    },
+                )
+                .key(format!("show-detail-{}", p.id)),
             ),
         );
         if open {
@@ -1077,35 +1122,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
             );
         }
     }
-    out
+    (out, ticked.is_some())
 }
 
-/// The tick on the owner's post: grey once stored, filled blue once every role that owes has
-/// picked it up, and named in words either way.
-fn tick_mark(p: &Post, k: &Kit) -> El {
-    let label = if p.picked_up.is_empty() {
-        "Sent".to_owned()
-    } else {
-        p.picked_up
-            .iter()
-            .map(|u| format!("Picked up by {}, {}", home::name(&u.role), hm(u.at)))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let mark = if p.picked_up_by_all {
-        el().w(14.0)
-            .h(14.0)
-            .radius(7.0)
-            .fill(k.c.info.icon)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.white))
-    } else {
-        el().w(14.0)
-            .h(14.0)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.text_faint))
-    };
-    mark.key(format!("tick-{}", p.id)).role("image").label(label)
+/// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
+/// the same bare check as under a post (`tick.rs`).
+pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
+    tick::glyph(t, p, k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1122,7 +1145,6 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                 .align(Align::Center),
         );
     }
-    let owner = p.sender == "owner";
     let mut out = row().key(key).w_full().gap(10.0).pt(if grouped { 2.0 } else { 10.0 });
     let side = el().w(28.0);
     out = match grouped {
@@ -1150,17 +1172,14 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                     .color(k.c.text_base),
             )
             .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if owner {
-            head = head.child(tick_mark(p, k));
-        }
         if let Some(dismiss) = super::owner_cards::header(t, p, k) {
             head = head.w_full().child(el().grow(1.0)).child(dismiss);
         }
         main = main.child(head);
     }
-    let mut said = match (&t.read, &p.question, &p.permission) {
-        (Read::Ready(thread), Some(q), _) => cards::question(t, thread, p, q, k),
-        (_, None, Some(perm)) => cards::permission(t, p, perm, k),
+    let (mut said, ticked) = match (&t.read, &p.question, &p.permission) {
+        (Read::Ready(thread), Some(q), _) => (cards::question(t, thread, p, q, k), false),
+        (_, None, Some(perm)) => (cards::permission(t, p, perm, k), false),
         _ => body(t, p, k),
     };
     if let Some(c) = super::owner_cards::controls(t, p, k) {
@@ -1169,11 +1188,10 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if let Some(files) = image::on_post(&t.origin, &p.files, k) {
         said = said.child(files);
     }
-    let mut text_row = row().w_full().gap(6.0).child(said.grow(1.0));
-    if grouped && owner {
-        text_row = text_row.child(tick_mark(p, k));
+    if tick::carries(p) && !ticked {
+        said = said.child(tick::own_line(t, p, k));
     }
-    out.child(main.child(text_row))
+    post_link::dress(t, p.id, out.child(main.child(said.children(tick::saids(t, p, k)))), k)
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.
@@ -1341,11 +1359,19 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         return out.child(super::phone_box::reply(t, field, chips, (ready, label), device, k));
     }
     out = out.children(chips);
-    let send = Button::new(label)
-        .disabled(!ready)
-        .on_press(move |st: &mut State| send(st, id))
-        .build(k)
-        .key("send");
+    let send = if t.cards.pick.is_some() {
+        Button::new(label)
+            .disabled(!ready)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send")
+    } else {
+        super::icons::send("Send")
+            .disabled(!ready)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send")
+    };
     out.child(super::compose::line(attach::button(to, t.sending, k), field, send, k))
 }
 
@@ -1419,7 +1445,7 @@ pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
         .key("thread")
         .w_full()
         .h_full()
-        .child(bar::bar(t, ready, back, k))
+        .child(bar::bar(t, ready, back, device.pane[0] >= crate::ui::WIDE, k))
         .child(middle)
         .children(finder::bar(t, k))
         .child(reply(t, k, device))
@@ -1747,6 +1773,7 @@ pub(crate) mod tests {
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Yes");
+        assert!(has(&rt, "send"));
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         let written = fake.written();
@@ -2862,6 +2889,7 @@ pub(crate) mod tests {
         until(&mut rt, |_| image::full_failed(KEPT, 12));
         assert!(has(&rt, "image-failed"), "the screen says so");
         assert!(!has(&rt, "image-loading"));
+        crate::ui::icons::assert_glyph(&rt, "image-retry", "Retry");
         fake.file(12, &png(100, 100));
         rt.click("image-retry");
         until(&mut rt, |_| image::full_loaded(KEPT, 12));

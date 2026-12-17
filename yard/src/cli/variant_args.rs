@@ -105,20 +105,21 @@ pub struct AdoptArgs {
     pub rewritten: bool,
 }
 
-/// The flags of `yard close`.
+/// The flags of `yard resolve`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-pub struct CloseArgs {
-    /// The topic's root, or any post in it.
+pub struct ResolveArgs {
+    /// The thread's root, or any post in it.
     pub id: i64,
-    /// Who closes it: the root's author or recipient. Checked against the caller's token: it must
-    /// be the caller's own name.
+    /// Who resolves it: the role an alert was sent to, or a stand-up's
+    /// chair. Checked against the caller's token: it must be the caller's
+    /// own name.
     #[arg(long)]
     pub by: String,
-    /// Why it closes.
+    /// The line saying what ended.
     #[arg(long)]
     pub text: Option<String>,
     /// The newest post in the thread you have read (`seen:` of `yard
-    /// read --topic`): the close is refused, exit 3, while a newer post
+    /// read --topic`): the resolve is refused, exit 3, while a newer post
     /// by someone else is there.
     #[arg(long)]
     pub seen: Option<i64>,
@@ -394,6 +395,11 @@ pub struct TicketCloseArgs {
     /// Why it closes: won't-do, duplicate, split, abandoned.
     #[arg(long, value_parser = parse_note)]
     pub note: String,
+    /// Close it as covered by this other open ticket of the same repo. A flake
+    /// ticket's test is then tracked on that ticket.
+    #[arg(long, value_parser = parse_ticket)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<TicketId>,
     /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]

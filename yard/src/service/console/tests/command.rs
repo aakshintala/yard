@@ -63,6 +63,7 @@ fn host_reports(world: &World) {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
@@ -614,7 +615,7 @@ fn the_network_api_answers_each_command_body() {
         row(&["ack", "1"], No, No, Writes("rounds.acknowledged")),
         prep(found, row(&["settle", "t-4", "1", "--text", "R"], No, No, Writes("findings settled"))),
         prep(asked, row(&["answer", "t-1", "--text", "A"], No, No, Writes("recorded"))),
-        row(&["post", "--from", "surveyor", "--to", "lane-a", "--kind", "note", "--text", "N"], No, No, Writes("")),
+        row(&["post", "--from", "surveyor", "--to", "lane-a", "--kind", "post", "--text", "N"], No, No, Writes("")),
         row(&["read", "--for", "lane-a"], Reads("N"), No, Reads("N")),
         row(&["wait", "--for", "lane-a", "--after", "0", "--timeout", "0"], Reads("N"), No, Reads("N")),
         row(&["pause"], No, No, Writes("paused")),

@@ -20,7 +20,7 @@ pub mod hosts;
 mod lines;
 mod live_lanes;
 pub mod owner;
-mod pass;
+pub(crate) mod pass;
 pub mod quick_check;
 pub mod reload;
 pub mod roles_d;
@@ -60,6 +60,7 @@ use pass::FreshJobs;
 #[cfg(test)]
 use pass::admit_caps;
 
+pub use crate::store::LOST_ON_REGISTER;
 pub use pass::{Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on, stop_jobs};
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
@@ -140,6 +141,16 @@ pub fn pause_reason(reason: Option<&str>) -> Result<Option<String>, String> {
     Ok(Some(reason.to_string()))
 }
 
+/// A job yardd is still trying to stop: its ticket, host, the last error
+/// and since when its stop has failed.
+#[derive(Debug, Clone)]
+pub struct StuckStop {
+    pub ticket: TicketId,
+    pub host: String,
+    pub error: String,
+    pub since: crate::types::Timestamp,
+}
+
 /// The service's state. Only the pause is stored, so a restart keeps it
 /// (`docs/design/settings.md`); a restart rereads main's CI.
 #[derive(Debug, Clone, Default, Serialize)]
@@ -198,6 +209,11 @@ pub struct State {
     /// whatever the ticket's state. No pass over the ticket starts meanwhile.
     #[serde(skip)]
     pub unstopped: BTreeMap<String, TicketId>,
+    /// The last failed stop of each job in `unstopped`, by key (t-888):
+    /// `yard status` lists them. An entry whose key left `unstopped` is
+    /// stale and not shown.
+    #[serde(skip)]
+    pub stuck_stops: BTreeMap<String, StuckStop>,
     /// Tickets yardd stopped whose stop failed before its jobs could be
     /// listed, so none is in `unstopped` yet: all its jobs are stopped again
     /// on every tick until one stop gets through. No pass over the ticket
@@ -346,6 +362,37 @@ impl Shared {
 
     pub fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The job under `key` stopped: it leaves `unstopped`.
+    pub fn stopped(&self, key: &str) {
+        let mut state = self.lock();
+        state.unstopped.remove(key);
+        state.stuck_stops.remove(key);
+    }
+
+    /// A stop of the job under `key` failed with `error`: it goes into
+    /// `unstopped`, and `yard status` lists it from the first failure on.
+    pub fn stop_failed(
+        &self,
+        key: String,
+        ticket: TicketId,
+        host: &str,
+        error: &dyn std::fmt::Display,
+        now: crate::types::Timestamp,
+    ) {
+        let mut state = self.lock();
+        let since = state.stuck_stops.get(&key).map_or(now, |stuck| stuck.since);
+        state.stuck_stops.insert(
+            key.clone(),
+            StuckStop {
+                ticket,
+                host: host.to_string(),
+                error: error.to_string(),
+                since,
+            },
+        );
+        state.unstopped.insert(key, ticket);
     }
 
     /// The state if no one holds it now, for a test that checks the lock is
@@ -505,8 +552,9 @@ pub trait Lanes: Send + Sync {
     }
 
     /// Stop the ticket's job started under `key` on this host, through the
-    /// runner its passes use, and return once it no longer runs.
-    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<(), ConductorError> {
+    /// runner its passes use, and return once it no longer runs:
+    /// [`crate::cli::JobStop::Gone`] when the host had no such job.
+    fn stop_job(&self, ticket: TicketId, key: &str) -> Result<crate::cli::JobStop, ConductorError> {
         let _ = ticket;
         Err(ConductorError::Port(PortError::Failed {
             port: "job_runner",

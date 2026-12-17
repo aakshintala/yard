@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 use super::commitments::YARDD;
-use super::posts::{COLUMNS, row_post};
+use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Post, PostKind, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
@@ -25,6 +25,11 @@ pub const PARK_BUNDLED: &str = "park.bundled";
 /// (parks.md section 3): `{commit, after_job}` or `{error, after_job}`.
 pub const WIP_SAVED: &str = "wip.saved";
 pub const WIP_FAILED: &str = "wip.failed";
+
+/// Appended by the conductor when a `workflow_edit` park's head did not
+/// reach yardd's clone (parks.md section 3b, D-816-1): `{commit, branch,
+/// error}`. The park stands.
+pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
 
 /// Appended by `yardd` when it deleted a worktree's build output
 /// (repos.md section 3): `{bytes, why}`.
@@ -108,6 +113,7 @@ pub fn is_annotation(name: &str) -> bool {
         super::TICKET_RUN_MARKED,
         WIP_SAVED,
         WIP_FAILED,
+        PARKED_SAVE_FAILED,
         BUILD_CLEARED,
         super::REVIEW_RECEIPT,
         super::REVIEW_RECEIPT_REFUSED,
@@ -262,10 +268,15 @@ impl ParkRouting {
             }
             "ci_missing" | "environment" | "denied" | "pass_failed" | "host_lost"
             | "ready_failed" => "switchyard",
+            // ci-throughput.md section 6: yardd unparks it itself; the
+            // switchyard looks only when one stays.
+            "evicted" => "switchyard",
             // models.md M6: the host's harness refusals are the host
             // role's to cure.
             "host_fit" => self.alerts.host.first(),
             "workflow_edit" => self.workflows.first().map_or(super::OWNER, String::as_str),
+            // Merges are the coordinator's area (t-909, D-909-1).
+            "merge_workflow" => "coordinator",
             // job_failed, finding_stuck, ci_failed, merge_conflict,
             // merge_refused, head_moved, round_limit, no_progress,
             // spend.stopped, stopped, pipeline_changed (pipeline.md), and a
@@ -497,7 +508,7 @@ impl Store {
             "SELECT {COLUMNS} FROM posts r
              WHERE r.kind = 'park' AND r.body LIKE ?1
                AND NOT EXISTS (SELECT 1 FROM posts c
-                               WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))"
+                               WHERE c.topic = r.id AND {CLOSES})"
         );
         let find = |conn: &rusqlite::Connection| -> Result<Vec<Post>, StoreError> {
             Ok(conn
@@ -543,7 +554,7 @@ impl Store {
                     "SELECT {COLUMNS} FROM posts r
                      WHERE r.kind = 'park' AND r.ticket = ?1
                        AND NOT EXISTS (SELECT 1 FROM posts c
-                                       WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
+                                       WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
                 [ticket.0],
@@ -558,7 +569,7 @@ impl Store {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts r
              WHERE r.ticket = ?1 AND r.topic IS NULL
-               AND r.kind IN ('question', 'note', 'park', 'permission', 'decision', 'alert')
+               AND r.kind IN ('question', 'post', 'park', 'permission', 'decision', 'alert')
              ORDER BY r.id DESC"
         ))?;
         for post in statement.query_map([ticket.0], row_post)? {
@@ -593,20 +604,19 @@ impl Store {
             kind: super::PostKind::Decision,
             ticket: Some(ticket),
             reply_to: None,
-            body: text.to_string(),
+            body: super::headed(&format!("A note for the next job on {ticket}"), text),
         };
         let reach = super::NewReach {
             replaces,
             ..super::NewReach::default()
         };
-        let headline = format!("A note for the next job on {ticket}");
-        self.new_post_with(&new, &[], &[], Some(&headline), (None, None), Some(&reach))
+        self.new_post_with(&new, &[], (None, None), Some(&reach))
     }
 
     /// Close the ticket's open park topic, if it has one, with `text`.
     pub(super) fn close_park(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
         if let Some(root) = self.open_park(ticket)? {
-            self.close_topic(root.id, YARDD, Some(text))?;
+            self.resolve_topic(root.id, YARDD, Some(text))?;
         }
         Ok(())
     }
@@ -726,7 +736,7 @@ impl Store {
                     self.yardd_post(
                         root.ticket,
                         &root.addressee,
-                        PostKind::Reply,
+                        PostKind::Post,
                         Some(root.id),
                         (PARK_SEEN_HEADLINE, Some(format!("seen: {body}"))),
                         PARK_SEEN_HEADLINE,
@@ -741,7 +751,7 @@ impl Store {
             } => {
                 if let Some(old) = close {
                     let text = format!("closed: the ticket parked again with {reason}");
-                    self.close_topic(old.id, YARDD, Some(&text))?;
+                    self.resolve_topic(old.id, YARDD, Some(&text))?;
                 }
                 if reason != "ci_failed" {
                     self.close_red_checks(
@@ -786,13 +796,10 @@ impl Store {
             kind,
             ticket,
             reply_to: topic,
-            body: body.to_string(),
+            body: super::headed(headline, body),
             topic,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
-            headline: Some(super::posts::fit_headline(headline)),
-            quiet: false,
             detail,
             card: None,
             card_text: None,
@@ -956,7 +963,7 @@ impl Store {
         });
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}: {why}");
-        self.close_topic(root.id, YARDD, Some(&text))?;
+        self.resolve_topic(root.id, YARDD, Some(&text))?;
         let count = events
             .iter()
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
@@ -1230,7 +1237,7 @@ impl Store {
             self.yardd_post(
                 Some(ticket),
                 &root.addressee,
-                PostKind::Reply,
+                PostKind::Post,
                 Some(root.id),
                 (&format!("Moved from {from} to {to} by {by}"), None),
                 PARK_SEEN_HEADLINE,
@@ -1250,21 +1257,13 @@ impl Store {
                 addressee: root
                     .as_ref()
                     .map_or_else(|| "all".to_string(), |root| root.addressee.clone()),
-                kind: if root.is_some() {
-                    PostKind::Reply
-                } else {
-                    PostKind::Note
-                },
+                kind: PostKind::Post,
                 ticket: Some(ticket),
                 reply_to: root.as_ref().map(|root| root.id),
-                headline: Some(super::posts::fit_headline(&body)),
                 body,
                 topic: root.as_ref().map(|root| root.id),
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
-                // A fact for the record: it starts no role and no one owes.
-                quiet: true,
                 detail: None,
                 card: None,
                 card_text: None,
@@ -1288,16 +1287,31 @@ impl Store {
     /// Every parked ticket: one per open `park` topic, with the reason and
     /// time of the ticket's last park and the topic's addressee as taker.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
+        self.parks_where("1", params![])
+    }
+
+    /// The park whose topic is `topic`, if that topic is still open: one
+    /// keyed read, not a scan of every park.
+    pub(crate) fn park_at(&self, topic: i64) -> Result<Option<Park>, StoreError> {
+        Ok(self.parks_where("r.id = ?1", params![topic])?.pop())
+    }
+
+    /// The parks of the open `park` topics whose root `r` matches `filter`.
+    fn parks_where(
+        &self,
+        filter: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Park>, StoreError> {
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM posts r
-                 WHERE r.kind = 'park'
+                 WHERE r.kind = 'park' AND ({filter})
                    AND NOT EXISTS (SELECT 1 FROM posts c
-                                   WHERE c.topic = r.id AND c.kind IN ('answer', 'closed'))
+                                   WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.ticket, r.id"
             ))?
-            .query_map(params![], row_post)?
+            .query_map(values, row_post)?
             .collect::<Result<_, _>>()?;
         let mut parks = Vec::new();
         for root in roots {
@@ -1374,9 +1388,12 @@ pub fn park_headline(reason: &str) -> &'static str {
         "host_lost" => "A host failed, not the change",
         "ready_failed" => "GitHub would not mark the draft pull request ready",
         "host_fit" => "Its host can run no model entry of the next step",
+        "no_issue" => "The repo's PR title or commit format needs an issue this ticket lacks",
         "workflow_edit" => "The change edits a workflow file",
+        "merge_workflow" => "Merge this PR by hand: it changes a workflow file",
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
+        "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
         _ => "Work stopped and needs a decision",
     }
 }

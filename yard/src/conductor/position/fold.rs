@@ -141,8 +141,9 @@ impl Facts {
         let mut last_park = None;
         // The step of that park.
         let mut park_step = None;
-        // A park that came after a close request (the close could not save
-        // the work): its unpark ends the request.
+        // The close's own park after a close request (its save failed, at
+        // `after_merge`) or the owner's Stop: its unpark ends the request.
+        // Any other park leaves the request standing (t-895).
         let mut close_parked = false;
         for event in events {
             // The look at the worktree after an unpark is owed until a pass
@@ -190,7 +191,8 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name) => {}
+                        || crate::store::is_review_note(name)
+                        || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. } => {}
                 Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -227,7 +229,8 @@ impl Facts {
                 Event::Other { name, .. }
                     if crate::store::is_wip(name)
                         || name == crate::store::BUILD_CLEARED
-                        || crate::store::is_review_note(name) => {}
+                        || crate::store::is_review_note(name)
+                        || super::super::is_fix_first_note(name) => {}
                 Event::JobEnded { .. }
                 | Event::Parked(_)
                 | Event::JobModelPicked { .. }
@@ -452,6 +455,8 @@ impl Facts {
                 }
                 Event::TicketPlaced { node, .. } => {
                     facts.placed = Some(node.clone());
+                    facts.placed_repaired = false;
+                    facts.placed_fixed = false;
                     facts.last_done = None;
                     // A placement starts the walk afresh: a command it
                     // reaches runs again.
@@ -483,6 +488,7 @@ impl Facts {
                     facts.repair_unchanged = Some(facts.head_job.unwrap_or(JobKind::Fix));
                     facts.rerun_failure = facts.check_failed.take();
                     facts.repaired = true;
+                    facts.placed_repaired = true;
                 }
                 // A repair of a repaired merge's check is that merge's one
                 // grant: a failure after it parks as the merge's (D-241-1).
@@ -493,6 +499,7 @@ impl Facts {
                     facts.repair_unchanged = None;
                     facts.head = Some(commit.clone());
                     facts.repaired = true;
+                    facts.placed_repaired = true;
                     facts.check_failed = None;
                     // A repair after the findings were judged (on a merge
                     // of main before a rerun) is code no review read, so
@@ -564,6 +571,7 @@ impl Facts {
                 Event::PrReadyRetry { .. } => facts.ready_retried = true,
                 Event::CiPassed { commit } => {
                     facts.ci_passed = Some(commit.clone());
+                    facts.ci_fix_sent = false;
                     if facts.fix_owed == Some(ParkReason::CiFailed) {
                         facts.fix_owed = None;
                     }
@@ -681,6 +689,7 @@ impl Facts {
                 Event::RerunRequested {
                     commit,
                     tests,
+                    checks,
                     runs,
                 } => {
                     // A later rerun on the same commit adds the runs that
@@ -693,6 +702,7 @@ impl Facts {
                     if facts.rerun.as_ref() != Some(commit) {
                         facts.rerun = Some(commit.clone());
                         facts.rerun_tests.clear();
+                        facts.rerun_checks.clear();
                         facts.rerun_runs.clear();
                     }
                     for test in tests {
@@ -700,10 +710,33 @@ impl Facts {
                             facts.rerun_tests.push(test.clone());
                         }
                     }
+                    for check in checks {
+                        if !facts.rerun_checks.contains(check) {
+                            facts.rerun_checks.push(check.clone());
+                        }
+                    }
                     for run in runs {
                         facts.rerun_runs.retain(|known| known.run != run.run);
                         facts.rerun_runs.push(*run);
                     }
+                }
+                // Yardd's own CI fix round: the fix runs next, with the
+                // failed logs, as after a ruling on a `ci_failed` park.
+                Event::CiFixSent {
+                    commit,
+                    checks,
+                    tests,
+                    no_log,
+                    ..
+                } => {
+                    facts.fix_owed = Some(ParkReason::CiFailed);
+                    facts.ci_fix_sent = true;
+                    facts.ci_fix = Some(CiFix {
+                        commit: commit.clone(),
+                        checks: checks.clone(),
+                        tests: tests.clone(),
+                        no_log: no_log.clone(),
+                    });
                 }
                 Event::Reviewed {
                     findings,
@@ -735,6 +768,7 @@ impl Facts {
                     unclaimed,
                     evidence_notes,
                     claims,
+                    node,
                     ..
                 } => {
                     // A CI fix sent no findings: on a fix still waiting on its
@@ -758,12 +792,21 @@ impl Facts {
                         facts.fixes += 1;
                     }
                     facts.fix_owed = None;
+                    facts.ci_fix = None;
                     facts.repaired_merge = None;
                     facts.merge_grant = false;
                     facts.head_job = Some(JobKind::Fix);
                     facts.repaired = false;
                     facts.check_failed = None;
                     facts.fix_unverified = true;
+                    // Only a fix of the placed node counts: a fix of
+                    // another node still running at the placement says
+                    // nothing of this one. A record naming no node is the
+                    // default `fix`.
+                    let fixed = node.as_deref().unwrap_or("fix");
+                    if facts.placed.as_deref() == Some(fixed) {
+                        facts.placed_fixed = true;
+                    }
                     facts.unquoted.clear();
                     facts.commands_before_fix = facts.commands.len();
                 }
@@ -897,6 +940,7 @@ impl Facts {
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,
                 Event::PrClosed { .. } => facts.pr_closed = true,
+                Event::SaveUnused { .. } => facts.save_unused = true,
                 Event::BranchDeleted { .. } => facts.branch_deleted = true,
                 Event::AfterMerge { .. } => facts.finished = true,
                 Event::RoundsAcknowledged { .. } => facts.acknowledged = true,
@@ -923,6 +967,7 @@ impl Facts {
                     let counted = [ParkReason::MergeRefused, ParkReason::FindingStuck];
                     facts.held_park = counted.contains(&report.reason).then_some(report.reason);
                     facts.parked_failure = facts.parked_failure_of(report);
+                    facts.parked_unrecorded = facts.parked_unrecorded_of(report);
                     last_park = Some(report.reason);
                     park_step = Some(report.step);
                     // A fix a surveyor ruling started that parks before
@@ -933,7 +978,9 @@ impl Facts {
                     }
                     facts.settle_owed();
                     facts.close_save_released = false;
-                    close_parked = facts.close_reason.is_some();
+                    close_parked = facts.close_reason.is_some()
+                        && (report.step == Step::AfterMerge
+                            || report.reason == ParkReason::Stopped);
                     // So is one a blocked job ended: the repair's worktree
                     // is put back, and the unpark starts it anew.
                     let ends_repair = [
@@ -956,6 +1003,7 @@ impl Facts {
                 } => {
                     facts.lost.clear();
                     facts.token_lost.clear();
+                    facts.ci_fix = None;
                     // A role named the CI job that proves the fix, or
                     // waived the proof (review-rounds.md, section 2c).
                     if let Some(job) = ci_job {
@@ -1024,7 +1072,15 @@ impl Facts {
                     // second failure parks. With a ruling the failure is
                     // kept, and the repair runs with the ruling in its
                     // brief (D-239-1).
-                    let failure = facts.parked_failure.take();
+                    let unrecorded = facts.parked_unrecorded.take();
+                    let failure = match (facts.parked_failure.take(), ruling) {
+                        // A ruling is never spent on a bare rerun: a check
+                        // park with no recorded failure (a check that failed
+                        // again after its repair) gives the repair its log
+                        // (t-912).
+                        (None, Some(_)) => unrecorded,
+                        (failure, _) => failure,
+                    };
                     let step = park_step.take();
                     if step == Some(Step::Park) {
                         facts.park_releases += 1;
@@ -1140,8 +1196,16 @@ impl Facts {
                 | Event::SightingFiled { .. }
                 // A smell is for a reader: no step reads it.
                 | Event::PipelineSmell { .. }
-                | Event::Other { .. }
-                | Event::Unknown => {}
+                | Event::CiFailedSeen { .. } => {}
+                // A run cancelled for a red main's fix gives no verdict: its
+                // requeue makes the next attempt (ci-throughput.md, section 6).
+                Event::Other { name, payload } if name == super::super::CI_CANCELLED_FOR_FIX => {
+                    if let Ok(run) = serde_json::from_value::<super::CancelledRun>(payload.clone()) {
+                        facts.cancelled_runs.retain(|known| known.run != run.run);
+                        facts.cancelled_runs.push(run);
+                    }
+                }
+                Event::Other { .. } | Event::Unknown => {}
             }
             // The losses count in a row on one head: a new head, or a check
             // that ran to a result of its own, ends the streak.

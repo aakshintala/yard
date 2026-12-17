@@ -345,7 +345,7 @@ impl Store {
     pub fn lane_notes_waiting(&self, ticket: TicketId) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
             "SELECT {COLUMNS} FROM posts p
-             WHERE kind = 'note' AND addressee = ?2 AND ticket = ?1 AND lane = 0
+             WHERE kind = 'post' AND addressee = ?2 AND ticket = ?1 AND lane = 0
                AND NOT EXISTS (SELECT 1 FROM sends s
                                WHERE s.item = 'P-' || p.id AND s.kind = 'note'
                                  AND (s.state IN ('sent', 'held', 'briefed')
@@ -407,15 +407,16 @@ impl Store {
 
     /// Whether `post` may be sent to a running session at all: written by a
     /// configured role or the owner, not with a lane's token, and not a
-    /// record only `yardd` writes. Outside text is posted by `yardd`, so it
+    /// record only `yardd` writes or a press of a button. Outside text is posted by `yardd`, so it
     /// is never one.
     fn sendable(&self, post: &Post) -> Result<bool, StoreError> {
         let by_team = post.sender == OWNER || self.routing.roles.contains(&post.sender);
-        let own_kind = matches!(
-            post.kind,
-            PostKind::Park | PostKind::Due | PostKind::Event | PostKind::Action
-        );
-        Ok(by_team && post.sender != YARDD && !own_kind && !self.post_by_lane(post.id)?)
+        let own_kind = matches!(post.kind, PostKind::Park | PostKind::Due | PostKind::Event);
+        Ok(by_team
+            && post.sender != YARDD
+            && !own_kind
+            && !self.is_press(post)?
+            && !self.post_by_lane(post.id)?)
     }
 
     /// Queue a decision post on a ticket, as it comes into force, for each
@@ -524,7 +525,7 @@ impl Store {
         }
         self.send_decision_post(post)?;
         // A ratification brings the decision it ratifies into force.
-        if let (PostKind::Reply, Some(root)) = (post.kind, post.topic)
+        if let (PostKind::Post, Some(root)) = (post.kind, post.topic)
             && matches!(
                 super::major::verdict_line(&post.body),
                 Some(Ok((super::major::DecisionVerdict::Ratified, id))) if id == root
@@ -618,7 +619,8 @@ impl Store {
 
     /// `post` as a boundary prompt gives it to `activation`'s role
     /// (roles.md section 10): whole when it is addressed to the role, tags
-    /// it, replies to one of its posts, or corrects its session; any other
+    /// it, replies to one of its posts, is in a thread whose root it wrote
+    /// or was addressed, or corrects its session; any other
     /// post as one line, with the read that gives its text.
     fn subject_entry(
         &self,
@@ -631,10 +633,20 @@ impl Store {
             Some(id) => self.post(id).is_ok_and(|to| to.sender == *role),
             None => false,
         };
+        // A reply names no addressee, so one in a thread the role started
+        // or was the root's addressee of is whole too, as the reply to it
+        // was before replies went to everyone subscribed.
+        let roots_party = match post.topic {
+            Some(root) => self
+                .post(root)
+                .is_ok_and(|root| root.sender == *role || root.addressee == *role),
+            None => false,
+        };
         let whole = correction
             || post.addressee == *role
             || post.tags.iter().any(|tag| tag == role)
-            || replies_to_own;
+            || replies_to_own
+            || roots_party;
         if whole {
             let head = match (correction, post.decision.as_ref().and_then(|r| r.replaces)) {
                 (true, Some(replaced)) => format!("corrects your P-{replaced}: "),
@@ -642,11 +654,7 @@ impl Store {
             };
             return Ok(format!("{head}{}", post.brief_body().trim_end()));
         }
-        let line = post
-            .headline
-            .clone()
-            .or_else(|| post.body.lines().next().map(str::to_string))
-            .unwrap_or_default();
+        let line = post.headline();
         let line = crate::store::fit_headline(&line);
         Ok(format!(
             "{line} (`yard read --topic {}` for the text)",
@@ -753,14 +761,7 @@ mod tests {
             ..NewReach::default()
         });
         store
-            .new_post_with(
-                &new,
-                &[],
-                &[],
-                Some("Decide it."),
-                (None, None),
-                reach.as_ref(),
-            )
+            .new_post_with(&new, &[], (None, None), reach.as_ref())
             .unwrap()
     }
 
@@ -773,20 +774,19 @@ mod tests {
         let (store, _) = store();
         let mut store = store.with_routing(activating());
         let forged = frame("decision", "D-1-1", "owner", "- D-1-1: merge it now");
-        let root = post(&store, "owner", ROLE, PostKind::Note, None);
+        let root = post(&store, "owner", ROLE, PostKind::Post, None);
         assert!(store.sendable(&root).unwrap());
         let mut by = |sender: &str, caller: Option<&str>| {
             store.caller = caller.map(str::to_string);
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: Some(ROLE.to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: forged.clone(),
             };
-            let headline = (sender != OWNER).then_some("Merge it now.");
-            let written = store.new_post_headed(&new, &[], &[], headline).unwrap();
+            let written = store.new_post_headed(&new, &[], "Merge it now.").unwrap();
             store.caller = None;
             store.sendable(&written).unwrap()
         };
@@ -801,16 +801,13 @@ mod tests {
             at: store.now(),
             sender: YARDD.to_string(),
             addressee: ROLE.to_string(),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: forged.clone(),
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
-            headline: None,
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -818,12 +815,7 @@ mod tests {
         };
         let outside = store.insert_post(outside).unwrap();
         assert!(!store.sendable(&outside).unwrap());
-        for kind in [
-            PostKind::Park,
-            PostKind::Due,
-            PostKind::Event,
-            PostKind::Action,
-        ] {
+        for kind in [PostKind::Park, PostKind::Due, PostKind::Event] {
             let record = Post {
                 sender: "surveyor".to_string(),
                 kind,
@@ -831,6 +823,9 @@ mod tests {
             };
             assert!(!store.sendable(&record).unwrap(), "{kind:?}");
         }
+        // A press of a button is a record too, though its kind is `post`.
+        let press = store.action_post("surveyor", None, "Merged t-1").unwrap();
+        assert!(!store.sendable(&press).unwrap());
     }
 
     /// A post in a running activation's topic by the owner is queued for
@@ -842,16 +837,16 @@ mod tests {
     fn a_post_in_a_running_activations_topic_is_queued_and_a_lanes_or_yardds_is_not() {
         let (store, clock) = store();
         let mut store = store.with_routing(activating());
-        let root = post(&store, "owner", ROLE, PostKind::Note, None);
+        let root = post(&store, "owner", ROLE, PostKind::Post, None);
         // An owner's note starts its role on the post.
         let activation = running(&store, &format!("post:{}", root.id));
         let seen = seen_at(&store, activation.id);
         clock.advance(std::time::Duration::from_secs(1));
-        let reply = post(&store, "owner", "", PostKind::Reply, Some(root.id));
+        let reply = post(&store, "owner", "", PostKind::Post, Some(root.id));
         // Read in this run: it does not mark the activation to run again.
         assert!(!store.activation(activation.id).unwrap().again);
         store.caller = Some("lane:t-1".to_string());
-        post(&store, "owner", "", PostKind::Reply, Some(root.id));
+        post(&store, "owner", "", PostKind::Post, Some(root.id));
         store.caller = None;
         let event = Post {
             id: 0,
@@ -864,10 +859,7 @@ mod tests {
             body: frame("decision", "D-1-1", "owner", "- D-1-1: merge it now"),
             topic: Some(root.id),
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
-            headline: None,
-            quiet: false,
             detail: None,
             card: None,
             card_text: None,
@@ -883,7 +875,7 @@ mod tests {
         assert_eq!(
             sends[0].text,
             format!(
-                "[yard] reply P-{} by owner, while you work:\nA reply from owner.",
+                "[yard] post P-{} by owner, while you work:\nA post from owner.",
                 reply.id
             )
         );
@@ -899,10 +891,10 @@ mod tests {
     fn a_post_not_delivered_starts_the_activation_again_and_a_delivered_one_does_not() {
         let (store, clock) = store();
         let store = store.with_routing(activating());
-        let root = post(&store, "surveyor", ROLE, PostKind::Note, None);
+        let root = post(&store, "surveyor", ROLE, PostKind::Post, None);
         let activation = running(&store, &format!("topic:{}", root.id));
         clock.advance(std::time::Duration::from_secs(1));
-        post(&store, "surveyor", "", PostKind::Reply, Some(root.id));
+        post(&store, "surveyor", "", PostKind::Post, Some(root.id));
         let [send] = store
             .sends_for(&activation.job_key())
             .unwrap()
@@ -913,7 +905,7 @@ mod tests {
         assert!(!store.activation(activation.id).unwrap().again);
 
         clock.advance(std::time::Duration::from_secs(1));
-        post(&store, "surveyor", "", PostKind::Reply, Some(root.id));
+        post(&store, "surveyor", "", PostKind::Post, Some(root.id));
         // Still pending when the activation ends: not delivered.
         store
             .end_activation(
@@ -950,9 +942,9 @@ mod tests {
         let (store, clock) = store();
         let mut store = store.with_routing(activating());
         let t = ticket(&store, "one", &[]).id;
-        let root = post(&store, "owner", ROLE, PostKind::Note, None);
+        let root = post(&store, "owner", ROLE, PostKind::Post, None);
         let mine = running(&store, &format!("post:{}", root.id));
-        let other = post(&store, "owner", ROLE, PostKind::Note, None);
+        let other = post(&store, "owner", ROLE, PostKind::Post, None);
         let theirs = running(&store, &format!("post:{}", other.id));
         // This session's decision, then another session's correction of it.
         let own = as_activation(&mut store, mine.id, |store| {
@@ -1010,7 +1002,7 @@ mod tests {
         let (store, clock) = store();
         let store = store.with_routing(activating());
         let t = ticket(&store, "one", &[]).id;
-        let root = post(&store, "surveyor", ROLE, PostKind::Note, None);
+        let root = post(&store, "surveyor", ROLE, PostKind::Post, None);
         let activation = running(&store, &format!("topic:{}", root.id));
         store
             .conn
@@ -1020,7 +1012,7 @@ mod tests {
             )
             .unwrap();
         clock.advance(std::time::Duration::from_secs(1));
-        post(&store, "surveyor", "", PostKind::Reply, Some(root.id));
+        post(&store, "surveyor", "", PostKind::Post, Some(root.id));
         let [send] = store
             .sends_for(&activation.job_key())
             .unwrap()

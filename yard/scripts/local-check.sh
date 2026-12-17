@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# Yard's own repo's local check (ci-throughput.md section 4): what CI would
+# catch, scoped to the change, run from the repo root as
+#   check = "bash yard/scripts/local-check.sh"
+#
+# Always, in this order:
+#   - the scans that take seconds: repo-checks.sh (merge-check, leak scan,
+#     deploy, briefs, fixtures, hermetic), the file-size ratchet, the
+#     quarantine bring-back check (quarantine-check.sh), the
+#     console's fixture contract when its paths changed, and cargo fmt;
+#   - clippy on every target;
+#   - the build of every test target of yard's crates.
+# Then what check-select.sh chooses from the paths changed since the base:
+# the tests of the modules touched (or every test, for a path it cannot map),
+# the build-script test binaries, the console check, the eval unit tests, and
+# the app's check or its live tests. Tests in quarantine.txt are skipped.
+#
+# Every part runs even when one before it failed, so one run names every
+# failure, except that no test runs when the test targets did not build. Each
+# part ends with a line
+#   local-check: <part> ok|failed <secs>s
+# and the run with
+#   local-check: total ok|failed <secs>s
+# which eval/check_measures.py reads for the check's time and its parts
+# (section 7, measure 6). It exits 1 when any part failed.
+#
+# --dry-run prints each part's command and runs none of them, after printing
+# check-select.sh's choice. Paths after the options are handed to
+# check-select.sh in place of the diff. CHECK_BASE (default origin/main) and CHECK_SCOPE
+# are check-select.sh's.
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 1
+root="$PWD"
+
+dry=0
+if [ "${1:-}" = --dry-run ]; then
+  dry=1
+  shift
+fi
+
+select_out="$(bash yard/scripts/check-select.sh "$@")" || {
+  echo "local-check: check-select.sh failed" >&2
+  exit 1
+}
+printf '%s\n' "$select_out" | sed -e 's/^base /local-check: base /' -e t -e 's/^/local-check: chose /'
+
+base=""
+all=0
+lib=()
+tests=()
+harness=0
+build_script=0
+app=0
+app_live=0
+console=0
+eval_tests=0
+while IFS= read -r line; do
+  case "$line" in
+    "base "*) base="${line#base }" ;;
+    all) all=1 ;;
+    "lib "*) lib+=("${line#lib }") ;;
+    "test "*) tests+=(--test "${line#test }") ;;
+    harness) harness=1 ;;
+    build-script) build_script=1 ;;
+    app) app=1 ;;
+    app-live) app_live=1 ;;
+    console) console=1 ;;
+    eval) eval_tests=1 ;;
+    "") ;;
+    *) echo "local-check: check-select.sh printed an unknown line: $line" >&2; exit 1 ;;
+  esac
+done <<<"$select_out"
+if [ "$build_script" = 1 ]; then
+  tests+=(--test build_script --test build_version)
+fi
+
+skips=()
+while IFS= read -r arg; do skips+=("$arg"); done < <(bash yard/scripts/quarantine-skips.sh)
+
+# The app is its own workspace, on its own toolchain: it builds beside the
+# slot's target directory, never in it, so neither rebuilds the other.
+app_env=()
+if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+  app_env=(env "CARGO_TARGET_DIR=${CARGO_TARGET_DIR%/}-app")
+fi
+
+failed=0
+start_all=$(date +%s)
+
+# part <name> <dir> <command>...: runs the command in <dir> under the repo
+# root and prints its line.
+part() {
+  local name="$1" dir="$2" start status
+  shift 2
+  if [ "$dry" = 1 ]; then
+    echo "local-check: would run $name: (cd $dir && $*)"
+    return 0
+  fi
+  echo "local-check: $name: $*"
+  start=$(date +%s)
+  (cd "$root/$dir" && "$@")
+  status=$?
+  if [ "$status" = 0 ]; then
+    echo "local-check: $name ok $(($(date +%s) - start))s"
+  else
+    echo "local-check: $name failed $(($(date +%s) - start))s"
+    failed=$((failed + 1))
+  fi
+  return "$status"
+}
+
+part repo-checks . sh yard/scripts/repo-checks.sh
+part file-size yard bash scripts/file-size.sh
+part quarantine yard bash scripts/quarantine-check.sh
+part contract yard bash console/contract.sh --if-changed "${CHECK_BASE:-origin/main}"
+part fmt yard cargo fmt --check
+part clippy yard cargo clippy --all-targets -- -D warnings
+if part build yard cargo test --all-targets --no-run; then
+  if [ "$all" = 1 ]; then
+    part tests yard cargo test --all-targets --no-fail-fast -- ${skips[@]+"${skips[@]}"}
+  else
+    if [ "${#lib[@]}" -gt 0 ]; then
+      part lib-tests yard cargo test --lib --no-fail-fast -- "${lib[@]}" ${skips[@]+"${skips[@]}"}
+    fi
+    if [ "${#tests[@]}" -gt 0 ]; then
+      part test-binaries yard cargo test --no-fail-fast "${tests[@]}" -- ${skips[@]+"${skips[@]}"}
+    fi
+    if [ "$harness" = 1 ]; then
+      part harness yard cargo test -p harness --no-fail-fast -- ${skips[@]+"${skips[@]}"}
+    fi
+  fi
+fi
+if [ "$console" = 1 ]; then
+  part console yard bash console/check.sh
+fi
+if [ "$eval_tests" = 1 ]; then
+  part eval yard python3 -m unittest discover -s eval
+fi
+if [ "$app" = 1 ]; then
+  part app-fmt app cargo fmt --check
+  part app-clippy app ${app_env[@]+"${app_env[@]}"} cargo clippy --locked --all-targets -- -D warnings
+  part app-tests app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast -- ${skips[@]+"${skips[@]}"}
+elif [ "$app_live" = 1 ]; then
+  part app-live app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast live_tests -- ${skips[@]+"${skips[@]}"}
+fi
+
+[ "$dry" = 1 ] && exit 0
+total=$(($(date +%s) - start_all))
+if [ "$failed" = 0 ]; then
+  echo "local-check: total ok ${total}s${base:+ base $base}"
+  exit 0
+fi
+echo "local-check: total failed ${total}s, $failed part(s) failed${base:+ base $base}"
+exit 1
