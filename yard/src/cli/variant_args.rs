@@ -153,6 +153,13 @@ pub struct PauseArgs {
     /// for the box's own user).
     #[arg(long)]
     pub by: Option<String>,
+    /// Pause only this configured repo (`<owner>/<name>`): its tickets
+    /// start no job and its issues are not imported; other repos go on.
+    /// Pausing a paused repo again replaces its reason and who paused.
+    /// Default: the global pause.
+    #[arg(long)]
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 /// The flags of `yard resume`.
@@ -162,6 +169,11 @@ pub struct ResumeArgs {
     /// to that name when it is a role.
     #[arg(long)]
     pub why: Option<String>,
+    /// Lift only this repo's own pause; the global pause, if any, still
+    /// holds. Default: lift only the global pause.
+    #[arg(long)]
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 /// The flags of `yard caps`.

@@ -17,6 +17,8 @@ use crate::types::{Priority, TicketId, Timestamp};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refusal {
     Paused,
+    /// Launching is paused for this repo alone (`yard pause --repo`).
+    RepoPaused(String),
     PassRunning(TicketId),
     JobNotStopped(TicketId),
     /// Placed on a host that left `[hosts]`.
@@ -88,6 +90,10 @@ impl fmt::Display for Refusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Refusal::Paused => write!(f, "launching is paused: yard resume lets passes start"),
+            Refusal::RepoPaused(repo) => write!(
+                f,
+                "launching is paused for {repo}: yard resume --repo {repo} lets passes start"
+            ),
             Refusal::PassRunning(id) => write!(f, "a pass over {id} is running"),
             Refusal::JobNotStopped(id) => write!(f, "a job of {id} has not stopped yet"),
             Refusal::NotInHosts { id, host } => f.write_str(&super::not_in_hosts(*id, host)),
@@ -139,7 +145,7 @@ impl Refusal {
     /// stopped, held or blocked, and has no row.
     pub fn reason(&self) -> Option<Reason> {
         match self {
-            Refusal::Paused => Some(Reason::Paused),
+            Refusal::Paused | Refusal::RepoPaused(_) => Some(Reason::Paused),
             Refusal::PassRunning(_) | Refusal::JobNotStopped(_) => Some(Reason::Pass),
             Refusal::NotInHosts { .. }
             | Refusal::Unregistered(_)
@@ -166,6 +172,7 @@ impl Refusal {
     pub fn host(&self) -> Option<&str> {
         match self {
             Refusal::Paused
+            | Refusal::RepoPaused(_)
             | Refusal::PassRunning(_)
             | Refusal::JobNotStopped(_)
             | Refusal::Stopped { .. }
@@ -517,6 +524,7 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             HeldBy::MergeLock { repo, holder } => Waiting::new(Reason::MergeLock)
                 .cause(holder.to_string())
                 .detail(repo.clone()),
+            HeldBy::RepoPaused(repo) => Waiting::new(Reason::Paused).detail(repo.clone()),
             HeldBy::ReleaseRed => Waiting::new(Reason::Merge).cause("release_red"),
             HeldBy::JobCap {
                 ahead: Some((ticket, key)),

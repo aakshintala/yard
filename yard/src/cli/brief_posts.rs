@@ -69,16 +69,18 @@ fn the_post_help_says_the_body_is_markdown_and_to_fence_a_diagram() {
     let text = under("--text <TEXT>", "--text-file <TEXT_FILE>");
     assert!(
         text.contains(
-            "The body, in Markdown: a diagram, a table aligned by spaces or a command \
-                 goes inside a ``` fence"
+            "The body, in Markdown. Its first line is the headline, at most 140 bytes \
+                 and not blank; `--headline` is gone. A diagram, a table aligned by \
+                 spaces or a command goes inside a ``` fence"
         ),
         "{text}"
     );
     let file = under("--text-file <TEXT_FILE>", "--reach");
     assert!(
         file.contains(
-            "The body is Markdown: a diagram, a table aligned by spaces or a command \
-                 goes inside a ``` fence"
+            "The body is Markdown and its first line is the headline, at most 140 bytes \
+                 and not blank; `--headline` is gone. A diagram, a table aligned by \
+                 spaces or a command goes inside a ``` fence"
         ),
         "{file}"
     );
