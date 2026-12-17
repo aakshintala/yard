@@ -10,6 +10,8 @@
 2253 app/src/ui/cards.rs
 # t-919: the folded question draws the owner's answer's receipt tick, and its test checks both receipt states, the time and the filled fill
 2319 app/src/ui/cards.rs
+# t-915: the fake console's after_write names the write it waits on; the card tests share the answer's path as a constant
+2320 app/src/ui/cards.rs
 # t-736: the box starts empty, tested by one test per place's empty text read from the rendered field and one for a send from an empty-addressed channel box; the channel drawing keeps the full fixture's long, clipped row
 2057 app/src/ui/channel.rs
 # t-785: the channel lists strictly by start with no Done; the diagnosis's order test, the closed-thread test and the header count test stay with the channel's test helpers (the header itself moved to channel/head.rs)
@@ -1507,6 +1509,15 @@
 1922 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1552 yard/src/ports/job_runner/remote.rs
+# t-937: the channel read's and a role's page's unread field rows, and /api/seen's marked rule (D-937-1)
+1994 yard/docs/design/console-api.md
+# t-937: POST /api/seen?in= reads its channel from the query and takes an empty body
+1854 yard/src/service/console.rs
+# t-937: a channel's read and a role's page carry the whole channel's unread count (the rule itself is in topics/channel.rs)
+1925 yard/src/service/console/topics.rs
+# t-937: the fixture-shape test holds the all-threads list and a channel read apart, since only a channel read carries unread {count, oldest}; it stays beside the shape test it extends
+2808 yard/src/service/console/tests/threads.rs
+1552 yard/src/ports/job_runner/remote.rs
 # t-950: ForTicket forwards commit_ci, which the yard/ci verdict reads for main's commits
 1589 yard/src/ports/github/mod.rs
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
@@ -1521,3 +1532,6 @@
 1501 yard/tests/end_to_end.rs
 # t-955: grew 1500 -> 1501 lines
 1501 yard/tests/end_to_end/merge_conflicts.rs
+2903 yard/tests/job_end.rs
+# t-937: the slug general is reserved for General (D-937-2), after merging main
+2001 yard/docs/design/console-api.md
