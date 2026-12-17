@@ -161,3 +161,27 @@ fn an_app_entry_main_deleted_that_comes_back_fails() {
         "names the entry: {text}"
     );
 }
+
+/// F-4429: main deleted the entry when entries were files straight in
+/// `quarantine/`, before the workspace folders; moving it into a folder does
+/// not hide that.
+#[test]
+fn an_entry_main_deleted_at_its_old_place_and_a_branch_adds_in_a_folder_fails() {
+    let root = repo("quarantine-check-old-place");
+    let old = root.join("yard/scripts/quarantine/old::tests::fixed");
+    std::fs::write(&old, "t-6\n").unwrap();
+    commit(&root, "main has an entry at the old place");
+    std::fs::remove_file(&old).unwrap();
+    commit(&root, "main deletes it");
+    let removed_by = head(&root);
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "old::tests::fixed", "t-6");
+    commit(&root, "branch adds it in the yard folder");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains(&format!("{DIR}/old::tests::fixed")) && text.contains(&removed_by),
+        "{text}"
+    );
+}

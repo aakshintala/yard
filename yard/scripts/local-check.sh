@@ -75,8 +75,13 @@ if [ "$build_script" = 1 ]; then
 fi
 
 skips=() app_skips=()
-while IFS= read -r arg; do skips+=("$arg"); done < <(bash yard/scripts/quarantine-skips.sh yard)
-while IFS= read -r arg; do app_skips+=("$arg"); done < <(bash yard/scripts/quarantine-skips.sh app)
+# Each list is read into a variable first: a process substitution would hide
+# the script's failure (an entry outside a workspace folder) behind an empty
+# list, and every quarantined test would run.
+yard_skips_out="$(bash yard/scripts/quarantine-skips.sh yard)" || exit 1
+app_skips_out="$(bash yard/scripts/quarantine-skips.sh app)" || exit 1
+while IFS= read -r arg; do [ -n "$arg" ] && skips+=("$arg"); done <<<"$yard_skips_out"
+while IFS= read -r arg; do [ -n "$arg" ] && app_skips+=("$arg"); done <<<"$app_skips_out"
 
 # The app is its own workspace, on its own toolchain: it builds beside the
 # slot's target directory, never in it, so neither rebuilds the other.

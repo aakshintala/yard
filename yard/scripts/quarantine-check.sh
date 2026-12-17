@@ -13,6 +13,8 @@
 #   - For each entry file in the working tree that <base> does not have, it
 #     fails when `git log --diff-filter=D <base>` shows that path deleted,
 #     naming the newest commit that deleted it.
+#   - The same goes for the entry's old place, a file straight in the
+#     directory before the workspace folders: a deletion there counts.
 #   - An entry never on main passes: the coordinator's quarantine PRs add files.
 #   - On main (GITHUB_EVENT_NAME=push, or FILE_SIZE_MODE=main) the base is
 #     HEAD^1, and a brought-back entry is a warning: the script exits 0, as
@@ -55,6 +57,12 @@ for path in "$dir"/*/*; do
   [ -f "$path" ] || continue
   git cat-file -e "$base:$path" 2>/dev/null && continue
   commit=$(git log -1 --diff-filter=D --format=%H "$base" -- ":(literal)$path" 2>/dev/null || true)
+  if [ -z "$commit" ]; then
+    # Before the workspace folders the entry was a file straight in $dir: a
+    # fix that deleted it there is a deletion of this entry too (F-4429).
+    legacy="$dir/${path##*/}"
+    commit=$(git log -1 --diff-filter=D --format=%H "$base" -- ":(literal)$legacy" 2>/dev/null || true)
+  fi
   [ -n "$commit" ] || continue
   count=$((count + 1))
   echo "quarantine-check: $word: $path is back, which ${commit:0:12} deleted on $base; delete the file or quarantine the test under a new ticket"
