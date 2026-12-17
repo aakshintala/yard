@@ -1116,6 +1116,19 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
     let config = Config::parse(&list, Path::new("")).unwrap();
     let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
     assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+    // `passed_test_pattern` is read as `failed_test_pattern` is (t-864).
+    for bad in [
+        "passed_test_pattern = '('",
+        "passed_test_pattern = 'PASS .*'",
+        "passed_test_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("passed_test_pattern"), "{error}");
+    }
+    let set = with("passed_test_pattern = ['PASS \\[.*\\] \\S+ (.+)', '^ok (.+)$']");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    let patterns = config.repos["example/widgets"].passed_test_pattern.clone();
+    assert_eq!(patterns.map(|p| p.list().len()), Some(2));
     for bad in [
         "running_test_pattern = '('",
         "running_test_pattern = 'running .*'",
@@ -1159,6 +1172,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         base_timeout_secs: None,
         check_env: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],

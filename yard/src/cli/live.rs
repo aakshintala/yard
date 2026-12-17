@@ -64,6 +64,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        passed_test_pattern: repo.passed_test_pattern.clone(),
         cache_max_gb: repo.cache_max_gb,
         measure_build: repo.job_build_dir != crate::config::JobBuildDir::Worktree,
         running_test_pattern: repo.running_test_pattern.clone(),

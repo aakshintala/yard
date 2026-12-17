@@ -329,6 +329,8 @@ mod cache_suspect;
 mod ci_fix;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/quarantine.rs"]
+mod quarantine;
 
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
