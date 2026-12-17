@@ -108,13 +108,29 @@ pub fn adopt(
     match store.append_events_if(ticket, unchanged, &[adopted, unparked]) {
         Ok(rows) => Ok(rows),
         Err(error) => {
-            // Nothing was recorded: put the worktree back where it was.
-            if head != shown
-                && let Err(e) = git.reset_keep(worktree, &head)
-            {
-                return Err(refused(format!(
-                    "{error}, and the worktree could not be put back at {head}: {e}"
-                )));
+            // Nothing was recorded: put the worktree back where it was, but
+            // only while its head is still the one the move put there. A
+            // head made since is someone's work: reset would drop it.
+            if head != shown {
+                match git.current_head(worktree) {
+                    Ok(now) if now == shown => {
+                        if let Err(e) = git.reset_keep(worktree, &head) {
+                            return Err(refused(format!(
+                                "{error}, and the worktree could not be put back at {head}: {e}"
+                            )));
+                        }
+                    }
+                    Ok(now) => {
+                        return Err(refused(format!(
+                            "{error}; the worktree is left at {now}, which is not the head the adoption moved it to"
+                        )));
+                    }
+                    Err(e) => {
+                        return Err(refused(format!(
+                            "{error}, and the worktree's head was not read to put it back: {e}"
+                        )));
+                    }
+                }
             }
             Err(error.into())
         }

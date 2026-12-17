@@ -559,10 +559,21 @@ fn a_failing_move_leaves_the_ticket_parked_and_a_second_adopt_succeeds() {
 fn a_record_refused_after_the_move_puts_the_worktree_back() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
-    // A commit lands after the move, while the transaction's check fetches.
+    // Edited after the move, while the transaction checks: refused, and the
+    // head is still the one the move made, so it goes back.
+    world.git.leave_unchanged_for(2);
+    adoption_refused_at_the_move(&world, ticket, "uncommitted changes", &sha("c1"));
+}
+
+#[test]
+fn a_record_refused_after_a_commit_made_since_the_move_keeps_that_commit() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    // A commit lands after the move, while the transaction's check fetches:
+    // the rollback must not reset it away.
     world.git.leave_unchanged_for(3);
     world.git.move_head_on_ancestor(3, sha("c9"));
-    adoption_refused_at_the_move(&world, ticket, "moved from c2 to c9", &sha("c1"));
+    adoption_refused_at_the_move(&world, ticket, "moved from c2 to c9", &sha("c9"));
 }
 
 #[test]
