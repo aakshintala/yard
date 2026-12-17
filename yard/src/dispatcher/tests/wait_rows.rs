@@ -82,8 +82,13 @@ struct Rig {
 const START: Timestamp = Timestamp(1_000_000);
 
 fn rig(name: &str, lanes: u32) -> Rig {
+    rig_with(name, lanes, |_| {})
+}
+
+fn rig_with(name: &str, lanes: u32, edit: impl FnOnce(&mut Config)) -> Rig {
     let (config, dir) = config(name);
-    let config = one_build_entry(config, lanes);
+    let mut config = one_build_entry(config, lanes);
+    edit(&mut config);
     let clock = Arc::new(FakeClock::new(START));
     let store = Store::open(&config.database, clock.clone()).unwrap();
     let fake = Arc::new(Waits {
@@ -691,4 +696,229 @@ fn a_pause_at_the_retry_time_beats_a_host_refusal() {
     rig.advance(60);
     rig.tick();
     assert_eq!(reasons(&rig.rows(id)), ["host", "github", "paused"]);
+}
+
+/// `count` open tickets of the repo with their PR open, kept out of the
+/// ready list behind `blocker` so no pass starts them.
+fn open_prs_behind(rig: &Rig, blocker: TicketId, count: u64) -> Vec<TicketId> {
+    (1..=count)
+        .map(|pr| {
+            let id = ticket(&rig.store, &format!("pr {pr}"), &[]).id;
+            rig.store
+                .append_event(id, "open_pr.done", &json!({ "pr": pr }))
+                .unwrap();
+            rig.store.block(id, blocker).unwrap();
+            id
+        })
+        .collect()
+}
+
+/// With 3 lanes and 3 open ticket PRs, a tick holds an unstarted ticket
+/// with a stored `open_prs` row whose detail is the count and the limit;
+/// once a PR merges, the next tick starts it and ends the row.
+#[test]
+fn a_tick_holds_an_unstarted_ticket_with_an_open_prs_row() {
+    let mut rig = rig("waits-open-prs", 3);
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    let prs = open_prs_behind(&rig, blocker, 3);
+    let id = ticket(&rig.store, "new", &[]).id;
+
+    rig.tick();
+    let rows = rig.rows(id);
+    assert_eq!(reasons(&rows), ["open_prs"], "{rows:?}");
+    assert!(!rows[0].holds_lane);
+    let open = rig.store.open_wait(id).unwrap().unwrap();
+    assert_eq!(
+        open.detail.as_deref(),
+        Some("open ticket PRs of example/widgets: 3 of 3")
+    );
+    assert!(
+        rig.lanes
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(ran, _)| *ran != id),
+        "no pass ran"
+    );
+
+    rig.advance(30);
+    rig.store
+        .append_event(prs[0], "merge.done", &json!({"commit": "c1"}))
+        .unwrap();
+    rig.tick();
+    let rows = rig.rows(id);
+    assert_eq!(reasons(&rows), ["open_prs", "tick"], "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rig.at(30)), "{rows:?}");
+    assert!(rig.store.open_wait(id).unwrap().is_none());
+    assert!(
+        rig.lanes
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ran, _)| *ran == id)
+    );
+}
+
+/// A PR closed outside yard (the ticket parks with `pr_closed`) stops
+/// counting: the tick after it admits the ticket the three PRs were holding.
+#[test]
+fn a_tick_admits_the_held_ticket_once_a_pr_is_seen_closed() {
+    let mut rig = rig("waits-open-prs-closed", 3);
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    let prs = open_prs_behind(&rig, blocker, 3);
+    let id = ticket(&rig.store, "new", &[]).id;
+
+    rig.tick();
+    let open = rig.store.open_wait(id).unwrap().unwrap();
+    assert_eq!(open.reason, "open_prs", "{open:?}");
+    assert_eq!(
+        open.detail.as_deref(),
+        Some("open ticket PRs of example/widgets: 3 of 3")
+    );
+
+    rig.advance(30);
+    rig.store
+        .append_event(
+            prs[0],
+            "parked",
+            &json!({"step": "wait_ci", "reason": "pr_closed", "seen": "x", "logs": []}),
+        )
+        .unwrap();
+    rig.tick();
+    let rows = rig.rows(id);
+    assert_eq!(reasons(&rows), ["open_prs", "tick"], "{rows:?}");
+    assert_eq!(rows[0].ended_at, Some(rig.at(30)), "{rows:?}");
+    assert!(
+        rig.lanes
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ran, _)| *ran == id)
+    );
+}
+
+/// A host that disconnects takes its lanes out of the limit at the next
+/// tick: a ticket let in under the larger limit is held by `open_prs` with
+/// the smaller one in its stored detail.
+#[test]
+fn a_disconnect_changes_the_open_prs_hold_at_the_next_tick() {
+    use crate::ports::job_runner::remote::Connection;
+    use crate::worker::protocol::Message;
+    use std::net::{TcpListener, TcpStream};
+
+    let mut rig = rig_with("waits-open-prs-disconnect", 3, |config| {
+        let service = config.service.host.clone();
+        let mut remote = config.hosts[&service].clone();
+        remote.worker_token = Some(PathBuf::from("token"));
+        config.hosts.insert("far-host".to_string(), remote);
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let _peer = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("far-host", stream));
+    connection.receive(Message::Capacity {
+        lanes: Some(2),
+        builds: Some(1),
+        jobs: None,
+        repos: vec!["example/widgets".to_string()],
+        only_marked: false,
+        refuse_harness: Vec::new(),
+        check_env: Vec::new(),
+        test_threads: None,
+        os: None,
+    });
+    assert!(rig.shared.workers.insert(connection.clone()));
+
+    let blocker = ticket(&rig.store, "blocker", &[]).id;
+    open_prs_behind(&rig, blocker, 4);
+    let id = ticket(&rig.store, "new", &[]).id;
+    rig.script(id, vec![ci()]);
+
+    rig.tick();
+    assert!(
+        rig.lanes
+            .found
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(ran, _)| *ran == id),
+        "4 PRs under a limit of 5 let it in"
+    );
+    assert!(!reasons(&rig.rows(id)).contains(&"open_prs"));
+
+    let later = rig.config.service.wait_secs + 30;
+    rig.advance(later);
+    // The pass waits on CI and lets its claim go; the next tick judges it.
+    rig.store
+        .release_claim(id, &holder(&rig.config.service.host))
+        .unwrap();
+    assert!(rig.shared.workers.remove(&connection));
+    rig.tick();
+    let open = rig.store.open_wait(id).unwrap().unwrap();
+    assert_eq!(open.reason, "open_prs", "{open:?}");
+    assert_eq!(
+        open.detail.as_deref(),
+        Some("open ticket PRs of example/widgets: 4 of 3")
+    );
+    assert_eq!(open.since, rig.at(later as i64));
+}
+
+/// A pause of one repo (`yard pause --repo`, settings.md "A pause for one
+/// repo") holds that repo's ready ticket on a `paused` row while another
+/// repo's starts; its resume lets the held one start.
+#[test]
+fn a_paused_repo_holds_its_ticket_while_another_repo_launches() {
+    let mut rig = rig_with("waits-repo-pause", 4, |config| {
+        let other = config.repos.values().next().unwrap().clone();
+        config.repos.insert("example/other".to_string(), other);
+    });
+    let own = ticket(&rig.store, "own", &[]).id;
+    let own_repo = rig.store.ticket(own).unwrap().repo;
+    assert_ne!(own_repo, "example/other");
+    let mut new = crate::store::testing::new_ticket("held", &[]);
+    new.repo = "example/other".to_string();
+    let held = rig.store.new_ticket(&new).unwrap().id;
+    rig.shared.lock().paused_repos.insert(
+        "example/other".to_string(),
+        crate::store::Pause {
+            by: "owner".to_string(),
+            reason: Some("backing out".to_string()),
+            since: START,
+        },
+    );
+    let started = |rig: &Rig| -> Vec<TicketId> {
+        let found = rig.lanes.found.lock().unwrap();
+        found.iter().map(|(id, _)| *id).collect()
+    };
+
+    rig.tick();
+    assert_eq!(
+        started(&rig),
+        [own],
+        "only the unpaused repo's ticket starts"
+    );
+    assert_eq!(reasons(&rig.rows(held)), ["paused"]);
+    // The refusal names the repo, so `yard run` says which pause holds it.
+    let why = admit(
+        &rig.store,
+        &rig.config,
+        &*rig.lanes,
+        &rig.shared,
+        held,
+        None,
+        &mut Medians::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(why.contains("paused for example/other"), "{why}");
+
+    rig.advance(10);
+    rig.shared.lock().paused_repos.remove("example/other");
+    rig.tick();
+    assert!(started(&rig).contains(&held), "a resume lets it start");
+    let rows = rig.rows(held);
+    assert!(rows.iter().all(|row| row.ended_at.is_some()), "{rows:?}");
 }

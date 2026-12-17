@@ -21,7 +21,7 @@ fn write(
     at(world, ms);
     world
         .store
-        .new_post_headed(
+        .new_post_tagged(
             &NewPost {
                 sender: sender.to_string(),
                 addressee: Some("all".to_string()),
@@ -31,9 +31,6 @@ fn write(
                 body: body.to_string(),
             },
             &[],
-            &[],
-            (sender != "owner" && kind != PostKind::Question)
-                .then(|| body.lines().next().unwrap_or_default()),
         )
         .unwrap();
 }
@@ -88,7 +85,7 @@ fn role_reads_rebuild_the_fixtures() {
         let ratify = NewPost {
             sender: "surveyor".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(post.id),
             body: format!("RATIFIED P-{}", post.id),
@@ -138,7 +135,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_160_000_000,
         "flywheel",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Yesterday.",
     );
@@ -146,7 +143,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_170_000_000,
         "flywheel",
-        PostKind::Note,
+        PostKind::Post,
         None,
         "A note.",
     );
@@ -154,7 +151,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_197_200_000,
         "switchyard",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Nightly backup pushed 03:00\nStore 41 MB",
     );
@@ -178,7 +175,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_202_120_000,
         "surveyor",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Triage: 3 issues in; 2 ticketed (t-55, t-58), 1 duplicate of t-47",
     );
@@ -202,7 +199,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_208_180_000,
         "flywheel",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Red main cause: runner timeout, not t-35\nRevert #47 closed\nLaunches resumed",
     );
@@ -210,7 +207,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_212_320_000,
         "surveyor",
-        PostKind::Report,
+        PostKind::Post,
         Some(t58),
         "t-58 touches 2 modules: status bar, git watcher\nPlan first, then ready",
     );
@@ -226,7 +223,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_214_000_000,
         "switchyard",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Codex quota 31%, resets Fri 00:00\nLight-tier reviews move to OpenCode",
     );
@@ -268,7 +265,7 @@ fn role_reads_rebuild_the_fixtures() {
         &world,
         1_796_220_360_000,
         "flywheel",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Next free slots: t-55, t-56 (after t-38), t-58 (after its plan)",
     );
@@ -399,27 +396,17 @@ fn role_reads_rebuild_the_fixtures() {
         .iter()
         .map(|post| post["kind"].as_str().unwrap())
         .collect();
+    // A role's plain post is on the board, not on its sheet.
+    assert_eq!(kinds, ["decision", "alert", "alert", "decision"]);
     assert_eq!(
-        kinds,
-        ["report", "decision", "alert", "report", "alert", "decision"]
-    );
-    assert_eq!(
-        flywheel["posts"][1]["decision"],
+        flywheel["posts"][0]["decision"],
         json!({"id": "D-56-1", "ratified_by": "surveyor", "ratified_at": null})
     );
     assert_eq!(
-        flywheel["posts"][5]["decision"],
+        flywheel["posts"][3]["decision"],
         json!({"id": null, "ratified_by": null, "ratified_at": null})
     );
-    assert_eq!(flywheel["posts"][0]["decision"], Value::Null);
-    assert_eq!(
-        flywheel["posts"][3]["lines"],
-        json!([
-            "Red main cause: runner timeout, not t-35",
-            "Revert #47 closed",
-            "Launches resumed"
-        ])
-    );
+    assert_eq!(flywheel["posts"][1]["decision"], Value::Null);
     let ids = |list: &Value| -> Vec<String> {
         list.as_array()
             .unwrap()
@@ -538,8 +525,8 @@ fn with_no_roles_table_the_three_defaults_are_the_roles() {
 /// A post from `sender` to `to` (a note), or a reply into `reply_to`.
 fn board_post(world: &World, sender: &str, to: Option<&str>, reply_to: Option<i64>) -> i64 {
     let kind = match reply_to {
-        Some(_) => PostKind::Reply,
-        None => PostKind::Note,
+        Some(_) => PostKind::Post,
+        None => PostKind::Post,
     };
     world
         .store
@@ -651,13 +638,13 @@ fn a_roles_activations_rebuild_the_fixture() {
         &world,
         today + 45_000_000,
         "flywheel",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Launches resumed",
     );
     let post = world
         .store
-        .posts_from("flywheel", Timestamp(today), &[PostKind::Report]);
+        .posts_from("flywheel", Timestamp(today), &[PostKind::Post]);
     let post = post.unwrap()[0].id;
     world
         .store

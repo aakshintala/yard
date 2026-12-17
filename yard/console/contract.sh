@@ -114,7 +114,9 @@ def check_all(root, doc):
         f = os.path.join(root, "fixtures", "topics", f"{t['id']}.json")
         if not os.path.exists(f):
             continue
-        ends = [p["id"] for p in json.load(open(f))["posts"] if p["kind"] in ("answer", "closed")]
+        # A thread settles by an answer or by yardd's resolving event (t-695).
+        ends = [p["id"] for p in json.load(open(f))["posts"]
+                if p["kind"] == "answer" or (p["kind"] == "event" and p.get("detail") == "card resolved")]
         want = max(ends) if t["state"] == "closed" and ends else None
         if t.get("closed_post") != want:
             errors.append(f"topics.json: topic {t['id']} closed_post is {t.get('closed_post')}, its closing post is {want}")

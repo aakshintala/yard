@@ -2,6 +2,11 @@
 //! mode against what `deploy/INSTALL.md`'s table of paths says. Meant to
 //! run as root on the box; on a Mac or a single-host install the box-only
 //! lines print as skipped.
+//!
+//! Holds: `yard check-perms`: each path's owner and mode against
+//! `deploy/INSTALL.md` section 10.
+//!
+//! Edit it for: A path `yardd` relies on to keep lanes out.
 
 use std::ffi::OsString;
 use std::io::Write;

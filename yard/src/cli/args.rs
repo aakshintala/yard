@@ -1,3 +1,10 @@
+//! The `yard` command's subcommand enums and argument structs that are not a
+//! ticket's or a post's (those are in `ticket_args.rs`): what clap parses, and
+//! the JSON each is serialized to when the client sends it to `yardd`.
+//!
+//! Edit it for: A new subcommand or flag; its handler goes in the file for its
+//! command.
+
 use super::*;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -892,7 +899,7 @@ pub enum TopicCommand {
     },
     /// Rename the thread a post is in: store the title on its root and
     /// write an event naming who renamed it. A role renames a thread it is
-    /// a member of.
+    /// subscribed to.
     Rename {
         /// The topic's root, or any post in it.
         topic: i64,
@@ -917,8 +924,8 @@ pub enum TopicCommand {
         /// The new topic's addressee.
         #[arg(long)]
         to: Option<String>,
-        /// The new topic's kind: question or note.
-        #[arg(long, value_parser = parse_post_kind, default_value = "note")]
+        /// The new topic's kind: question or post.
+        #[arg(long, value_parser = parse_post_kind, default_value = "post")]
         kind: PostKind,
         /// The new topic's text.
         #[arg(long)]
@@ -928,26 +935,32 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Reopen a closed topic you are a member of: every post and member
-    /// stays, an event says who reopened it and why, and nobody owes a reply
-    /// but the asked party of a question still unanswered.
-    Reopen {
-        /// The topic's root, or any post in it.
-        topic: i64,
-        /// Why it is open again: required, and written in the event.
-        #[arg(long)]
-        why: String,
-        /// The role reopening it. Checked against the caller's token: it must be the caller's
-        /// own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
     /// Detach a live session from a topic: a later reply starts an
     /// activation again.
     Detach {
         /// The topic's root, or any post in it.
         topic: i64,
         /// The role whose session detaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Subscribe to the thread a post is in: every later post there reaches
+    /// you through `yard wait` and starts your activation. Writes no post.
+    Subscribe {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role or owner subscribing. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Unsubscribe from the thread a post is in: its later posts no longer
+    /// reach you, until you post or are tagged there again. Writes no post.
+    Unsubscribe {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role or owner unsubscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,

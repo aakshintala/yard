@@ -12,7 +12,7 @@ use crate::client::reports::{self, Figure, Finding, State as Status};
 use crate::ui::reports::{OLD, state_mark};
 use crate::ui::settings::heading;
 use crate::ui::system_page::mark;
-use crate::ui::{Device, Fit as _, State, home, ticket_link, when};
+use crate::ui::{Device, Fit as _, State, home, links, when};
 
 const DAY: i64 = 24 * 3_600_000;
 
@@ -87,13 +87,13 @@ pub(super) fn figure(f: &Figure) -> String {
     }
 }
 
-fn markdown(words: &str, k: &Kit) -> El {
-    Markdown::new(ticket_link::link(words))
+fn markdown(words: &str, repo: &str, k: &Kit) -> El {
+    Markdown::new(links::link(words, &links::Known::of(None, Some(repo), None)))
         .html_as_text(true)
         .wrap_anywhere(true)
         .missing_image(MissingImage::AltText)
         .selectable(true)
-        .on_link_tx(ticket_link::press)
+        .on_link_tx(links::press)
         .build(k)
 }
 
@@ -145,7 +145,7 @@ fn finding(f: &Finding, i: usize, s: &Standing, k: &Kit) -> El {
             .w_full()
             .min_w(0.0)
             .pl(24.0)
-            .child(markdown(&format!("Doing: {d}"), k)),
+            .child(markdown(&format!("Doing: {d}"), &s.repo, k)),
         None => text("Nothing to change.")
             .font(k.ty.small)
             .color(k.c.text_muted)
@@ -160,7 +160,7 @@ fn finding(f: &Finding, i: usize, s: &Standing, k: &Kit) -> El {
                 .w_full()
                 .min_w(0.0)
                 .pl(24.0)
-                .child(markdown(&f.body, k)),
+                .child(markdown(&f.body, &s.repo, k)),
         );
     }
     out
@@ -202,7 +202,7 @@ fn detail(d: &reports::Detail, i: usize, s: &Standing, k: &Kit) -> El {
                 .min_w(0.0)
                 .px(16.0)
                 .pb(8.0)
-                .child(markdown(&d.body, k)),
+                .child(markdown(&d.body, &s.repo, k)),
         );
     }
     out

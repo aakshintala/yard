@@ -1,154 +1,175 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
-side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 520 bg=#e0e0e0 ink=#202020
-needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
-- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
-- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
-- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
-side-tickets "" 0 656 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 664 44 20 bg=#e0e0e0 ink=#202020
-side-system "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 700 46 20 bg=#e0e0e0 ink=#202020
-side-reports "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
-- "Reports" 16 736 48 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 309 21 bg=#e0e0e0 ink=#202020
-dismiss-alerts "" 633 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
-- "Dismiss alerts" 645 42 87 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 142 320 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 680 131 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 234 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 242 234 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 594 231 61 12 bg=#e0e0e0 ink=#808080
-dismiss-215 "" 672 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 684 227 48 20 bg=#e0e0e0 ink=#202020
+channel "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+- "General" 316 36 428 21 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 316 57 428 12 bg=#e0e0e0 ink=#808080
+channel-list "" 300 77 460 582 bg=#e0e0e0 ink=#202020
+- "2 Dec" 515 455 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 515 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 326 487 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 354 479 28 20 bg=#e0e0e0 ink=#202020
+- "needs you" 396 483 55 12 bg=#e0e0e0 ink=#806000
+- "12:58" 465 483 28 12 bg=#e0e0e0 ink=#808080
+- "The failing check is the socket test on Linux. It started with the merge at 15:37." 354 503 390 40 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 549 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 13:00" 426 549 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 605 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 316 579 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 326 587 8 12 bg=#e0e0e0 ink=#202020
+- "You" 354 579 24 20 bg=#e0e0e0 ink=#202020
+- "12:30" 386 583 28 12 bg=#e0e0e0 ink=#808080
+- "Nothing has merged since noon. What's stuck?" 354 603 390 20 bg=#e0e0e0 ink=#202020
+- "1 reply" 366 629 34 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:48" 428 629 83 12 bg=#e0e0e0 ink=#808080
+new-replies "" 406 89 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 418 91 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 561 91 81 20 bg=#e0e0e0 ink=#202020
+compose "" 312 663 436 126 bg=#e0e0e0 ink=#202020
+compose-text "" 316 709 428 34 bg=#e0e0e0 ink=#808080
+compose-send "" 700 742 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
-back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 894 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
-thread-top "" 776 -1644 408 16 empty
-- "Wed 2 Dec 2026" 936 -1616 88 12 empty
-mark-owner "" 776 -1588 28 28 empty
-- "Y" 786 -1580 8 12 empty
-- "You" 814 -1588 24 20 empty
-- "11:10" 844 -1584 24 12 empty
-- "✓" 875 -1587 11 18 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 814 -1566 370 45 empty
-- "Surveyor put this in Identities and added design." 776 -1515 408 12 empty
-- "Design" 814 -1487 43 20 empty
-- "11:14" 863 -1483 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 814 -1465 370 90 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 814 -1364 370 90 empty
-- "a diagram" 814 -1250 66 22 empty
-- ", run it or open it." 814 -1204 370 22 empty
-- "PDF" 824 -600 35 22 empty
-- "rollout-plan.pdf" 869 -599 95 20 empty
-- "182.0 KB" 974 -595 46 12 empty
-mark-owner "" 776 -558 28 28 empty
-- "Y" 786 -550 8 12 empty
-- "You" 814 -558 24 20 empty
-- "11:21" 844 -554 23 12 empty
-- "✓" 875 -557 11 18 empty
-- "Yes, drop the \u{2066}per-answer\u{2069} touch." 814 -536 370 22 empty
-- "HTML" 824 -501 46 22 empty
-- "timeline.html" 880 -500 78 20 empty
-- "6.1 KB" 968 -496 31 12 empty
-- "Design" 814 -459 43 20 empty
-- "11:40" 863 -455 26 12 empty
-- "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 814 -437 370 45 empty
-- "Role" 825 -374 76 22 empty
-- "Asked" 921 -374 405 22 empty
-- "Why it matters to the change" 1346 -374 774 22 empty
-- "switchyard" 825 -339 76 22 empty
-- "Can an agent drive a browser that is signed in to the console?" 921 -339 405 22 empty
-- "It runs the machines the agents use, and knows which of them keep a \u{2066}signed-in\u{2069} browser open through a working day" 1346 -339 774 22 empty
-- "flywheel" 825 -304 76 22 empty
-- "Should Resume ask again after a paused reason?" 921 -304 405 22 empty
-- "It runs the pause and resume buttons every day" 1346 -304 774 22 empty
-- "coordinator" 825 -269 76 22 empty
-- "Can the merge wait for your answer?" 921 -269 405 22 empty
-- "It holds the merge" 1346 -269 774 22 empty
-- "•" 814 -225 32 75 empty
-- "Changed" 846 -225 338 22 empty
-- "•" 846 -198 32 22 empty
-- "\u{2066}identities.md\u{2069}, section 4" 878 -198 306 22 empty
-- "•" 846 -172 32 22 empty
-- "the \u{2066}console's\u{2069} answer path" 878 -172 306 22 empty
-- "•" 814 -145 32 22 empty
-- "Unchanged: \u{2066}sign-in\u{2069} by passkey" 846 -145 338 22 empty
-- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 827 -98 1037 20 empty
-- "The change: \u{2066}https://example.com/pull/118\u{2069}" 814 -42 370 22 empty
-- "Flywheel" 814 -8 56 20 cut by the top
-- "11:52" 876 -4 25 12 cut by the top
-- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 814 14 370 45 bg=#e0e0e0 ink=#202020
-- "Switchyard" 814 71 69 20 bg=#e0e0e0 ink=#202020
-- "11:58" 889 75 25 12 bg=#e0e0e0 ink=#808080
-- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 814 93 370 67 bg=#e0e0e0 ink=#202020
-- "Coordinator reviewed the change and is holding the merge for your answer." 776 166 408 12 bg=#e0e0e0 ink=#808080
-- "Design" 814 194 43 20 bg=#e0e0e0 ink=#202020
-- "12:06" 863 198 28 12 bg=#e0e0e0 ink=#808080
-question-18 "" 814 216 370 500 bg=#e0e0e0 ink=#202020
-- "Asks you" 826 228 346 12 bg=#e0e0e0 ink=#606060
-- "Keep the touch off, given the browser gap?" 826 248 346 20 bg=#e0e0e0 ink=#202020
-- "•" 826 276 10 45 bg=#e0e0e0 ink=#606060
-- "An agent that drives a \u{2066}signed-in\u{2069} browser can click approve." 842 276 330 45 bg=#e0e0e0 ink=#202020
-- "A" 832 343 8 12 bg=#202020 ink=#e0e0e0
-- "Keep it off, and use the console in a browser no agent drives" 854 329 318 40 bg=#e0e0e0 ink=#202020
-- "Design recommends this." 854 373 318 20 bg=#e0e0e0 ink=#202020
-- "A: the gap is closed by where you sign in, and the touch costs you every answer." 854 397 318 45 bg=#e0e0e0 ink=#202020
-- "No touches after \u{2066}sign-in\u{2069}." 854 446 318 22 bg=#e0e0e0 ink=#202020
-- "It relies on your habit. Yard \u{2066}can't\u{2069} check it." 854 472 318 22 bg=#e0e0e0 ink=#202020
-- "B" 832 507 7 12 bg=#202020 ink=#e0e0e0
-- "Keep the touch for approvals and buttons only" 854 503 318 20 bg=#e0e0e0 ink=#202020
-- "Closes the gap in any browser." 854 527 318 22 bg=#e0e0e0 ink=#202020
-- "One touch per approval, which is what you objected to." 854 553 318 45 bg=#e0e0e0 ink=#202020
-- "A, Keep it off, and use the console in a browser no agent drives" 838 614 322 40 bg=#e0e0e0 ink=#202020
-- "B, Keep the touch for approvals and buttons only" 838 676 322 20 bg=#e0e0e0 ink=#202020
-- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
-reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
-send "" 1128 741 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 1140 743 32 20 bg=#e0e0e0 ink=#808080
-- "https://example.invalid/x.png" 850 -1341 192 23 empty label="https://example.invalid/x.png"
-- "run it" 822 -1204 34 23 empty label="run it"
-- "open it" 877 -1204 45 23 empty label="open it"
-- "https://example.com/pull/118" 901 -42 190 23 empty label="https://example.com/pull/118"
-- "https://example.com/notes" 901 138 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
+back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 884 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-rail "" 1093 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1139 46 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 1151 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 760 76 440 560 bg=#e0e0e0 ink=#202020
+thread-top "" 776 -1736 408 16 empty
+- "Wed 2 Dec 2026" 936 -1708 88 12 empty
+- "Reply" 761 -1658 29 12 empty
+mark-owner "" 776 -1680 28 28 empty
+- "Y" 786 -1672 8 12 empty
+- "You" 814 -1680 24 20 empty
+- "11:10" 844 -1676 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 814 -1658 370 45 empty
+tick-10 "" 983 -1627 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 776 -1607 408 12 empty
+- "Reply" 799 -1132 29 12 empty
+- "Design" 814 -1579 43 20 empty
+- "11:14" 863 -1575 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 814 -1557 370 90 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 814 -1456 370 90 empty
+- "a diagram" 814 -1342 66 22 empty
+- ", run it or open it." 814 -1296 370 22 empty
+- "PDF" 824 -692 35 22 empty
+- "rollout-plan.pdf" 869 -691 95 20 empty
+- "182.0 KB" 974 -687 46 12 empty
+- "Reply" 799 -618 29 12 empty
+mark-owner "" 776 -650 28 28 empty
+- "Y" 786 -642 8 12 empty
+- "You" 814 -650 24 20 empty
+- "11:21" 844 -646 23 12 empty
+- "Yes, drop the \u{2066}per-answer\u{2069} touch.\u{a0}\u{e000}" 814 -628 370 22 empty
+tick-13 "" 1031 -620 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
+- "HTML" 824 -593 46 22 empty
+- "timeline.html" 880 -592 78 20 empty
+- "6.1 KB" 968 -588 31 12 empty
+- "Reply" 799 -343 29 12 empty
+- "Design" 814 -551 43 20 empty
+- "11:40" 863 -547 26 12 empty
+- "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 814 -529 370 45 empty
+- "Role" 825 -466 76 22 empty
+- "Asked" 921 -466 405 22 empty
+- "Why it matters to the change" 1346 -466 774 22 empty
+- "switchyard" 825 -431 76 22 empty
+- "Can an agent drive a browser that is signed in to the console?" 921 -431 405 22 empty
+- "It runs the machines the agents use, and knows which of them keep a \u{2066}signed-in\u{2069} browser open through a working day" 1346 -431 774 22 empty
+- "flywheel" 825 -396 76 22 empty
+- "Should Resume ask again after a paused reason?" 921 -396 405 22 empty
+- "It runs the pause and resume buttons every day" 1346 -396 774 22 empty
+- "coordinator" 825 -361 76 22 empty
+- "Can the merge wait for your answer?" 921 -361 405 22 empty
+- "It holds the merge" 1346 -361 774 22 empty
+- "•" 814 -317 32 75 empty
+- "Changed" 846 -317 338 22 empty
+- "•" 846 -290 32 22 empty
+- "\u{2066}identities.md\u{2069}, section 4" 878 -290 306 22 empty
+- "•" 846 -264 32 22 empty
+- "the \u{2066}console's\u{2069} answer path" 878 -264 306 22 empty
+- "•" 814 -237 32 22 empty
+- "Unchanged: \u{2066}sign-in\u{2069} by passkey" 846 -237 338 22 empty
+- "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 827 -190 1037 20 empty
+- "The change: \u{2066}https://example.com/pull/118\u{2069}" 814 -134 370 22 empty
+- "Reply" 799 -77 29 12 empty
+- "Flywheel" 814 -100 56 20 empty
+- "11:52" 876 -96 25 12 empty
+- "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 814 -78 370 45 empty
+- "Reply" 799 13 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Switchyard" 814 -21 69 20 empty
+- "11:58" 889 -17 25 12 empty
+- "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 814 1 370 67 bg=#e0e0e0 ink=#202020
+- "Coordinator reviewed the change and is holding the merge for your answer." 776 74 408 12 bg=#e0e0e0 ink=#808080
+- "Reply" 799 352 29 12 bg=#e0e0e0 ink=#806000
+- "Design" 814 102 43 20 bg=#e0e0e0 ink=#202020
+- "12:06" 863 106 28 12 bg=#e0e0e0 ink=#808080
+question-18 "" 814 124 370 500 bg=#e0e0e0 ink=#202020
+- "Asks you" 826 136 346 12 bg=#e0e0e0 ink=#606060
+- "Keep the touch off, given the browser gap?" 826 156 346 20 bg=#e0e0e0 ink=#202020
+- "•" 826 184 10 45 bg=#e0e0e0 ink=#606060
+- "An agent that drives a \u{2066}signed-in\u{2069} browser can click approve." 842 184 330 45 bg=#e0e0e0 ink=#202020
+- "A" 832 251 8 12 bg=#202020 ink=#e0e0e0
+- "Keep it off, and use the console in a browser no agent drives" 854 237 318 40 bg=#e0e0e0 ink=#202020
+- "Design recommends this." 854 281 318 20 bg=#e0e0e0 ink=#202020
+- "A: the gap is closed by where you sign in, and the touch costs you every answer." 854 305 318 45 bg=#e0e0e0 ink=#202020
+- "No touches after \u{2066}sign-in\u{2069}." 854 354 318 22 bg=#e0e0e0 ink=#202020
+- "It relies on your habit. Yard \u{2066}can't\u{2069} check it." 854 380 318 22 bg=#e0e0e0 ink=#202020
+- "B" 832 415 7 12 bg=#202020 ink=#e0e0e0
+- "Keep the touch for approvals and buttons only" 854 411 318 20 bg=#e0e0e0 ink=#202020
+- "Closes the gap in any browser." 854 435 318 22 bg=#e0e0e0 ink=#202020
+- "One touch per approval, which is what you objected to." 854 461 318 45 bg=#e0e0e0 ink=#202020
+- "A, Keep it off, and use the console in a browser no agent drives" 838 522 322 40 bg=#e0e0e0 ink=#202020
+- "B, Keep the touch for approvals and buttons only" 838 584 322 20 bg=#e0e0e0 ink=#202020
+reply "" 780 695 400 51 bg=#e0e0e0 ink=#808080
+send "" 1136 746 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+- "https://example.invalid/x.png" 850 -1433 192 23 empty label="https://example.invalid/x.png"
+- "run it" 822 -1296 34 23 empty label="run it"
+- "open it" 877 -1296 45 23 empty label="open it"
+- "https://example.com/pull/118" 901 -134 190 23 empty label="https://example.com/pull/118"
+- "https://example.com/notes" 901 46 178 23 bg=#e0e0e0 ink=#606060 label="https://example.com/notes"
+- "#12" 1112 46 23 23 bg=#e0e0e0 ink=#202020 label="#12"

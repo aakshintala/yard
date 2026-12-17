@@ -9,10 +9,10 @@ pub const NO_SAVE: &str = "not moved: no save after the last job";
 
 /// What one pass reads once: the tickets taking a lane, and those waiting
 /// to, per host. A move updates it, so each lane is counted once.
-struct Plan {
+pub(super) struct Plan {
     /// The tickets taking a lane now, each with its host, and the ones this
     /// pass has moved onto a host.
-    in_flight: Vec<(String, Ticket)>,
+    pub(super) in_flight: Vec<(String, Ticket)>,
     /// Per host, the tickets placed there that wait for a lane and can start
     /// this tick, in lane order.
     reserved: BTreeMap<String, Vec<Ticket>>,
@@ -61,7 +61,9 @@ impl Dispatcher {
                 continue;
             };
             let id = wait.ticket;
-            if !self.may_move(id, from)? {
+            // A repo paused on its own starts nothing either.
+            let repo = self.store.ticket(id)?.repo;
+            if self.shared.lock().launch_paused(&repo) || !self.may_move(id, from)? {
                 continue;
             }
             // Before any host is looked for: a ticket whose move would give
@@ -132,7 +134,7 @@ impl Dispatcher {
     }
 
     /// Read the lanes taken and waited for, once for the pass.
-    fn plan(&self) -> Result<Plan, StoreError> {
+    pub(super) fn plan(&self) -> Result<Plan, StoreError> {
         let (config, shared, store) = (&self.config, &self.shared, &self.store);
         let (not_before, resumed) = {
             let state = shared.lock();
@@ -198,12 +200,13 @@ impl Dispatcher {
 
     /// The host the "Where it goes" row sends `ticket` to from `from`: a
     /// connected host that lists its repo, takes it under the host marks,
-    /// fits its pipeline, is not refusing on a gauge or on tools, and where
+    /// fits its pipeline, is of the kind `host_for_label` keeps it on, is not refusing on a gauge or on tools, and where
     /// admission would give it a lane once the tickets placed there that can
     /// start have theirs: under the host's lanes, the repo's ceiling and a
     /// sweep's exclusion. The one with the most lanes free then, ties in
-    /// config order; `None` when no host has one.
-    fn move_target(
+    /// config order, a host of a kind the ticket's rule spares only when no
+    /// other has one; `None` when no host has one.
+    pub(super) fn move_target(
         &self,
         ticket: &Ticket,
         from: &str,
@@ -212,9 +215,17 @@ impl Dispatcher {
         let (config, shared, store) = (&self.config, &self.shared, &self.store);
         let awaiting = shared.lock().awaiting.clone();
         let tiers = self.tiers(ticket)?;
+        // A labelled ticket moves only to a host of its kind (worker.md
+        // section 6).
+        let rule = kind_rule(config, ticket);
         let mut best: Option<(i64, String)> = None;
+        // The best host of a kind the rule spares: taken only when no other
+        // host would give the ticket a lane.
+        let mut spared: Option<(i64, String)> = None;
         for host in config.host_order() {
+            let kind = host_kind(config, shared, host);
             if host == from
+                || !rule.admits(kind)
                 || !connected(config, shared, host)
                 || awaiting.contains(host)
                 || !serves(config, shared, host, &ticket.repo)
@@ -239,11 +250,15 @@ impl Dispatcher {
             }
             let used = taking.iter().filter(|(on, _)| on == host).count();
             let free = (lanes - used) as i64;
-            if best.as_ref().is_none_or(|(most, _)| free > *most) {
-                best = Some((free, host.clone()));
+            let pick = match rule.spares(kind) {
+                true => &mut spared,
+                false => &mut best,
+            };
+            if pick.as_ref().is_none_or(|(most, _)| free > *most) {
+                *pick = Some((free, host.clone()));
             }
         }
-        Ok(best.map(|(_, host)| host))
+        Ok(best.or(spared).map(|(_, host)| host))
     }
 
     /// Whether admission would let `ticket` take a lane on `host` beside

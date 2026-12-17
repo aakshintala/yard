@@ -7,23 +7,16 @@
   "continued_in": [],
   "continues": null,
   "from": "owner",
-  "headline": null,
+  "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "id": 102,
   "keep_list": false,
-  "kind": "note",
+  "kind": "post",
   "label": "fiber",
   "last": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "last_at": 1796200000000,
   "last_from": "owner",
   "last_id": 102,
-  "members": [
-    "flywheel",
-    "owner"
-  ],
-  "muted": false,
-  "owes": [
-    "flywheel"
-  ],
+  "owes": [],
   "park_offer": null,
   "posts": [
     {
@@ -33,18 +26,18 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
       "id": 102,
-      "kind": "note",
+      "kind": "post",
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
@@ -54,14 +47,36 @@
   "question": null,
   "reactions": [],
   "reading": [],
+  "refs": [
+    {
+      "id": "t-58",
+      "made_here": false,
+      "ref": "t-58",
+      "state": "ready",
+      "title": "Tab order",
+      "waits_on_owner": false
+    },
+    {
+      "id": "t-56",
+      "made_here": false,
+      "ref": "t-56",
+      "state": "done",
+      "title": "Filler",
+      "waits_on_owner": false
+    }
+  ],
   "repliers": [],
   "replies": 0,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "sightings_7d": null,
   "state": "open",
+  "subscribers": [
+    "flywheel",
+    "owner"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -70,6 +85,7 @@
     "upto": null
   },
   "ticket": "t-58",
+  "ticket_repo": "example/fiber",
   "title": "Why is t-58 behind t-56? It is fiber and touches nothing in the dispatcher.",
   "to": "flywheel",
   "triage_note": false,

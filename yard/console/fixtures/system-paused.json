@@ -38,7 +38,6 @@
       "worker": {
         "version": "0.1.0",
         "build": "1232c6ff",
-        "protocol": 1,
         "refused": null,
         "threads": 4
       },
@@ -67,7 +66,6 @@
       "worker": {
         "version": "0.1.0",
         "build": "1232c6ff",
-        "protocol": 1,
         "refused": null,
         "threads": 2
       },
@@ -84,6 +82,9 @@
     "reason": "Upgrading the box tonight",
     "since": 1796218800000
   },
+  "paused_repos": [
+    {"repo": "example/other", "by": "owner", "since": 1796218800000, "reason": "backing out"}
+  ],
   "merging": {
     "now": 0,
     "waiting": 0

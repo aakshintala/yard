@@ -19,10 +19,9 @@
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
-      "members": [
+      "subscribers": [
         "owner",
         "coordinator"
       ],
@@ -73,5 +72,9 @@
       "state": "working",
       "since": 1796214240000
     }
-  ]
+  ],
+  "unread": {
+    "count": 1,
+    "oldest": 90
+  }
 }

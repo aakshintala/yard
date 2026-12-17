@@ -94,10 +94,10 @@ fn a_dismissed_alert_leaves_needs_you_and_a_later_resolution_still_clears_it() {
     assert_eq!(needs_you(&world), vec![kept], "the dismissed alerts left");
     assert_eq!(count(&world), (1, json!(1)), "and the count and the badge");
 
-    // The thread stays, open, with its members and the owner's event.
+    // The thread stays, open, with its subscribers and the owner's event.
     let thread = world.store.topic(one).unwrap();
     assert!(thread.open, "dismissing closes nothing");
-    assert!(thread.members.iter().any(|member| member == "owner"));
+    assert!(thread.subscribers.iter().any(|member| member == "owner"));
     let event = thread.replies.last().unwrap();
     assert_eq!(
         (event.kind, event.sender.as_str(), event.body.as_str()),
@@ -222,9 +222,10 @@ fn a_dismissal_needs_only_the_session_even_when_writes_are_signed() {
 fn an_alert_still_owed_through_a_question_counts_once() {
     let (world, phone) = enrolled_with("dismiss-owed", false);
     let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    // A question inside a thread, as one written before t-695 stands.
     world
         .store
-        .new_post(&NewPost {
+        .insert_old_post(&NewPost {
             sender: "yardd".to_string(),
             addressee: Some("owner".to_string()),
             kind: PostKind::Question,
@@ -252,4 +253,31 @@ fn an_alert_still_owed_through_a_question_counts_once() {
     let (_, value) = dismiss(&world, &phone, &format!(r#"{{"topics": [{two}]}}"#));
     assert_eq!(value["dismissed"], 0, "{value}");
     assert_eq!(all_posts(&world), posts);
+}
+
+#[test]
+fn a_reply_in_a_resolved_alerts_thread_is_unread_and_its_history_is_not() {
+    let (world, _) = enrolled_with("resolved-unread", false);
+    let one = alert(&world, "stale:1", "A park has waited 4 hours");
+    world.store.resolve_card("stale:1", "Ended.").unwrap();
+    assert!(!world.store.topic(one).unwrap().open);
+    // Settled and never opened: nothing in it is news.
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(false), "{read}");
+    // The owner looks; a role then replies in the settled thread: unread.
+    let last = world.store.topic(one).unwrap().replies.last().unwrap().id;
+    world.store.mark_read(one, last).unwrap();
+    world
+        .store
+        .new_post(&NewPost {
+            sender: "flywheel".to_string(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(one),
+            body: "The park came back\n\nIt waited again.".to_string(),
+        })
+        .unwrap();
+    let read = json_of(&world, &format!("/api/topics/{one}"));
+    assert_eq!(read["unread"], json!(true), "{read}");
 }

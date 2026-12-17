@@ -20,7 +20,18 @@ impl LiveJobRunner {
             send_mid_run: true,
             build_threads: None,
             sccache_wait: super::sccache::START_WAIT,
+            #[cfg(test)]
+            sample_every: None,
+            own_env: super::process_env,
         }
+    }
+
+    /// This runner with `lookup` as the worker's own environment for a model
+    /// job's bare `check_env` entries.
+    #[cfg(test)]
+    pub(crate) fn with_own_env(mut self, lookup: fn(&str) -> Option<OsString>) -> LiveJobRunner {
+        self.own_env = lookup;
+        self
     }
 
     /// This runner with `wait` as the limit on each detached sccache
@@ -29,6 +40,14 @@ impl LiveJobRunner {
     #[cfg(test)]
     pub(crate) fn with_sccache_wait(mut self, wait: Duration) -> LiveJobRunner {
         self.sccache_wait = wait;
+        self
+    }
+
+    /// This runner with its supervisors sampling a build's memory every
+    /// `every` rather than every second.
+    #[cfg(test)]
+    pub(crate) fn with_sample_every(mut self, every: Duration) -> LiveJobRunner {
+        self.sample_every = Some(every);
         self
     }
 
@@ -156,6 +175,16 @@ impl LiveJobRunner {
             .map_err(|_| failed(format!("{}: not a job kind: {text}", path.display())))
     }
 
+    /// The kind of the job under `key`, `None` when its dir is gone, even if
+    /// it went after the read began (t-888).
+    pub(super) fn kind_if_present(&self, key: &str) -> Result<Option<JobKind>, PortError> {
+        match self.kind(key) {
+            Ok(kind) => Ok(Some(kind)),
+            Err(_) if !self.dir(key).is_dir() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The pick over the list of `spec`'s kind at its tier. `None` for a
     /// kind with no list.
     pub(super) fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
@@ -169,10 +198,21 @@ impl LiveJobRunner {
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
         let (list, spec) = super::super::pin::walked(spec, lists)?;
-        Some(pick_refused(&list, &spec, |entry| {
+        let mut pick = pick_refused(&list, &spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
-        }))
+        });
+        // The job's row names the harness its order will pick from the
+        // moment its model is recorded, so a job ended before its runner
+        // reports still says which harness it was for (t-932).
+        if let Some(chosen) = pick.chosen.as_mut() {
+            chosen.harness = self
+                .config
+                .harness
+                .serving(&chosen.model)
+                .map(|order| order.name);
+        }
+        Some(pick)
     }
 
     /// The `--model` argument for `spec`'s job: the picked entry, or why
@@ -233,6 +273,11 @@ impl LiveJobRunner {
     /// the config names one.
     pub(super) fn supervisor(&self, dir: &Path) -> Command {
         let mut command = supervise::command(&self.config.yard, dir);
+        #[cfg(test)]
+        if let Some(every) = self.sample_every {
+            let ms = every.as_millis().max(1);
+            command.arg("--sample-every-ms").arg(ms.to_string());
+        }
         if let Some((lease, every)) = &self.config.lease {
             command.arg("--lease").arg(lease);
             if *every != supervise::LEASE_CHECK {
@@ -283,9 +328,20 @@ impl LiveJobRunner {
             command.env(name, value);
         }
         // The host's limit on one `cargo test`, not a default: it is set
-        // last, over the order's and the host's own value.
-        if kind != JobKind::Activation && self.config.test_threads > 0 {
-            command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+        // last, over the order's and the host's own value, unless a
+        // `check_env` entry yard was given for the job names the variable
+        // (worker.md section 6c).
+        if kind != JobKind::Activation {
+            if !order.thread_env.is_empty() {
+                let entries = order.thread_env.iter().map(String::as_str);
+                for (name, value) in
+                    super::check_env_values_from(entries, &self.config.path, self.own_env)
+                {
+                    command.env(name, value);
+                }
+            } else if self.config.test_threads > 0 {
+                command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+            }
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);
@@ -341,8 +397,44 @@ impl LiveJobRunner {
         shell: &[String],
         check: &CheckOrder,
     ) -> Result<Command, PortError> {
+        self.check_command_then(key, dir, cwd, shell, None, check)
+    }
+
+    /// The command of a whole check under `key`: `check`, or for a split
+    /// check `check_build` then `check_test`, each with `{archive}` in the
+    /// run's temp dir and `{source}` the checkout `cwd` (`split.rs`).
+    pub(super) fn whole_check_command(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        total: Option<Duration>,
+        check: &CheckOrder,
+    ) -> Result<Command, PortError> {
+        let Some(split) = &check.split else {
+            let shell = ["-c".to_string(), check.check.clone()];
+            return self.check_command_for(key, dir, cwd, &shell, check);
+        };
+        let split = split.filled(&self.config.check_tmp.join(key), cwd);
+        let shell = ["-c".to_string(), split.build];
+        self.check_command_then(key, dir, cwd, &shell, Some((&split.test, total)), check)
+    }
+
+    /// A check's command, with `then` run after it passes, under a timeout
+    /// of its own.
+    fn check_command_then(
+        &self,
+        key: &str,
+        dir: &Path,
+        cwd: &Path,
+        shell: &[String],
+        then: Option<(&str, Option<Duration>)>,
+        check: &CheckOrder,
+    ) -> Result<Command, PortError> {
         let tmp = self.config.check_tmp.join(key);
         let mut command = self.supervisor(dir);
+        // The supervisor ends the check once this process is not its parent.
+        command.arg("--runner").arg(std::process::id().to_string());
         command
             .arg("--cwd")
             .arg(cwd)
@@ -351,6 +443,15 @@ impl LiveJobRunner {
             .arg("--timeout-ms")
             .arg(check.check_timeout_ms.to_string())
             .arg("--merge-stderr");
+        if let Some((then, total)) = then {
+            command.arg("--then").arg(then);
+            // Both halves together stay inside what is left of the limit.
+            if let Some(total) = total {
+                command
+                    .arg("--total-timeout-ms")
+                    .arg(total.as_millis().to_string());
+            }
+        }
         if let Some(report) = &check.test_report {
             command.arg("--test-report").arg(report);
         }
@@ -547,9 +648,21 @@ impl LiveJobRunner {
             if read(&exit)?.is_some() {
                 return Ok(());
             }
-            return Ok(supervise::write_atomic(&exit, STOPPED).map_err(io_failed(&exit))?);
+            return Ok(write_exit(&dir, &exit, STOPPED)?);
         }
-        let model = self.kind(key)? != JobKind::Check;
+        let kind = match self.kind(key) {
+            Ok(kind) => kind,
+            // The dir went while it was stopped: a supervisor the lock names
+            // is still stopped, and nothing is left to record the end in.
+            Err(_) if !dir.is_dir() => {
+                if !session_stopped && !lock.trim().is_empty() {
+                    stop_session(lock)?;
+                }
+                return Ok(());
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let model = kind != JobKind::Check;
         if model && !session_stopped && read(&exit)?.is_none() && builtin::stop(&dir) {
             // Asked to stop, the supervisor stops its harness and records
             // the end; its session is killed after, if it has not.
@@ -561,6 +674,25 @@ impl LiveJobRunner {
         // An empty lock names no supervisor: there is no session to stop.
         if !session_stopped && read(&exit)?.is_none() && !lock.trim().is_empty() {
             stop_session(lock)?;
+        }
+        // A check's process that left the session carries its mark (t-755).
+        if !model && !session_stopped {
+            if let Some(cgroup) = CheckCgroup::find(dir.as_os_str()) {
+                let left = cgroup.kill(STOP_WAIT);
+                if !left.is_empty() {
+                    eprintln!("yard: {key}: still running in the check's cgroup: {left:?}");
+                }
+            }
+            match kill_marked(dir.as_os_str(), STOP_WAIT, None) {
+                Ok(left) => {
+                    if let Some(note) = left.note() {
+                        eprintln!("yard: {key}: {note}");
+                    }
+                }
+                Err(error) => {
+                    eprintln!("yard: {key}: could not look for what the check started: {error}")
+                }
+            }
         }
         // A model job's harness ran in the supervisor's session: nothing
         // else to stop. A token file it left, killed before it removed it,
@@ -578,7 +710,7 @@ impl LiveJobRunner {
             return Ok(());
         }
         let _ = supervise::append(&dir.join("stdout"), &format!("\nyard: {note}\n"));
-        Ok(supervise::write_atomic(&exit, ended).map_err(io_failed(&exit))?)
+        Ok(write_exit(&dir, &exit, ended)?)
     }
 
     /// The harness session id a job resuming the ended model job `key`
@@ -681,46 +813,37 @@ impl LiveJobRunner {
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A rerun that passed leaves none failed: each test it ran by
-    /// name is flaky, and one that ran the whole check names none (the
-    /// conductor records that as the check's own flake). A rerun that failed
-    /// as a run leaves flaky each test of the check that its log shows passing
-    /// (its own `test <name> ... ok` line): a test it never reached, because
-    /// an earlier command failed first, is not shown to pass, and stays
-    /// failed. With `test_report` set, the rerun's report says which passed;
-    /// one with no readable report shows none passing. A rerun
-    /// that ended some other way (lost, timed out, stopped) leaves them all
-    /// failed. A test the rerun names failed that the first run did not goes
-    /// on beside the first run's unresolved ones. When every test is flaky
-    /// yet the rerun failed, what the rerun itself names failed goes on.
+    /// names. A test is flaky only when its rerun names it as passing
+    /// ([`LiveJobRunner::passed_in`]); a count of passes never stands in for
+    /// names, and a name the rerun does not report stays failed, whatever
+    /// the rerun's exit, whole check or not. Only when the first run named
+    /// no test does a rerun that exited 0 name none (the conductor records
+    /// that as the check's own flake). A
+    /// rerun that ended some way other than passing or failing (lost, timed
+    /// out, stopped) leaves them all failed. A test the rerun names failed
+    /// that the first run did not goes on beside the first run's unresolved
+    /// ones. When every test is flaky yet the rerun failed, what the rerun
+    /// itself names failed goes on.
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
         let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
             return Ok((first, Vec::new()));
         };
-        if again.trim() == "0" {
-            // With a report, only a test it shows passing is flaky.
-            let report = self.report(&rerun);
-            let pass = |t: &String| report.as_ref().is_none_or(|r| r.passes(t));
-            return Ok(match self.rerun_names(key)? {
-                Some(_) => (Vec::new(), first.into_iter().filter(pass).collect()),
-                None => (Vec::new(), Vec::new()),
-            });
+        let passed = again.trim() == "0";
+        // The first run named no test, so there is no name to check: a clean
+        // whole-check rerun is the check's own flake.
+        if passed && first.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
-        if CheckEnd::of(&again) != CheckEnd::Failed {
+        if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok((first, Vec::new()));
         }
+        let (flaky, still) = self.passed_in(&rerun, passed, first)?;
+        if passed {
+            return Ok((still, flaky));
+        }
         let named = self.check_failed(&rerun)?;
-        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-        let report = self.report(&rerun);
-        let (flaky, still): (Vec<String>, Vec<String>) = first.into_iter().partition(|test| {
-            !named.contains(test)
-                && match &report {
-                    Some(report) => report.passes(test),
-                    None => passes_in(&log, test),
-                }
-        });
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -731,6 +854,44 @@ impl LiveJobRunner {
             .filter(|test| !still.contains(test))
             .collect();
         Ok((still.into_iter().chain(fresh).collect(), flaky))
+    }
+
+    /// Split `tests`, the failed tests of a check, by what its rerun under
+    /// `rerun` shows: `(passed, still failed)`. A test passed only when the
+    /// rerun names it so, and not as failed:
+    /// - with `test_report`, the rerun's report lists it passed, a name with
+    ///   a space as any other (a missing or unreadable report passes none);
+    /// - else a console test (a name with a space): the whole console suite
+    ///   reruns, so it passed when the rerun exited 0 (`exited_ok`) and its
+    ///   log names no failure of it;
+    /// - else the rerun's log has a line the repo's `passed_test_pattern`
+    ///   reads it from (default: libtest's `test <name> ... ok`).
+    pub(super) fn passed_in(
+        &self,
+        rerun: &str,
+        exited_ok: bool,
+        tests: Vec<String>,
+    ) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let failed_again = self.check_failed(rerun)?;
+        let report = self.report(rerun);
+        let log = read(&self.dir(rerun).join("stdout"))?.unwrap_or_default();
+        let named = match &self.config.passed_test_pattern {
+            Some(patterns) => patterns
+                .compile_for("passed_test_pattern")
+                .map_err(failed)?
+                .failed_tests(&log),
+            None => libtest_passed(&log),
+        };
+        Ok(tests.into_iter().partition(|test| {
+            !failed_again.contains(test)
+                && if let Some(report) = &report {
+                    report.passes(test)
+                } else if test.contains(' ') {
+                    exited_ok
+                } else {
+                    named.contains(test)
+                }
+        }))
     }
 
     /// The tests a failed check's rerun runs by name, or `None` when it runs
@@ -781,11 +942,6 @@ impl LiveJobRunner {
         let recorded = self.recorded_order(key)?;
         let mut order = self.recorded_check_order(key)?;
         let names = self.rerun_names(key)?.unwrap_or_default();
-        let limit = Duration::from_millis(order.check_timeout_ms);
-        let left = limit.saturating_sub(self.ran_for(key));
-        if left < Duration::from_secs(1) {
-            return self.stop_run(rerun);
-        }
         let shell = match (&order.check_tests, names.is_empty()) {
             (Some(tests), false) => {
                 let mut shell = vec![
@@ -794,11 +950,24 @@ impl LiveJobRunner {
                     "sh".to_string(),
                 ];
                 shell.extend(names.iter().cloned());
-                shell
+                Some(shell)
             }
-            _ => vec!["-c".to_string(), order.check.clone()],
+            _ => None,
         };
-        order.check_timeout_ms = u64::try_from(left.as_millis()).unwrap_or(u64::MAX);
+        // A whole split check reruns both phases, each with a timeout of its
+        // own: its limit is two timeouts, and neither phase gets more than
+        // one.
+        let phases = match (&shell, &order.split) {
+            (None, Some(_)) => 2,
+            _ => 1,
+        };
+        let limit = Duration::from_millis(order.check_timeout_ms);
+        let left = (limit * phases).saturating_sub(self.ran_for(key));
+        if left < Duration::from_secs(1) {
+            return self.stop_run(rerun);
+        }
+        order.check_timeout_ms = u64::try_from(left.min(limit).as_millis()).unwrap_or(u64::MAX);
+        let total = (phases == 2).then_some(left);
         // The rerun runs where the check ran: in its slot's checkout, made
         // ready again for the commit it checked, with `check_env` filled for
         // that slot (repos.md section 3). A check with no slot runs in its
@@ -816,7 +985,10 @@ impl LiveJobRunner {
                 (self.lane(key)?, order)
             }
         };
-        let mut command = self.check_command_for(rerun, &dir, &cwd, &shell, &order)?;
+        let mut command = match &shell {
+            Some(shell) => self.check_command_for(rerun, &dir, &cwd, shell, &order)?,
+            None => self.whole_check_command(rerun, &dir, &cwd, total, &order)?,
+        };
         // The rerun uses its check's tools.
         self.tools_env(&mut command, &self.dir(key), &[]);
         let command = self.with_lane_token(command, self.lane_token(key).as_ref())?;
@@ -892,7 +1064,12 @@ impl LiveJobRunner {
 
     pub(super) fn spawn_base(&self, key: &str, base: &str, names: &[String]) -> Arc<Setup> {
         let setup = Arc::new(Setup::default());
-        let runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[allow(unused_mut)]
+        let mut runner = LiveJobRunner::new(self.config.clone()).with_tokens(self.tokens.clone());
+        #[cfg(test)]
+        {
+            runner.sample_every = self.sample_every;
+        }
         let (key, base, names) = (key.to_string(), base.to_string(), names.to_vec());
         let finishing = Finishing(setup.clone());
         thread::spawn(move || {
@@ -969,6 +1146,10 @@ impl LiveJobRunner {
             return self.drop_base(key, base);
         }
         if !dir.join("lock").exists() {
+            // The base run uses the branch's own copy of the rerun script
+            // its command runs, so a change to the script governs the base
+            // run too (D-864-11).
+            overlay_check_files(tests, &self.lane(key)?, &checkout)?;
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
@@ -1020,7 +1201,7 @@ impl LiveJobRunner {
                 worktrees.display()
             ))
         })?;
-        let paths = slots::SlotPaths::new(worktrees, &repo, slot);
+        let mut paths = slots::SlotPaths::new(worktrees, &repo, slot);
         self.git_for(key)
             .ready_slot_checkout(&order.worktree, &paths.checkout, rev)?;
         paths
@@ -1049,11 +1230,112 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            passed_test_pattern: config.passed_test_pattern.clone(),
             cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
             test_report: config.test_report.clone(),
             builds: config.builds,
             build_threads: self.build_threads,
+            split: config.check_split.clone(),
         }
+    }
+}
+
+/// Write a job's `exit`. A job dir that is no longer there (removed on its
+/// host while the job was stopped) has nothing to record the end in: that
+/// is not an error, and the stop counts as done (t-888).
+fn write_exit(dir: &Path, exit: &Path, ended: &str) -> Result<(), PortError> {
+    match supervise::write_atomic(exit, ended) {
+        Err(_) if !dir.is_dir() => Ok(()),
+        written => written.map_err(io_failed(exit)),
+    }
+}
+
+/// The rerun script a `check_tests` command runs: its first word when that is
+/// a path (`scripts/rerun.sh`), or the first word after a shell and its
+/// options (`bash scripts/rerun.sh`). A program (`cargo`) or a shell given its
+/// command with `-c` names none, and a file only an argument names (`cargo
+/// test --manifest-path Cargo.toml`) is not the script.
+pub(super) fn rerun_script(tests: &str) -> Option<&str> {
+    let mut words = tests.split_whitespace();
+    let first = words.next()?;
+    if first.contains('/') {
+        return Some(first);
+    }
+    if !matches!(first, "sh" | "bash" | "zsh" | "dash") {
+        return None;
+    }
+    let mut words = words.skip_while(|word| word.starts_with('-') && *word != "-c");
+    words.next().filter(|word| !word.starts_with('-'))
+}
+
+/// Copy the rerun script of the `check_tests` command from the lane onto the
+/// same path in the base `checkout`, so the base run runs the branch's copy of
+/// it, not the base branch's older one. Nothing else the command names is
+/// copied: a manifest or a config the branch changed would change which tests
+/// the base run builds and runs. A script that is not a plain relative file in
+/// the lane (an absolute path, a path with `..`) is left alone.
+pub(super) fn overlay_check_files(
+    tests: &str,
+    lane: &Path,
+    checkout: &Path,
+) -> Result<(), PortError> {
+    let Some(script) = rerun_script(tests) else {
+        return Ok(());
+    };
+    let path = Path::new(script);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    let from = lane.join(path);
+    let is_file = fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file());
+    if !plain || !is_file {
+        return Ok(());
+    }
+    // Walk the destination one part at a time, so the copy never goes
+    // through a symlink the base checkout holds (a directory of the script's
+    // path that points outside it): such a script is left alone. A symlink at
+    // the script itself is replaced, not written through.
+    let mut to = checkout.to_path_buf();
+    let parts: Vec<_> = path.components().collect();
+    for (at, part) in parts.iter().enumerate() {
+        to.push(part);
+        let last = at + 1 == parts.len();
+        match fs::symlink_metadata(&to) {
+            Ok(meta) if meta.is_symlink() && last => {
+                fs::remove_file(&to).map_err(io_failed(&to))?;
+            }
+            Ok(meta) if meta.is_symlink() => return Ok(()),
+            Ok(_) => {}
+            Err(_) if !last => fs::create_dir(&to).map_err(io_failed(&to))?,
+            Err(_) => {}
+        }
+    }
+    fs::copy(&from, &to).map_err(io_failed(&to))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod write_exit_tests {
+    use super::write_exit;
+    use std::fs;
+
+    #[test]
+    fn an_exit_into_a_removed_job_dir_is_not_an_error_but_a_failed_write_into_a_dir_is() {
+        let root = crate::testing::temp_path("t888-write-exit");
+        let _ = fs::remove_dir_all(&root);
+        crate::testing::remove_at_exit(&root);
+        let gone = root.join("gone");
+        write_exit(&gone, &gone.join("exit"), "stopped").unwrap();
+        assert!(!gone.exists(), "a removed job dir is not made again");
+
+        let dir = root.join("there");
+        fs::create_dir_all(&dir).unwrap();
+        write_exit(&dir, &dir.join("exit"), "stopped").unwrap();
+        assert_eq!(fs::read_to_string(dir.join("exit")).unwrap(), "stopped");
+        // `exit` a directory: the write fails while the job dir is there.
+        let blocked = root.join("blocked");
+        fs::create_dir_all(blocked.join("exit/x")).unwrap();
+        assert!(write_exit(&blocked, &blocked.join("exit"), "stopped").is_err());
     }
 }

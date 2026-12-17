@@ -1,3 +1,9 @@
+//! The board's commands: `yard post`, `read`, `answer` and `wait`, and the
+//! plain-text rendering of posts and topics they print.
+//!
+//! Edit it for: A change to how a post is written, read, answered or waited on
+//! from the command line, or how a post prints.
+
 use super::*;
 
 pub(super) fn post_command(
@@ -21,11 +27,8 @@ pub(super) fn post_command(
         replaces,
         major,
         tags,
-        cc,
         work,
         key,
-        headline,
-        quiet,
         seen,
         files,
         file_ids,
@@ -90,9 +93,18 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
+    let (addressee, tags, deprecated) = recipients(
+        *kind,
+        *reply_to,
+        to,
+        tags,
+        &config.park_routing().roles,
+        from,
+    )?;
+    let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
-        addressee: to.clone(),
+        addressee,
         kind: *kind,
         ticket: *ticket,
         reply_to: *reply_to,
@@ -124,11 +136,8 @@ pub(super) fn post_command(
         let post = store.write_post_seen(
             &new,
             tags,
-            cc,
-            headline.as_deref(),
             (work.as_deref(), key.as_deref()),
             asked.as_ref(),
-            *quiet,
             *seen,
             &[],
         )?;
@@ -155,7 +164,7 @@ pub(super) fn post_command(
         written => written?,
     };
     let mut notes: Vec<String> = store
-        .post_activations(&post)
+        .post_activations(&post)?
         .into_iter()
         .filter_map(|activation| match activation {
             crate::store::PostActivation::Unbudgeted(role) => Some(format!(
@@ -166,22 +175,22 @@ pub(super) fn post_command(
             crate::store::PostActivation::Starts(_) => None,
         })
         .collect();
+    notes.extend(deprecated);
     notes.extend(plain_text_layout(&post.body));
     // A reply that asks the owner something tags the owner
     // (console-api.md): a question mark is not always a question, so
     // this only says so.
-    if post.kind == PostKind::Reply
-        && !post.quiet
+    if post.kind == PostKind::Post
         && post.body.contains('?')
         && !post.tags.iter().any(|tag| tag == OWNER)
         && config.role_names().contains(&post.sender.as_str())
         && let Some(root) = post.topic
-        && store.members(root)?.iter().any(|name| name == OWNER)
+        && store.subscribers(root)?.iter().any(|name| name == OWNER)
     {
         notes.push(
             "this reply holds a question mark and does not tag the owner, so the \
-             owner will not be shown as owing an answer; if it asks the owner \
-             anything, post it with --tag owner"
+             owner is not notified of it; if it asks the owner anything, post it \
+             with --to owner"
                 .to_string(),
         );
     }
@@ -190,6 +199,79 @@ pub(super) fn post_command(
         notes,
         ..Output::new(post, text)?
     })
+}
+
+/// The addressee and tags a post's `--to` names come to (console-api.md,
+/// "Recipients"), with the line `--tag` prints while it is deprecated.
+/// On a reply every name is a tag; on an answer the one name, if any, is
+/// the addressee; on any other post one name is its addressee, and with
+/// several the first is the addressee for older readers and every one is
+/// a tag, so each is subscribed and the tag rules hold for each. `all`
+/// stands alone.
+/// A post's addressee, its tags, and the deprecation line `--tag` prints.
+pub(super) type Recipients = (Option<String>, Vec<String>, Option<String>);
+
+pub(super) fn recipients(
+    kind: PostKind,
+    reply_to: Option<i64>,
+    to: &[String],
+    tagged: &[String],
+    roles: &[String],
+    from: &str,
+) -> Result<Recipients, CliError> {
+    let deprecated = (!tagged.is_empty()).then(|| {
+        "--tag is deprecated and will be refused in the next release: \
+         name each recipient with --to"
+            .to_string()
+    });
+    let mut names: Vec<String> = Vec::new();
+    for name in to.iter().chain(tagged) {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    if names.len() > 1 && names.iter().any(|name| name == "all") {
+        return Err(CliError::Usage(
+            "--to all stands alone: it names every name, so takes no other".into(),
+        ));
+    }
+    let (addressee, tags) = match kind {
+        PostKind::Post if reply_to.is_some() => (None, names),
+        // On an answer `--to` is the question's writer, whether it came as
+        // `--to` or as the deprecated `--tag`.
+        PostKind::Answer => match names.as_slice() {
+            [] => (None, Vec::new()),
+            [one] => (Some(one.clone()), Vec::new()),
+            _ => {
+                return Err(CliError::Usage(
+                    "an answer goes to its question's writer: give one --to or none".into(),
+                ));
+            }
+        },
+        // A root: every name is an addressee and a tag, except `all` and
+        // names that are no role or owner (a lane, which tags no one),
+        // which stay the addressee alone.
+        _ => {
+            // Only a role or the owner tags, so another sender's one name
+            // stays the addressee alone, as it was.
+            let taggable = (from == "owner" || roles.iter().any(|role| role == from))
+                && names
+                    .iter()
+                    .all(|name| name == "owner" || roles.contains(name));
+            let tags = if names.len() > 1
+                || (taggable
+                    && reply_to.is_none()
+                    && (kind != PostKind::Alert
+                        || names.first().is_some_and(|name| name == "owner")))
+            {
+                names.clone()
+            } else {
+                Vec::new()
+            };
+            (names.first().cloned(), tags)
+        }
+    };
+    Ok((addressee, tags, deprecated))
 }
 
 pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, CliError> {
@@ -215,7 +297,7 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         (None, None, name) if let Some(slug) = work => {
             let mut topics = store.open_topics_in(slug)?;
             let name = name.as_deref().unwrap_or_default();
-            topics.sort_by_key(|topic| !topic.owed_by(name));
+            topics.sort_by_key(|topic| !topic.unread_by(name));
             let text = topics
                 .iter()
                 .map(|topic| open_topic_line(topic, name))
@@ -327,8 +409,8 @@ pub(super) fn read_command(command: &Command, store: &Store) -> Result<Output, C
         }),
         (None, None, Some(name)) if *open_topics => {
             let mut topics = store.open_topics(name)?;
-            // The ones the name owes in first.
-            topics.sort_by_key(|topic| !topic.owed_by(name));
+            // The ones with a post the name has not read first.
+            topics.sort_by_key(|topic| !topic.unread_by(name));
             let text = topics
                 .iter()
                 .map(|topic| open_topic_line(topic, name))
@@ -745,15 +827,15 @@ pub(super) fn post_line(post: &Post) -> String {
     )
 }
 
-/// A topic as `yard read --topic` prints it: `topic`, the root's id, `open`
-/// and who owes the next post, or `closed` and `-`; then each post in the
-/// `read` format.
+/// A topic as `yard read --topic` prints it: `topic`, the root's id,
+/// `open` or `closed` and its subscribers (`-` with none); then each post
+/// in the `read` format.
 pub(super) fn topic_lines(topic: &Topic) -> String {
-    let state = match (topic.open, &topic.owes) {
-        (true, Some(owes)) => format!("open\t{owes}"),
-        (true, None) => "open\t-".to_string(),
-        (false, _) => "closed\t-".to_string(),
+    let state = match topic.open {
+        true => "open",
+        false => "closed",
     };
+    let state = format!("{state}\t{}", topic.others(""));
     let mut lines = vec![format!("topic\t{}\t{state}", topic.root.id)];
     lines.extend(
         std::iter::once(&topic.root)
@@ -764,9 +846,10 @@ pub(super) fn topic_lines(topic: &Topic) -> String {
 }
 
 /// One open topic as `yard read --open-topics` prints it for `name`: root
-/// id, kind, ticket or `-`, the other members comma-separated (`all` for a
-/// topic for `all` no one else has written in), who owes comma-separated or
-/// `-`, and the root's first line escaped, tab-separated.
+/// id, kind, ticket or `-`, the other subscribers comma-separated or `-`,
+/// `unread` when a post came after the name's own last one or `-` (always
+/// `-` when no name reads), and the
+/// root's first line escaped, tab-separated.
 pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
     let root = &topic.root;
     let ticket = root
@@ -782,7 +865,10 @@ pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
         root.id,
         root.kind.word(),
         topic.others(name),
-        topic.owes.as_deref().unwrap_or("-"),
+        match !name.is_empty() && topic.unread_by(name) {
+            true => "unread",
+            false => "-",
+        },
         escape(first)
     )
 }

@@ -74,7 +74,7 @@ fn post(store: &Store, sender: &str) -> i64 {
         .new_post(&NewPost {
             sender: sender.to_string(),
             addressee: Some("all".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "see the files".to_string(),

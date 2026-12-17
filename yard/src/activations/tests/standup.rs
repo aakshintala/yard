@@ -30,7 +30,7 @@ fn acting(h: &mut Harness, id: Option<(i64, &str)>) {
 /// Each role has run once, so its `improve` run comes due.
 fn first_runs(h: &Harness) {
     for role in [ROLE, OTHER] {
-        h.post("owner", role, PostKind::Note, None);
+        h.post("owner", role, PostKind::Post, None);
     }
     h.tick();
     h.tick();
@@ -76,7 +76,7 @@ fn propose(h: &mut Harness, run: i64, role: &str, text: &str) -> i64 {
     let report = NewPost {
         sender: role.to_string(),
         addressee: Some(role.to_string()),
-        kind: PostKind::Report,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: format!("Proposed LC-{change}."),
@@ -99,14 +99,14 @@ fn reply(h: &Harness, role: &str, root: i64, body: &str) -> Result<i64, crate::s
     let new = NewPost {
         sender: role.to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: Some(root),
         body: body.to_string(),
     };
-    h.store
-        .new_post_headed(&new, &[], &[], Some("A stand-up reply"))
-        .map(|post| post.id)
+    // An OBJECTION or WITHDRAWN line is the first line, so the post's
+    // headline.
+    h.store.new_post(&new).map(|post| post.id)
 }
 
 /// The open stand-up's root.
@@ -125,7 +125,7 @@ fn root(h: &Harness) -> Post {
 /// it starts one.
 fn next_brief(h: &Harness, role: &str) -> String {
     h.jobs.hold(true);
-    h.post("owner", role, PostKind::Note, None);
+    h.post("owner", role, PostKind::Post, None);
     h.tick();
     let brief = h.jobs.started().last().unwrap().brief.clone();
     h.jobs.hold(false);
@@ -230,7 +230,7 @@ fn an_objected_lesson_is_in_no_brief_after_the_close_and_an_unobjected_one_is() 
     // and its turn are its two.
     assert_eq!((turns(&h, OTHER), turns(&h, ROLE)), (2, 2));
     // The chair closes: the objected change is dropped, the other applied.
-    h.store.close_topic(root.id, ROLE, None).unwrap();
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
     assert_eq!(h.store.lesson_change(mine).unwrap().state, "dropped");
     assert_eq!(h.store.lesson_change(theirs).unwrap().state, "applied");
     assert!(!next_brief(&h, ROLE).contains("beta: the chair's lesson"));
@@ -269,7 +269,7 @@ fn a_withdrawn_objection_lets_the_change_apply() {
     assert!(reply(&h, ROLE, root.id, &format!("WITHDRAWN LC-{mine}")).is_err());
     assert!(reply(&h, OTHER, root.id, &format!("OBJECTION LC-{mine}")).is_err());
     reply(&h, OTHER, root.id, &format!("WITHDRAWN LC-{mine}\nFair.")).unwrap();
-    h.store.close_topic(root.id, ROLE, None).unwrap();
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
     assert_eq!(h.store.lesson_change(mine).unwrap().state, "applied");
     assert!(next_brief(&h, ROLE).contains("beta: the chair's lesson"));
 }
@@ -300,7 +300,7 @@ fn a_role_that_writes_nothing_ends_settled_and_the_chair_starts_after() {
     let brief = h.jobs.started().last().unwrap().brief.clone();
     assert!(brief.contains("You chair stand-up"), "{brief}");
     // Only the chair closes.
-    assert!(h.store.close_topic(root.id, OTHER, None).is_err());
+    assert!(h.store.resolve_topic(root.id, OTHER, None).is_err());
 }
 
 #[test]
@@ -344,7 +344,7 @@ fn a_missing_roles_changes_are_in_the_next_standup() {
         "{}",
         first.body
     );
-    h.store.close_topic(first.id, ROLE, None).unwrap();
+    h.store.resolve_topic(first.id, ROLE, None).unwrap();
     assert_eq!(h.store.lesson_change(late).unwrap().state, "proposed");
     // Its run ends; the next stand-up carries its change.
     h.jobs.hold(false);
@@ -360,7 +360,7 @@ fn a_missing_roles_changes_are_in_the_next_standup() {
         .read_posts(&crate::store::PostFilter {
             addressee: "all",
             after: first.id,
-            kind: Some(PostKind::Note),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap()
@@ -377,7 +377,7 @@ fn a_missing_roles_changes_are_in_the_next_standup() {
 #[test]
 fn with_one_moved_role_there_is_no_standup_and_changes_apply_at_the_runs_end() {
     let mut h = harness("");
-    h.post("owner", ROLE, PostKind::Note, None);
+    h.post("owner", ROLE, PostKind::Post, None);
     h.tick();
     h.tick();
     h.jobs.hold(true);
@@ -450,7 +450,7 @@ fn the_ledger_has_a_row_per_change_only_the_chair_measures_and_too_few_comes_due
     assert!(measured.value_then.is_some());
     // The close sets each row's state; a dropped row is never due.
     reply(&h, OTHER, root.id, &format!("OBJECTION LC-{mine}")).unwrap();
-    h.store.close_topic(root.id, ROLE, None).unwrap();
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
     let states: Vec<String> = h
         .store
         .ledger(false, None)
@@ -496,7 +496,7 @@ fn the_ledger_has_a_row_per_change_only_the_chair_measures_and_too_few_comes_due
         .read_posts(&crate::store::PostFilter {
             addressee: "all",
             after: root.id,
-            kind: Some(PostKind::Note),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap()
@@ -528,13 +528,12 @@ fn the_summary_is_one_report_to_owner_of_at_most_600_bytes_from_the_chair() {
         let new = NewPost {
             sender: ROLE.to_string(),
             addressee: Some("owner".to_string()),
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body,
         };
-        h.store
-            .new_post_headed(&new, &[], &[], Some("The stand-up"))
+        h.store.new_post_headed(&new, &[], "The stand-up")
     };
     assert!(summary(&h, "x".repeat(601)).is_err());
     let post = summary(&h, "One lesson applied, one dropped.".to_string()).unwrap();
@@ -577,7 +576,7 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
         "--from",
         OTHER,
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &id,
         "--text",
@@ -590,9 +589,9 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
     for args in [
         &["unpark", "t-1", "--by", OTHER, "--note", "go"][..],
         &["ledger", "measure", "LE-1", "--figure", "activations"],
-        &["close", &id, "--by", OTHER],
+        &["resolve", &id, "--by", OTHER],
         &[
-            "post", "--from", OTHER, "--to", "owner", "--kind", "report", "--text", "x",
+            "post", "--from", OTHER, "--to", "owner", "--kind", "post", "--text", "x",
         ],
         &["lesson", "retire", "1", "--why", "x", "--evidence", "A-1"],
     ] {
@@ -601,9 +600,9 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
     // The chair's token also takes the ledger, the summary and the close.
     for args in [
         &["ledger", "measure", "LE-1", "--figure", "activations"][..],
-        &["close", &id, "--by", ROLE],
+        &["resolve", &id, "--by", ROLE],
         &[
-            "post", "--from", ROLE, "--to", "owner", "--kind", "report", "--text", "x",
+            "post", "--from", ROLE, "--to", "owner", "--kind", "post", "--text", "x",
         ],
     ] {
         assert_eq!(refused(ROLE, args), None, "{args:?}");
@@ -621,13 +620,13 @@ fn a_standup_token_permits_a_reply_in_its_topic_and_refuses_unpark() {
         }
     }
     // A reply elsewhere is refused.
-    let other = h.post("owner", ROLE, PostKind::Note, None).to_string();
+    let other = h.post("owner", ROLE, PostKind::Post, None).to_string();
     let elsewhere = [
         "post",
         "--from",
         OTHER,
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &other,
         "--text",
@@ -719,7 +718,7 @@ fn an_outcome_that_did_not_help_is_put_to_the_role_that_made_the_change() {
         .ledger_measure(entry, ROLE, "activations", &of, Some(1))
         .unwrap();
     let _ = mine;
-    h.store.close_topic(root.id, ROLE, None).unwrap();
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
     h.clock.advance(DAY);
     h.store
         .ledger_outcome(entry, ROLE, Outcome::NoChange, "no fewer misses")
@@ -729,7 +728,7 @@ fn an_outcome_that_did_not_help_is_put_to_the_role_that_made_the_change() {
         .read_posts(&crate::store::PostFilter {
             addressee: OTHER,
             after: root.id,
-            kind: Some(PostKind::Note),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap()
@@ -802,13 +801,13 @@ fn a_late_ticket_and_an_applied_charter_edit_are_in_the_next_standups_ledger() {
     acting(&mut h, Some((fly, ROLE)));
     crate::store::testing::ticket(&h.store, "filed late", &[]);
     acting(&mut h, None);
-    let decision = h.post(ROLE, OTHER, PostKind::Note, None);
+    let decision = h.post(ROLE, OTHER, PostKind::Post, None);
     // The diff is ratified at once, but only an apply is an edit: the record
     // `yard role charter apply` writes.
     h.store
         .record_charter_changed(OTHER, ROLE, decision, 3, "old")
         .unwrap();
-    h.store.close_topic(first.id, ROLE, None).unwrap();
+    h.store.resolve_topic(first.id, ROLE, None).unwrap();
     h.jobs.hold(false);
     h.tick();
     h.clock.advance(DAY);
@@ -857,37 +856,29 @@ fn improve_runs_queued_on_different_ticks_join_one_standup() {
     assert!(runs[0].standup.is_some() && runs[0].standup == runs[1].standup);
 }
 
-/// A bad `--seen` on a closed stand-up is the usage error, as on any closed
-/// topic (D-364-1, 4); a good one still gets `closed`.
+/// A bad `--seen` on a resolved stand-up is the usage error, as on any
+/// thread (D-364-1, 4); a good one is taken, since a settled thread still
+/// takes posts.
 #[test]
-fn a_bad_seen_on_a_closed_standup_is_a_usage_error_not_closed() {
+fn a_bad_seen_on_a_resolved_standup_is_a_usage_error_and_a_good_one_is_taken() {
     use crate::store::StoreError;
     let mut h = two("");
     let (_, _, root) = opened(&mut h);
-    h.store.close_topic(root.id, ROLE, None).unwrap();
+    h.store.resolve_topic(root.id, ROLE, None).unwrap();
     let send = |seen: i64| {
         let new = NewPost {
             sender: OTHER.to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(root.id),
             body: "late".to_string(),
         };
-        h.store.write_post_seen(
-            &new,
-            &[],
-            &[],
-            Some("A late reply"),
-            (None, None),
-            None,
-            false,
-            Some(seen),
-            &[],
-        )
+        h.store
+            .write_post_seen(&new, &[], (None, None), None, Some(seen), &[])
     };
     assert!(matches!(send(999_999), Err(StoreError::BadSeen(_))));
-    assert!(matches!(send(root.id), Err(StoreError::TopicClosed(_))));
+    assert!(send(root.id).is_ok());
 }
 
 /// F-1804, F-1813: after a compaction a stand-up activation's brief still

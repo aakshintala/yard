@@ -691,14 +691,13 @@ fn triage_topic(
         &NewPost {
             sender: YARDD.to_string(),
             addressee: Some(triage.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(ticket),
             reply_to: None,
             body,
         },
         &[],
-        &[],
-        Some(headline),
+        headline,
     )?;
     Ok(post.id)
 }

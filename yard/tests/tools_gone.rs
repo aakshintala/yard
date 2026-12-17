@@ -8,7 +8,7 @@ mod hermetic;
 use std::sync::Arc;
 use std::time::Duration;
 
-use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason};
+use yard::conductor::{Conductor, Event, Outcome, ParkReason};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -17,6 +17,8 @@ use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobHandle, JobKind, JobResult, JobRunner, JobSpec, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
+
+const REPO: &str = "example/widgets";
 
 /// The fake runner, except that every start of a build fails as the worker's
 /// does when it cannot install the version again.
@@ -85,49 +87,22 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         store: &store,
         github: &github,
         jobs: &jobs,
         git: &git,
-        config: Config {
-            merge_check: None,
-            merge_method: Default::default(),
-            migrations: None,
-            generated: Vec::new(),
-            quota: Default::default(),
-            models: Default::default(),
-            holder: "lane-a".to_string(),
-            host: "test-host".to_string(),
-            lease: Duration::from_secs(600),
-            passes: passes.clone(),
-            deep_paths: Vec::new(),
-            ci_start: Duration::from_secs(15 * 60),
-            required_checks: Vec::new(),
-            main_checks: Vec::new(),
-            waits: Default::default(),
-            environment_hints: Vec::new(),
-            docs: Default::default(),
-            merge: Default::default(),
-            receipt_days: 0,
-            pipelines: Default::default(),
-            merge_lock_lease: std::time::Duration::from_secs(60),
-            rerun_failed_checks: true,
-            pull_requests: Default::default(),
-            check_timeout: std::time::Duration::from_secs(1800),
-            pr_template: Default::default(),
-            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("briefs")
-                .into(),
-            title_max: 80,
-            dispatch_stop_after: 5,
-            failed_test_pattern: None,
-            second_review: None,
-            flake: Default::default(),
-            file_flake_tickets: true,
-            ci_verdict: None,
-            close_issue: Default::default(),
-            limits: Default::default(),
-        },
+        holder: "lane-a".to_string(),
+        host: "test-host".to_string(),
+        passes: passes.clone(),
+        repo: REPO.to_string(),
+        config: std::sync::Arc::new({
+            let mut config =
+                yard::conductor::settings::testing::config_leased(REPO, Duration::from_secs(600));
+            let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
+            repo.receipt_days = 0;
+            config
+        }),
     };
     let outcome = conductor.run(ticket).unwrap().outcome;
     let _ = std::fs::remove_dir_all(&passes);

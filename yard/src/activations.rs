@@ -5,6 +5,12 @@
 //! records it, and starts the job as kind `activation` on `[service] host`.
 //! What starts and how one ended are the store's rules
 //! ([`Store::startable_activations`], [`Store::end_activation`]).
+//!
+//! Holds: Activations started by the dispatcher's tick as job kind
+//! `activation`, ended with a reason read from the store.
+//!
+//! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
+//! sections 3, 5, 6, 7 and 8).
 
 use std::path::Path;
 use std::time::Duration;
@@ -1142,27 +1148,12 @@ mod tests {
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: Some(to.to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: Some(ticket),
                 reply_to: None,
                 body: "about the ticket".to_string(),
             };
             self.store.new_post(&new).unwrap().id
-        }
-
-        fn quiet_reply(&self, sender: &str, reply_to: i64) {
-            let new = NewPost {
-                sender: sender.to_string(),
-                addressee: None,
-                kind: PostKind::Reply,
-                ticket: None,
-                reply_to: Some(reply_to),
-                body: "read".to_string(),
-            };
-            let quiet = true;
-            self.store
-                .write_post(&new, &[], &[], None, (None, None), None, quiet)
-                .unwrap();
         }
 
         fn alerts(&self) -> Vec<String> {
@@ -1242,7 +1233,7 @@ mod tests {
     fn a_triage_note_from_the_owner_starts_the_role_on_the_triage_brief() {
         let h = harness("");
         let note = h.store.joined(|| {
-            let id = h.post("owner", ROLE, PostKind::Note, None);
+            let id = h.post("owner", ROLE, PostKind::Post, None);
             h.store.mark_triage(id).map(|()| id)
         });
         let note = note.unwrap();
@@ -1264,7 +1255,7 @@ mod tests {
     #[test]
     fn a_topic_opened_to_the_role_starts_one_its_reply_and_close_settle() {
         let h = harness("");
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(
             (row.subject.as_str(), row.state),
@@ -1280,8 +1271,8 @@ mod tests {
         assert_eq!(running.state, ActivationState::Running);
         assert_eq!(running.key.as_deref(), Some(row.job_key().as_str()));
         // The job's session replies and closes the topic.
-        h.post(ROLE, "", PostKind::Reply, Some(root));
-        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
         assert!(h.tick().is_empty());
         let ended = h.row(row.id);
         assert_eq!(ended.end_reason, Some(EndReason::Settled));
@@ -1291,12 +1282,12 @@ mod tests {
     #[test]
     fn an_owners_note_starts_a_post_activation_its_reply_settles() {
         let h = harness("");
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(row.subject, format!("post:{note}"));
         assert!(row.uncapped);
         h.tick();
-        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.post(ROLE, "", PostKind::Post, Some(note));
         h.tick();
         assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
         assert_eq!(h.rows().len(), 1);
@@ -1305,7 +1296,7 @@ mod tests {
     #[test]
     fn a_brief_records_the_roles_first_pick_up_of_the_posts_it_shows() {
         let h = harness("");
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         h.tick();
         let [spec] = h.jobs.started().try_into().unwrap();
         assert!(spec.brief.contains(&format!("### P-{note} ")));
@@ -1326,7 +1317,7 @@ mod tests {
     #[test]
     fn starting_records_the_brief_and_marks_its_lessons_applied() {
         let h = harness("");
-        let evidence = h.post("owner", "surveyor", PostKind::Note, None);
+        let evidence = h.post("owner", "surveyor", PostKind::Post, None);
         let new = NewLesson {
             role: ROLE.to_string(),
             kind: LessonKind::Fact,
@@ -1336,7 +1327,7 @@ mod tests {
             replaces: None,
         };
         let lesson = h.store.add_lesson(&new, 8000).unwrap().id;
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         let row = h.row(id);
         assert_eq!(row.lessons_applied, vec![lesson]);
@@ -1350,8 +1341,8 @@ mod tests {
     #[test]
     fn two_activations_on_different_subjects_share_the_stable_part() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
-        h.post("owner", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.post("owner", ROLE, PostKind::Post, None);
         let [one, two] = h.tick().try_into().unwrap();
         let (one, two) = (h.row(one), h.row(two));
         assert_ne!(one.subject, two.subject);
@@ -1389,8 +1380,8 @@ mod tests {
     fn max_parallel_holds_the_rest_queued() {
         let h = harness("max_parallel = 1");
         h.jobs.hold(true);
-        h.post("surveyor", ROLE, PostKind::Note, None);
-        h.post("switchyard", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
+        h.post("switchyard", ROLE, PostKind::Post, None);
         assert_eq!(h.tick().len(), 1);
         assert!(h.tick().is_empty());
         h.jobs.hold(false);
@@ -1400,7 +1391,7 @@ mod tests {
     #[test]
     fn an_unsettled_end_starts_once_more_then_alerts_the_owner() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         // The job exits without posting: the role still owes.
         let [second] = h.tick().try_into().unwrap();
@@ -1417,34 +1408,34 @@ mod tests {
     #[test]
     fn a_failed_job_ends_failed_and_a_topic_the_other_side_owes_ends_waiting() {
         let h = harness("");
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs
             .script(JobKind::Activation, JobState::Failed, JobOutput::None);
         let [first] = h.tick().try_into().unwrap();
         let [second] = h.tick().try_into().unwrap();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Failed));
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.tick();
         assert_eq!(h.row(second).end_reason, Some(EndReason::Waiting));
         assert!(h.alerts().is_empty());
     }
 
     #[test]
-    fn a_reply_to_the_owners_note_ends_waiting_though_the_owner_owes_nothing() {
+    fn a_reply_to_the_owners_note_ends_waiting_though_nothing_needs_the_owner() {
         let h = harness("");
-        let root = h.post("owner", ROLE, PostKind::Note, None);
+        let root = h.post("owner", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         h.tick();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         // The owner's reply starts the role on the topic.
-        h.post("owner", "", PostKind::Reply, Some(root));
+        h.post("owner", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         assert_eq!(h.row(id).subject, format!("topic:{root}"));
-        h.post(ROLE, "", PostKind::Reply, Some(root));
-        assert!(!h.store.topic(root).unwrap().owed_by("owner"));
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        assert!(h.store.topic(root).unwrap().needs("owner").is_none());
         h.jobs.hold(false);
         assert!(h.tick().is_empty());
         assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
@@ -1454,33 +1445,33 @@ mod tests {
     #[test]
     fn a_reply_to_the_owner_still_ends_waiting_after_another_role_posts_to_all() {
         let h = harness("");
-        let root = h.post("owner", ROLE, PostKind::Note, None);
+        let root = h.post("owner", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         h.tick();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         // The owner's reply starts the role on the topic.
-        h.post("owner", "", PostKind::Reply, Some(root));
+        h.post("owner", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         assert_eq!(h.row(id).subject, format!("topic:{root}"));
-        // The role replies to the owner and copies a second role in.
+        // The role replies and tags a second role in.
         let reply = NewPost {
             sender: ROLE.to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(root),
             body: "hello".to_string(),
         };
         h.store
-            .new_post_tagged(&reply, &[], &["surveyor".to_string()])
+            .new_post_tagged(&reply, &["surveyor".to_string()])
             .unwrap();
         // The second role answers all before the first activation exits.
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         let topic = h.store.topic(root).unwrap();
-        assert_eq!(topic.owes, None);
+        assert!(topic.waiting_on(ROLE).is_none());
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
@@ -1491,7 +1482,7 @@ mod tests {
     fn activation_max_minutes_stops_the_job_as_timeout() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.hold(true);
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         h.clock.advance(Duration::from_secs(9 * 60));
         h.tick();
@@ -1507,7 +1498,7 @@ mod tests {
     fn stop_ends_it_stopped_with_no_restart_and_a_later_event_starts_one() {
         let h = harness("");
         h.jobs.hold(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         h.store.stop_activation(id).unwrap();
         assert!(h.tick().is_empty());
@@ -1516,7 +1507,7 @@ mod tests {
         assert_eq!(h.jobs.stopped(), vec![row.job_key()]);
         assert!(h.alerts().is_empty());
         assert_eq!(h.rows().len(), 1);
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         let [next] = h.rows()[1..].to_vec().try_into().unwrap();
         assert_eq!(
             (next.subject, next.retry_of),
@@ -1528,7 +1519,7 @@ mod tests {
     fn the_cap_holds_at_the_sum_counting_no_usage_as_zero() {
         let h = harness("max_tokens_per_day = 100");
         h.jobs.use_tokens(None);
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         h.store.stop_activation(first).unwrap();
         h.tick();
@@ -1542,13 +1533,13 @@ mod tests {
         assert!(json["tokens"].is_null(), "{json}");
         assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 0);
         h.jobs.use_tokens(Some(100));
-        h.post("switchyard", ROLE, PostKind::Note, None);
+        h.post("switchyard", ROLE, PostKind::Post, None);
         let [second] = h.tick().try_into().unwrap();
         h.store.stop_activation(second).unwrap();
         h.tick();
         assert_eq!(h.row(second).tokens, Some(100));
         assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
-        let held = h.post("surveyor", ROLE, PostKind::Question, None);
+        let held = h.post("surveyor", ROLE, PostKind::Post, None);
         assert!(h.tick().is_empty());
         let [last] = h.rows()[2..].to_vec().try_into().unwrap();
         assert_eq!(
@@ -1563,7 +1554,7 @@ mod tests {
     fn the_day_turning_releases_held_starts_and_the_owner_is_alerted_once() {
         // No self-improvement run takes a start when the day turns.
         let h = harness("max_tokens_per_day = 100\nmax_parallel = 4\nimprove_every_hours = 0");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         h.store.stop_activation(first).unwrap();
         h.tick();
@@ -1579,10 +1570,10 @@ mod tests {
         assert!(h.tick().is_empty());
         assert_eq!(h.alerts().len(), 1, "one alert for three held starts");
         // The owner's own note is never held.
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [started] = h.tick().try_into().unwrap();
         assert_eq!(h.row(started).subject, format!("post:{note}"));
-        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.post(ROLE, "", PostKind::Post, Some(note));
         assert!(h.tick().is_empty());
         assert_eq!(h.row(started).end_reason, Some(EndReason::Settled));
         h.jobs.use_tokens(Some(10));
@@ -1625,7 +1616,7 @@ mod tests {
     #[test]
     fn the_improve_run_starts_each_day_and_settles_by_its_report() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         h.tick();
         assert!(h.row(first).end_reason.is_some());
@@ -1653,7 +1644,7 @@ mod tests {
         let report = NewPost {
             sender: ROLE.to_string(),
             addressee: Some(ROLE.to_string()),
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "Wrote nothing.".to_string(),
@@ -1674,7 +1665,7 @@ mod tests {
     #[test]
     fn an_improve_run_that_reports_and_then_fails_ends_failed() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.tick();
         h.tick();
         h.jobs
@@ -1685,7 +1676,7 @@ mod tests {
         let report = NewPost {
             sender: ROLE.to_string(),
             addressee: Some(ROLE.to_string()),
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "Half done.".to_string(),
@@ -1711,8 +1702,8 @@ mod tests {
         assert_eq!(row.subject, format!("park:{seq}"));
         h.tick();
         let topic = h.store.parks().unwrap()[0].topic;
-        h.post("owner", "", PostKind::Reply, Some(topic));
-        h.post(ROLE, "", PostKind::Reply, Some(topic));
+        h.post("owner", "", PostKind::Post, Some(topic));
+        h.post(ROLE, "", PostKind::Post, Some(topic));
         let [row] = h.rows().try_into().unwrap();
         assert!(waits_to_be_sent(&h.store, &row), "{row:?}");
         // It ends unsettled with the park still there: one restart.
@@ -1895,26 +1886,25 @@ mod tests {
     #[test]
     fn a_reply_in_an_attached_topic_starts_nothing_until_the_heartbeat_is_stale() {
         let h = harness("attach_stale_secs = 60");
-        let root = h.post("owner", "surveyor", PostKind::Note, None);
+        let root = h.post("owner", "surveyor", PostKind::Post, None);
         h.store.attach_topic(root, ROLE).unwrap();
         let tagged = h.store.new_post_tagged(
             &NewPost {
                 sender: "owner".to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(root),
                 body: "over to you".to_string(),
             },
             &[ROLE.to_string()],
-            &[],
         );
         tagged.unwrap();
         assert!(h.rows().is_empty());
         let refused = h.store.attach_topic(root, "switchyard").unwrap_err();
         assert!(refused.to_string().contains(ROLE));
         h.clock.advance(Duration::from_secs(61));
-        h.post("owner", "", PostKind::Reply, Some(root));
+        h.post("owner", "", PostKind::Post, Some(root));
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(row.subject, format!("topic:{root}"));
     }
@@ -1958,15 +1948,15 @@ mod tests {
     fn a_reply_five_hours_after_a_waiting_end_resumes_that_session_with_the_posts_since() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(5 * 3600));
-        let reply = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let reply = h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [next] = h.tick().try_into().unwrap();
         let [(from, prompt)] = h.jobs.resumed().try_into().unwrap();
@@ -1980,7 +1970,7 @@ mod tests {
     #[test]
     fn a_reply_whose_job_cannot_be_resumed_starts_fresh_with_the_earlier_final_text() {
         let h = harness("");
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         h.jobs.script_text(
             JobKind::Activation,
@@ -1989,12 +1979,12 @@ mod tests {
             "asked surveyor which repo",
         );
         let [first] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(5 * 3600));
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [next] = h.tick().try_into().unwrap();
         assert!(h.jobs.resumed().is_empty());
@@ -2036,15 +2026,15 @@ mod tests {
             JobOutput::None,
             "asked the owner which repo",
         );
-        let root = h.post("owner", ROLE, PostKind::Note, None);
+        let root = h.post("owner", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         assert_eq!(h.row(first).subject, format!("post:{root}"));
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Settled));
         h.clock.advance(Duration::from_secs(60));
-        h.post("owner", "", PostKind::Reply, Some(root));
+        h.post("owner", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [next] = h.tick().try_into().unwrap();
         assert_eq!(h.row(next).subject, format!("topic:{root}"));
@@ -2058,14 +2048,14 @@ mod tests {
     fn a_post_that_arrived_while_the_session_ran_and_was_never_picked_up_is_in_the_resume_prompt() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
         h.clock.advance(Duration::from_secs(60));
         // Arrives while A-first runs; the role never reads it.
-        let during = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let during = h.post("surveyor", "", PostKind::Post, Some(root));
         h.clock.advance(Duration::from_secs(60));
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         // The post that waited for A-first to end starts the resume.
@@ -2102,7 +2092,7 @@ mod tests {
         };
         h.store.new_post(&decision).unwrap();
         h.clock.advance(Duration::from_secs(60));
-        let during = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let during = h.post("surveyor", "", PostKind::Post, Some(root));
         let key = h.row(first).job_key();
         let [send] = h.store.sends_for(&key).unwrap().try_into().unwrap();
         assert_eq!(send.item, format!("P-{during}"));
@@ -2111,14 +2101,14 @@ mod tests {
         assert!(!h.row(first).again);
 
         // Read in that run: its end starts nothing for it.
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         assert!(h.tick().is_empty());
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         assert_eq!(h.rows().len(), 1);
 
         h.clock.advance(Duration::from_secs(60));
-        let later = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let later = h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         h.tick();
         let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
@@ -2142,7 +2132,7 @@ mod tests {
         let reply = |body: &str| NewPost {
             sender: "owner".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(topic),
             body: body.to_string(),
@@ -2183,7 +2173,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "owner".to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(topic),
                 body: "DELIVERED-MID-RUN".to_string(),
@@ -2207,10 +2197,10 @@ mod tests {
     fn a_resume_prompt_carries_the_matched_lessons_and_a_changed_fixed_part() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
@@ -2229,7 +2219,7 @@ mod tests {
         };
         let lesson = h.store.add_lesson(&new, 8000).unwrap().id;
         h.clock.advance(Duration::from_secs(3600));
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [next] = h.tick().try_into().unwrap();
         let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
@@ -2243,7 +2233,7 @@ mod tests {
     fn a_restore_records_the_fixed_part_it_delivered_so_a_return_to_the_old_one_is_sent() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
         // The charter changes from A to B while the session runs, and a
@@ -2256,12 +2246,12 @@ mod tests {
         // It changes back to A before the session's next activation: the
         // session holds B, so A is sent again.
         std::fs::write(&charter, &a).unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(3600));
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         h.tick();
         let [(_, prompt)] = h.jobs.resumed().try_into().unwrap();
@@ -2272,7 +2262,7 @@ mod tests {
     #[test]
     fn a_compaction_whose_transcript_has_no_boundary_yet_is_counted_once() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         let path = h._dir.join("transcript.jsonl");
@@ -2293,7 +2283,7 @@ mod tests {
     #[test]
     fn a_compaction_whose_boundary_is_not_written_yet_is_not_read_as_the_earlier_one() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         let path = h._dir.join("transcript.jsonl");
@@ -2329,7 +2319,7 @@ mod tests {
     #[test]
     fn restores_straddling_one_boundarys_append_count_once_and_a_later_compaction_is_still_seen() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         let path = h._dir.join("transcript.jsonl");
@@ -2485,7 +2475,7 @@ mod tests {
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
-        let reply = h.post("surveyor", "", PostKind::Reply, Some(root));
+        let reply = h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [next] = h.tick().try_into().unwrap();
         assert_eq!(h.row(next).subject, format!("topic:{root}"));
@@ -2519,7 +2509,7 @@ mod tests {
         let h = harness("");
         let t1 = ticket(&h.store, "one", &[]).id;
         let (first, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(true);
         let [next] = h.tick().try_into().unwrap();
         assert!(h.jobs.resumed().is_empty());
@@ -2535,7 +2525,7 @@ mod tests {
         h.jobs.resumable();
         let t1 = ticket(&h.store, "one", &[]).id;
         let (first, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.jobs.script_text(
             JobKind::Activation,
@@ -2562,7 +2552,7 @@ mod tests {
         h.jobs.resumable();
         let t1 = ticket(&h.store, "one", &[]).id;
         let (first, root) = waiting_on_surveyor(&h, t1, "asked surveyor about scope");
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         for _ in 0..3 {
             h.jobs
@@ -2586,10 +2576,10 @@ mod tests {
     fn a_resume_prompt_over_its_budget_keeps_the_first_and_the_newest_post_and_counts_the_rest() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
@@ -2597,22 +2587,14 @@ mod tests {
         let big = |n: usize| NewPost {
             sender: "surveyor".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(root),
-            body: format!("reply {n} {}", "x".repeat(6_000)),
+            body: format!("reply {n}\n{}", "x".repeat(6_000)),
         };
         let ids: Vec<i64> = (0..9)
             .map(|n| {
-                let post = h.store.write_post(
-                    &big(n),
-                    &[],
-                    &[],
-                    Some("a long reply"),
-                    (None, None),
-                    None,
-                    false,
-                );
+                let post = h.store.new_post_with(&big(n), &[], (None, None), None);
                 post.unwrap().id
             })
             .collect();
@@ -2637,7 +2619,7 @@ mod tests {
     #[test]
     fn an_activation_key_is_one_a_worker_takes_and_names_its_kind() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [row] = h.rows().try_into().unwrap();
         let key = row.job_key();
         assert_eq!(crate::worker::key_ticket(&key), Some("t-0"));
@@ -2650,7 +2632,7 @@ mod tests {
     fn an_activation_gets_a_role_token_that_works_only_while_it_runs() {
         let h = harness("");
         h.jobs.hold(true);
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         let token = h.jobs.started()[0].activation.clone().unwrap().token;
         let hash = crate::service::actor::hash(&token);
@@ -2672,14 +2654,14 @@ mod tests {
             harness("max_tokens_per_day = 100\nmax_parallel = 4\nactivation_max_minutes = 3000");
         h.jobs.hold(true);
         h.jobs.use_tokens(Some(100));
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         assert!(h.tick().is_empty());
         assert_eq!(h.row(first).state, ActivationState::Running);
         assert_eq!(h.row(first).tokens, Some(100));
         assert_eq!(h.store.activation_tokens_today(ROLE).unwrap(), 100);
         // Another subject waits though the role has a free place.
-        h.post("switchyard", ROLE, PostKind::Note, None);
+        h.post("switchyard", ROLE, PostKind::Post, None);
         assert!(h.tick().is_empty());
         assert_eq!(h.alerts().len(), 1);
         // The day turns while the first still runs: its figure still counts.
@@ -2693,7 +2675,7 @@ mod tests {
     fn a_manual_start_is_held_by_the_cap_unless_it_is_an_owners_note() {
         let h = harness("max_tokens_per_day = 100");
         h.jobs.use_tokens(Some(100));
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         h.store.stop_activation(first).unwrap();
         h.tick();
@@ -2702,7 +2684,7 @@ mod tests {
         assert!(!manual.uncapped);
         assert!(h.tick().is_empty());
         assert_eq!(h.row(manual.id).state, ActivationState::Queued);
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [started] = h.tick().try_into().unwrap();
         h.store.stop_activation(started).unwrap();
         h.tick();
@@ -2716,10 +2698,10 @@ mod tests {
     fn a_job_that_finished_before_yardd_saw_the_limit_is_not_a_timeout() {
         let h = harness("activation_max_minutes = 10");
         h.jobs.hold(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
-        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
         h.jobs.hold(false);
         h.clock.advance(Duration::from_secs(20 * 60));
         assert!(h.tick().is_empty());
@@ -2731,7 +2713,7 @@ mod tests {
     #[test]
     fn a_result_that_cannot_be_read_leaves_it_running_until_it_can() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         h.jobs.fail_next_result();
         assert!(h.tick().is_empty());
@@ -2749,7 +2731,7 @@ mod tests {
         let h = harness("");
         h.jobs.hold(true);
         h.jobs.use_tokens(Some(40));
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         h.store.stop_activation(id).unwrap();
         h.jobs.fail_next_result();
@@ -2765,19 +2747,12 @@ mod tests {
     }
 
     #[test]
-    fn a_quiet_reply_starts_no_one_and_a_role_with_no_budget_waits_for_the_owner() {
-        let h = harness("");
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
-        let [id] = h.tick().try_into().unwrap();
-        h.store.stop_activation(id).unwrap();
-        h.tick();
-        h.quiet_reply("surveyor", root);
-        assert_eq!(h.rows().len(), 1, "a quiet reply started {:?}", h.rows());
+    fn a_role_with_no_budget_waits_for_the_owner() {
         let h = build("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.post("surveyor", ROLE, PostKind::Alert, None);
         assert!(h.rows().is_empty());
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(row.subject, format!("post:{note}"));
     }
@@ -2792,10 +2767,10 @@ mod tests {
         h.tick();
         let topic = h.store.parks().unwrap()[0].topic;
         h.store.attach_topic(topic, ROLE).unwrap();
-        h.post("owner", "", PostKind::Reply, Some(topic));
+        h.post("owner", "", PostKind::Post, Some(topic));
         assert_eq!(h.rows().len(), 1, "{:?}", h.rows());
         h.clock.advance(Duration::from_secs(61));
-        h.post("owner", "", PostKind::Reply, Some(topic));
+        h.post("owner", "", PostKind::Post, Some(topic));
         assert_eq!(h.rows().len(), 2);
     }
 
@@ -2818,7 +2793,7 @@ mod tests {
         );
         // A reply in its park topic is an event on the same subject.
         let topic = h.store.parks().unwrap()[0].topic;
-        h.post("owner", "", PostKind::Reply, Some(topic));
+        h.post("owner", "", PostKind::Post, Some(topic));
         assert_eq!(h.rows().len(), 1);
         h.store.append_event(t1, "unparked", &json!({})).unwrap();
         h.tick();
@@ -2856,12 +2831,12 @@ mod tests {
     fn an_event_that_came_while_it_ran_starts_another_though_it_settled() {
         let h = harness("");
         h.jobs.hold(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         assert!(waits_to_be_sent(&h.store, &h.row(id)));
-        h.post(ROLE, "", PostKind::Reply, Some(root));
-        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
@@ -2893,7 +2868,7 @@ mod tests {
         let h = harness("");
         h.jobs.hold(true);
         h.jobs.fail_next_start(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         assert!(h.tick().is_empty(), "the start reported an error");
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(h.row(row.id).state, ActivationState::Running);
@@ -2903,8 +2878,8 @@ mod tests {
         assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
         assert!(h.jobs.stopped().is_empty());
         h.jobs.hold(false);
-        h.post(ROLE, "", PostKind::Reply, Some(root));
-        h.store.close_topic(root, ROLE, Some("done")).unwrap();
+        h.post(ROLE, "", PostKind::Post, Some(root));
+        h.store.resolve_topic(root, "yardd", Some("done")).unwrap();
         h.tick();
         assert_eq!(h.row(row.id).end_reason, Some(EndReason::Settled));
         assert_eq!((h.rows().len(), h.jobs.started().len()), (1, 1));
@@ -2914,7 +2889,7 @@ mod tests {
     fn a_start_that_launched_nothing_stops_its_key_before_it_ends_failed_and_restarts() {
         let h = harness("");
         h.jobs.fail_next_start(false);
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         assert!(h.tick().is_empty());
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(h.row(row.id).state, ActivationState::Running);
@@ -2931,7 +2906,7 @@ mod tests {
         let note = "worked\nyard: the job ran past its timeout of 660 s and was cancelled\n";
         h.jobs
             .script_text(JobKind::Activation, JobState::Failed, JobOutput::None, note);
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         h.clock.advance(Duration::from_secs(11 * 60));
         let [restart] = h.tick().try_into().unwrap();
@@ -2943,13 +2918,13 @@ mod tests {
     fn an_event_after_a_stop_was_requested_starts_a_fresh_activation() {
         let h = harness("");
         h.jobs.hold(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         // Before the stop: dropped with the activation. After it: kept.
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         h.store.stop_activation(id).unwrap();
         assert!(!h.row(id).again);
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         let [fresh] = h.tick().try_into().unwrap();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Stopped));
         let fresh = h.row(fresh);
@@ -2994,7 +2969,7 @@ mod tests {
     #[test]
     fn a_manual_start_on_an_attached_topic_is_refused_until_the_heartbeat_goes_stale() {
         let h = harness("attach_stale_secs = 60");
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.store.attach_topic(root, ROLE).unwrap();
         assert!(h.rows().is_empty());
         let subject = Subject::of(SubjectKind::Topic, Some(root));
@@ -3013,10 +2988,10 @@ mod tests {
     fn a_reply_to_an_owners_ticketless_note_while_it_runs_starts_no_second_on_the_topic() {
         let h = harness("");
         h.jobs.hold(true);
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
         assert_eq!(h.row(id).subject, format!("post:{note}"));
-        h.post("owner", "", PostKind::Reply, Some(note));
+        h.post("owner", "", PostKind::Post, Some(note));
         let [row] = h.rows().try_into().unwrap();
         // The reply is an event on the running subject, sent to it.
         assert!(waits_to_be_sent(&h.store, &row), "{row:?}");
@@ -3027,7 +3002,7 @@ mod tests {
     #[test]
     fn attaching_drops_the_queued_activations_of_the_threads_posts_and_park() {
         let h = harness("");
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         assert_eq!(h.rows()[0].subject, format!("post:{note}"));
         h.store.attach_topic(note, ROLE).unwrap();
         assert!(h.rows().is_empty() && h.tick().is_empty());
@@ -3043,9 +3018,9 @@ mod tests {
     fn an_activation_that_ends_after_an_attach_starts_no_restart_or_follow_up() {
         let h = harness("");
         h.jobs.hold(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         assert!(waits_to_be_sent(&h.store, &h.row(id)));
         h.store.attach_topic(root, ROLE).unwrap();
         h.jobs.hold(false);
@@ -3073,14 +3048,14 @@ mod tests {
         let new = NewPost {
             sender: "owner".to_string(),
             addressee: Some(ROLE.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "both of you".to_string(),
         };
         let note = h
             .store
-            .new_post_tagged(&new, &["switchyard".to_string()], &[])
+            .new_post_tagged(&new, &["switchyard".to_string()])
             .unwrap()
             .id;
         let rows: Vec<(String, String)> = h
@@ -3121,13 +3096,13 @@ mod tests {
     fn an_event_during_a_restart_that_ends_unsettled_still_starts_a_follow_up() {
         let h = harness("");
         h.jobs.hold(true);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         h.jobs.hold(false);
         let [retry] = h.tick().try_into().unwrap();
         assert_eq!(h.row(retry).retry_of, Some(first));
         h.jobs.hold(true);
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         assert!(waits_to_be_sent(&h.store, &h.row(retry)));
         h.jobs.hold(false);
         let [follow_up] = h.tick().try_into().unwrap();
@@ -3153,7 +3128,7 @@ mod tests {
         let new = NewPost {
             sender: "owner".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: Some(t1),
             reply_to: Some(topic),
             body: "Resume it with the narrow fix.".to_string(),
@@ -3174,9 +3149,9 @@ mod tests {
     /// reporting `usage`. Returns the activation's id.
     fn settled_run(h: &Harness, usage: Usage) -> i64 {
         h.jobs.use_usage(usage);
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.post(ROLE, "", PostKind::Post, Some(note));
         h.tick();
         assert_eq!(h.row(id).end_reason, Some(EndReason::Settled));
         id
@@ -3243,10 +3218,10 @@ mod tests {
             };
             let earlier = settled_run(&h, usage(first));
             h.jobs.use_usage(usage(second));
-            let note = h.post("owner", ROLE, PostKind::Note, None);
+            let note = h.post("owner", ROLE, PostKind::Post, None);
             let [later] = h.tick().try_into().unwrap();
             crate::store::testing::set_resumed(&h.store, later, earlier);
-            h.post(ROLE, "", PostKind::Reply, Some(note));
+            h.post(ROLE, "", PostKind::Post, Some(note));
             h.tick();
             let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
             let cost = today.cost_usd.unwrap();
@@ -3273,10 +3248,10 @@ mod tests {
             let mut earlier = settled_run(&h, usage(Some(0.10)));
             for cost in [None, Some(last)] {
                 h.jobs.use_usage(usage(cost));
-                let note = h.post("owner", ROLE, PostKind::Note, None);
+                let note = h.post("owner", ROLE, PostKind::Post, None);
                 let [later] = h.tick().try_into().unwrap();
                 crate::store::testing::set_resumed(&h.store, later, earlier);
-                h.post(ROLE, "", PostKind::Reply, Some(note));
+                h.post(ROLE, "", PostKind::Post, Some(note));
                 h.tick();
                 earlier = later;
             }
@@ -3302,14 +3277,14 @@ mod tests {
         let mut earlier = old;
         for (cost, resumes) in [(None, false), (Some(0.25), true)] {
             h.jobs.use_usage(usage(cost));
-            let note = h.post("owner", ROLE, PostKind::Note, None);
+            let note = h.post("owner", ROLE, PostKind::Post, None);
             let [later] = h.tick().try_into().unwrap();
             if resumes {
                 crate::store::testing::set_resumed(&h.store, later, earlier);
             } else {
                 crate::store::testing::set_follows(&h.store, later, earlier);
             }
-            h.post(ROLE, "", PostKind::Reply, Some(note));
+            h.post(ROLE, "", PostKind::Post, Some(note));
             h.tick();
             earlier = later;
         }
@@ -3333,10 +3308,10 @@ mod tests {
             },
         );
         h.jobs.use_usage(Usage::default());
-        let note = h.post("owner", ROLE, PostKind::Note, None);
+        let note = h.post("owner", ROLE, PostKind::Post, None);
         let [later] = h.tick().try_into().unwrap();
         crate::store::testing::set_resumed(&h.store, later, earlier);
-        h.post(ROLE, "", PostKind::Reply, Some(note));
+        h.post(ROLE, "", PostKind::Post, Some(note));
         h.tick();
         let [today] = h.store.cost_days(&[ROLE], 1).unwrap().try_into().unwrap();
         assert_eq!((today.cost_usd, today.cost_missing), (Some(0.10), 1));
@@ -3367,16 +3342,16 @@ mod tests {
     fn the_cost_table_counts_stamped_unprompted_notes_splits_misses_and_shows_the_session_day() {
         let mut h = harness("");
         h.jobs.hold(true);
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [id] = h.tick().try_into().unwrap();
-        let unstamped = h.post(ROLE, "surveyor", PostKind::Note, None);
+        let unstamped = h.post(ROLE, "surveyor", PostKind::Post, None);
         let (spare, _) = crate::store::testing::store();
         let store = std::mem::replace(&mut h.store, spare);
         h.store = store.with_activation(id, ROLE);
-        let stamped = h.post(ROLE, "surveyor", PostKind::Note, None);
-        h.post(ROLE, "", PostKind::Reply, Some(unstamped));
+        let stamped = h.post(ROLE, "surveyor", PostKind::Post, None);
+        h.post(ROLE, "", PostKind::Post, Some(unstamped));
         // A post another sender writes is never stamped with this activation.
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.store
             .add_miss(stamped, "context", ROLE, "missed the ruling")
             .unwrap();
@@ -3461,7 +3436,7 @@ mod tests {
         }
 
         fn reply(h: &Harness, sender: &str, root: i64) -> Post {
-            let id = h.post(sender, "", PostKind::Reply, Some(root));
+            let id = h.post(sender, "", PostKind::Post, Some(root));
             h.store.post(id).unwrap()
         }
 
@@ -3524,11 +3499,11 @@ mod tests {
             let h = harness("max_tokens_per_day = 100\n[alerts]\ntoken_cap = \"switchyard\"");
             h.store.waiter_opened("switchyard", None).unwrap();
             h.jobs.use_tokens(Some(100));
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.post("surveyor", ROLE, PostKind::Post, None);
             let [first] = h.tick().try_into().unwrap();
             h.store.stop_activation(first).unwrap();
             h.tick();
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.post("surveyor", ROLE, PostKind::Post, None);
             assert!(h.tick().is_empty());
             let [alert] = to(&h, "switchyard").try_into().unwrap();
             assert!(
@@ -3549,7 +3524,7 @@ mod tests {
         fn an_activation_failing_twice_goes_to_switchyard() {
             let h = harness("");
             h.store.waiter_opened("switchyard", None).unwrap();
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.post("surveyor", ROLE, PostKind::Post, None);
             h.tick();
             h.tick();
             assert!(h.tick().is_empty());
@@ -3566,11 +3541,11 @@ mod tests {
         fn the_roles_own_token_cap_goes_to_the_owner_at_once_saying_so() {
             let h = harness("max_tokens_per_day = 100");
             h.jobs.use_tokens(Some(100));
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.post("surveyor", ROLE, PostKind::Post, None);
             let [first] = h.tick().try_into().unwrap();
             h.store.stop_activation(first).unwrap();
             h.tick();
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.post("surveyor", ROLE, PostKind::Post, None);
             assert!(h.tick().is_empty());
             let [card] = to(&h, "owner").try_into().unwrap();
             assert!(
@@ -3602,9 +3577,8 @@ mod tests {
             let alert = raise(&h, AlertKind::Host, "host box", None);
             assert_eq!(alert.addressee, ROLE);
             assert!(to(&h, "owner").is_empty());
-            let mut members = h.store.members(alert.id).unwrap();
-            members.sort();
-            assert_eq!(members, ["flywheel", "yardd"]);
+            // `yardd` reads nothing, so is never subscribed.
+            assert_eq!(h.store.subscribers(alert.id).unwrap(), ["flywheel"]);
             let [row] = h.rows().try_into().unwrap();
             assert_eq!(row.subject, format!("post:{}", alert.id));
             // The role's reply is accepted, and to yardd.
@@ -3636,7 +3610,7 @@ mod tests {
         fn a_role_whose_activations_failed_twice_and_were_not_restarted_is_not_there() {
             let h = harness("[alerts]\nhost = \"flywheel\"\n");
             h.store.waiter_opened("switchyard", None).unwrap();
-            let root = h.post("surveyor", ROLE, PostKind::Note, None);
+            let root = h.post("surveyor", ROLE, PostKind::Post, None);
             h.tick();
             h.tick();
             assert!(h.tick().is_empty());
@@ -3653,12 +3627,12 @@ mod tests {
             );
             // Closing the failed alert is not a restart: the owner still has it.
             h.store
-                .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
+                .resolve_topic(failed.id, "switchyard", Some("Fixed the charter"))
                 .unwrap();
             let card = raise(&h, AlertKind::Host, "host other", None);
             assert_eq!(card.addressee, "owner");
             // Once the activation starts again on the subject, it can start.
-            h.post("owner", "", PostKind::Reply, Some(root));
+            h.post("owner", "", PostKind::Post, Some(root));
             h.jobs.hold(true);
             assert_eq!(h.tick().len(), 1);
             let alert = raise(&h, AlertKind::Host, "host third", None);
@@ -3669,16 +3643,16 @@ mod tests {
         fn a_start_that_launched_nothing_leaves_the_failed_alert_and_the_block_in_place() {
             let h = harness("[alerts]\nhost = \"flywheel\"\n");
             h.store.waiter_opened("switchyard", None).unwrap();
-            let root = h.post("surveyor", ROLE, PostKind::Note, None);
+            let root = h.post("surveyor", ROLE, PostKind::Post, None);
             h.tick();
             h.tick();
             assert!(h.tick().is_empty());
             let [failed] = to(&h, "switchyard").try_into().unwrap();
             h.store
-                .close_topic(failed.id, "switchyard", Some("Fixed the charter"))
+                .resolve_topic(failed.id, "switchyard", Some("Fixed the charter"))
                 .unwrap();
             // The activation starts again, but its job never launches.
-            h.post("owner", "", PostKind::Reply, Some(root));
+            h.post("owner", "", PostKind::Post, Some(root));
             h.jobs.fail_next_start(false);
             assert!(h.tick().is_empty());
             let card = raise(&h, AlertKind::Host, "host box", None);
@@ -3703,7 +3677,7 @@ mod tests {
         fn a_start_on_the_topic_ends_the_failed_alert_written_for_its_root_post() {
             let h = harness("[alerts]\nactivation_failed = \"switchyard\"\n");
             h.store.waiter_opened("switchyard", None).unwrap();
-            let root = h.post("owner", ROLE, PostKind::Note, None);
+            let root = h.post("owner", ROLE, PostKind::Post, None);
             h.jobs
                 .script(JobKind::Activation, JobState::Failed, JobOutput::None);
             let [first] = h.tick().try_into().unwrap();
@@ -3715,8 +3689,8 @@ mod tests {
             assert!(failed.body.starts_with("Flywheel failed twice on "));
             // The owner's reply starts the role on the same subject, written
             // as the topic: a topic and its root post are one.
-            h.post(ROLE, "", PostKind::Reply, Some(root));
-            h.post("owner", "", PostKind::Reply, Some(root));
+            h.post(ROLE, "", PostKind::Post, Some(root));
+            h.post("owner", "", PostKind::Post, Some(root));
             h.jobs.hold(true);
             let [third] = h.tick().try_into().unwrap();
             assert_eq!(h.row(third).subject, format!("topic:{root}"));
@@ -3770,12 +3744,15 @@ mod tests {
             );
             assert!(
                 h.store
-                    .members(card.id)
+                    .subscribers(card.id)
                     .unwrap()
                     .contains(&ROLE.to_string())
             );
             let answer = reply(&h, "owner", card.id);
-            assert_eq!(answer.addressee, ROLE);
+            assert_eq!(
+                (answer.addressee.as_str(), &answer.tags[..]),
+                ("all", &[ROLE.to_string()][..])
+            );
             // The owner has it: a second hand-on is refused.
             let again = h
                 .store
@@ -3783,7 +3760,7 @@ mod tests {
                 .unwrap_err();
             assert!(again.to_string().contains("already has"), "{again}");
             // Not on any other post.
-            let note = h.post("surveyor", "switchyard", PostKind::Note, None);
+            let note = h.post("surveyor", "switchyard", PostKind::Post, None);
             let other = h.store.hand_alert(note, "switchyard", "x").unwrap_err();
             assert!(other.to_string().contains("not an alert"), "{other}");
         }
@@ -3817,7 +3794,7 @@ mod tests {
                 !["switchyard", "surveyor"].contains(&taker.as_str()),
                 "{taker}"
             );
-            assert_eq!(reply(&h, "owner", card.id).addressee, taker);
+            assert_eq!(reply(&h, "owner", card.id).tags, [taker]);
         }
 
         #[test]
@@ -3884,7 +3861,7 @@ mod tests {
             let alert = raise(&h, AlertKind::ActivationFailed, "failed", None);
             let card = h.store.hand_alert(alert.id, "switchyard", "look").unwrap();
             h.store
-                .close_topic(alert.id, "switchyard", Some("Restarted it"))
+                .resolve_topic(alert.id, "switchyard", Some("Restarted it"))
                 .unwrap();
             assert_eq!(closing(&h, card.id).as_deref(), Some("Restarted it"));
             // Its time limit ends with it.
@@ -3912,11 +3889,11 @@ mod tests {
                 (cap.id, "switchyard"),
                 (main.id, ROLE),
             ] {
-                let refused = h.store.close_topic(root, by, None).unwrap_err();
+                let refused = h.store.resolve_topic(root, by, None).unwrap_err();
                 assert!(refused.to_string().contains("still open"), "{refused}");
             }
-            // The owner may.
-            h.store.close_topic(host.id, "owner", None).unwrap();
+            // yardd may.
+            h.store.resolve_topic(host.id, "yardd", None).unwrap();
             // A red main is a root its role replies on, and closes with the
             // clearing line.
             assert_eq!(reply(&h, ROLE, main.id).reply_to, Some(main.id));
@@ -3929,7 +3906,9 @@ mod tests {
             let h = harness("");
             h.store.waiter_opened("switchyard", None).unwrap();
             let failed = raise(&h, AlertKind::ActivationFailed, "failed", None);
-            h.store.close_topic(failed.id, "switchyard", None).unwrap();
+            h.store
+                .resolve_topic(failed.id, "switchyard", None)
+                .unwrap();
             let tools = h
                 .store
                 .new_post(&NewPost {
@@ -3941,22 +3920,7 @@ mod tests {
                     body: "tools_failed on box".to_string(),
                 })
                 .unwrap();
-            h.store.close_topic(tools.id, "switchyard", None).unwrap();
-        }
-
-        #[test]
-        fn the_idle_sweep_leaves_an_open_cause_alone() {
-            let h = harness("");
-            h.store.waiter_opened("switchyard", None).unwrap();
-            let alert = raise(&h, AlertKind::Host, "host box", None);
-            let card = h
-                .store
-                .hand_alert(alert.id, "switchyard", "needs hands")
-                .unwrap();
-            h.clock.advance(DAY * 60);
-            assert!(h.store.idle_close(1).unwrap().is_empty());
-            assert!(h.store.topic(alert.id).unwrap().open);
-            assert!(h.store.topic(card.id).unwrap().open);
+            h.store.resolve_topic(tools.id, "switchyard", None).unwrap();
         }
 
         #[test]
@@ -3969,7 +3933,7 @@ mod tests {
                 .hand_alert(alert.id, "switchyard", "needs hands")
                 .unwrap();
             h.store
-                .close_topic(owners.id, "owner", Some("Seen"))
+                .resolve_topic(owners.id, "yardd", Some("Seen"))
                 .unwrap();
             assert!(h.store.topic(alert.id).unwrap().open);
             h.clock.advance(DAY);
@@ -4018,12 +3982,9 @@ mod tests {
                 kind: PostKind::Decision,
                 ticket: Some(ticket),
                 reply_to: None,
-                body: body.to_string(),
+                body: format!("A ruling\n{body}"),
             };
-            self.store
-                .new_post_headed(&new, &[], &[], Some("A ruling"))
-                .unwrap()
-                .id
+            self.store.new_post(&new).unwrap().id
         }
 
         /// A park on `ticket` that ends `settled`: its activation's id.
@@ -4082,9 +4043,9 @@ mod tests {
         let t1 = ticket(&h.store, "one", &[]).id;
         let a = h.settled_park(t1);
         let b = h.settled_park(t1);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let [c] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.tick();
         let (a, b, c) = (h.row(a), h.row(b), h.row(c));
         assert!(a.session_id.is_some());
@@ -4153,49 +4114,42 @@ mod tests {
         let min = crate::config::MIN_PART_BYTES;
         let h = harness(&format!("subject_max_bytes = {min}"));
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(60));
-        let reply = |sender: &str, body: String, tags: &[String], cc: &[String]| {
+        let reply = |sender: &str, body: String, tags: &[String]| {
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(root),
                 body,
             };
             h.store
-                .write_post(&new, tags, cc, Some("talk"), (None, None), None, false)
+                .new_post_with(&new, tags, (None, None), None)
                 .unwrap()
         };
-        reply(
-            "surveyor",
-            "copy".to_string(),
-            &[],
-            &["switchyard".to_string()],
-        );
+        reply("surveyor", "tag".to_string(), &["switchyard".to_string()]);
         let mut tagged = Vec::new();
         for n in 0..12 {
             for m in 0..4 {
                 let sender = if m % 2 == 0 { "surveyor" } else { "switchyard" };
                 reply(
                     sender,
-                    format!("between us {n} {m} {}", "y".repeat(100)),
-                    &[],
+                    format!("between us {n} {m}\n{}", "y".repeat(100)),
                     &[],
                 );
             }
             tagged.push(reply(
                 "switchyard",
-                format!("flywheel: question {n} {}", "q".repeat(150)),
+                format!("flywheel: question {n}\n{}", "q".repeat(150)),
                 &[ROLE.to_string()],
-                &[],
             ));
         }
         h.jobs.hold(true);
@@ -4204,7 +4158,7 @@ mod tests {
         let new = section(&prompt, "What is new");
         for post in &tagged {
             assert!(
-                new.contains(&format!("### P-{} reply from switchyard", post.id)),
+                new.contains(&format!("### P-{} post from switchyard", post.id)),
                 "{new}"
             );
         }
@@ -4216,39 +4170,37 @@ mod tests {
     fn twenty_replies_to_all_are_twenty_lines_and_the_one_that_tags_the_role_is_whole() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [first] = h.tick().try_into().unwrap();
-        h.post(ROLE, "", PostKind::Reply, Some(root));
+        h.post(ROLE, "", PostKind::Post, Some(root));
         h.jobs.hold(false);
         h.tick();
         assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
         h.clock.advance(Duration::from_secs(60));
-        let reply = |sender: &str, body: String, tags: &[String], cc: &[String]| {
+        let reply = |sender: &str, body: String, tags: &[String]| {
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(root),
                 body,
             };
             h.store
-                .write_post(&new, tags, cc, Some("talk"), (None, None), None, false)
+                .new_post_with(&new, tags, (None, None), None)
                 .unwrap()
         };
-        // Surveyor copies switchyard in: a topic of three, whose replies go
-        // to all.
+        // Surveyor tags the role and switchyard in: a topic of three.
         let joining = reply(
             "surveyor",
             "switchyard knows the lanes".to_string(),
-            &[],
-            &["switchyard".to_string()],
+            &[ROLE.to_string(), "switchyard".to_string()],
         );
         let replies: Vec<crate::store::Post> = (0..20)
             .map(|n| {
                 let sender = if n % 2 == 0 { "surveyor" } else { "switchyard" };
-                reply(sender, format!("between us, point {n}"), &[], &[])
+                reply(sender, format!("between us, point {n}"), &[])
             })
             .collect();
         assert!(replies.iter().all(|post| post.addressee == "all"));
@@ -4256,7 +4208,6 @@ mod tests {
             "switchyard",
             "flywheel: which lane takes this?".to_string(),
             &[ROLE.to_string()],
-            &[],
         );
         h.jobs.hold(true);
         h.tick();
@@ -4264,19 +4215,19 @@ mod tests {
         let new = section(&prompt, "What is new");
         let lines: Vec<&str> = new
             .lines()
-            .filter(|line| line.starts_with("- P-") && line.contains(" reply from "))
+            .filter(|line| line.starts_with("- P-") && line.contains(" post from "))
             .collect();
         assert_eq!(lines.len(), 20, "{new}");
         for post in &replies {
-            assert!(new.contains(&format!("- P-{} reply", post.id)), "{new}");
+            assert!(new.contains(&format!("- P-{} post", post.id)), "{new}");
         }
         assert!(
-            new.contains(&format!("### P-{} reply from switchyard", tagged.id)),
+            new.contains(&format!("### P-{} post from switchyard", tagged.id)),
             "{new}"
         );
-        // Addressed to the role before switchyard joined: whole.
+        // Tagging the role: whole.
         assert!(
-            new.contains(&format!("### P-{} reply from surveyor", joining.id)),
+            new.contains(&format!("### P-{} post from surveyor", joining.id)),
             "{new}"
         );
         assert!(new.contains("which lane takes this?"), "{new}");
@@ -4326,7 +4277,7 @@ mod tests {
         let t1 = ticket(&h.store, "one", &[]).id;
         let t2 = ticket(&h.store, "two", &[]).id;
         h.settled_park(t1);
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         h.park(t2);
         let started = h.tick();
@@ -4338,7 +4289,7 @@ mod tests {
             .unwrap();
         let topic = started.iter().copied().find(|id| *id != a2).unwrap();
         h.writing(Some(topic));
-        let reply = h.post(ROLE, "", PostKind::Reply, Some(root));
+        let reply = h.post(ROLE, "", PostKind::Post, Some(root));
         h.writing(Some(a2));
         let opened = h.post_on(ROLE, "surveyor", t2);
         h.writing(None);
@@ -4383,7 +4334,7 @@ mod tests {
         };
         let decision = h
             .store
-            .new_post_with(&new, &[], &[], Some("A rule"), (None, None), Some(&asked))
+            .new_post_with(&new, &[], (None, None), Some(&asked))
             .unwrap()
             .id;
         let prompt = h.resumed_park(t1);
@@ -4396,11 +4347,11 @@ mod tests {
     fn a_changed_charter_reaches_a_resumed_session_whole_and_once() {
         let h = harness("");
         h.jobs.resumable();
-        let root = h.post("surveyor", ROLE, PostKind::Note, None);
+        let root = h.post("surveyor", ROLE, PostKind::Post, None);
         let turn = |h: &Harness| {
             h.jobs.hold(true);
             let [id] = h.tick().try_into().unwrap();
-            h.post(ROLE, "", PostKind::Reply, Some(root));
+            h.post(ROLE, "", PostKind::Post, Some(root));
             h.jobs.hold(false);
             h.tick();
             assert_eq!(h.row(id).end_reason, Some(EndReason::Waiting));
@@ -4411,9 +4362,9 @@ mod tests {
             "# Flywheel\n\nLand tickets, newest rule first.\n",
         )
         .unwrap();
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         turn(&h);
-        h.post("surveyor", "", PostKind::Reply, Some(root));
+        h.post("surveyor", "", PostKind::Post, Some(root));
         turn(&h);
         let [(_, first), (_, second)] = h.jobs.resumed().try_into().unwrap();
         assert!(first.contains("replaces the earlier one"), "{first}");
@@ -4558,7 +4509,7 @@ mod tests {
         };
         let fix = h
             .store
-            .new_post_with(&new, &[], &[], Some("A fix"), (None, None), Some(&asked))
+            .new_post_with(&new, &[], (None, None), Some(&asked))
             .unwrap()
             .id;
         let item = format!("P-{fix}");
@@ -4616,7 +4567,7 @@ mod tests {
         };
         let fix = h
             .store
-            .new_post_with(&new, &[], &[], Some("A fix"), (None, None), Some(&asked))
+            .new_post_with(&new, &[], (None, None), Some(&asked))
             .unwrap()
             .id;
         let prompt = h.resumed_park(t1);
@@ -4725,7 +4676,7 @@ mod tests {
     #[test]
     fn a_compaction_restore_recorded_is_counted_once_and_does_not_stop_the_activation() {
         let h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [id] = h.tick().try_into().unwrap();
         h.restore(id, "m1");
@@ -4749,10 +4700,10 @@ mod tests {
     #[test]
     fn a_compacted_end_restarts_once_and_a_second_gives_one_alert_with_the_writes() {
         let mut h = harness("");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         let [first] = h.tick().try_into().unwrap();
         h.writing(Some(first));
-        let wrote = h.post(ROLE, "surveyor", PostKind::Note, None);
+        let wrote = h.post(ROLE, "surveyor", PostKind::Post, None);
         // A write that is no row of `writes`: a miss it marked.
         let miss = h
             .store
@@ -4866,7 +4817,7 @@ mod tests {
     #[test]
     fn a_start_writes_the_hooks_and_the_window_into_the_job() {
         let h = harness("compact_window_tokens = 120000");
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         h.tick();
         let spec = h.jobs.started().last().unwrap().clone();
@@ -4905,7 +4856,7 @@ mod tests {
     fn the_cost_table_gives_compactions_per_session_and_counts_a_session_on_the_day_it_compacted() {
         let h = harness("activation_max_minutes = 2000");
         // One session compacts twice, another once, on one day.
-        h.post("surveyor", ROLE, PostKind::Note, None);
+        h.post("surveyor", ROLE, PostKind::Post, None);
         h.jobs.hold(true);
         let [one] = h.tick().try_into().unwrap();
         h.restore(one, "m1");
@@ -5041,7 +4992,7 @@ mod tests {
         fn running() -> (Harness, i64) {
             let h = harness("");
             h.jobs.hold(true);
-            h.post("surveyor", ROLE, PostKind::Note, None);
+            h.post("surveyor", ROLE, PostKind::Post, None);
             let [id] = h.tick().try_into().unwrap();
             let h = Harness {
                 store: h.store.with_activation(id, ROLE),

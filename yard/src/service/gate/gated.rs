@@ -42,6 +42,10 @@ pub struct Gated<'a> {
     pub retry: Duration,
     /// `limits.spend_factor` as the pass began with it (D-265-1).
     pub spend_factor: u32,
+    /// The repo this pass runs for, when launching is paused for it alone:
+    /// a job already running finishes, but no job starts after the pause
+    /// (settings.md, "A pause for one repo").
+    pub paused: &'a dyn Fn() -> Option<String>,
 }
 
 impl Gated<'_> {
@@ -264,6 +268,14 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.jobs.recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.jobs.supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.jobs.same_harness(job, model)
     }
@@ -359,6 +371,17 @@ impl Gated<'_> {
         spec: &JobSpec,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
+        if let Some(repo) = (self.paused)() {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused for {repo}, so the {} job waits for `yard resume --repo {repo}`",
+                    spec.kind
+                ),
+                held_by: HeldBy::RepoPaused(repo),
+            });
+        }
         self.brake(key, spec)?;
         let slot = takes_a_slot(spec.kind);
         let job = takes_a_job(spec.kind);

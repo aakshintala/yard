@@ -27,7 +27,7 @@ fn a_park_moved_to_the_owner_says_who_moved_it_and_why_with_both_controls() {
         first.starts_with(&format!("{id} stopped in build: ")),
         "{first}"
     );
-    assert_eq!(root.headline.as_deref(), Some(first));
+    assert_eq!(Some(root.headline().as_str()), Some(first));
     assert!(
         root.body.contains("Flywheel handed it to you at ")
             && root.body.contains(": only you can merge past it"),
@@ -242,6 +242,7 @@ fn each_reason_parks_to_its_default_taker() {
         ("workflow_edit", "switchyard"),
         // `[alerts] host`, whose default is switchyard (models.md M6).
         ("host_fit", "switchyard"),
+        ("no_issue", "flywheel"),
     ];
     for (reason, expected) in table {
         let id = ticket(&store, reason, &[]).id;
@@ -559,9 +560,12 @@ fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
         (replies[0].sender.as_str(), replies[0].detail.as_deref()),
         ("yardd", Some("seen: second"))
     );
-    assert_eq!(replies[0].headline.as_deref(), Some(PARK_SEEN_HEADLINE));
     assert_eq!(
-        store.post(root.id).unwrap().headline.as_deref(),
+        Some(replies[0].headline().as_str()),
+        Some(PARK_SEEN_HEADLINE)
+    );
+    assert_eq!(
+        Some(store.post(root.id).unwrap().headline().as_str()),
         Some("t-1 stopped in build: The build job failed")
     );
     // The same `seen` again posts nothing.
@@ -572,11 +576,11 @@ fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
     assert!(!store.topic(root.id).unwrap().open);
     let closed = store.topic(root.id).unwrap().replies.pop().unwrap();
     assert_eq!(
-        closed.headline.as_deref(),
+        Some(closed.headline().as_str()),
         Some("closed: the ticket parked again with pass_failed")
     );
     assert_eq!(
-        store.open_park(id).unwrap().unwrap().headline.as_deref(),
+        Some(store.open_park(id).unwrap().unwrap().headline().as_str()),
         Some("t-1 stopped in build: Yard itself failed three times on this")
     );
     assert_eq!(taker(&store, id, &row), "switchyard");
@@ -638,80 +642,36 @@ fn a_park_move_closes_the_topic_and_opens_one_to_the_new_taker() {
 }
 
 #[test]
-fn only_yardd_closes_a_park_topic_and_it_owes_the_taker_after_a_reply() {
+fn only_yardd_resolves_a_park_topic() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "ci_failed", "ci red");
     let root = store.open_park(id).unwrap().unwrap();
     for by in ["flywheel", "owner"] {
-        let error = store.close_topic(root.id, by, None).unwrap_err();
-        assert!(matches!(error, StoreError::ParkClosedByHand(_)), "{error}");
+        let error = store.resolve_topic(root.id, by, None).unwrap_err();
+        assert!(matches!(error, StoreError::Board(_)), "{error}");
+        assert!(
+            error.to_string().contains("a thread never closes"),
+            "{error}"
+        );
     }
     assert!(store.open_park(id).unwrap().is_some());
-    // The taker's reply leaves the debt with the taker.
+    // The taker's reply subscribes the taker.
     let reply = NewPost {
         sender: "flywheel".to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: Some(id),
         reply_to: Some(root.id),
         body: "looking".to_string(),
     };
     store.new_post(&reply).unwrap();
-    assert_eq!(
-        store.topic(root.id).unwrap().owes.as_deref(),
-        Some("flywheel")
-    );
-    // The park ends the topic.
-    store
-        .append_event(id, "unparked", &json!({"by": "flywheel"}))
-        .unwrap();
-    assert!(store.topic(root.id).unwrap().owes.is_none());
-}
-
-#[test]
-fn the_owner_reopens_a_closed_park_topic_and_it_owes_no_one() {
-    let (store, _) = store();
-    let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "ci_failed", "ci red");
-    let root = store.open_park(id).unwrap().unwrap();
+    assert!(store.topic(root.id).unwrap().is_subscribed("flywheel"));
+    // The park's end resolves the topic.
     store
         .append_event(id, "unparked", &json!({"by": "flywheel"}))
         .unwrap();
     assert!(!store.topic(root.id).unwrap().open);
-    store.reopen_topic(root.id, "owner", None).unwrap();
-    let topic = store.topic(root.id).unwrap();
-    assert!(topic.open);
-    assert_eq!(topic.owes, None);
-}
-
-#[test]
-fn a_reopened_park_is_owed_to_the_owner_from_the_post_that_tags_it_not_the_root() {
-    let (store, _) = store();
-    let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "ci_failed", "ci red");
-    let root = store.open_park(id).unwrap().unwrap();
-    store
-        .append_event(id, "unparked", &json!({"by": "flywheel"}))
-        .unwrap();
-    store.reopen_topic(root.id, "owner", None).unwrap();
-    let tag = store
-        .new_post_tagged(
-            &NewPost {
-                sender: "flywheel".to_string(),
-                addressee: None,
-                kind: PostKind::Reply,
-                ticket: Some(id),
-                reply_to: Some(root.id),
-                body: "Your call.".to_string(),
-            },
-            &["owner".to_string()],
-            &[],
-        )
-        .unwrap();
-    let topic = store.topic(root.id).unwrap();
-    assert!(topic.owed_by("owner"));
-    assert_eq!(topic.owed_since("owner").map(|post| post.id), Some(tag.id));
 }
 
 #[test]
@@ -882,7 +842,7 @@ fn a_park_with_long_seen_text_keeps_the_post_size_limit() {
 }
 
 #[test]
-fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
+fn a_card_shows_resolved_when_its_cause_ends_and_still_takes_posts() {
     let (store, _) = store();
     let key = "host lane-host";
     let post = store
@@ -898,13 +858,36 @@ fn a_card_the_owner_closed_and_reopened_closes_itself_when_its_cause_ends() {
         )
         .unwrap()
         .expect("a new card");
-    store.close_topic(post.id, OWNER, Some("done")).unwrap();
-    assert_eq!(store.open_card(key).unwrap(), None, "closed by the owner");
-    store.reopen_topic(post.id, OWNER, None).unwrap();
-    assert_eq!(store.open_card(key).unwrap(), Some(post.id), "reopened");
+    // The owner cannot resolve it: only its cause ending does.
+    let error = store
+        .resolve_topic(post.id, OWNER, Some("done"))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("a thread never closes"),
+        "{error}"
+    );
+    assert_eq!(store.open_card(key).unwrap(), Some(post.id));
     let closed = store.close_card(key, None, "It is back").unwrap();
     assert!(closed.is_some());
-    assert!(!store.topic(post.id).unwrap().open);
+    let topic = store.topic(post.id).unwrap();
+    assert!(!topic.open, "resolved");
+    let last = topic.replies.last().unwrap();
+    assert!(crate::store::resolves(last), "{last:?}");
+    assert_eq!(last.body, "It is back");
+    // A resolved thread is not closed: a post still lands in it.
+    store
+        .new_post(&NewPost {
+            sender: OWNER.into(),
+            addressee: None,
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: Some(post.id),
+            body: "Thanks".into(),
+        })
+        .unwrap();
+    let topic = store.topic(post.id).unwrap();
+    assert_eq!(topic.replies.len(), 2);
+    assert!(!topic.open, "it stays resolved");
 }
 
 #[test]
@@ -1252,7 +1235,7 @@ fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
         .new_post(&NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(id),
             reply_to: None,
             body: "older".to_string(),
@@ -1262,7 +1245,7 @@ fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
         .new_post(&NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(id),
             reply_to: None,
             body: "newer".to_string(),
@@ -1276,12 +1259,11 @@ fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
         .into_iter()
         .find(|post| post.body == MOVE_LINE)
         .expect("the move line");
-    assert_eq!(line.kind, PostKind::Reply);
+    assert_eq!(line.kind, PostKind::Post);
     assert_eq!(line.reply_to, Some(root.id));
     assert_eq!(line.topic, Some(root.id));
     assert_eq!(line.ticket, Some(id));
     assert_eq!(line.sender, "yardd");
-    assert!(line.quiet);
     assert_ne!(line.topic, Some(older.id));
     assert_eq!(store.topic_root(line.id).unwrap().id, root.id);
 }
@@ -1297,7 +1279,7 @@ fn a_lane_wait_move_opens_a_topic_when_the_ticket_has_none() {
         .new_post(&NewPost {
             sender: "flywheel".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: Some(other),
             reply_to: None,
             body: "elsewhere".to_string(),
@@ -1311,11 +1293,10 @@ fn a_lane_wait_move_opens_a_topic_when_the_ticket_has_none() {
         .into_iter()
         .find(|post| post.body == MOVE_LINE)
         .expect("the move line");
-    assert_eq!(line.kind, PostKind::Note);
+    assert_eq!(line.kind, PostKind::Post);
     assert_eq!(line.ticket, Some(id));
     assert_eq!(line.reply_to, None);
     assert_eq!(line.topic, None);
-    assert!(line.quiet);
     assert_eq!(store.topic_root(line.id).unwrap().id, line.id, "a root");
 }
 
@@ -1362,4 +1343,268 @@ fn a_lane_wait_move_line_shows_short_host_names_and_masks_long_ones() {
         .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
         .expect("placement.moved");
     assert_eq!(moved.payload["from"], "long-host");
+}
+
+#[test]
+fn t941_status_counts_one_open_park_per_open_ticket() {
+    let (store, _) = store();
+    // A park that arrives after the ticket closed (a late job end) is
+    // not a park the ticket is in.
+    let closed = ticket(&store, "late", &[]).id;
+    store.close_ticket(closed).unwrap();
+    park(&store, closed, "job_failed", "late");
+    // Two open park topics on one open ticket (as an old store holds):
+    // one line, the newest.
+    let open = ticket(&store, "twice", &[]).id;
+    park(&store, open, "ci_failed", "red");
+    store
+        .yardd_post(
+            Some(open),
+            "flywheel",
+            PostKind::Park,
+            None,
+            ("t-2 stopped in build: older", None),
+            "older",
+        )
+        .unwrap();
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![open]);
+}
+
+/// The open `park` roots of `ticket`.
+fn open_park_roots(store: &Store, ticket: TicketId) -> i64 {
+    store
+        .conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM posts r WHERE r.kind = 'park' AND r.ticket = ?1
+                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})"
+            ),
+            [ticket.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A second open park root on `ticket`, as an old store holds.
+fn stale_root(store: &Store, ticket: TicketId) {
+    store
+        .yardd_post(
+            Some(ticket),
+            "flywheel",
+            PostKind::Park,
+            None,
+            ("stopped in build: older", None),
+            "older",
+        )
+        .unwrap();
+}
+
+#[test]
+fn t941_a_ticket_parked_unparked_and_parked_again_shows_once() {
+    let (store, _) = store();
+    let id = ticket(&store, "again", &[]).id;
+    park(&store, id, "ci_failed", "red");
+    store
+        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    park(&store, id, "job_failed", "again");
+    let parks = store.parks().unwrap();
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    assert_eq!(parks[0].reason, "job_failed");
+    assert_eq!(open_park_roots(&store, id), 1);
+}
+
+#[test]
+fn t941_closing_or_unparking_resolves_every_open_park_of_the_ticket() {
+    let (store, _) = store();
+    let unparked = ticket(&store, "unparked", &[]).id;
+    park(&store, unparked, "ci_failed", "red");
+    stale_root(&store, unparked);
+    assert_eq!(open_park_roots(&store, unparked), 2);
+    store
+        .append_event(unparked, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    assert_eq!(open_park_roots(&store, unparked), 0);
+
+    let closed = ticket(&store, "closed", &[]).id;
+    park(&store, closed, "ci_failed", "red");
+    stale_root(&store, closed);
+    assert_eq!(open_park_roots(&store, closed), 2);
+    store.close_ticket(closed).unwrap();
+    assert_eq!(open_park_roots(&store, closed), 0);
+    assert!(store.parks().unwrap().is_empty());
+}
+
+#[test]
+fn t941_a_park_on_a_closed_ticket_is_resolved_at_once() {
+    let (store, _) = store();
+    let id = ticket(&store, "late", &[]).id;
+    store.close_ticket(id).unwrap();
+    park(&store, id, "job_failed", "late");
+    assert_eq!(open_park_roots(&store, id), 0);
+    assert!(store.parks().unwrap().is_empty());
+}
+
+#[test]
+fn t941_the_stale_park_pass_leaves_one_open_park_per_open_ticket() {
+    let (store, _) = store();
+    let closed = ticket(&store, "closed", &[]).id;
+    store.close_ticket(closed).unwrap();
+    stale_root(&store, closed);
+    stale_root(&store, closed);
+    let open = ticket(&store, "open", &[]).id;
+    park(&store, open, "ci_failed", "red");
+    stale_root(&store, open);
+    let newest = store.open_park(open).unwrap().unwrap().id;
+
+    store.resolve_stale_parks().unwrap();
+
+    assert_eq!(open_park_roots(&store, closed), 0);
+    assert_eq!(open_park_roots(&store, open), 1);
+    assert_eq!(store.open_park(open).unwrap().unwrap().id, newest);
+    let parks = store.parks().unwrap();
+    assert_eq!(parks.len(), 1);
+    assert_eq!(parks[0].topic, newest);
+    // Run again on a clean store, it writes nothing.
+    let posts: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+        .unwrap();
+    store.resolve_stale_parks().unwrap();
+    let again: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(posts, again);
+}
+
+/// A ticket with a released stop and open park topics, as an unpark before
+/// the repair left it: the older topic of two, or both.
+fn unparked_with_open_roots(store: &Store, name: &str, roots: usize) -> TicketId {
+    let id = ticket(store, name, &[]).id;
+    park(store, id, "ci_failed", "red");
+    store
+        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    for _ in 0..roots {
+        stale_root(store, id);
+    }
+    id
+}
+
+#[test]
+fn t941_a_resolved_newest_park_supersedes_an_older_open_one() {
+    let (store, _) = store();
+    let id = ticket(&store, "older", &[]).id;
+    park(&store, id, "ci_failed", "red");
+    stale_root(&store, id);
+    let newest = store.open_park(id).unwrap().unwrap().id;
+    store.resolve_topic(newest, YARDD, Some("done")).unwrap();
+    assert_eq!(open_park_roots(&store, id), 1);
+    // The older topic is open, the newest is not: not parked.
+    assert!(store.parks().unwrap().is_empty());
+
+    store.resolve_stale_parks().unwrap();
+
+    assert_eq!(open_park_roots(&store, id), 0);
+    assert!(store.parks().unwrap().is_empty());
+}
+
+#[test]
+fn t941_a_ticket_unparked_before_the_repair_is_not_parked() {
+    let (store, _) = store();
+    let one = unparked_with_open_roots(&store, "one", 1);
+    let two = unparked_with_open_roots(&store, "two", 2);
+    // A ticket still parked beside them stays.
+    let parked = ticket(&store, "parked", &[]).id;
+    park(&store, parked, "job_failed", "again");
+    assert_eq!(open_park_roots(&store, one), 1);
+    assert_eq!(open_park_roots(&store, two), 2);
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![parked]);
+
+    store.resolve_stale_parks().unwrap();
+
+    assert_eq!(open_park_roots(&store, one), 0);
+    assert_eq!(open_park_roots(&store, two), 0);
+    assert_eq!(open_park_roots(&store, parked), 1);
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![parked]);
+}
+
+/// Opening the store, with no call of the pass, repairs a dirty store, and
+/// opening it again writes nothing.
+#[test]
+fn t941_opening_the_store_resolves_stale_parks_once() {
+    let dir = crate::testing::TempDir::new("parks", "t941-open");
+    let dir = dir.to_path_buf();
+    std::fs::create_dir_all(dir.join("backups")).unwrap();
+    let file =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let clock: std::sync::Arc<dyn crate::ports::clock::Clock> = std::sync::Arc::new(
+        crate::ports::clock::fake::FakeClock::new(crate::types::Timestamp(1_000)),
+    );
+    let (closed, twice, released, live) = {
+        let store = Store::open_configured(&file, clock.clone()).unwrap();
+        let closed = ticket(&store, "closed", &[]).id;
+        store.close_ticket(closed).unwrap();
+        stale_root(&store, closed);
+        let twice = ticket(&store, "twice", &[]).id;
+        park(&store, twice, "ci_failed", "red");
+        stale_root(&store, twice);
+        let released = unparked_with_open_roots(&store, "released", 1);
+        let live = ticket(&store, "live", &[]).id;
+        park(&store, live, "job_failed", "again");
+        assert_eq!(open_park_roots(&store, closed), 1);
+        assert_eq!(open_park_roots(&store, twice), 2);
+        assert_eq!(open_park_roots(&store, released), 1);
+        (closed, twice, released, live)
+    };
+
+    let store = Store::open_configured(&file, clock.clone()).unwrap();
+    assert_eq!(open_park_roots(&store, closed), 0);
+    assert_eq!(open_park_roots(&store, twice), 1);
+    assert_eq!(open_park_roots(&store, released), 0);
+    assert_eq!(open_park_roots(&store, live), 1);
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![twice, live]);
+    let posts = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+            .unwrap()
+    };
+    let before = posts(&store);
+    drop(store);
+
+    let again = Store::open_configured(&file, clock).unwrap();
+    assert_eq!(posts(&again), before);
+}
+
+/// A block, edit, hold, mark, note or priority change written after a
+/// questions park leaves it the last record, so `yard answer` finds it.
+#[test]
+fn the_last_record_looks_past_a_block_and_the_other_triage_records() {
+    for name in [
+        "ticket.blocked",
+        "ticket.unblocked",
+        "ticket.edited",
+        "ticket.merge_hold",
+        "ticket.marked",
+        "ticket.notes",
+        "ticket.priority",
+    ] {
+        let (store, _) = store();
+        let id = ticket(&store, "one", &[]).id;
+        park(&store, id, "questions", "q");
+        store.append_event(id, name, &json!({})).unwrap();
+        let events = store.events(id).unwrap();
+        assert_eq!(events.last().unwrap().name, name);
+        assert_eq!(
+            last_record(&events).unwrap().name,
+            "parked",
+            "{name} hides the park"
+        );
+    }
 }

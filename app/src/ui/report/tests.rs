@@ -379,8 +379,10 @@ fn home_opens_reports_on_iphone_and_on_the_mac() {
     let mut rt = runtime(&fake, kept(KEPT), WIDE);
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
-    assert!(has(&rt, "side-reports"));
-    rt.click("side-reports");
+    assert!(has(&rt, "home-reports"));
+    rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-reports"));
+    rt.frame(1.0 / 60.0);
+    rt.click("home-reports");
     until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Reports(_))));
 }
 

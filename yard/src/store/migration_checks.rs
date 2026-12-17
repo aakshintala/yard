@@ -13,8 +13,45 @@ use super::MIGRATIONS;
 /// Columns a migration drops on purpose: `(migration, table, column, why)`.
 /// A table a migration drops on purpose lists each of its columns.
 const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
-    // Empty since the squash into `0000_baseline` (t-603).
+    (
+        "202612160641_subscriptions",
+        "topic_members",
+        "topic",
+        MEMBERS,
+    ),
+    (
+        "202612160641_subscriptions",
+        "topic_members",
+        "name",
+        MEMBERS,
+    ),
+    (
+        "202612160641_subscriptions",
+        "topic_members",
+        "since",
+        MEMBERS,
+    ),
+    (
+        "202612160641_subscriptions",
+        "topic_members",
+        "added_by",
+        MEMBERS,
+    ),
+    (
+        "202612160641_subscriptions",
+        "topic_members",
+        "muted",
+        MEMBERS,
+    ),
+    ("202612161300_post_kinds", "posts", "headline", HEADLINE),
 ];
+
+/// Why `posts.headline` goes: the first line of a post is its headline,
+/// and a headline given apart was folded into the body (t-695).
+const HEADLINE: &str = "a post's headline is its body's first line, folded in";
+
+/// Why `topic_members` goes: its unmuted rows are `subscriptions` now (t-696).
+const MEMBERS: &str = "a thread's members became its subscribers, muted ones dropped";
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[];

@@ -25,6 +25,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -33,7 +34,7 @@ fn conflicting_after_review(world: &World, ticket: TicketId) -> Report {
 
 #[test]
 fn a_conflict_at_the_merge_step_three_times_gets_three_repairs_and_no_park() {
-    let world = World::new();
+    let world = World::publish_first();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
@@ -175,10 +176,14 @@ fn repaired_to_done(
     };
     let mut conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.merge = measure;
+    let repo = conductor.repo_mut();
+    repo.merge_full_review_lines = measure.limit;
+    repo.merge_uncounted = measure.uncounted;
+    repo.merge_always_full = measure.always_full;
     let report = conductor.run(ticket).unwrap();
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(times(world, ticket, "merge.repaired"), 1);
@@ -209,7 +214,7 @@ fn reviews_run(world: &World) -> (usize, usize, usize) {
 
 #[test]
 fn a_resolution_that_keeps_both_sides_records_nothing_added_or_dropped_and_gets_the_merge_review() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = repaired_to_done(
         &world,
         MergeMeasure::default(),
@@ -245,7 +250,7 @@ fn a_resolution_past_a_measure_gets_the_code_and_behaviour_reviews_and_no_merge_
         ("binary", vec![], &["src/widget.rs"], 0, 0),
     ];
     for (full, remerged, binary, added, dropped) in cases {
-        let world = World::new();
+        let world = World::publish_first();
         let ticket = repaired_to_done(&world, MergeMeasure::default(), (remerged, binary, vec![]));
         let resolved = last_resolved(&world, ticket);
         assert_eq!(resolved["full"], full, "{resolved}");
@@ -268,7 +273,7 @@ fn the_repo_s_globs_leave_a_file_out_of_the_counts_or_make_any_change_to_it_full
         added: 500,
         removed: 500,
     };
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = repaired_to_done(&world, measure.clone(), (vec![lock], &[], vec![]));
     let resolved = last_resolved(&world, ticket);
     assert_eq!(
@@ -283,7 +288,7 @@ fn the_repo_s_globs_leave_a_file_out_of_the_counts_or_make_any_change_to_it_full
         added: 1,
         removed: 0,
     };
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = repaired_to_done(&world, measure, (vec![doc], &[], vec![]));
     assert_eq!(last_resolved(&world, ticket)["full"], "always_full");
     assert_eq!(reviews_run(&world), (2, 2, 0));
@@ -291,7 +296,7 @@ fn the_repo_s_globs_leave_a_file_out_of_the_counts_or_make_any_change_to_it_full
 
 #[test]
 fn the_merge_review_lists_what_the_resolution_undid_under_who_made_it() {
-    let world = World::new();
+    let world = World::publish_first();
     let undone = vec![
         Undone {
             file: "src/widget.rs".to_string(),
@@ -370,7 +375,7 @@ fn the_third_and_sixth_repair_on_a_ticket_each_report_to_the_taker_of_merge_conf
             .read_posts(&PostFilter {
                 addressee: "flywheel",
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()
@@ -417,7 +422,7 @@ fn a_third_repair_whose_report_cannot_be_made_is_not_recorded_and_reports_once_r
             .read_posts(&PostFilter {
                 addressee: "flywheel",
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()
@@ -704,6 +709,7 @@ pub(super) fn file_world(name: &str) -> (World, rusqlite::Connection) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        pipelines: Default::default(),
     };
     (world, rusqlite::Connection::open(&path).unwrap())
 }
@@ -948,6 +954,7 @@ fn an_edit_between_the_brief_and_the_start_reaches_the_job() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1063,7 +1070,7 @@ fn edit_at<'a>(
 /// and the brief holds the new one.
 #[test]
 fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
     world.run(ticket);
@@ -1091,6 +1098,7 @@ fn an_edit_before_a_merge_review_starts_leaves_the_reviewer_one_title() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1139,6 +1147,7 @@ fn an_edit_while_the_pr_opens_reaches_its_title() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -1189,6 +1198,7 @@ fn an_edit_before_a_check_starts_reaches_the_check_and_its_start_names_the_revis
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1244,6 +1254,7 @@ fn a_job_whose_inputs_were_written_for_an_older_revision_is_discarded_not_starte
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1327,6 +1338,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         queue: LEASE / 2,
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+        paused: &|| None,
         need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);

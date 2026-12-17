@@ -136,13 +136,34 @@ impl Dispatcher {
                     Some(_) => None,
                     None => pinned(&self.store.events(id)?, &self.config),
                 };
+                // The repo's `host_for_label` now keeps it off the host it is
+                // placed on or holds a claim on (set, or changed, since): it
+                // waits there, and its worktree is not moved from under it. A
+                // pass already running is not interrupted, and a close runs.
+                if !closing.contains(&id)
+                    && !busy.contains(&id)
+                    && let Some(on) = host.clone().or_else(|| pinned.clone())
+                    && self.config.hosts.contains_key(&on)
+                    && let Some(why) = kind_rule(&self.config, &ticket)
+                        .bars_placed(&on, host_kind(&self.config, &self.shared, &on))
+                {
+                    if !backing_off {
+                        let row = match state.launch_paused(&ticket.repo) {
+                            true => paused_row(id)?,
+                            false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
+                        };
+                        rows.push((id, row));
+                    }
+                    unplaced.insert(id, (ticket.repo.clone(), why));
+                    continue;
+                }
                 match pinned {
                     // Its host left the config: it waits, as on a host that is
                     // down, and is never run here instead.
                     Some(on) if !self.config.hosts.contains_key(&on) => {
                         let why = not_in_hosts(id, &on);
                         if !backing_off {
-                            let row = match state.paused {
+                            let row = match state.launch_paused(&ticket.repo) {
                                 true => paused_row(id)?,
                                 false => Some(Waiting::new(Reason::Host).on(&on).detail(&why)),
                             };
@@ -207,7 +228,7 @@ impl Dispatcher {
                             Err(why) => {
                                 let placed = keys.get(&id).is_some_and(|key| !key.unplaced);
                                 if !backing_off {
-                                    let row = match state.paused {
+                                    let row = match state.launch_paused(&ticket.repo) {
                                         true => paused_row(id)?,
                                         false => Some(why.waiting(placed)),
                                     };
@@ -247,7 +268,7 @@ impl Dispatcher {
                 if backing_off {
                     continue;
                 }
-                if state.paused {
+                if state.launch_paused(&ticket.repo) {
                     rows.push((id, paused_row(id)?));
                     continue;
                 }
@@ -287,6 +308,10 @@ impl Dispatcher {
                 {
                     // Its own pass, running, records its own waits.
                     let row = self.refusal_row(why, id, &keys, &lane_given, taking.contains(&id));
+                    // A lane wait the repo's `host_for_label` kept on one
+                    // kind of host says so (worker.md section 6).
+                    let rule = kind_rule(&self.config, &ticket);
+                    let row = row.map(|row| kinds::with_lane_note(&rule, row));
                     rows.push((id, row));
                 }
                 if let Ok(on) = &admitted
@@ -391,8 +416,9 @@ impl Dispatcher {
     }
 
     /// `waiting`, the tickets that need a lane to start, in the order lanes
-    /// go to them (worker.md section 6a): urgent first, a red main's fix
-    /// first within it; then by effective milestone rank for the rest, then
+    /// go to them (worker.md section 6a): a red main's fix first, urgent
+    /// tickets included (DECISION-t-863-1), then urgent; then by effective
+    /// milestone rank for the rest, then
     /// `normal` before `low` (order.md section 3); then a ticket already placed, and not
     /// parked, ahead of one not yet placed, whether its claim is live or
     /// lapsed, the one that has waited longest first (since its last

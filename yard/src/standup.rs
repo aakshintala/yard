@@ -3,12 +3,18 @@
 //! its brief is the activation brief with `briefs/standup.md` and the
 //! stand-up's ask in place of the ask. Its token, under identities
 //! enforcement, permits a reply in the topic and reads; the chair's also
-//! the ledger commands, the summary and the close.
+//! the ledger commands, the summary and the resolve.
+//!
+//! Holds: The stand-up opened from the runs of one tick; the stand-up's brief
+//! part and what its token may run.
+//!
+//! Edit it for: How a stand-up opens and what its token may run
+//! (`docs/design/roles.md`, section 4).
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
-    ActivationCommand, CloseArgs, Command, ExportArgs, JournalCommand, LedgerCommand,
-    LessonCommand, PostArgs, TicketCommand,
+    ActivationCommand, Command, ExportArgs, JournalCommand, LedgerCommand, LessonCommand, PostArgs,
+    ResolveArgs, TicketCommand,
 };
 use crate::store::{OWNER, PostKind, Store, standup_name};
 
@@ -117,21 +123,20 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
     }
     let allowed = match command {
         Command::Post(PostArgs {
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             reply_to: Some(id),
             reach: None,
             ..
         }) => in_topic(*id),
         Command::Post(PostArgs {
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             to,
             reply_to: None,
             reach: None,
             tags,
-            cc,
             ..
-        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty() && cc.is_empty(),
-        Command::Close(CloseArgs { id, .. }) => chair && in_topic(*id),
+        }) => chair && to.len() == 1 && to[0] == OWNER && tags.is_empty(),
+        Command::Resolve(ResolveArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,
     };

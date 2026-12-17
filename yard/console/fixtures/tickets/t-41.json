@@ -61,8 +61,8 @@
     {
       "from": 1796216280000,
       "name": "Build",
-      "outcome": "Waiting on CI",
-      "state": "now",
+      "outcome": "PR #5302 opened",
+      "state": "done",
       "steps": [
         {
           "at": 1796216280000,
@@ -129,7 +129,16 @@
           "source": "yardd",
           "stands_out": null,
           "text": "PR #5302 opened"
-        },
+        }
+      ],
+      "to": 1796216280000
+    },
+    {
+      "from": 1796216280000,
+      "name": "Review round 1",
+      "outcome": "In review",
+      "state": "now",
+      "steps": [
         {
           "at": 1796216280000,
           "finding": null,
@@ -139,13 +148,13 @@
           "run": null,
           "source": "yardd",
           "stands_out": null,
-          "text": "Waiting on CI"
+          "text": "In review"
         }
       ],
       "to": null
     }
   ],
-  "position": "waiting on CI",
+  "position": "in review",
   "pr": 5302,
   "pr_url": "https://github.com/example/fiber/pull/5302",
   "priority": "normal",

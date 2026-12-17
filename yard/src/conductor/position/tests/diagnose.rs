@@ -39,16 +39,19 @@ fn the_common_path_advances_one_step_per_event() {
     ];
 
     let mut events = Vec::new();
-    assert_eq!(at(&events, None), Position::Run(Step::Claim));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Claim));
     for (event, next) in path {
         events.push(event);
         let pr = events.contains(&Event::PrOpened { pr: PrNumber(5) });
-        assert_eq!(at(&events, pr.then_some(&green)), Position::Run(next));
+        assert_eq!(
+            at_published(&events, pr.then_some(&green)),
+            Position::Run(next)
+        );
     }
     events.push(Event::AfterMerge {
         unblocked: vec![TicketId(2)],
     });
-    assert_eq!(at(&events, None), Position::Finished);
+    assert_eq!(at_published(&events, None), Position::Finished);
 }
 
 #[test]
@@ -63,13 +66,19 @@ fn an_adopted_head_waits_on_ci_again_even_when_ci_passed_on_it_before() {
         rewritten: false,
         abandoned: None,
     });
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::Check)
+    );
     events.push(Event::Checked {
         job: JobId(9),
         commit: sha("c1"),
         receipt: None,
     });
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::WaitCi)
+    );
 }
 
 #[test]
@@ -81,6 +90,7 @@ fn a_bug_is_diagnosed_before_it_is_built() {
         job: JobId(1),
         report: "logs/job-1.log".to_string(),
         verdict: None,
+        host_refused: None,
         node: None,
     });
     assert_eq!(bug(&events), Position::Run(Step::Build));
@@ -91,6 +101,7 @@ fn diagnosed(job: i64, verdict: Diagnosis) -> Event {
         job: JobId(job),
         report: format!("logs/job-{job}.log"),
         verdict: Some(verdict),
+        host_refused: None,
         node: None,
     }
 }
@@ -132,6 +143,7 @@ fn a_diagnosis_record_without_a_verdict_reads_as_confirmed() {
             command: Some("cargo test a".to_string()),
             local: false,
             ci_job: Some("check-macos".to_string()),
+            host: None,
             written: false,
             test_patch: None,
         },
@@ -284,6 +296,7 @@ fn platform_only(ci_job: Option<&str>) -> Event {
             command: None,
             local: false,
             ci_job: ci_job.map(str::to_string),
+            host: None,
             written: false,
             test_patch: None,
         },
@@ -390,7 +403,12 @@ fn a_platform_only_fix_waits_on_its_ci_job_succeeding() {
         Event::PrOpened { pr: PrNumber(5) },
     ];
     let bug = |events: &[Event], read: &PrRead| {
-        position(TicketKind::Bug.into(), events, Some(read)).position
+        position(
+            Shape::from(TicketKind::Bug).on(publish_first()),
+            events,
+            Some(read),
+        )
+        .position
     };
     let stop = |conclusion: &str| {
         park(
@@ -472,10 +490,129 @@ fn a_platform_only_fix_waits_on_its_ci_job_succeeding() {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         },
     );
     events.truncate(7);
     assert_eq!(bug(&events, &read_with(&[])), Position::Run(Step::WaitCi));
+}
+
+/// A platform-only cause the diagnosis proves on `host`, which the
+/// conductor marked the ticket for, or `refused` it.
+fn on_host(refused: Option<&str>) -> Event {
+    let Event::Diagnosed {
+        job,
+        report,
+        verdict: Some(Diagnosis::Confirmed {
+            file, line, test, ..
+        }),
+        node,
+        ..
+    } = platform_only(None)
+    else {
+        unreachable!()
+    };
+    Event::Diagnosed {
+        job,
+        report,
+        verdict: Some(Diagnosis::Confirmed {
+            file,
+            line,
+            test,
+            command: None,
+            local: false,
+            ci_job: None,
+            host: Some("mac".to_string()),
+            written: false,
+            test_patch: None,
+        }),
+        host_refused: refused.map(str::to_string),
+        node,
+    }
+}
+
+/// t-823, review-rounds.md section 2c: a cause proven on a host the
+/// ticket was marked for builds with no CI job, and through the CI wait
+/// with no proof job; a refused mark parks `no_ci_job` at `diagnose`
+/// naming why, and an unpark that waives the proof builds.
+#[test]
+fn a_platform_only_cause_on_a_marked_host_builds_and_a_refused_one_parks() {
+    let bug = |events: &[Event]| position(TicketKind::Bug.into(), events, None).position;
+    let events = vec![claimed(), asked(&[]), on_host(None)];
+    assert_eq!(bug(&events), Position::Run(Step::Build));
+    let facts = Facts::fold(&events);
+    assert!(!facts.proof_needed);
+    assert_eq!(facts.proof_job(), None);
+
+    let why = "the diagnosis names host mac, and t-1 was not marked for it: mac does not list r";
+    let mut events = vec![claimed(), asked(&[]), on_host(Some(why))];
+    assert_eq!(
+        bug(&events),
+        park(
+            Step::Diagnose,
+            ParkReason::NoCiJob,
+            format!("reproduces only where the local check does not run; {why}"),
+        )
+    );
+    events.push(parked(Step::Diagnose, ParkReason::NoCiJob));
+    events.push(unparked_proof(None, true));
+    assert_eq!(bug(&events), Position::Run(Step::Build));
+}
+
+/// t-823: a host diagnosis clears `proof_needed`; a role who names a CI
+/// job in its place (after the mark changed) makes that job the proof
+/// again, so a skipped or absent job cannot pass the wait.
+#[test]
+fn a_ci_job_named_in_place_of_a_host_proof_is_required_again() {
+    let host = Facts::fold(&[claimed(), asked(&[]), on_host(None)]);
+    assert!(!host.proof_needed);
+    assert_eq!(host.proof_host.as_deref(), Some("mac"));
+
+    let named = Facts::fold(&[
+        claimed(),
+        asked(&[]),
+        on_host(None),
+        unparked_proof(Some("check-macos"), false),
+    ]);
+    assert!(named.proof_needed);
+    assert_eq!(named.proof_host, None);
+    assert_eq!(named.proof_job(), Some("check-macos"));
+}
+
+/// D-823-11: a hand mark naming the host a refused diagnosis chose mends
+/// the refusal and makes that host the proof, so the check on it proves the
+/// fix and one on another host does not; a hand mark naming another host
+/// leaves the refusal.
+#[test]
+fn a_hand_mark_for_the_refused_host_makes_it_the_proof() {
+    let marked = |host: &str| Event::Other {
+        name: crate::store::TICKET_MARKED.to_string(),
+        payload: serde_json::json!({"by": "surveyor", "host": host}),
+    };
+    let why = "the diagnosis names host mac, and t-1 was already marked for linux";
+    let refused = vec![claimed(), asked(&[]), on_host(Some(why))];
+    let facts = Facts::fold(&refused);
+    assert!(facts.proof_needed);
+    assert_eq!(facts.proof_host, None);
+
+    let mut other = refused.clone();
+    other.push(marked("linux"));
+    let facts = Facts::fold(&other);
+    assert_eq!(facts.host_refused.as_deref(), Some(why));
+    assert_eq!(facts.proof_host, None);
+
+    let mut mended = refused.clone();
+    mended.push(marked("mac"));
+    let facts = Facts::fold(&mended);
+    assert_eq!(facts.host_refused, None);
+    assert!(!facts.proof_needed);
+    // The check on mac is the proof; the guard parks a check on any host
+    // the mark does not name. The guard is `check_step`, in drive, so the
+    // checks themselves run in tests/end_to_end/diagnose_hosts.rs,
+    // `a_hand_mark_mending_a_refusal_makes_the_check_on_that_host_the_proof`:
+    // a pass on the other host is refused the ticket, a mark moved off mac
+    // parks the check with no Check job, and the check on mac runs.
+    assert_eq!(facts.proof_host.as_deref(), Some("mac"));
 }

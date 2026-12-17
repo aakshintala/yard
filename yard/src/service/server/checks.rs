@@ -18,17 +18,18 @@ pub(super) fn refuse_reserved(command: &Command) -> Result<(), CliError> {
     let board = matches!(
         command,
         Command::Post(crate::cli::PostArgs { .. })
-            | Command::Close(_)
+            | Command::Resolve(_)
             | Command::React(_)
             | Command::Work { .. }
             | Command::Topic { .. }
     );
-    // A park's topic is closed by the store when the park ends, never by a
-    // caller who names yardd: that would leave the ticket stopped and
-    // unlisted.
-    if matches!(command, Command::Close(CloseArgs { by, .. }) if by == "yardd") {
+    // `yardd` resolves its own threads when their causes end, never at a
+    // caller's word.
+    if matches!(command, Command::Resolve(ResolveArgs { by, .. }) if by == "yardd") {
         return Err(CliError::Service(
-            "yardd takes no close from yardd on the socket; yardd closes its own topics".into(),
+            "yardd takes no resolve from yardd on the socket; yardd resolves its own threads \
+             when their causes end"
+                .into(),
         ));
     }
     // A ticket yardd filed is its own failure report and gets no note: like
@@ -166,7 +167,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::Settings
         | Command::Status(_)
         | Command::Read(crate::cli::ReadArgs { .. })
-        | Command::Close(_)
+        | Command::Resolve(_)
         | Command::React(_)
         | Command::Wait(_)
         | Command::Work { .. }
@@ -204,6 +205,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::GhToken(_)
         | Command::Credential(_)
         | Command::Waits(_)
+        | Command::Stats { .. }
         | Command::Flake { .. }
         | Command::Check { .. } => None,
     }
@@ -374,8 +376,9 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
                 TopicCommand::Place { by, .. }
                 | TopicCommand::Rename { by, .. }
                 | TopicCommand::Attach { by, .. }
-                | TopicCommand::Reopen { by, .. }
-                | TopicCommand::Detach { by, .. },
+                | TopicCommand::Detach { by, .. }
+                | TopicCommand::Subscribe { by, .. }
+                | TopicCommand::Unsubscribe { by, .. },
         }
         | Command::Activation {
             command: ActivationCommand::Start { by, .. },
@@ -398,7 +401,7 @@ pub(super) fn claimed_name(command: &Command) -> Option<&str> {
             command: TicketCommand::New(new),
         } => new.by.as_deref(),
         Command::Role { command } => command.claimed(),
-        Command::Close(CloseArgs { by: name, .. })
+        Command::Resolve(ResolveArgs { by: name, .. })
         | Command::Post(crate::cli::PostArgs { from: name, .. })
         | Command::React(crate::cli::ReactArgs { from: name, .. }) => Some(name),
         Command::Status(StatusArgs { role, .. }) => role.as_deref(),

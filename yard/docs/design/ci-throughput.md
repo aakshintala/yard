@@ -64,7 +64,7 @@ The verdict is computed again at the merge, against main's list at that moment, 
 
 ### What a lane cannot change
 
-The verdict's logic lives in yardd, out of a lane's reach. Its inputs are the workflow files, already held (a push that changes `.github/workflows/` parks `workflow_edit`), and two files that decide which tests run and how they are retried: `.config/nextest.toml` and `yard/scripts/quarantine.txt`. A push that changes either is held the same way.
+The verdict's logic lives in yardd, out of a lane's reach. Its inputs are the workflow files, already held (a push that changes `.github/workflows/` parks `workflow_edit`), and two paths that decide which tests run and how they are retried: `.config/nextest.toml` and the quarantine directory `yard/scripts/quarantine/` (one file per entry, held as a prefix). A push that changes either is held the same way.
 
 ### What yard reads as green
 
@@ -91,7 +91,7 @@ The verdict is not turned on until both workflows run their tests with nextest, 
 
 What each test job uploads, and how yardd finds it (D-858-1):
 
-- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` and `yard-junit-macos` from yard.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --list-type binaries-only --message-format json` run with the same profile, filter and features as the run.
+- One artifact per test job, named `<suite>-junit-<os>`: `yard-junit-linux` and `yard-junit-macos` from yard.yml, `app-junit-linux` from app.yml. It holds `junit.xml`, nextest's JUnit report from the `ci` profile (`target/nextest/ci/junit.xml`), and `binaries.json`, the output of `cargo nextest list --message-format json` run with the same profile, filter and features as the run. That full listing names each test and whether the filter matches it, so the binaries yardd expects a result from are those with at least one matching test: a binary with no tests, or none the filter leaves, is not expected (t-950). The binaries-only listing named every binary built, `yard::bin/yard` among them, and failed passing PRs. yardd still reads that older shape, expecting a result from every binary on it.
 - A test's identity is (workflow, job, nextest binary-id, test name). The JUnit testsuite's name is the binary-id.
 - Which artifact is which job's is declared per repo next to `main_checks`: `ci_test_jobs`, a list of `{ job, artifact }`. yardd does not guess from names. A test job on that list that ran with no such artifact fails the verdict (rule 3); a job not on the list is held to rule 2.
 
@@ -116,6 +116,8 @@ questions → diagnose (bugs) → build → check → review → publish → wai
 ```
 
 `review` is still two nodes in a row, `code` then `behaviour`. A fix leads to `check` and then to `review`, whose scoped verify reads the fix. A fix-CI job (section 3) does the same. After the verify approves, `publish` pushes and `wait_ci` waits.
+
+The reviewer reads a head nobody has pushed to a branch from its wip ref (D-859-2). The job that made the head (build, fix or fix-CI) has saved it to `refs/yard/wip/<branch>`, as every job does (parks.md section 3), and the review order names that ref. The review worker fetches it, and reviews only when the fetched commit is the head yardd recorded for the job; a ref at any other commit, or none, fails the job as a host error, not a finding, and the sha is not fetched in its place (D-859-9). The order says whether a push already carried the head to its branch: only a head already pushed is fetched by its sha. `publish` then pushes the same commit to `refs/heads/<branch>` and opens the PR. A push to a ref outside `refs/heads` and `refs/tags` starts no workflow, so CI still runs once, on the reviewed head.
 
 Most reviews ask for changes. Today each costs a CI run on a head that will change; after this, CI runs once on a head the reviewers approved, and again only for a CI failure.
 
@@ -143,6 +145,10 @@ From the second round on the same failing test, the brief adds the earlier round
 `fix_ci` carries `limit = { alert = 3, park = 5, reason = "ci_failed" }`. Every round counts, a `blocked` one included.
 
 The review-findings fix brief drops "The whole suite runs on main after merge, not before", which stopped being true when PR CI came back. The same line goes from build.md, the deploy briefs for yard, worker.md section 6d and pipeline.md section 5.
+
+With a verdict, `wait_ci.failed` carries the unforgiven tests in `new` and every failed check in `checks`: main's own red does not remove a check, since the verdict judged it test by test, and the brief names each new test and leaves the rest of a job's log to main. A `blocked` round counts whatever its kind: `flake` as `fix_ci.flake`, and any other kind (`environment`, `denied`, `main_red`, `other`), which parks for its taker (parks.md), as `fix_ci.blocked` with the job and its kind; the failure stands, so the next pass after the park starts the next round, and that round's brief carries the blocked job's handoff like any earlier round's. `fix_ci.flake` is written when the job ends, before GitHub is asked for the rerun, so a rerun GitHub refuses or has not yet room for (`NotYet`) leaves the round counted and the rerun owed: the next pass asks again and starts no new fix job. `fix_ci.rerun_asked` is written before GitHub is asked, with the runs then past their first attempt (wait_ci's own rerun), and again with `declined` when GitHub answers `NotYet` or refuses; a stop between GitHub taking the request and `wait_ci.rerun` landing leaves an ask with no answer, which the next pass does not send again: it records the rerun the runs show at an attempt newer than the ask recorded, or parks `ci_failed` when none shows (t-971). OPEN: the live port's `rerun_failed` sends no POST for a run already past its first attempt, so a flake rerun on a commit `wait_ci` already reran answers `Requested` with that old attempt and starts no new one; the replay rule above is for a request GitHub did take, and a ticket to make the flake rerun real is owed. An owed rerun finishes a round already counted, so the node's limit neither parks nor alerts before it is retried; only the failure that stands after it is a new round.
+
+Built (t-860), as pipeline.md section 1 describes. Until section 1 is built, "the new failures" are the failed checks less those main's own red run failed, unless the ticket fixes main; with section 1 they are the verdict's unforgiven ones. Not yet built: sending a `mac_checks`-only failure to the Mac host, so such a `fix_ci` runs where the ticket's other jobs run. Measure 3 reads `parks[].total_secs` for `ci_failed` and `fix_ci_rounds` of `GET /api/rounds`.
 
 ## 4. The local check catches what CI would
 
@@ -254,7 +260,20 @@ order.md section 3's "A running ticket is never stopped or held for another" sta
 
 When a `fixes_main` ticket's CI job has waited for a runner for more than `[repos.<name>] fix_cancel_after_secs` (default 60), yard cancels other PRs' runs to free runners, least finished first, as many as the fix's waiting jobs need. It never cancels one that has run past `fix_cancel_max_fraction` (default 0.5) of its workflow's median duration, nor one of another `fixes_main` ticket. Today runners free within seconds, so this rarely fires.
 
-A cancelled run gives no verdict, so it is no failure: no fix round, no rerun count, no `ci_failed`. yard reruns it once the fix's jobs have all started, and records `ci.cancelled_for_fix` {`run`, `for`} and `ci.requeued`.
+A cancelled run gives no verdict, so it is no failure: no fix round, no rerun count, no `ci_failed`. yard reruns it once the fix's jobs have all started, and records `ci.cancelled_for_fix` {`run`, `attempt`, `for`, `saved_secs`} and `ci.requeued`.
+
+### Decided while building (t-863)
+
+- The `evicted` park is switchyard's to take, and its `by` is yardd. yardd also ends it once the fix no longer fixes a red main (main went green or the mark was cleared), as well as when it merges or closes, because the fix is then no longer first.
+- Only runs of an open yard ticket's branch are cancelled, and only one whose workflow has a median from its recent successful runs. A run yard cannot place on that scale is never cancelled.
+- Cancels already made for the fix in its current queued stretch count toward what it needs, so one stretch never cancels more runs than the fix has waiting jobs.
+- `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main.
+- Measure 8 reads from the record: `ci.cancelled_for_fix` carries `saved_secs`, the median less the time the run had run (the most the fix could have waited for that runner). An eviction's saved time is from its `ticket.evicted` to the `unparked` that a freed lane ended, which is when the fix would otherwise have had a lane. The weekly report of section 7 is not built for any measure yet.
+
+### Decided while building (t-913)
+
+- GitHub cancels a run by its id, on whichever attempt is current, so the `attempt` yard records can be older than the one it cancelled when the run was rerun between the list and the cancel. The read decides, not the cancel: a failed check of that run that ended `cancelled` at the recorded attempt or any later one is no verdict, and one before the recorded attempt waits as before. A later attempt that passed or failed is read as any result is, so a real rerun's failure is never hidden (D-913-1).
+- An old `ci.cancelled_for_fix` without `attempt` makes any attempt of that run that ended `cancelled` no verdict.
 
 ## 7. Measures
 
@@ -278,7 +297,7 @@ From the store, weekly, against the four weeks before. `python3 eval/verdict_mea
 - review-rounds.md, Posting: notes from reviews before the PR are posted at `publish`.
 - conductor-holes.md section 4: unchanged, cited by the new load rule.
 - worker.md section 6: test slots, `test_slot_threads` and their guards; 6a's rejection gains the eviction exception; 6d loses the stale line.
-- contracts.md Events: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `test_slot.*` as `build_slot.*`.
+- `src/conductor/event.rs`: `ticket.evicted`, `ci.cancelled_for_fix`, `ci.requeued`, `test_slot.*` as `build_slot.*`.
 - settings.md: the keys above, and `[hosts.<h>] test_slots`, `test_slot_threads`.
 - Briefs: `fix-ci.md` new; `fix.md`, `build.md` and the yard deploy briefs lose the stale line.
 - `.github/workflows`: nextest, a JUnit report and the binary list from every test job (a prerequisite of section 1, useful without it).
@@ -288,7 +307,8 @@ For section 1:
 - order.md section 4: `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
 - repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
 - identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
-- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`. Events: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
+- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine/`.
+- `src/conductor/event.rs`: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
 - A repo that sets `ci_verdict` must also set `ci_test_jobs` and a `second_review` section: the load fails otherwise, so the verdict cannot be green with no report read and the files that choose which tests run are always held.
 - The artifact read for a run attempt is the earliest of its name made since that attempt started (GitHub keeps every attempt's upload and gives an artifact no attempt number, only its creation time and the attempt's `run_started_at`); an attempt that uploaded none reads as none, so the verdict fails closed rather than judging it by an earlier attempt's report; the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
 - main's failing list is kept on `verdict.posted` with the commit and the (run, attempt) pairs it was read from; it is reused only while both are the same, so a rerun of main's run on the same commit is read again.
@@ -298,5 +318,5 @@ For section 1:
 
 ## Open
 
-- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start: settled by running nextest (verdict/tests.rs). A binary that aborts at start is a testsuite with one failed case (`type="test abort"`, message "process aborted with signal 6"), so it is a failure no main list forgives. A listed binary that did not run (nextest cancels the rest after a failure) or has no tests has no testsuite at all. yardd therefore requires every binary in `binaries.json` to have at least one case in the report, and fails the verdict naming one that has none. A binary with zero tests must be left out of the list, or the verdict fails for as long as it is on it.
+- Whether nextest's JUnit report names every binary it was asked to run, including one that failed to start: settled by running nextest (verdict/tests.rs). A binary that aborts at start is a testsuite with one failed case (`type="test abort"`, message "process aborted with signal 6"), so it is a failure no main list forgives. A listed binary that did not run (nextest cancels the rest after a failure) or has no tests has no testsuite at all. yardd therefore requires every binary in `binaries.json` with a test the filter matches to have at least one case in the report, and fails the verdict naming one that has none, except in a job that passed: with no fail-fast, nextest exits 0 only when every test it was asked to run passed, so a passed job vouches for the binaries it did not report (t-950).
 - The size of a nextest archive for yard with 26 integration binaries, and how long copying it takes; t-856's merge into one binary shrinks it.

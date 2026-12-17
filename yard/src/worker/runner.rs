@@ -386,12 +386,35 @@ impl Runner {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
             super::protocol::CacheCall::Guards => {
+                // A build directory set aside at a deadline goes once its
+                // survivors have (D-848-1); yardd asks every heartbeat.
+                slots::sweep_set_aside(&self.config.worktrees);
                 // Null when the host cannot say (no guard directory, no
                 // process list): yardd then keeps every hold.
                 let guards = slots::running_guards(&self.config.worktrees)
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)
+            }
+            super::protocol::CacheCall::Expire {
+                repo,
+                slot,
+                group,
+                job,
+                started_ms,
+            } => {
+                let paths = slots::SlotPaths::new(&self.config.worktrees, Path::new(&repo), slot);
+                let held = Some(slots::Held {
+                    group,
+                    job: job.as_str(),
+                    started_ms,
+                });
+                let left =
+                    slots::expire_slot(&paths.cache, slot, held, true, slots::EXPIRE_LOCK_WAIT)
+                        .map_err(|error| {
+                            failed(format!("expiring {repo}'s slot {slot}: {error}"))
+                        })?;
+                serde_json::to_value(left)
             }
         };
         value
@@ -469,6 +492,22 @@ impl Runner {
                 if !check.check_env.contains(name) {
                     check.check_env.push(name.clone());
                 }
+            }
+        } else if order.kind != JobKind::Activation {
+            // A model job's `RUST_TEST_THREADS` is the host's `test_threads`
+            // unless a `check_env` entry names it (worker.md section 6c).
+            // The worker's entries go after the repo's and the last value
+            // wins, so one the repo's list also holds is still appended; a
+            // list that already ends with them (this order seen twice) is not.
+            let own: Vec<String> = self
+                .config
+                .check_env
+                .iter()
+                .filter(|entry| crate::ports::job_runner::live::names(entry, "RUST_TEST_THREADS"))
+                .cloned()
+                .collect();
+            if !order.thread_env.ends_with(&own) {
+                order.thread_env.extend(own);
             }
         }
         order
@@ -554,11 +593,51 @@ impl Runner {
             ];
         }
         let base_ref = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
-        git(
-            &dir,
-            &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
-            &env,
-        )?;
+        // A head not pushed yet is on the wip ref, where its job saved it:
+        // take it from there only when the ref is at the ordered commit.
+        // Otherwise a head already pushed is fetched by its sha, and the
+        // review fails when the remote has none; a head not pushed fails
+        // below, whatever the remote still holds by its sha (D-859-9).
+        let saved = match review.wip_ref.as_deref() {
+            Some(wip)
+                if wip.starts_with("refs/yard/wip/")
+                    && !wip.contains("..")
+                    && !wip.contains(':')
+                    && git(
+                        &dir,
+                        &[
+                            "fetch",
+                            "--quiet",
+                            "--no-tags",
+                            &url,
+                            &format!("+{wip}:refs/yard/review/head"),
+                            &base_ref,
+                        ],
+                        &env,
+                    )
+                    .is_ok() =>
+            {
+                git_out(&dir, &["rev-parse", "refs/yard/review/head"])
+                    .is_ok_and(|tip| tip.trim() == commit.as_str())
+            }
+            _ => false,
+        };
+        // A head no push has carried to its branch is only on its wip ref:
+        // when the ref did not give it, the sha is not fetched in its place.
+        if !saved && !review.published {
+            return Err(failed(format!(
+                "review of {commit}: its head is unpublished and the wip ref {} does not \
+                 hold it",
+                review.wip_ref.as_deref().unwrap_or("(none)")
+            )));
+        }
+        if !saved {
+            git(
+                &dir,
+                &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
+                &env,
+            )?;
+        }
         git(
             &dir,
             &["checkout", "--quiet", "--detach", "--force", commit],
@@ -1353,6 +1432,9 @@ impl Runner {
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
+                GitCall::ClampCeilings { worktree, merge } => {
+                    json(serde_json::to_value(git.clamp_ceilings(&worktree, &merge)?))
+                }
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
                 }
@@ -1373,6 +1455,9 @@ impl Runner {
                 }
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
+                }
+                GitCall::ResetKeep { worktree, to } => {
+                    json(serde_json::to_value(git.reset_keep(&worktree, &to)?))
                 }
                 GitCall::StrayPaths { worktree } => {
                     json(serde_json::to_value(git.stray_paths(&worktree)?))
@@ -1425,6 +1510,9 @@ impl Runner {
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
+                GitCall::DifferFrom { worktree, commit } => {
+                    json(serde_json::to_value(git.differ_from(&worktree, &commit)?))
+                }
                 GitCall::PushedPaths { worktree, source } => {
                     json(serde_json::to_value(git.pushed_paths(&worktree, &source)?))
                 }
@@ -1461,6 +1549,14 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.main_holds(&worktree, &path, &quotes)?,
                 )),
+                GitCall::MainDir { worktree, dir } => {
+                    json(serde_json::to_value(git.main_dir(&worktree, &dir)?))
+                }
+                GitCall::DirAt {
+                    worktree,
+                    commit,
+                    dir,
+                } => json(serde_json::to_value(git.dir_at(&worktree, &commit, &dir)?)),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }
@@ -1480,6 +1576,14 @@ impl Runner {
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::UnusedSave { repo, head } => json(serde_json::to_value(git.unused_save(
+                    &repo,
+                    ticket,
+                    head.as_ref(),
+                )?)),
+                GitCall::RestoreSaved { worktree } => {
+                    json(serde_json::to_value(git.restore_saved(&worktree)?))
+                }
                 GitCall::Bundle {
                     repo,
                     outgoing,
@@ -1492,9 +1596,10 @@ impl Runner {
                     repo,
                     outgoing,
                     whole,
+                    entire,
                     kept: false,
                 } => json(serde_json::to_value(
-                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                    git.bundle_with(&repo, ticket, outgoing, whole, entire)?,
                 )),
                 GitCall::BundlePart { repo, offset } => {
                     json(serde_json::to_value(git.bundle_part(
@@ -1770,6 +1875,17 @@ fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError>
             dir.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         ))),
+    }
+}
+
+/// What `git <args>` prints in `dir`.
+fn git_out(dir: &Path, args: &[&str]) -> Result<String, PortError> {
+    let output = git_command(dir, args, &[])
+        .output()
+        .map_err(|error| failed(format!("git: cannot start git: {error}")))?;
+    match output.status.success() {
+        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        false => Err(failed("git failed".to_string())),
     }
 }
 

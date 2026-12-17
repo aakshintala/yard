@@ -1,5 +1,9 @@
 //! What each identity may do: the table in section 1 of
 //! `docs/design/identities.md`, as one function.
+//!
+//! Holds: `authorize`: what each identity may do, by the design's table.
+//!
+//! Edit it for: A new command's row, or a change to who may run one.
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
@@ -280,12 +284,14 @@ pub fn authorize(
             _ => refuse("check a pipeline against the open tickets: only a role may"),
         },
         // pipeline.md, "Contract changes": every identity may read it; so
-        // too where waiting went (worker.md section 6b).
+        // too where waiting went (worker.md section 6b) and the pipeline's
+        // measures, token counts only (D-233-1).
         Command::Events(_)
         | Command::Status(_)
         | Command::Pipeline { .. }
         | Command::Card(_)
         | Command::Waits(_)
+        | Command::Stats { .. }
         | Command::Flake { .. } => Ok(()),
         Command::Claim(ClaimArgs { holder, .. }) => match who {
             Admin => Ok(()),
@@ -657,12 +663,12 @@ pub fn authorize(
             _ if role => Ok(()),
             _ => refuse("read the board"),
         },
-        Command::Post(_) | Command::Close(_) | Command::React(_) => match who {
+        Command::Post(_) | Command::Resolve(_) | Command::React(_) => match who {
             Owner | Admin => Ok(()),
             _ if role => Ok(()),
-            Lane(_) => {
-                refuse("post to the board or close a thread: a lane asks through its job's result")
-            }
+            Lane(_) => refuse(
+                "post to the board or resolve a thread: a lane asks through its job's result",
+            ),
             _ => refuse("use the board"),
         },
         // A role's commitments and lessons are its own memory (roles.md):
@@ -956,21 +962,22 @@ pub fn sets_host_mark(command: &Command) -> bool {
 /// Whether `command` is a post to the lane: a note to the job doing a
 /// ticket's work (`docs/design/harness.md` section 2).
 pub fn notes_the_lane(command: &Command) -> bool {
-    matches!(command, Command::Post(PostArgs { to: Some(to), .. }) if to == crate::store::LANE)
+    matches!(command, Command::Post(PostArgs { to, .. }) if to.iter().any(|to| to == crate::store::LANE))
 }
 
 /// Whether the design added `command`: its row holds under every `enforce`
 /// value. Every other command had a `warn` period.
 pub fn always_applied(command: &Command) -> bool {
-    // A note to the lane reaches a running job as a message from yard
-    // (`docs/design/harness.md` section 2): never a lane's, whatever
-    // `enforce`.
-    if notes_the_lane(command) {
-        return true;
-    }
     // `ticket new --host` is `ticket mark` at filing: its row holds under
     // every `enforce` value, for every caller the table refuses.
     if sets_host_mark(command) {
+        return true;
+    }
+    // A note to the lane reaches a running job as a message from yard
+    // (`docs/design/harness.md` section 2): never a lane's, whatever
+    // `enforce`. A lane's own post is refused in `Server::refuse`
+    // (console-api.md, The board, "Who may post").
+    if notes_the_lane(command) {
         return true;
     }
     matches!(

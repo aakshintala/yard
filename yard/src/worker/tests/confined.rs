@@ -128,6 +128,116 @@ fn a_worker_restarted_mid_job_finds_the_running_job_through_the_runner() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// t-920: the worker restarts while a check, a fix and a questions job run:
+/// each is still running under its supervisor, found by key, and each ends
+/// through the new worker's `finished`. None is left `running` with no way to
+/// end.
+#[test]
+fn a_worker_restarted_with_a_check_a_fix_and_a_questions_job_running_keeps_all_three() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = temp_dir("restart-kinds");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    // A harness that waits for `go`, then answers as a finished session.
+    let program = dir.join("harness.sh");
+    fs::write(
+        &program,
+        format!(
+            "#!/bin/sh\ncat >/dev/null\nwhile [ ! -f {go:?} ]; do sleep 0.05; done\n\
+             printf '%s\\n' '{{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s\",\"result\":\"ok\"}}'\n",
+            go = lane.join("go")
+        ),
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).unwrap();
+    let (worker, listener, mut yardd, thread) = connected(&dir);
+    let mut keys = Vec::new();
+    for (n, (kind, name)) in [
+        (JobKind::Check, "check"),
+        (JobKind::Fix, "fix"),
+        (JobKind::Questions, "questions"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut order = check_order(&lane);
+        order.kind = kind;
+        if kind == JobKind::Check {
+            order.check.as_mut().unwrap().check =
+                "while [ ! -f go ]; do sleep 0.05; done".to_string();
+        } else {
+            order.check = None;
+            order.prompt = Some("Do the work.".to_string());
+            order.model = Some("m".to_string());
+            order.harness = Some(crate::ports::job_runner::live::HarnessOrder {
+                name: "claude".to_string(),
+                program: program.display().to_string(),
+                model: "m".to_string(),
+                effort: None,
+                idle_secs: 60,
+                tool_idle_secs: 60,
+                session_log: Default::default(),
+                carries_env: true,
+            });
+        }
+        let key = format!("t-1-{}-1000-{}", name, n + 1);
+        let launch = Message::Launch {
+            id: n as u64 + 1,
+            key: key.clone(),
+            order: Box::new(order),
+            token: None,
+        };
+        match yardd.call(launch, n as u64 + 1) {
+            Message::Started { .. } => {}
+            other => panic!("{key} did not start: {other:?}"),
+        }
+        keys.push(key);
+    }
+    yardd.drop_connection();
+    thread.join().unwrap();
+    drop(worker);
+    let addr = listener.local_addr().unwrap().to_string();
+    let restarted = Arc::new(Worker::new(worker_config(&dir, &addr, RIGHT)).unwrap());
+    let _again = serve_in_thread(restarted.clone());
+    let (mut yardd, register) = accept_with(&listener, 7200, Vec::new());
+    let Message::Register { jobs, .. } = register else {
+        unreachable!()
+    };
+    for key in &keys {
+        assert!(
+            jobs.iter()
+                .any(|job| &job.key == key && job.state == protocol::JobDirState::Running),
+            "{key}: {jobs:?}"
+        );
+    }
+    fs::write(lane.join("go"), "").unwrap();
+    // Each is found by key through its runner, so a pass over it waits on
+    // it rather than erroring or launching it again.
+    for (n, key) in keys.iter().enumerate() {
+        let id = 10 + n as u64;
+        match yardd.call(
+            Message::Find {
+                id,
+                key: key.clone(),
+            },
+            id,
+        ) {
+            Message::Reply { ok, .. } => {
+                assert!(!ok.is_null(), "{key}: the restarted worker lost the job")
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // The check ends on its own through the new worker. A model job is held
+    // for its session's end after the harness answers, so it stays found.
+    fs::write(lane.join("go"), "").unwrap();
+    yardd.until("finished", |line| match line {
+        Message::Finished { key: got, .. } if *got == keys[0] => Some(()),
+        _ => None,
+    });
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// `yard runner --confined` refuses to start where it can read the token or
 /// write the lease, and starts once it can do neither.
 #[test]
@@ -337,4 +447,31 @@ fn a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or
         .args([&lane, &config.state, &config.check_tmp])
         .status();
     let _ = fs::remove_dir_all(&dir);
+}
+
+/// The test above skips without `YARD_TEST_LANE_USER`, so a plain `cargo
+/// test` passes it untried: Linux CI must run it by name with the lane user
+/// set, or CI goes green without it.
+#[test]
+fn linux_ci_runs_the_two_user_worker_test_with_a_lane_user() {
+    let workflow = Path::new(env!("CARGO_MANIFEST_DIR")).join("../.github/workflows/yard.yml");
+    let workflow = fs::read_to_string(&workflow).unwrap();
+    let name = "worker::tests::confined::\
+        a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment";
+    // Only a shell command counts, not a comment: join continued lines, drop
+    // comment lines, and look for the one command that names the test.
+    let joined = workflow.replace("\\\n", " ");
+    let ran = joined
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+        .any(|line| {
+            line.contains(name)
+                && line.contains("--exact")
+                && line.contains("YARD_TEST_LANE_USER=yard-test-lane")
+        });
+    assert!(
+        ran,
+        "no uncommented command runs the two-user worker test with --exact and the lane user"
+    );
 }

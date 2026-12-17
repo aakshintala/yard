@@ -1,5 +1,9 @@
 //! Round counting. A round is one fix and its scoped verify; round `n` is the
 //! ticket's `n`th fix. The build and the first review are not a round.
+//!
+//! Holds: `Rounds`, `Limit`.
+//!
+//! Edit it for: The round brakes.
 
 /// From this round on, each new round raises an alert to the roles. The lane
 /// keeps working.
@@ -25,6 +29,14 @@ impl Limit {
         alert: Some(ALERT_AT),
         park: STOP_AT,
         reason: super::step::ParkReason::RoundLimit,
+    };
+
+    /// The default `fix_ci` node's limit: every round counts, a blocked
+    /// one too (ci-throughput.md, section 3).
+    pub const FIX_CI: Limit = Limit {
+        alert: Some(3),
+        park: 5,
+        reason: super::step::ParkReason::CiFailed,
     };
 
     /// About to start `round` under this limit.

@@ -32,7 +32,9 @@ impl Conductor<'_> {
     /// the ticket was edited since `spec`'s brief was built, the brief begins
     /// with the new text. The revision is read in the transaction that appends
     /// the start, so an edit lands wholly before the brief or wholly after the
-    /// start. Returns `None`, with nothing appended, when the job's inputs
+    /// start. A job whose start is already recorded on this revision and
+    /// model, one a full job cap held unstarted, appends no second start.
+    /// Returns `None`, with nothing appended, when the job's inputs
     /// were written for another revision by a pass that died before the
     /// supervisor took them, for an entry the ticket's `not-harness:`
     /// marks pass over now, or when those marks changed since the pick: the
@@ -96,8 +98,8 @@ impl Conductor<'_> {
                 // the ticket's marks: time does not cure that, so the ticket
                 // parks and its lane frees (`docs/design/models.md`, M6).
                 if harness_gap {
-                    let host = self.config.holder.strip_prefix("run@");
-                    let host = host.unwrap_or(&self.config.holder);
+                    let host = self.holder.strip_prefix("run@");
+                    let host = host.unwrap_or(&self.holder);
                     return Err(Halt::Park(ParkReport {
                         step,
                         reason: ParkReason::HostFit,
@@ -190,6 +192,16 @@ impl Conductor<'_> {
                 if let Some(node) = node {
                     self.lane_brief(&plan, node, session.as_ref(), ticket, &mut started)?;
                 }
+                // A job an earlier pass recorded the start of, on this
+                // revision and this model, and that a host's job cap held
+                // unstarted since, records no second start: the event is the
+                // job's start, once (t-899).
+                let picked = model.as_ref().map(|(model, ..)| model.model.clone());
+                if started_at(rows, job.id) == Some(started.revision)
+                    && picked_model(rows, job.id) == picked
+                {
+                    return Ok((Some(started), None));
+                }
                 let event = match model {
                     Some((model, skipped, list)) => Event::JobModelPicked {
                         chosen_by: chosen_by(&spec.quota, &model.model),
@@ -256,7 +268,7 @@ impl Conductor<'_> {
         if session.model.as_deref().map(id) != model.map(id) {
             return LanePlan::New(Some("model"));
         }
-        if session.host.as_deref() != Some(self.config.host.as_str()) {
+        if session.host.as_deref() != Some(self.host.as_str()) {
             return LanePlan::New(Some("host"));
         }
         if session.worktree.as_deref() != Some(&*spec.worktree.to_string_lossy()) {
@@ -377,7 +389,7 @@ impl Conductor<'_> {
             .and_then(|job| job.model);
         let place = crate::store::LanePlace {
             model: model.as_deref(),
-            host: &self.config.host,
+            host: &self.host,
             worktree: &worktree,
         };
         self.store
@@ -434,7 +446,7 @@ impl Conductor<'_> {
     /// the base head, which are logged, then the `rule`. Empty when the
     /// config names nothing.
     pub(super) fn docs(&self, ticket: TicketId, kind: JobKind) -> Result<String, Halt> {
-        let docs = &self.config().docs;
+        let docs = &self.settings().docs();
         let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
             return Ok(String::new());
         };

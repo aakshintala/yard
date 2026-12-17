@@ -717,3 +717,36 @@ fn take_main_of_no_paths_does_nothing() {
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
     sandbox.git.take_main(&worktree, &[]).unwrap();
 }
+
+#[test]
+fn take_main_twice_succeeds_when_a_gone_path_was_already_removed() {
+    let sandbox = Sandbox::new();
+    let base = sandbox.checkout("base");
+    sandbox.write(&base, "screens/a.txt", "base a\n");
+    sandbox.write(&base, "screens/b.txt", "base b\n");
+    sandbox.run(&base, &["add", "--all"]);
+    sandbox.run(&base, &["commit", "--quiet", "-m", "screens"]);
+    sandbox.run(&base, &["push", "--quiet", "origin", "main"]);
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "screens/a.txt", "mine a\n");
+    sandbox.write(&worktree.path, "screens/b.txt", "mine b\n");
+    sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    let other = sandbox.checkout("other");
+    sandbox.write(&other, "screens/a.txt", "theirs a\n");
+    sandbox.run(&other, &["rm", "--quiet", "screens/b.txt"]);
+    sandbox.run(&other, &["commit", "--quiet", "-am", "main moves"]);
+    sandbox.run(&other, &["push", "--quiet", "origin", "main"]);
+    let MergeMain::Conflict { paths, .. } = sandbox.git.merge_main(&worktree).unwrap() else {
+        panic!("expected a conflict");
+    };
+
+    sandbox.git.take_main(&worktree, &paths).unwrap();
+    let once = sandbox.run(&worktree.path, &["write-tree"]);
+    sandbox.git.take_main(&worktree, &paths).unwrap();
+    let twice = sandbox.run(&worktree.path, &["write-tree"]);
+
+    assert_eq!(once, twice);
+    assert!(!worktree.path.join("screens/b.txt").exists());
+    let a = std::fs::read_to_string(worktree.path.join("screens/a.txt")).unwrap();
+    assert_eq!(a, "theirs a\n");
+}

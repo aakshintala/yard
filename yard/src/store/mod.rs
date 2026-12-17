@@ -2,6 +2,10 @@
 //!
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
+//!
+//! Edit it for: A schema change: add one file to `migrations/` and nothing
+//! else. `build.rs` lists them in name order at compile time, so there is no
+//! list to edit (see the Migrations section of `docs/contracts.md`).
 
 mod activations;
 pub mod alerts;
@@ -34,7 +38,7 @@ mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};
 mod filings;
-pub use filings::{FLAKY_TITLE, FlakeLine, TRIAGE_ASKED};
+pub use filings::{FLAKY_TITLE, FlakeLine, Quarantine, TRIAGE_ASKED};
 mod flakes;
 mod github_calls;
 mod guard;
@@ -73,6 +77,7 @@ pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod fuel;
 mod pickups;
 mod pictures;
+pub mod pipeline_stats;
 mod posts;
 mod push;
 mod question_card;
@@ -97,6 +102,8 @@ mod session_log;
 mod session_read;
 mod severity;
 mod supersede;
+#[cfg(test)]
+mod template;
 pub use session_log::{SessionEvent, SessionRun};
 pub use session_read::{RunFilter, SessionHit, SessionReader};
 mod lane_sessions;
@@ -205,8 +212,9 @@ pub use owner_said::{
     DECISION_RETRACTED, OwnerSaid, Retraction, SAID_AT_SLACK_MS, SessionAnswer, parse_said_at,
 };
 pub use parks::{
-    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, Park, ParkMoves, ParkRouting, WIP_FAILED,
-    WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record, open_stop,
+    BUILD_CLEARED, LaneMove, PARK_BUNDLED, PARK_MOVED, PARKED_SAVE_FAILED, Park, ParkMoves,
+    ParkRouting, WIP_FAILED, WIP_SAVED, is_annotation, is_stop_event, is_wip, last_record,
+    open_stop,
 };
 pub use pause::Pause;
 pub use pickups::Pickup;
@@ -219,8 +227,8 @@ pub use pictures::{
 pub use posts::{
     HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post, PostActivation,
     PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Silent, Topic, Unstarted,
-    check_headline, check_title, closed_headline, fit_headline, outside_comments_headline,
-    post_activations, post_headline, red_main_title, replaced_text_headline,
+    check_headline, check_title, first_line, fit_headline, headed, outside_comments_headline,
+    post_activations, red_main_title, replaced_text_headline, resolves,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
 pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};
@@ -236,7 +244,7 @@ pub use review_trust::{
 pub use reviews::{Cause, Causes, FINDING_DEFERRED, Finding, FindingState, ReviewKind, Verdict};
 pub use roles::RoleStatus;
 pub use rounds::{ParkStat, RoundsReport};
-pub use runs::{Job, LOST_ON_REGISTER, NOT_STARTED, Run, Spent, TokenSum};
+pub use runs::{Job, LOST_ON_REGISTER, LOST_UNREAD, NOT_STARTED, Run, Spent, TokenSum};
 pub use search::{
     IDENTITY_TABLES, JOURNAL_VIEW, QUERY_ROWS, QUERY_TABLES, QUERY_TIME, QueryRows, QueryTable,
     SEARCH_KINDS, SEARCH_LIMIT, SearchFilter, SearchHit,
@@ -372,12 +380,10 @@ pub enum StoreError {
     NotAQuestion(i64),
     #[error("open questions are questions: no other kind can be filtered as open")]
     OpenNotQuestion,
-    #[error("a reply must name the post it replies to, with --reply-to")]
-    ReplyWithoutPost,
-    #[error("post {0} is in no topic: a topic starts at a question or a note")]
+    #[error("post {0} is in no topic: a topic starts at a root post")]
     NotInTopic(i64),
-    #[error("topic {0} is closed")]
-    TopicClosed(i64),
+    #[error("thread {0} is settled already: its question is answered or yardd resolved it")]
+    Settled(i64),
     /// A post into a topic written against a stale read: `newer` are the
     /// topic's posts after `seen`, `newest` the topic's newest post.
     #[error("newer posts since {seen}; read them and post again with --seen {newest}")]
@@ -389,16 +395,8 @@ pub enum StoreError {
     /// A `--seen` that names no post of the topic, or is on a root post.
     #[error("{0}")]
     BadSeen(String),
-    #[error("topic {0} is open: only a closed topic is reopened")]
-    TopicOpen(i64),
     #[error("{name} is not a party to topic {topic}, so cannot write in it")]
     NotAParty { name: String, topic: i64 },
-    #[error(
-        "{name} may not close topic {topic}: its author closes it, in a topic of two names its \
-         recipient may too, the owner may close any, and one the owner started is closed by the \
-         owner, a member role once its work there is finished, or idle close"
-    )]
-    MayNotClose { name: String, topic: i64 },
     #[error("a post in topic {topic} by this sender goes to {derived}, not {given}")]
     WrongAddressee {
         given: String,
@@ -407,14 +405,10 @@ pub enum StoreError {
     },
     #[error("name who the post is for, with --to")]
     NoAddressee,
-    #[error("close a topic with yard close, not a post of kind closed")]
-    CloseByPost,
     #[error("only yardd writes a post of kind due, when a commitment fires")]
     DueByPost,
     #[error("only yardd writes a post of kind park, when a ticket parks")]
     ParkByPost,
-    #[error("only the console writes a post of kind action, when the owner presses a button")]
-    ActionByPost,
     #[error("only yardd writes a post of kind permission, when a role's session asks the owner")]
     PermissionByPost,
     #[error("permission request {0} does not exist")]
@@ -434,10 +428,6 @@ pub enum StoreError {
     /// `files/` beside the database could not be read or written.
     #[error("files: {0}")]
     Files(String),
-    #[error(
-        "topic {0} is a park: it closes when the ticket is unparked or closed, or the park moves"
-    )]
-    ParkClosedByHand(i64),
     #[error("\"{0}\" is not a trigger; the forms are: {forms}", forms = commitments::TRIGGER_FORMS)]
     BadTrigger(String),
     #[error("{0} is not in the future: act now instead")]
@@ -640,6 +630,8 @@ impl Store {
     /// Open, or create, the database file in WAL mode and bring its schema up
     /// to date.
     pub fn open(path: &Path, clock: Arc<dyn Clock>) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        template::seed(path, clock.now());
         Store::prepare(Store::connect(path)?, clock)
     }
 
@@ -655,6 +647,8 @@ impl Store {
         clock: Arc<dyn Clock>,
         backup_dir: &Path,
     ) -> Result<Store, StoreError> {
+        #[cfg(test)]
+        template::seed(path, clock.now());
         let conn = Store::connect(path)?;
         if copy_name(&conn, MIGRATIONS, &baseline::squashes())?.is_none() {
             return Store::prepare(conn, clock);
@@ -731,6 +725,9 @@ impl Store {
         let conn = Connection::open(path)?;
         conn.busy_timeout(wal::BUSY_WAIT)?;
         wal::into_wal(&conn)?;
+        // A test store never outlives an OS crash (template.rs).
+        #[cfg(test)]
+        conn.pragma_update(None, "synchronous", "OFF")?;
         Ok(conn)
     }
 
@@ -1163,16 +1160,13 @@ pub(crate) mod testing {
                 at: store.now(),
                 sender: super::YARDD.to_string(),
                 addressee: to.to_string(),
-                kind: super::PostKind::Reply,
+                kind: super::PostKind::Post,
                 ticket: None,
                 reply_to: Some(topic),
-                body: body.to_string(),
+                body: super::headed(headline, body),
                 topic: Some(topic),
                 tags: Vec::new(),
-                cc: Vec::new(),
                 decision: None,
-                headline: Some(headline.to_string()),
-                quiet: false,
                 detail: Some(detail.to_string()),
                 card: None,
                 card_text: None,

@@ -1,4 +1,9 @@
 //! Ids and small value types that every module shares.
+//!
+//! Holds: Ids (`TicketId`, `IssueNumber`, `PrNumber`, row ids), `CommitSha`,
+//! `Timestamp` (Unix milliseconds).
+//!
+//! Edit it for: A new shared id. Additions only.
 
 use std::fmt;
 use std::str::FromStr;
