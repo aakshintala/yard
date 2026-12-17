@@ -605,6 +605,11 @@ pub(super) fn run_pass(
                 || env.config.check_timeout(),
                 |repo| env.config.repo_check_timeout(repo),
             ),
+            split_lines: env
+                .config
+                .repos
+                .get(&repo)
+                .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines),
             pr_template: env.config.templates.pr(&repo).clone(),
             subjects: crate::subjects::Subjects::of(env.config.repos.get(&repo)),
             briefs: env.config.briefs_for(&repo),

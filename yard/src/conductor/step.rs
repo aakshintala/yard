@@ -234,12 +234,17 @@ pub enum ParkReason {
     /// it by hand with the head pinned, then unparks; the unpark runs the
     /// merge pass again, which finds it merged (parks.md section 2, t-909).
     MergeWorkflow,
+    /// The built branch holds more than twice the repo's `split_lines`, at
+    /// the PR step before the PR opens (pipeline.md, "Splitting a big
+    /// ticket"). The triage role splits the ticket, or rules with `yard
+    /// unpark --ruling` that it stays whole, and the PR goes on.
+    TooBig,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 31] = [
+    pub const ALL: [ParkReason; 32] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -271,6 +276,7 @@ impl ParkReason {
         ParkReason::Evicted,
         ParkReason::NoIssue,
         ParkReason::MergeWorkflow,
+        ParkReason::TooBig,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
@@ -279,7 +285,10 @@ impl ParkReason {
     pub fn needs_ruling(self) -> bool {
         matches!(
             self,
-            ParkReason::SpecGap | ParkReason::CauseNotFound | ParkReason::NoCiJob
+            ParkReason::SpecGap
+                | ParkReason::CauseNotFound
+                | ParkReason::NoCiJob
+                | ParkReason::TooBig
         )
     }
 }

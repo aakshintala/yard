@@ -249,6 +249,10 @@ pub fn form(node: &str) -> Option<Form> {
             &[
                 shaped("questions", Shape::Strings, Need::Present, &[Role]),
                 shaped("description", Shape::Word(DESCRIPTIONS), Need::No, &[Role]),
+                // The lines the ticket will change and, over the repo's
+                // `split_lines`, its slices (checked by `split_faults`).
+                shaped("estimate", Shape::Count, Need::No, &[Role]),
+                json_field("split", Need::No, &[Role]),
                 TRAPS,
                 STATE,
             ],
@@ -925,7 +929,15 @@ impl Store {
                 .collect(),
             _ => Vec::new(),
         };
-        let faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
+        let mut faults = super::reviewer_forms::faults(node, outcome, &form, &sent);
+        if node == "questions" && outcome == "done" {
+            let repo = self.ticket(ticket)?.repo;
+            faults.extend(super::split_faults(
+                &form,
+                self.split_lines(&repo),
+                self.is_slice(ticket)?,
+            ));
+        }
         if !faults.is_empty() {
             return Err(refuse(faults.join("\n")));
         }

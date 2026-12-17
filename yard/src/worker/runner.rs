@@ -1483,6 +1483,9 @@ impl Runner {
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
                 }
+                GitCall::BranchLines { worktree } => {
+                    json(serde_json::to_value(git.branch_lines(&worktree)?))
+                }
                 GitCall::Uncommitted { worktree } => {
                     json(serde_json::to_value(git.uncommitted(&worktree)?))
                 }

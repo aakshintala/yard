@@ -147,6 +147,16 @@ pub struct Remerged {
     pub removed: u32,
 }
 
+/// One file the ticket's branch changes against main, with its line counts
+/// (pipeline.md, "Splitting a big ticket"): a renamed file under its new
+/// path, counting only the lines it changed; a binary file counts none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLines {
+    pub path: String,
+    pub added: u32,
+    pub deleted: u32,
+}
+
 /// A change one side of a merge made that the merge commit undid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undone {
@@ -567,6 +577,12 @@ pub trait Git {
     /// The size of the ticket's branch against main, as `git diff
     /// --shortstat` gives it: files changed, lines added and removed.
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
+
+    /// Each file the ticket's branch changes against where it left main,
+    /// with the lines added and deleted in it: `git diff --numstat` with
+    /// git's rename detection at its default threshold, so a moved file
+    /// counts only the lines the move changed.
+    fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError>;
 
     /// What the branch holds, committed or not, for a job sent to finish an
     /// earlier one's work: `git status --short`, then the diff from where

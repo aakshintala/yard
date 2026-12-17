@@ -58,6 +58,7 @@ pub fn live_ports(
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
+        split_lines: crate::config::DEFAULT_SPLIT_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
         labels: Vec::new(),

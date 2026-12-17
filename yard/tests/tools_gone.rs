@@ -94,6 +94,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
             merge_method: Default::default(),
             migrations: None,
             generated: Vec::new(),
+            split_lines: yard::config::DEFAULT_SPLIT_LINES,
             quota: Default::default(),
             models: Default::default(),
             holder: "lane-a".to_string(),

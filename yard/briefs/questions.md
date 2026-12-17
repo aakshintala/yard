@@ -6,6 +6,8 @@ A question counts only when two builders could meet the ticket's "Done when" lis
 
 One more check, on every ticket: Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`. A missing part is never a question.
 
+Last, estimate the change's size: lines added plus deleted against main, not counting the repo's generated files, lockfiles (`Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml`) or `*.snap` snapshots; a moved file counts only the lines it changes. Over the repo's `split_lines` (800 unless the repo sets it), end with a split instead: 2 or 3 slices, in the order they land. Each slice stands alone and leaves main green: additive parts first, their callers after. yard files the slices as tickets, each blocked by the one before, and closes this one. A ticket whose body says it is a slice of another is never split again.
+
 {{docs}}
 ## Ticket
 
@@ -19,6 +21,8 @@ End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSO
 
 - `questions`: a list of the questions, each with its options; `[]` when there are none.
 - `description`: `ok`, `problem`, `after` or `problem,after`: which of the two parts the ticket is missing. Default `ok`.
+- `estimate`: the lines you expect the change to add plus delete, counted as above.
+- `split`, only with an `estimate` over `split_lines` and no `questions`: a list of 2 or 3 slices, each an object with `title`, `body` (what the slice builds, with its own Done when) and `leaves` (what works once it merges).
 
 `question`, only when this pass itself needs an answer no doc gives (one about the ticket goes in `questions`): `question`, `kind` (`design`, `process` or `tools`) and `checked` (what you read).
 
@@ -33,5 +37,11 @@ Add `summary`: one line of at most 80 bytes saying what stopped you, for a reade
 For example:
 
 ```json
-{"questions": ["Does a full widget refuse a fifth item or drop it? The spec says neither."], "description": "ok"}
+{"questions": ["Does a full widget refuse a fifth item or drop it? The spec says neither."], "description": "ok", "estimate": 120}
+```
+
+A split:
+
+```json
+{"questions": [], "estimate": 1200, "split": [{"title": "Store widget limits", "body": "Add the limits table and its reads. Done when: the store tests pass.", "leaves": "main as before; nothing reads the table yet"}, {"title": "Refuse a fifth widget", "body": "The add step reads the limit. Done when: a fifth add is refused.", "leaves": "the limit enforced"}]}
 ```

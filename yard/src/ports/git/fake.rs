@@ -3,8 +3,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber,
-    Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Remerged,
+    Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -75,6 +76,8 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// What `branch_lines` returns.
+    branch_lines: RefCell<Vec<FileLines>>,
     workflows: RefCell<Vec<String>>,
     /// What `workflow_files` returns.
     workflow_files: RefCell<Vec<WorkflowFile>>,
@@ -259,6 +262,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            branch_lines: RefCell::new(Vec::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             remote_head: RefCell::new(None),
@@ -573,6 +577,18 @@ impl FakeGit {
         *self.absent_on_main.borrow_mut() = quotes
             .iter()
             .map(|quote| quote.trim().to_string())
+            .collect();
+    }
+
+    /// What `branch_lines` returns from now on: `(path, added, deleted)`.
+    pub fn set_branch_lines(&self, files: &[(&str, u32, u32)]) {
+        *self.branch_lines.borrow_mut() = files
+            .iter()
+            .map(|(path, added, deleted)| FileLines {
+                path: path.to_string(),
+                added: *added,
+                deleted: *deleted,
+            })
             .collect();
     }
 
@@ -1121,6 +1137,10 @@ impl Git for FakeGit {
             return git.worktree_diff(real);
         }
         Ok(self.worktree_diff.borrow().clone())
+    }
+
+    fn branch_lines(&self, _worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
+        Ok(self.branch_lines.borrow().clone())
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {

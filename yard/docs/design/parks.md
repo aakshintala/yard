@@ -73,6 +73,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `surveyor` (records from before review-rounds.md) | surveyor | |
 | `no_ci_job` (review-rounds.md) | surveyor | Waiving a proof is a judgement about the ticket |
 | `cause_not_found` (review-rounds.md) | surveyor | Whether to rule on the cause, diagnose again or close is a judgement about the ticket |
+| `too_big` (pipeline.md, "Splitting a big ticket"; t-955) | The repo's triage role (`import.triage`, else `[console] triage`), and surveyor when that is not a configured role | At PR open the branch changes over twice `split_lines`. `seen` holds the size and the biggest paths. The role splits the ticket into slices and closes it, or rules it whole with `yard unpark --ruling`; that ruling records `ticket.whole` and the PR opens. Only that role may rule it |
 | `pr_closed` | surveyor | Whether the ticket still stands |
 | `nothing_built` (#124) | surveyor | The ticket is done already, or says too little to build |
 | `job_failed` | flywheel | A lane that cannot go on |
@@ -448,6 +449,7 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 | contracts.md CLI | `yard park bundle <ticket> --out <file>` |
 | contracts.md Conductor | `yard unpark --ruling` on a `workflow_edit` park with nothing pushed starts a fix job; a close whose saved commit changes a workflow parks `workflow_edit` |
 | identities.md section 5, the `workflows` permission | Points here for the two cases |
+| contracts.md Events, reasons (t-955) | Adds `too_big`; `ticket.whole` on its ruling |
 | roles.md section 1, `parks` | A reason on no role's list takes the default of section 2; two roles listing one reason fail config load |
 
 ## Old amendment numbers

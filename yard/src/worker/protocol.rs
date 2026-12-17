@@ -345,6 +345,10 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    /// [`crate::ports::git::Git::branch_lines`].
+    BranchLines {
+        worktree: Worktree,
+    },
     Uncommitted {
         worktree: Worktree,
     },
@@ -478,6 +482,7 @@ impl GitCall {
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::BranchLines { worktree }
             | GitCall::Uncommitted { worktree }
             | GitCall::RestoreSaved { worktree }
             | GitCall::WorktreeDiff { worktree }

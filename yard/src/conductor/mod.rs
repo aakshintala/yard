@@ -17,6 +17,7 @@ pub mod pipeline_load;
 mod position;
 pub mod review_gate;
 pub(crate) mod rounds;
+pub mod split;
 mod step;
 mod supersede;
 mod verdict;

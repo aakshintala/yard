@@ -158,6 +158,8 @@ impl Facts {
                 | Event::FindingsSettled { .. }
                 | Event::FindingsCauseSet { .. }
                 | Event::CloseRequested { .. }
+                | Event::TicketSplit { .. }
+                | Event::TicketWhole { .. }
                 | Event::RoundsAcknowledged { .. }
                 | Event::SecondReviewApproved { .. }
                 | Event::JobStopped { .. }
@@ -936,6 +938,9 @@ impl Facts {
                     close_parked = false;
                 }
                 Event::CloseSaved { .. } | Event::CloseSavedDeleted { .. } => {}
+                // The split's close request moves the position; the size
+                // backstop reads the record itself.
+                Event::TicketSplit { .. } | Event::TicketWhole { .. } => {}
                 Event::ResolutionNoted { .. } => facts.noted = true,
                 Event::IssueClosed { .. } => facts.issue_closed = true,
                 Event::WorktreeRemoved { .. } => facts.worktree_removed = true,

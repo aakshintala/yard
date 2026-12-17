@@ -1213,6 +1213,7 @@ fn try_run_with_deep_paths(
             merge_method: Default::default(),
             migrations: None,
             generated: Vec::new(),
+            split_lines: yard::config::DEFAULT_SPLIT_LINES,
             quota: Default::default(),
             models: Default::default(),
             holder: "lane-a".to_string(),

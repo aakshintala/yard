@@ -611,6 +611,15 @@ pub struct Quote {
     pub why: String,
 }
 
+/// One slice of a split ticket: the ticket yardd files for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slice {
+    pub title: String,
+    pub body: String,
+    /// What the slice leaves working once it merges.
+    pub leaves: String,
+}
+
 /// The part of a job's result the conductor parses.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -687,6 +696,14 @@ pub enum JobOutput {
         description: Description,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
+        /// The job's estimate of the lines the ticket changes, as the split
+        /// rule counts them; `None` when it gave none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimate: Option<u32>,
+        /// The slices, in order, when the job split the ticket instead of
+        /// letting it build (pipeline.md, "Splitting a big ticket").
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        split: Vec<Slice>,
     },
     /// A local check: the tests that failed, and of those and `running` the
     /// ones that fail on the base commit too. Both empty when the log names

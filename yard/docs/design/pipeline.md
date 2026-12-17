@@ -108,6 +108,16 @@ A review's `findings` that leads on to another review is carried to it: a later 
 
 A repo picks its pipeline with `[repos.<name>] pipeline = "<name>"`, and a pipeline may be given per ticket kind: `pipeline = { task = "default", bug = "default", sweep = "sweep" }`.
 
+### Splitting a big ticket
+
+PRs of 1,000 lines and more are the pipeline's long tail: on 676 merged tickets they stayed active over a day four times as often, took three or more fix rounds 44% of the time, and needed a merge repair 71% of the time. Every PR also pays a floor of an hour or two and about one finding, so only the tail is split (t-955, DECISION-split-1).
+
+**Size.** A change's size is its added plus deleted lines against the merge base, less the repo's `generated` paths and a fixed list: `Cargo.lock`, `package-lock.json`, `yarn.lock`, `pnpm-lock.yaml` and `*.snap`. Git's rename detection, at its default threshold, finds moves: a renamed file counts only the lines it changed. Other moves and verbatim splits of a file are counted in full; a branch over the backstop for one is the triage role's to rule whole. One function, `conductor::split::size`, computes it from the git port's `branch_lines`.
+
+**The questions step estimates it.** The questions form's `estimate` is the lines the job expects. Above the repo's `split_lines` (repos.md, default 800) the job ends with `split` instead of a build: 2 or 3 slices in order, each a `title`, a `body` and `leaves`, what it leaves working. Each slice stands alone and leaves main green: additive parts first, callers after. `yard job end` refuses a split with an estimate at or under `split_lines`, beside questions, or on a slice, and an estimate over it with no split on any other ticket. yardd files the slices in one transaction with the questions event: each a ticket of the parent's repo, kind and tier, with its priority and milestone, filed by its filer and blocked by the slice before it. `ticket.split` {`parent`, `slices`, `estimate`} goes on each slice and on the parent, and the parent's close is requested with the reason "split into t-a, t-b", so its next step is the close. A slice is never split again: its questions step skips the size check, with no depth to count. The questions check always runs on a ticket no split filed.
+
+**The backstop at PR open.** Before `publish` opens the PR, a branch over twice `split_lines` parks `too_big` (parks.md) for the repo's triage role, its `seen` the size and the biggest paths. Slices are checked too. The role either splits the ticket by hand (files the slices and closes it) or rules that it stays whole, with `yard unpark --ruling` and the reason. That ruling records `ticket.whole` {`by`, `ruling`}, and the PR then opens; a ticket ruled whole skips the backstop from then on. Only the triage role rules it, and only at that park: yardd refuses the ruling from anyone else.
+
 ### How the position is derived
 
 The rule is unchanged: the position is the first node the record does not show as done, walking the graph from its start. Each event a node writes gains two fields, `node` (its name) and `outcome`. Events keep their names by type: a `job` node with brief `build` writes `build.done`, a `review` node writes `review.done`, a `command` node writes `command.done` or `command.failed`. An event written before this design has no `node`; the fold reads it as the default pipeline's node of that type, with the outcome its name implies.
@@ -199,7 +209,7 @@ It has three uses, and each field is for one or more of them.
 | `evidence`: per finding that asks for one, at most 20 lines | `fix` | The verifier (review-rounds.md section 3) |
 | `not_this_change`: in yardd's own CI fix round, why the failure is not the change's; the ticket parks `ci_failed` with it (repos.md, `rerun_failed_checks`) | `fix` | Reviewers, roles |
 | `question`, `kind`, `checked`; `blocked` | every author form, with that outcome | The role the park goes to |
-| `questions`, `description` | `questions` | As today |
+| `questions`, `description`; `estimate`, `split` (section 1, "Splitting a big ticket") | `questions` | As today; a split is filed as tickets |
 | `findings` | the review and verify forms | As today's blocks |
 
 A reviewer and a verifier are sent `changed`, `check`, `left_out` and `weakened`, and for a bug `symptoms`, `cause` and `verdict`, beside the ticket and every decision on it in full, as today. `changed`, `check`, `left_out` and `weakened` are required of `build`, `fix` and `repair` alike and describe the whole branch, so the newest author handoff always holds all four. The review briefs say what they are: the author's claims, to be run and checked, not facts. A `weakened` that says `none` on a diff that adds an ignore attribute is a finding. They are never sent `approach`, `rejected`, `traps` or `state`. Those are the author's account of its own reasoning, and a reviewer that reads why the author thinks the change is right reviews the argument and not the code. What a PR's description would say is what a reviewer may read.
@@ -356,6 +366,7 @@ The trial of this design needs these numbers, each from the store:
 - review-rounds.md sections 1c and 3: the claim lines and `EVIDENCE` blocks become form fields; the limits are unchanged.
 - roles.md section 10: the sessions table gains the `lane` row.
 - `yard.example.toml`: `[pipeline]`, `[forms]`.
+- Splitting a big ticket (t-955): repos.md `split_lines`; parks.md reason `too_big`; contracts.md `ticket.split`, `ticket.whole` and the git port's `branch_lines`.
 
 ## Decided
 

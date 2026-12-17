@@ -229,6 +229,7 @@ pub(super) fn conductor_config(
         generated: settings
             .map(|repo| repo.generated.clone())
             .unwrap_or_default(),
+        split_lines: settings.map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines),
         pr_template: config.templates.pr(repo).clone(),
         subjects: crate::subjects::Subjects::of(settings),
         briefs: config.briefs_for(repo),

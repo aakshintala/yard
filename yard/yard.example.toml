@@ -101,6 +101,11 @@ main_checks = ["ci"]
 # than this, conflict markers left out (at least 1). Under it, one `merge`
 # review reads the resolution. Default 30.
 merge_full_review_lines = 30
+# Optional: a ticket whose questions job expects its change to hold more
+# lines than this, generated files, lockfiles and snapshots left out, is
+# split into 2 or 3 slices instead of built; a built branch over twice it
+# parks `too_big` for the triage role (at least 1). Default 800.
+# split_lines = 800
 # Optional: globs of files whose lines a resolution's counts leave out, such
 # as lockfiles and snapshots. A glob with no `/` matches a file's name at any
 # depth; `*` stops at `/`, `**` does not. Default none.
