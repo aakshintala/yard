@@ -673,7 +673,7 @@ impl Conductor<'_> {
         }
         // A check failed on file size alone gets yard's own raise of the
         // ceilings, not a repair (pipeline.md section 5).
-        if self.raise_ceilings(ticket, facts, job, &commit, &result.output)? {
+        if self.raise_ceilings(ticket, facts, job, &commit, &result.output, &result.log)? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the
