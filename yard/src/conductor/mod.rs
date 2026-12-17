@@ -22,6 +22,9 @@ mod supersede;
 mod verdict;
 mod workflow_edit;
 
+#[cfg(test)]
+mod settings_tests;
+
 pub use adopt::adopt;
 pub use drive::{
     Conductor, ConductorError, Config, EXISTING_WORK_BRIEF, Report, checks_queued, ends_by_form,

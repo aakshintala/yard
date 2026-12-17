@@ -167,7 +167,7 @@ pub(super) fn admit_caps(
 }
 
 /// What the conductor reads of `config` for `repo`'s pass on `host`.
-pub(super) fn conductor_config(
+pub(crate) fn conductor_config(
     config: &Config,
     repo: &str,
     host: &str,
