@@ -179,10 +179,21 @@ impl LiveJobRunner {
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
         let (list, spec) = super::super::pin::walked(spec, lists)?;
-        Some(pick_refused(&list, &spec, |entry| {
+        let mut pick = pick_refused(&list, &spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
-        }))
+        });
+        // The job's row names the harness its order will pick from the
+        // moment its model is recorded, so a job ended before its runner
+        // reports still says which harness it was for (t-932).
+        if let Some(chosen) = pick.chosen.as_mut() {
+            chosen.harness = self
+                .config
+                .harness
+                .serving(&chosen.model)
+                .map(|order| order.name);
+        }
+        Some(pick)
     }
 
     /// The `--model` argument for `spec`'s job: the picked entry, or why

@@ -2710,6 +2710,9 @@ fn a_review_skips_an_entry_of_the_builds_family_and_takes_the_next() {
         (chosen.model.as_str(), chosen.provider.as_str()),
         ("b-1", "p-b")
     );
+    // The pick names the harness that serves its entry, for the job's row
+    // (t-932).
+    assert_eq!(chosen.harness.as_deref(), Some("claude"));
     assert_eq!(
         pick.skipped,
         [("a-1".to_string(), "family a wrote the change".to_string())]

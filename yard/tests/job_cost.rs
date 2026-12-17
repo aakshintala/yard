@@ -385,3 +385,122 @@ fn a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read(
     assert_eq!(state, JobState::Failed);
     assert!(prompt.contains("STATUS: NEEDS_CONTEXT."), "{prompt}");
 }
+
+/// t-932: a review job whose model was picked and recorded, then ended
+/// because the runner was never asked to start it, still reads as a job
+/// that named a model. It must record its harness and a cost, or say the
+/// cost is unknown: today both are null.
+#[test]
+fn a_review_job_with_a_picked_model_that_never_started_records_a_harness() {
+    use yard::ports::job_runner::JobModel;
+    use yard::store::Held;
+    let root = scratch("unstarted");
+    let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Review the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let lease = Duration::from_secs(60);
+    store.claim(ticket, "host", lease).unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+    store
+        .set_job_model(
+            job.id,
+            &JobModel::of("claude-haiku-5-5", "claude"),
+            Tier::Normal,
+        )
+        .unwrap();
+    let held = Held {
+        ticket,
+        holder: "host",
+        lease,
+    };
+    store
+        .end_unstarted_job(held, &job.key, "not started")
+        .unwrap();
+    let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    let row: (Option<String>, Option<String>, Option<f64>, String) = db
+        .query_row(
+            "SELECT model, harness, cost_usd, cost_source FROM jobs WHERE id = ?1",
+            [job.id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(row.0.as_deref(), Some("claude-haiku-5-5"));
+    assert!(row.1.is_some(), "model set, harness null: {row:?}");
+}
+
+/// t-932: a review or verify job picked on either harness, ended before its
+/// runner reported, keeps the harness recorded at the pick, and its cost
+/// reads as unknown: `cost_usd` null with `cost_source` `none`.
+#[test]
+fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
+    use yard::ports::job_runner::JobModel;
+    use yard::store::Held;
+    let root = scratch("picked");
+    let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Review the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let lease = Duration::from_secs(60);
+    store.claim(ticket, "host", lease).unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    let mut rows = Vec::new();
+    for kind in [JobKind::Review, JobKind::Verify] {
+        for (harness, model) in [("claude", "claude-haiku-5-5"), ("fiber", "fiber/m")] {
+            let job = store.new_job(run, ticket, kind).unwrap();
+            let picked = JobModel {
+                harness: Some(harness.to_string()),
+                ..JobModel::of(model, "f")
+            };
+            store.set_job_model(job.id, &picked, Tier::Normal).unwrap();
+            let held = Held {
+                ticket,
+                holder: "host",
+                lease,
+            };
+            store
+                .end_unstarted_job(held, &job.key, "not started")
+                .unwrap();
+            let row: (Option<String>, Option<f64>, String) = db
+                .query_row(
+                    "SELECT harness, cost_usd, cost_source FROM jobs WHERE id = ?1",
+                    [job.id.0],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            rows.push((kind, harness, row));
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    for (kind, harness, row) in rows {
+        assert_eq!(row.0.as_deref(), Some(harness), "{kind:?} on {harness}");
+        assert_eq!(
+            (row.1, row.2.as_str()),
+            (None, "none"),
+            "{kind:?} on {harness}"
+        );
+    }
+}
