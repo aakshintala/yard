@@ -116,6 +116,8 @@ fn the_standing_topic_is_the_conversation_and_a_split_thread_keeps_its_fold() {
         assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{name}");
         assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{name}");
         // The page tells yardd the owner has seen the conversation's newest post.
+        for _ in 0..100 { rt.frame(1.0/60.0); }
+        rt.update(|st, _| for (_, s) in st.screens.iter() { if let Screen::Channel(c) = s { eprintln!("DBG {name} view={:?} foot={:?} marked={} marking={} standing={:?}", c.view, c.foot, c.marked, c.marking, c.standing); } });
         until(&mut rt, |_| seen_writes(&fake).contains(&93));
         compare(&mut rt, name);
     }

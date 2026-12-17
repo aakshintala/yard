@@ -106,6 +106,7 @@ fn needs_you_says_an_answer_waits_and_opens_settings_at_its_confirm_card() {
     for (size, name) in [(WIDE, "answers-1200"), (PHONE, "answers-phone")] {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, size);
+        crate::ui_tests::inbox(&mut rt);
         assert!(
             shows(
                 &rt,

@@ -19,7 +19,8 @@
 # t-775: a thread's entry draws its root's files, read from the console its rows came from (the origin kept on the channel); its tests are in channel_files_tests.rs
 2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
-2004 app/src/ui/search.rs
+# t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2004 -> 2016 lines
+2016 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
@@ -1889,7 +1890,8 @@
 # t-938: the reply box is the Mac's rich box: its edit, the kept draft's pills (the box's own code is in mac_box.rs, rich.rs and mention.rs), and a post's `@role` drawn as a pill; under the 3000 cap (D-938-2)
 2993 app/src/ui/thread.rs
 # t-938: the new-thread box is the Mac's rich box, its edit and paste hook reach the channel's field (D-938-2)
-2238 app/src/ui/channel.rs
+# t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2238 -> 2261 lines
+2261 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs
@@ -1975,7 +1977,8 @@
 # t-938: the merge of main added lines to thread.rs beside the Mac box's; the draft's list hands its `@` to the typed conversion (D-938-2)
 2998 app/src/ui/thread.rs
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
-1928 app/src/ui_tests.rs
+# t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
+2025 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
 1623 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
@@ -2007,7 +2010,8 @@
 # t-860: grew 1568 -> 1570 lines: main's two added lines on top of the fix_ci end-to-end world
 1544 yard/tests/end_to_end.rs
 # t-860: grew 2003 -> 2004 lines: main's added line on top of the fix_ci console rows
-2004 yard/docs/design/console-api.md
+# t-786: the console rows for the Needs you opening and the Yard rows: grew 2004 -> 2008 lines
+2008 yard/docs/design/console-api.md
 # t-963: the conductor test probe in run, and the two-path settings test
 1160 yard/src/conductor/drive.rs
 # t-963: the test that runs both production paths on the every-key config
