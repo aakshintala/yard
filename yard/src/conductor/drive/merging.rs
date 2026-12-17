@@ -6,8 +6,8 @@ impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
     /// that holds it.
     pub(super) fn merge_lock<'a>(&'a self, ticket: &'a Ticket) -> Result<MergeLock<'a>, Halt> {
-        let lease = self.config().merge_lock_lease;
-        let holder = &self.config.holder;
+        let lease = self.settings().merge_lock_lease();
+        let holder = &self.holder;
         if let Some(other) = self
             .store
             .take_merge_lock(&ticket.repo, ticket.id, holder, lease)?
@@ -31,8 +31,8 @@ impl Conductor<'_> {
     pub(super) fn held(&self, ticket: TicketId) -> Held<'_> {
         Held {
             ticket,
-            holder: &self.config.holder,
-            lease: self.config().lease,
+            holder: &self.holder,
+            lease: self.settings().lease(),
         }
     }
 
@@ -106,7 +106,7 @@ impl Conductor<'_> {
             Some(clamped) => (merged, clamped),
             None => (merged, head),
         };
-        let Some(migrations) = &self.config.migrations else {
+        let Some(migrations) = &self.started().migrations() else {
             return Ok((head.clone(), Vec::new()));
         };
         let Some(done) = self.git.renumber_migrations(worktree, migrations, merged)? else {
@@ -442,7 +442,7 @@ impl Conductor<'_> {
             None if follow_up.commits.is_empty() => return Ok(None),
             None => Resolution::default(),
         };
-        let measured = measure(&resolution, &follow_up.files, &self.config().merge);
+        let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
@@ -482,11 +482,11 @@ impl Conductor<'_> {
                     && snapshot.state == PrState::Open
                     && !snapshot.conflicting()
                 {
-                    let config = self.config();
+                    let settings = self.settings();
                     snapshot.expect(
-                        config
-                            .pull_requests
-                            .expected(&config.required_checks, snapshot.draft),
+                        settings
+                            .pull_requests()
+                            .expected(&settings.required_checks(), snapshot.draft),
                     );
                 }
                 Ok(Some(read))

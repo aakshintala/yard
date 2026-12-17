@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::EnvironmentHint;
 
 /// D-506-1: a finding cites the file of its first `<path>:<line>`, else
 /// any file name in it, and quotes every backtick, single-quoted or

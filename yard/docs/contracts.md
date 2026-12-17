@@ -286,6 +286,12 @@ Holds: `Conductor::run`: what each step does. A ticket marked `run` gets no pass
 
 Edit it for: Step behaviour: reruns, model choice, after-merge work.
 
+### `src/conductor/settings.rs`
+
+Holds: `Settings`: every value the conductor reads of a ticket's repo settings, one method per key (`settings.overlap_wait()`), each with its fallback for a repo the config does not name. It reads the config its caller passes; yardd, `yard --direct run` and `yard live` each pass `settings::in_force(file, store)`, so a `yard set` value is seen on every path. `testing::config` is the default-settings config tests start from.
+
+Edit it for: A repo key the conductor reads, or its fallback.
+
 ### `src/conductor/verdict.rs`
 
 Holds: The `yard/ci` verdict (pure; `docs/design/ci-throughput.md`, section 1): `TestId`, `RunRead`, `Failures`, `Verdict`; `read_failures`, `judge`, `main_failing`, and the readers of nextest's `junit.xml` and `binaries.json`.

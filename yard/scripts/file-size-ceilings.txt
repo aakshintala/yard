@@ -1497,3 +1497,7 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-963: yard live passes the ports the config in force, yard set values included
+2194 yard/src/cli.rs
+# t-963: tests put pipelines through use_pipelines, the loaded set and the repo's pick together
+1549 yard/tests/end_to_end/red_main.rs

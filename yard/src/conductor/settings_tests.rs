@@ -3,10 +3,12 @@
 //! that sets every key the conductor reads.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::briefs::Briefs;
 use crate::conductor::pipeline_load::{PipelineSetting, RepoPipelines};
+use crate::conductor::settings::Settings;
 use crate::config::{
     CiVerdict, CiVerdictGate, CloseIssue, Config, Docs, EnvironmentHint, FixCancel, FlakePolicy,
     Fraction, Generated, MergeMeasure, PullRequests, SecondReviewGate, TestJob, glob::Glob,
@@ -57,43 +59,43 @@ struct Read {
 
 /// What the conductor reads of `config` for a ticket in `repo`.
 fn read(config: &Config, repo: &str) -> Read {
-    let read = crate::service::pass::conductor_config(config, repo, "test-host", "lane-a");
+    let read = Settings::new(Arc::new(config.clone()), repo);
     Read {
-        lease: read.lease,
-        deep_paths: read.deep_paths,
-        ci_start: read.ci_start,
-        required_checks: read.required_checks,
-        main_checks: read.main_checks,
-        waits: read.waits,
-        environment_hints: read.environment_hints,
-        docs: read.docs,
-        merge: read.merge,
-        quota: read.quota,
-        models: read.models,
-        receipt_days: read.receipt_days,
-        fix_cancel: read.fix_cancel,
-        merge_check: read.merge_check,
-        merge_method: read.merge_method,
-        migrations: read.migrations,
-        generated: read.generated,
-        merge_lock_lease: read.merge_lock_lease,
-        rerun_failed_checks: read.rerun_failed_checks,
-        pull_requests: read.pull_requests,
-        check_timeout: read.check_timeout,
-        pipelines: read.pipelines,
-        pr_template: read.pr_template,
-        subjects: read.subjects,
-        briefs: read.briefs,
-        title_max: read.title_max,
-        dispatch_stop_after: read.dispatch_stop_after,
-        failed_test_pattern: read.failed_test_pattern,
-        second_review: read.second_review,
-        overlap_wait: read.overlap_wait,
-        close_issue: read.close_issue,
-        limits: read.limits,
-        flake: read.flake,
-        file_flake_tickets: read.file_flake_tickets,
-        ci_verdict: read.ci_verdict,
+        lease: read.lease(),
+        deep_paths: read.deep_paths(),
+        ci_start: read.ci_start(),
+        required_checks: read.required_checks(),
+        main_checks: read.main_checks(),
+        waits: read.waits(),
+        environment_hints: read.environment_hints(),
+        docs: read.docs(),
+        merge: read.merge(),
+        quota: read.quota(),
+        models: read.models(),
+        receipt_days: read.receipt_days(),
+        fix_cancel: read.fix_cancel(),
+        merge_check: read.merge_check(),
+        merge_method: read.merge_method(),
+        migrations: read.migrations(),
+        generated: read.generated(),
+        merge_lock_lease: read.merge_lock_lease(),
+        rerun_failed_checks: read.rerun_failed_checks(),
+        pull_requests: read.pull_requests(),
+        check_timeout: read.check_timeout(),
+        pipelines: read.pipelines(),
+        pr_template: read.pr_template(),
+        subjects: read.subjects(),
+        briefs: read.briefs(),
+        title_max: read.title_max(),
+        dispatch_stop_after: read.dispatch_stop_after(),
+        failed_test_pattern: read.failed_test_pattern(),
+        second_review: read.second_review(),
+        overlap_wait: read.overlap_wait(),
+        close_issue: read.close_issue(),
+        limits: read.limits(),
+        flake: read.flake(),
+        file_flake_tickets: read.file_flake_tickets(),
+        ci_verdict: read.ci_verdict(),
     }
 }
 
@@ -213,7 +215,11 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
     let second = read.second_review.clone().unwrap();
     assert_eq!(second.paths, ["src/store"]);
     assert_eq!(second.role, "surveyor");
-    assert!(second.check_paths.contains(&"scripts/merge-check".to_string()));
+    assert!(
+        second
+            .check_paths
+            .contains(&"scripts/merge-check".to_string())
+    );
     assert_eq!(
         read,
         Read {
@@ -277,7 +283,10 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
                 pr_title: Subject::parse("feat: {title}").unwrap(),
                 commit_message: Some(Subject::parse("PROJ-{issue}: {title}").unwrap()),
             },
-            briefs: Briefs::new(Path::new("/yard/briefs"), Some(Path::new("/yard/own-briefs"))),
+            briefs: Briefs::new(
+                Path::new("/yard/briefs"),
+                Some(Path::new("/yard/own-briefs"))
+            ),
             title_max: 80,
             dispatch_stop_after: config.dispatch_stop_after,
             failed_test_pattern: Some(TestPatterns::One("^FAIL (.+)$".to_string())),
@@ -296,4 +305,64 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
             }),
         }
     );
+}
+
+/// A store in which the flywheel has lowered `limits.pass_errors` to 2 under `file`.
+fn store_with_a_set_limit(file: &Config) -> crate::store::Store {
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let store = crate::store::Store::in_memory(clock).unwrap();
+    crate::settings::set(
+        file,
+        &store,
+        "limits.pass_errors",
+        Some("2"),
+        "flywheel",
+        "fewer failed passes before a park",
+    )
+    .unwrap();
+    store
+}
+
+/// What `--direct` reads: the config in force, resolved once.
+fn direct(file: &Config, store: &crate::store::Store, repo: &str) -> Read {
+    read(&crate::settings::in_force(file, store).unwrap(), repo)
+}
+
+/// What yardd reads: the pass starts on the config in force, and a fresh
+/// read during it resolves the live file and the store again.
+fn yardd(file: &Config, store: &crate::store::Store, repo: &str) -> (Read, Read) {
+    let live = crate::config::Live::loaded(file.clone(), toml::Table::new());
+    let started = Arc::new(crate::settings::in_force(&live.get(), store).unwrap());
+    let fresh = crate::service::pass::Fresh::new(Some(&live), store, started.clone());
+    (read(&started, repo), read(&fresh.get(), repo))
+}
+
+#[test]
+fn yardd_and_direct_read_the_same_values_for_the_same_config_and_store() {
+    let repo = "example/widgets";
+    let file = crate::conductor::settings::testing::config(repo);
+    let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
+        crate::types::Timestamp(1_000),
+    ));
+    let bare = crate::store::Store::in_memory(clock).unwrap();
+    let set = store_with_a_set_limit(&file);
+    for store in [&bare, &set] {
+        let (started, fresh) = yardd(&file, store, repo);
+        assert_eq!(started, direct(&file, store, repo));
+        assert_eq!(fresh, direct(&file, store, repo));
+    }
+}
+
+#[test]
+fn a_set_limit_is_seen_by_yardd_and_by_direct() {
+    let repo = "example/widgets";
+    let file = crate::conductor::settings::testing::config(repo);
+    assert_ne!(file.limits.pass_errors, 2);
+    let store = store_with_a_set_limit(&file);
+    let (started, fresh) = yardd(&file, &store, repo);
+    assert_eq!(started.limits.pass_errors, 2);
+    assert_eq!(fresh.limits.pass_errors, 2);
+    assert_eq!(direct(&file, &store, repo).limits.pass_errors, 2);
 }

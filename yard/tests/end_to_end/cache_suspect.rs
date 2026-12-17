@@ -147,7 +147,7 @@ fn a_repo_with_reruns_off_still_counts_a_failed_test_after_a_local_pass() {
         )
         .unwrap();
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
+    conductor.repo_mut().rerun_failed_checks = false;
     conductor.run(ticket).unwrap();
     assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
     assert_eq!(suspects(&world, ticket), 1);

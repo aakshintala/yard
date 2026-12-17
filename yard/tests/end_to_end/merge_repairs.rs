@@ -178,7 +178,10 @@ fn repaired_to_done(
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.merge = measure;
+    let repo = conductor.repo_mut();
+    repo.merge_full_review_lines = measure.limit;
+    repo.merge_uncounted = measure.uncounted;
+    repo.merge_always_full = measure.always_full;
     let report = conductor.run(ticket).unwrap();
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(times(world, ticket, "merge.repaired"), 1);
