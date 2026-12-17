@@ -168,6 +168,15 @@ impl Hold {
         self.copy.borrow().as_ref().map(|copy| copy.dir_for(cwd))
     }
 
+    /// Whether the slot's copy is written back to the worktree when the slot
+    /// is freed.
+    pub fn copies_back(&self) -> bool {
+        self.copy
+            .borrow()
+            .as_ref()
+            .is_some_and(|copy| copy.copy_back)
+    }
+
     /// Copy back, once, before the slot is freed; a failure is told and kept.
     /// `enter` is asked first, and what it returns is held until the copy is
     /// done: it says whether the slot is still this build's, and keeps

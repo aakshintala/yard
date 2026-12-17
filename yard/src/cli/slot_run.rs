@@ -383,6 +383,22 @@ pub fn guard(
     started: impl FnOnce(libc::pid_t) -> bool,
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
+    guard_with(command, timeout, caller_gone, started, || {}, free)
+}
+
+/// As [`guard`], and calls `over` once the command's run is over, before its
+/// group is killed and waited for, so the guard can publish that it is
+/// copying back while its command still counts as running: a tick that found
+/// the group empty and the guard not yet copying would free the slot under
+/// the copy (t-848).
+pub fn guard_with(
+    command: &mut Process,
+    timeout: Option<Duration>,
+    caller_gone: &Receiver<()>,
+    started: impl FnOnce(libc::pid_t) -> bool,
+    over: impl FnOnce(),
+    free: impl FnOnce(),
+) -> std::io::Result<Ended> {
     // Its stdin is the caller's, unless the caller of `guard` set another.
     let mut child = command.process_group(0).spawn();
     let child = match child.as_mut() {
@@ -401,9 +417,26 @@ pub fn guard(
         ));
     }
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let mut over = Some(over);
     let ended = loop {
-        if let Some(status) = child.try_wait()? {
-            break Ended::Exited(status.code().unwrap_or(1));
+        // A leader that has exited but is not reaped is still in its group:
+        // say the run is over before the reap can empty the group. The exit is
+        // seen by this look and nothing else, so no reap comes first.
+        match leader_exited(group) {
+            Ok(true) => {
+                if let Some(over) = over.take() {
+                    over();
+                }
+                break Ended::Exited(child.wait()?.code().unwrap_or(1));
+            }
+            Ok(false) => {}
+            // The look failed: the leader's exit is seen by reaping it, which
+            // can come before `over` (a window of microseconds, t-848).
+            Err(_) => {
+                if let Some(status) = child.try_wait()? {
+                    break Ended::Exited(status.code().unwrap_or(1));
+                }
+            }
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             break Ended::TimedOut;
@@ -413,9 +446,37 @@ pub fn guard(
             Err(RecvTimeoutError::Timeout) => {}
         }
     };
+    if let Some(over) = over {
+        over();
+    }
     end_group(group, child);
     free();
     Ok(ended)
+}
+
+/// Whether child `pid` has exited and is not yet reaped: it is looked at
+/// without being waited for.
+fn leader_exited(pid: libc::pid_t) -> std::io::Result<bool> {
+    // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waitid with WNOHANG | WNOWAIT only reports the child's state.
+    let looked = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if looked != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the field is read after waitid filled the struct in.
+    #[cfg(target_os = "linux")]
+    let who = unsafe { info.si_pid() };
+    #[cfg(not(target_os = "linux"))]
+    let who = info.si_pid;
+    Ok(who != 0)
 }
 
 /// Kill every process of `group`, reap `child`, its leader, and wait until
@@ -807,6 +868,17 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                     })
                 })
             },
+            // The command is over and its group may be empty before `free`
+            // runs: publish the copy-back now, while the group still counts,
+            // so no tick frees the hold, and no next build replaces the
+            // group marker, before the copy is entered.
+            ended: &|| {
+                if slot_copy.copies_back()
+                    && let (Ok(worktrees), Some(group)) = (&worktrees, group_of.get())
+                {
+                    let _ = mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
+                }
+            },
             free: &|| {
                 // Before the slot is freed: another build may take its copy.
                 // The slot's lock is held for it: the slot's expiry waits.
@@ -879,6 +951,10 @@ struct Steps<'a> {
     /// The command's process group is running: its id. Whether it was
     /// recorded.
     started: &'a dyn Fn(libc::pid_t) -> bool,
+    /// The command's run is over, its group not yet gone: the guard says it
+    /// is copying back, so no tick finds the group empty and the guard not
+    /// copying (t-848).
+    ended: &'a dyn Fn(),
     free: &'a dyn Fn(),
     /// The cap has passed: asked after the environment is made, before the
     /// command starts.
@@ -944,7 +1020,14 @@ fn run_guarded(
     for name in SLOT_RUN_DROPPED_ENV {
         command.env_remove(name);
     }
-    match guard(command, timeout, caller_gone, steps.started, steps.free) {
+    match guard_with(
+        command,
+        timeout,
+        caller_gone,
+        steps.started,
+        steps.ended,
+        steps.free,
+    ) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
             EXIT_TIMEOUT
@@ -1215,6 +1298,7 @@ mod tests {
                     note("started");
                     true
                 },
+                ended: &|| {},
                 free: &|| note("free"),
                 late: &|| true,
                 dir: &|| None,
@@ -1493,6 +1577,7 @@ mod tests {
                     note("started");
                     true
                 },
+                ended: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1574,6 +1659,7 @@ mod tests {
                     note("started");
                     true
                 },
+                ended: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1634,6 +1720,7 @@ mod tests {
                 },
                 dir: &|| hold.dir(&lane.join("sub")),
                 started: &|_| true,
+                ended: &|| {},
                 free: &|| {
                     hold.copy_back(|| Ok::<_, String>(()));
                     let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
@@ -1756,6 +1843,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*told.lock().unwrap(), ["group true", "free"]);
+    }
+
+    /// The run's end is told while the command's group still has a member (its
+    /// exited leader, not yet reaped, or a killed one), and before the slot
+    /// frees: the guard publishes its copy-back then, so no tick finds the
+    /// group empty and the guard not yet copying (t-848).
+    #[test]
+    fn the_end_of_the_run_is_told_before_the_group_is_gone_and_before_the_slot_frees() {
+        for (script, timeout) in [
+            ("exit 0", None),
+            ("sleep 300", Some(Duration::from_millis(100))),
+        ] {
+            let (_gone, caller_gone) = mpsc::channel::<()>();
+            let mut command = Process::new("sh");
+            command.args(["-c", script]);
+            let group = Arc::new(std::sync::atomic::AtomicI32::new(0));
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let (at_start, at_end, at_free) = (group.clone(), told.clone(), told.clone());
+            let seen = group.clone();
+            guard_with(
+                &mut command,
+                timeout,
+                &caller_gone,
+                |id| {
+                    at_start.store(id, std::sync::atomic::Ordering::SeqCst);
+                    true
+                },
+                || {
+                    let id = seen.load(std::sync::atomic::Ordering::SeqCst);
+                    // An exited leader that is not reaped still counts: macOS
+                    // does not show it to kill(2), waitid(2) does.
+                    let counts = alive(id) || leader_exited(id).unwrap_or(false);
+                    at_end
+                        .lock()
+                        .unwrap()
+                        .push(format!("ended, command counted {counts}"));
+                },
+                || at_free.lock().unwrap().push("free".to_string()),
+            )
+            .unwrap();
+            assert_eq!(
+                *told.lock().unwrap(),
+                ["ended, command counted true", "free"],
+                "{script}"
+            );
+        }
     }
 
     #[test]
