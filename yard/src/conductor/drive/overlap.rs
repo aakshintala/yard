@@ -63,11 +63,11 @@ impl Conductor<'_> {
         files: &[String],
     ) -> Result<(), Halt> {
         // A wait that ended was recorded before this merge (`settle_overlap`).
-        // One that ended on its timeout is followed by the repair, as H4 has
-        // it, with no other ticket picked to wait for: two stalled tickets
-        // cannot hold this one for ever. One that ended because the ticket
-        // ahead merged, closed or parked goes through the rule again, so a
-        // fixed set of N tickets repairs at most N-1 times.
+        // However it ended (the ticket ahead merged, closed or parked, or the
+        // timeout passed) the repair follows at once, with no other ticket
+        // picked to wait for: two stalled tickets cannot hold this one for
+        // ever. A conflict after that repair started goes through the rule
+        // again, so a fixed set of N tickets repairs at most N-1 times.
         let record = self.store.events(ticket)?;
         if let Some(open) = open_overlap(&record) {
             self.git.abort_merge(worktree)?;
@@ -79,9 +79,7 @@ impl Conductor<'_> {
                 "merge.overlap_done" | "merge.repair_started"
             )
         });
-        if last.is_some_and(|row| {
-            row.name == "merge.overlap_done" && row.payload["reason"] == "timeout"
-        }) {
+        if last.is_some_and(|row| row.name == "merge.overlap_done") {
             return Ok(());
         }
         let Some((ahead, overlap)) = self.overlap_ahead(ticket, files, worktree)? else {
