@@ -482,7 +482,7 @@ fn a_repo_pause_is_stored_shown_and_lifted_apart_from_the_global_one() {
         .read_posts(&crate::store::PostFilter {
             addressee: "all",
             after: 0,
-            kind: Some(crate::store::PostKind::Action),
+            kind: Some(crate::store::PostKind::Post),
             open_questions: false,
         })
         .unwrap();
