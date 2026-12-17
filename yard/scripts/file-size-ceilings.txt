@@ -1256,7 +1256,7 @@
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
 # t-844: grew 2181 -> 2245 lines
 # t-844: grew 2245 -> 2267 lines
-2267 app/src/ui/channel.rs
+2103 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 # t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
 1829 app/src/ui_tests.rs
@@ -1330,7 +1330,7 @@
 # t-834: grew 1902 -> 1916 lines
 1916 app/src/ui_tests.rs
 # t-763: the channel's list reports where it is and how far it scrolls (reach), and whether older threads remain, so --measure-state scrolling can try each channel and page up to the real top before turning
-2188 app/src/ui/channel.rs
+2103 app/src/ui/channel.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (fake)
 1572 yard/src/ports/git/fake.rs
 # t-798: the push takes the last push of the ticket as the only remote head a rewritten head may be rebuilt on (the Push call carries it)

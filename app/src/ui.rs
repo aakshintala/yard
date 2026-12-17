@@ -503,6 +503,8 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= channel::dwell(st, now, tx);
+    changed |= channel::seek(st, tx);
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
