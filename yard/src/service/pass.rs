@@ -245,6 +245,9 @@ pub(super) fn conductor_config(
         failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
         second_review: settings.and_then(|repo| repo.second_review_gate()),
         close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
+        overlap_wait: Duration::from_secs(
+            60 * settings.map_or(240, |repo| repo.overlap_wait_minutes),
+        ),
         limits: config.limits,
         flake: settings.map(|repo| repo.flake).unwrap_or_default(),
         file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),

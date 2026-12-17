@@ -20,7 +20,7 @@ use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::thread::Read as ThreadRead;
+use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -264,7 +264,7 @@ fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
-fn drawing(rt: &mut Runtime<State>) -> String {
+pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -406,12 +406,17 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "hand-60",
         "dismiss-60",
         "owner-line-60",
-        "dismiss-215",
-        "dismiss-alerts",
-        "dismiss-alerts-ask",
-        "dismiss-alerts-confirm",
-        "dismiss-alerts-cancel",
-        "dismiss-line",
+        "needs-select",
+        "needs-done",
+        "swipe-215-content",
+        "row-line-215",
+        "select-215",
+        "select-217",
+        "dismissed-215",
+        "dismissed-217",
+        "select-bar",
+        "select-line",
+        "dismiss-chosen",
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
@@ -456,17 +461,14 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     let mut out = String::new();
     let all = rt.elements();
     // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
-    // dialog covers the screen behind it. What is drawn before the panel and inside it is not
-    // seen, and the pixels at its places are the panel's, which differ with the host's text
-    // measure and rasteriser. Its words are left out; its keyed elements stay.
+    // dialog, sheet or popover (role "dialog") covers the screen behind it. What is drawn before
+    // the panel and inside it is not seen; the pixels at its places are the panel's, which differ
+    // with the host's rasteriser and the toolkit's layout. Its words are left out; keys stay.
+    let rail_or_dialog = |k: &str| k == "rail" || k.ends_with("-dialog");
     let covers: Vec<(usize, [f32; 4])> = all
         .iter()
         .enumerate()
-        .filter(|(_, e)| {
-            e.key
-                .as_deref()
-                .is_some_and(|k| k == "rail" || k.ends_with("-dialog"))
-        })
+        .filter(|(_, e)| e.role == "dialog" || e.key.as_deref().is_some_and(rail_or_dialog))
         .map(|(at, e)| {
             let [rx, ry, rw, rh] = e.rect;
             (at, [rx, ry, rx + rw, ry + rh])
@@ -483,7 +485,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k));
+        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;

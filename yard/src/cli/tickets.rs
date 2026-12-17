@@ -626,6 +626,13 @@ pub(super) fn run_pass(
                 .get(&repo)
                 .map(|repo| repo.close_issue)
                 .unwrap_or_default(),
+            overlap_wait: std::time::Duration::from_secs(
+                60 * env
+                    .config
+                    .repos
+                    .get(&repo)
+                    .map_or(240, |repo| repo.overlap_wait_minutes),
+            ),
             limits: crate::settings::in_force(env.config, env.store)
                 .map_or(env.config.limits, |now| now.limits),
             flake: env
@@ -690,6 +697,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::SecondReview(why) => format!("a second review, {why}"),
+        Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {

@@ -1013,7 +1013,6 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
         json!({
             "version": crate::worker::protocol::VERSION,
             "build": crate::worker::protocol::BUILD,
-            "protocol": crate::worker::protocol::PROTOCOL,
             "refused": null,
             "threads": 4,
         })
@@ -1074,7 +1073,6 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
         crate::ports::job_runner::remote::WorkerSent {
             version: crate::worker::protocol::VERSION.to_string(),
             build: Some("170a8577".to_string()),
-            protocol: Some(crate::worker::protocol::PROTOCOL),
             ..Default::default()
         },
     );
@@ -1082,7 +1080,6 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     let sent = json!({
         "version": crate::worker::protocol::VERSION,
         "build": "170a8577",
-        "protocol": crate::worker::protocol::PROTOCOL,
         "refused": null,
         "threads": 3,
     });
@@ -1101,7 +1098,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     workers.note_version("mac", "9.9.9");
     assert_eq!(
         host(&read(&config), "mac")["worker"],
-        json!({"version": "9.9.9", "build": null, "protocol": null, "refused": null, "threads": null}),
+        json!({"version": "9.9.9", "build": null, "refused": null, "threads": null}),
     );
 }
 
@@ -1133,11 +1130,11 @@ fn api_system_keeps_the_last_worker_and_when_it_went_across_a_restart() {
         .unwrap();
     assert_eq!(mac["connected"], false);
     assert_eq!(mac["since"], 12_345);
-    // The store keeps the version alone: build, protocol and refusal are
+    // The store keeps the version alone: build and refusal are
     // known again at the worker's next register.
     assert_eq!(
         mac["worker"],
-        json!({"version": "9.9.9", "build": null, "protocol": null, "refused": null, "threads": 3})
+        json!({"version": "9.9.9", "build": null, "refused": null, "threads": 3})
     );
 }
 
@@ -1450,7 +1447,7 @@ fn api_system_and_status_show_a_refused_review_worker() {
             .cloned()
     };
     assert!(listed(&console.system().unwrap()).is_none());
-    let why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
+    let why = "worker build 170a8577 (0.1.0+170a8577aaaa) is not yardd's 1232c6ff (0.1.0+1232c6ffbbbb): upgrade the worker";
     world.shared.workers.note_sent(
         review,
         crate::ports::job_runner::remote::WorkerSent {

@@ -79,7 +79,8 @@ target/debug/yard-app --tree tree.json
 | `src/ui/ticket.rs`, `ticket_sheet.rs`, `ticket_link.rs` | The ticket page, opened at a decision when a `D-<t>-<n>` asks, and its "No ticket t-<n>" page, the Unpark and Move to a role sheets, and the links a post's `t-<n>` becomes; `tickets.rs`, the Tickets list with its tabs, filter and menus |
 | `src/ui/links.rs`, `no_post.rs` | Links in a post (app.md): each reference a post names, matched outside code and links and opened where its thing lives, and the "No post #<n>" page |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
-| `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
+| `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue and Hand to a role, each with its line, and an alert's Dismiss in the card's header) |
+| `src/ui/needs.rs` | Needs you: its rows, an alert's swipe to Dismiss (a touch, or the Mac trackpad's two fingers), and Select with its bar |
 | `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
 | `src/client/auth.rs` | Sign-in with the passkey, the fresh assertion each signed write asks for, and enrolling a passkey from a one-time code |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
@@ -95,6 +96,7 @@ target/debug/yard-app --tree tree.json
 | `src/ui/thread/rail.rs` | The thread's rail: Waiting on you, Decisions, the tickets it made and mentioned, and the threads it continues; a panel under the bar's glyph from 900 points, and the first line of the ⋯ sheet under 900 |
 | `src/ui/thread/post_link.rs` | A thread opened at a post by its `#<n>`, scrolled to it and marked for 2 seconds, and the post's menu with Copy link: a right-click on the Mac, a long press on iPhone |
 | `src/ui/thread/finder.rs` | Find in thread: the find bar, its field, the count and its Previous, Next and Close |
+| `src/ui/thread/tick.rs` | The tick on the owner's post: a check after the last word, or on a line of its own after a block, grey then blue, its words on hover and a long press |
 | `src/main.rs` | Parses the app's own flags, exiting 2 on a bad one, and starts the app with `ui::start`, which opens the prefs the flags name |
 | `src/flags.rs` | The app's own flags, `--data-dir` and `--measure-state`, read as OS strings; an empty `--data-dir` is an error; every other argument is Rune's |
 | `src/ui/measure.rs` | `--measure-state`: once Home has read, the window hidden (a window hide, not Command-H), minimised, or the longest channel that scrolls, foot to its real top (every older page read) and back, said only once the state is seen, or exit 3 when no list scrolls; the window calls go through its `Window` trait so a test records them |

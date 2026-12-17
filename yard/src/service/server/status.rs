@@ -188,7 +188,7 @@ pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     (json!({"hosts": hosts}), lines.join("\n"))
 }
 
-/// The build and protocol a host's worker runs (t-719): yardd's own for a
+/// The build a host's worker runs (t-719): yardd's own for a
 /// host inside it; for a worker host, what its last `register` in this run
 /// named, with why yardd refused it, if it did. `None` before any.
 pub(super) fn worker_of(
@@ -196,12 +196,11 @@ pub(super) fn worker_of(
     name: &str,
     in_process: bool,
 ) -> Option<crate::ports::job_runner::remote::WorkerSent> {
-    use crate::worker::protocol::{BUILD, PROTOCOL, VERSION};
+    use crate::worker::protocol::{BUILD, VERSION};
     match in_process {
         true => Some(crate::ports::job_runner::remote::WorkerSent {
             version: VERSION.to_string(),
             build: Some(BUILD.to_string()),
-            protocol: Some(PROTOCOL),
             ..Default::default()
         }),
         false => shared.workers.sent(name),
@@ -213,22 +212,19 @@ pub(super) fn worker_json(worker: &Option<crate::ports::job_runner::remote::Work
         json!({
             "version": sent.version,
             "build": sent.build,
-            "protocol": sent.protocol,
             "refused": sent.refused,
         })
     })
 }
 
-/// `; worker build <b> protocol <n>`, and `; refused: <why>` after it.
+/// `; worker build <b>`, and `; refused: <why>` after it.
 pub(super) fn worker_line(worker: &Option<crate::ports::job_runner::remote::WorkerSent>) -> String {
     let Some(sent) = worker else {
         return "; worker build unknown".to_string();
     };
     let mut line = format!(
-        "; worker build {} protocol {}",
-        sent.build.as_deref().unwrap_or("unknown"),
-        sent.protocol
-            .map_or("unknown".to_string(), |n| n.to_string())
+        "; worker build {}",
+        sent.build.as_deref().unwrap_or("unknown")
     );
     if let Some(why) = &sent.refused {
         line.push_str(&format!("; refused: {why}"));
@@ -307,10 +303,16 @@ pub fn status(
     let merge_held = store.merge_holds()?;
     // Tickets whose merge waits for a second review or a role's approval
     // (move.md, "A second review for named paths").
-    let second_review: Vec<_> = store
-        .open_waits()?
-        .into_iter()
+    let open_waits = store.open_waits()?;
+    let second_review: Vec<_> = open_waits
+        .iter()
         .filter(|open| open.cause.as_deref() == Some("second_review"))
+        .collect();
+    // Tickets whose conflict waits for an overlapping ticket ahead
+    // (conductor-holes.md section 4).
+    let overlap: Vec<_> = open_waits
+        .iter()
+        .filter(|open| open.cause.as_deref() == Some(dispatcher::OVERLAP))
         .collect();
     let mut merge_held_lanes = 0;
     for (ticket, _) in &merge_held {
@@ -566,6 +568,11 @@ pub fn status(
             "detail": open.detail,
             "since": open.since.0,
         })).collect::<Vec<_>>(),
+        "overlap": overlap.iter().map(|open| json!({
+            "ticket": open.ticket,
+            "detail": open.detail,
+            "since": open.since.0,
+        })).collect::<Vec<_>>(),
         "conditions": conditions.iter().map(|open| json!({
             "name": open.name,
             "role": open.role,
@@ -645,6 +652,13 @@ pub fn status(
     for open in &second_review {
         text += &format!(
             "\nmerge waits on a second review: {}: {}",
+            open.ticket,
+            open.detail.as_deref().unwrap_or("")
+        );
+    }
+    for open in &overlap {
+        text += &format!(
+            "\nmerge waits on an overlapping ticket ahead: {}: {}",
             open.ticket,
             open.detail.as_deref().unwrap_or("")
         );
