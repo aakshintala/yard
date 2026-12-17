@@ -189,4 +189,8 @@ async function dumpPage(port, url, { budget, media = [], ms }) {
   } finally { if (tab) tab.close(); await page.close(); }
 }
 
-module.exports = { dumpDom, launchDevtools, launchFailed, openPage, dumpPage };
+/* The line browser.test.js prints for a failed run: INFRA when Chrome never started on either try (the host's fault),
+   FAIL for a page's (t-993). */
+const failureLine = e => `${e && e.infra ? "INFRA" : "FAIL"} headless Chrome: ${e && e.message}`;
+
+module.exports = { failureLine, dumpDom, launchDevtools, launchFailed, openPage, dumpPage };

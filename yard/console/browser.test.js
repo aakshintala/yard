@@ -48,7 +48,7 @@ const assert = require("node:assert/strict");
 const started = [];
 const childProcess = require("node:child_process");
 for (const fn of ["spawn", "execFile"]) { const real = childProcess[fn]; childProcess[fn] = function (file, ...rest) { started.push(file); return real.call(this, file, ...rest); }; }
-const { launchDevtools, openPage, dumpPage } = require("./chrome_dump.js"); // one Chrome for the run (t-685), its launch retried (t-533)
+const { failureLine, launchDevtools, openPage, dumpPage } = require("./chrome_dump.js"); // one Chrome for the run (t-685), its launch retried (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find(p => p && fs.existsSync(p));
@@ -2118,6 +2118,6 @@ function olderPage(d) {
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   // Chrome that never started, on both tries, is the host's failure, not the page's: INFRA, not FAIL (t-993).
-  if (failed) { console.error(failed.infra ? "INFRA headless Chrome:" : "FAIL headless Chrome:", failed.message); process.exit(1); }
+  if (failed) { console.error(failureLine(failed)); process.exit(1); }
   process.exit(0);
 })();
