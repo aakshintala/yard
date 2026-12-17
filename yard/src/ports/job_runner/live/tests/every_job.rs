@@ -4,9 +4,15 @@
 
 use super::*;
 
+/// `every-job.md` then `host-cpu.md`, as a session is sent them.
 fn section(setup: &Setup) -> String {
-    let text = fs::read_to_string(setup.config().briefs.shared.join(EVERY_JOB_BRIEF)).unwrap();
-    text.trim_end().to_string()
+    let shared = &setup.config().briefs.shared;
+    let read = |name: &str| fs::read_to_string(shared.join(name)).unwrap();
+    format!(
+        "{}\n\n{}",
+        read(EVERY_JOB_BRIEF).trim_end(),
+        read(HOST_CPU_BRIEF).trim_end()
+    )
 }
 
 fn runner(setup: &Setup, carries_env: bool) -> LiveJobRunner {
@@ -142,8 +148,39 @@ fn a_repo_may_own_the_section_and_a_check_gets_none() {
     config.briefs = crate::briefs::Briefs::new(&base, Some(&own));
     let repo = LiveJobRunner::new(config);
     let order = repo.prepare(&setup.spec(JobKind::Build)).unwrap();
-    assert_eq!(order.every_job.as_deref(), Some("OWN RULE\n"));
+    // The repo's file replaces `every-job.md`, never the CPU rule.
+    let sent = order.every_job.unwrap();
+    assert!(sent.starts_with("OWN RULE\n\n"), "{sent}");
+    assert!(!sent.contains("in the foreground"), "{sent}");
+    assert!(sent.contains("Never load its CPU on purpose"), "{sent}");
+    assert!(sent.ends_with("\n"), "{sent}");
     let check = repo.prepare(&setup.spec(JobKind::Check)).unwrap();
     assert_eq!(check.prompt, None);
     assert_eq!(check.every_job, None);
+}
+
+/// A lane shares its host with other lanes' builds (t-979): the section
+/// forbids loading its CPU on purpose, and points a flake that needs load
+/// at `yard slot run` with more test threads or repeated runs.
+#[test]
+fn the_section_forbids_loading_the_hosts_cpu() {
+    let setup = Setup::new("every-job-cpu");
+    let section = section(&setup).replace('\n', " ");
+    for rule in [
+        "Never load its CPU on purpose: no busy loop, no stress tool, and no spawning one process per core",
+        "run the test inside `yard slot run` with a higher `RUST_TEST_THREADS` or run it repeatedly there",
+    ] {
+        assert!(section.contains(rule), "no `{rule}` in: {section}");
+    }
+    // The rule reaches the prompt of every harness, after the foreground rule.
+    let build = setup.spec(JobKind::Build);
+    for carries_env in [true, false] {
+        let sent = runner(&setup, carries_env)
+            .prepare(&build)
+            .unwrap()
+            .every_job
+            .unwrap();
+        assert!(sent.contains("in the foreground"), "{sent}");
+        assert!(sent.replace('\n', " ").contains("no busy loop"), "{sent}");
+    }
 }
