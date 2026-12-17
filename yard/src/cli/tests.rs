@@ -28,6 +28,7 @@ mod export;
 mod finding_cause;
 mod model_move;
 mod parks;
+mod recipients;
 mod red_main_verify;
 mod spec_gap_ruling;
 mod subscriptions;

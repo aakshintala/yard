@@ -51,7 +51,7 @@
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 # t-301: merge of main; set to the size after the merge (the app-push sheet and System tests)
 # t-301: a mixed device list with the app off, in the sheet test
-6315 yard/console/app.test.js
+6302 yard/console/app.test.js
 # the Settings screen (t-324): five groups, the foot, passkey rename/remove and the stopping controls
 # t-618: the park bar draws a workflow_edit park's own controls, with no bare continue, and the send-back sheet asks for a ruling
 3820 yard/console/app.js
@@ -77,6 +77,8 @@
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-955: grew 1992 -> 1993 lines
 1993 yard/docs/design/console-api.md
+# t-929: Tags and Subscriptions say --to, repeatable, with --tag accepted for one release
+1999 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 # t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
 1828 yard/docs/design/console-api.md
@@ -859,7 +861,7 @@
 # t-555: the `deploy` command (yard deploy pick) and its needs-service arm
 2191 yard/src/cli.rs
 # split from cli.rs by t-544
-1803 yard/src/cli/tests/board.rs
+1800 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
 1555 yard/src/cli/tests/decisions.rs
 # split from cli.rs by t-544
@@ -1114,7 +1116,7 @@
 # t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
 2450 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
-1803 yard/src/cli/tests/board.rs
+1800 yard/src/cli/tests/board.rs
 # t-646 (D-646-4): the free of a late slot hands off to the freer through a testable step; merge of main adds the peak-memory figure to the free
 1609 yard/src/cli/slot_run.rs
 # t-646 (D-646-1): merge of main; service.rs names the slot_wait test module
@@ -1128,7 +1130,7 @@
 # t-181: the System tab's builds table; the split tickets cut it after this lands (D-181-3)
 3900 yard/console/app.js
 # t-181: the test of the System tab's builds table; the split tickets cut it after this lands (D-181-3)
-6309 yard/console/app.test.js
+6302 yard/console/app.test.js
 # t-181: the conductor reports a check's measures; the split tickets cut it after this lands (D-181-3)
 1226 yard/src/conductor/drive.rs
 # t-181: a check's result carries its measures; the split tickets cut it after this lands (D-181-3)
@@ -1227,7 +1229,7 @@
 # t-696: owes asserts became needs checks, and a titled record subscribes the owner
 1534 yard/src/store/owner_said.rs
 # t-696: subscribe and unsubscribe tests beside the other topic tests
-1803 yard/src/cli/tests/board.rs
+1800 yard/src/cli/tests/board.rs
 # t-696: the posts_to test helper follows a close, now addressed to all, through its thread
 1757 yard/src/store/conditions.rs
 # t-762: the fake's merge_main answers a refused merge (MergeBlocked), so the conductor's park on it is tested beside the other merge_main answers
@@ -1495,9 +1497,11 @@
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
-1925 app/src/ui_tests.rs
+1922 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
+# t-950: ForTicket forwards commit_ci, which the yard/ci verdict reads for main's commits
+1589 yard/src/ports/github/mod.rs
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
 1583 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
