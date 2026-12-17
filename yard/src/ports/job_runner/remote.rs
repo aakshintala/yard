@@ -1057,6 +1057,10 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).recorded_lost(job)
     }
 
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.by_key(key).supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.by_key(&job.0).same_harness(job, model)
     }

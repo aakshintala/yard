@@ -785,6 +785,11 @@ fn t849_runner(
                     id,
                     ok: serde_json::to_value(&ended).unwrap(),
                 },
+                // The job is not there (t-888: a stop that failed asks first).
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
                 Message::Cancel { id, .. } => Message::Error {
                     id,
                     error: CallError {
@@ -942,4 +947,52 @@ fn stop_jobs_of_a_failed_remote_stop_logs_the_workers_error_and_no_local_path() 
     let line = stop_failure_line(ticket, &job.key, &error);
     assert!(line.contains("lane-host: no such job"), "{line}");
     assert!(!line.contains("jobs/"), "{line}");
+}
+
+/// t-888: a job `job.stopped` recorded whose stop the host cannot do (its
+/// dir is gone) is dropped from `unstopped` by the next stop, not retried.
+#[test]
+fn t888_stop_of_a_job_the_store_records_stopped_is_dropped() {
+    use crate::ports::job_runner::JobKind;
+    use crate::service::Shared;
+    use crate::service::pass::stop_jobs;
+    use crate::store::Store;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t888-stop-jobs");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let began = store.now();
+    store
+        .append_unless_ended_before(ticket, job.id, began, || {
+            Ok(crate::conductor::Event::JobStopped {
+                job: job.id,
+                by: "coordinator".into(),
+                why: Some("lost".into()),
+                head: None,
+                uncommitted: Vec::new(),
+            }
+            .to_row()?)
+        })
+        .unwrap();
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "exit: No such file");
+    let shared = Shared::new(1);
+    shared.lock().unstopped.insert(job.key.clone(), ticket);
+    stop_jobs(
+        &store,
+        "lane-host",
+        &shared,
+        &runner,
+        ticket,
+        Some(std::slice::from_ref(&job.key)),
+    )
+    .unwrap();
+    assert_eq!(shared.lock().unstopped.get(&job.key), None);
 }
