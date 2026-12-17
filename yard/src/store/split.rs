@@ -32,6 +32,10 @@ pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> 
         .as_array()
         .is_some_and(|asked| !asked.is_empty());
     let mut faults = Vec::new();
+    // The event keeps the estimate as a u32: a count past it would be lost.
+    if estimate.is_some_and(|lines| u32::try_from(lines).is_err()) {
+        faults.push(format!("`estimate`: at most {} lines", u32::MAX));
+    }
     if given {
         faults.extend(slice_faults(split));
         if asking {
@@ -349,6 +353,8 @@ mod tests {
         assert!(split_faults(&asking, 800, false)[0].contains("not with `questions`"));
         let on_slice = json!({"estimate": 1200, "split": [slice("a"), slice("b")]});
         assert!(split_faults(&on_slice, 800, true)[0].contains("not split again"));
+        let huge = json!({"estimate": 4_294_967_296_u64, "split": [slice("a"), slice("b")]});
+        assert!(split_faults(&huge, 800, false)[0].contains("`estimate`: at most"));
         let text = json!({"estimate": 1200, "split": "two parts"});
         assert!(split_faults(&text, 800, false)[0].contains("must be a list"));
     }
