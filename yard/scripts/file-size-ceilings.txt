@@ -1507,3 +1507,5 @@
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
+# t-862: grew 1462 -> 1503 lines: the split_receipts module line, on top of main's own growth
+1503 yard/tests/end_to_end.rs
