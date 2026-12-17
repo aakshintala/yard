@@ -50,7 +50,6 @@ fn the_review_worker_s_kept_slot_run_hold_is_restored_when_it_registers() {
         host: "review".to_string(),
         token: review_token(&dir, &addr),
         version: VERSION.to_string(),
-        protocol: PROTOCOL,
         build: BUILD.to_string(),
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("review"),

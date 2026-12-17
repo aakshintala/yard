@@ -34,7 +34,7 @@ fn placed_on_lane_host(name: &str) -> (Store, Arc<Shared>, Config) {
 fn the_host_down_alert_names_why_the_worker_was_refused() {
     use crate::service::hosts::alert_down;
     let (store, shared, config) = placed_on_lane_host("host-card-refused");
-    let why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
+    let why = "worker build 170a8577 (0.1.0+170a8577aaaa) is not yardd's 1232c6ff (0.1.0+1232c6ffbbbb): upgrade the worker";
     shared.workers.note_sent(
         "lane-host",
         WorkerSent {
@@ -63,7 +63,7 @@ fn a_refusal_after_the_alert_opened_reaches_the_card() {
     alert_down(&store, &config, &shared, now);
     let root = store.open_card("host lane-host").unwrap().expect("a card");
     assert!(!store.post(root).unwrap().body.contains("refused"));
-    let why = "worker build 170a8577 speaks protocol 0; yardd 1232c6ff needs 1: upgrade the worker";
+    let why = "worker build 170a8577 (0.1.0+170a8577aaaa) is not yardd's 1232c6ff (0.1.0+1232c6ffbbbb): upgrade the worker";
     shared.workers.note_sent(
         "lane-host",
         WorkerSent {

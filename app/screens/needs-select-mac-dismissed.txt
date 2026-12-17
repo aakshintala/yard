@@ -1,0 +1,63 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
+home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
+side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
+needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
+- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
+- "5" 277 147 7 12 bg=#e0e0e0 ink=#806000
+- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
+- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
+side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
+side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 803 21 bg=#e0e0e0 ink=#202020
+needs-done "" 1127 40 57 24 bg=#e0e0e0 ink=#202020 label="Done"
+- "Done" 1139 42 33 20 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 84 868 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 760 20 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 350 142 760 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1120 131 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 763 20 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 350 192 763 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1123 181 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 300 212 900 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 228 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 382 272 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 294 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 283 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 300 314 900 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 330 63 20 bg=#e0e0e0 ink=#606060
+select-bar "" 300 759 900 41 bg=#e0e0e0 ink=#202020
+- "Select all" 328 770 56 20 bg=#e0e0e0 ink=#202020
+dismiss-chosen "" 1112 768 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"
+- "Dismiss" 1124 770 48 20 bg=#e0e0e0 ink=#a0a0a0

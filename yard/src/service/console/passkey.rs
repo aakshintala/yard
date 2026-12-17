@@ -350,6 +350,8 @@ impl Console {
                 | Target::Dismiss
                 | Target::Summary(_)
                 | Target::Seen(_)
+                // Mark all read: many `seen` writes at once.
+                | Target::SeenIn(_)
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files

@@ -39,9 +39,9 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 309 21 bg=#e0e0e0 ink=#202020
-dismiss-alerts "" 633 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
-- "Dismiss alerts" 645 42 87 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 357 21 bg=#e0e0e0 ink=#202020
+needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
 needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
@@ -50,11 +50,11 @@ needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role r
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 234 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 242 234 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 594 231 61 12 bg=#e0e0e0 ink=#808080
-dismiss-215 "" 672 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 684 227 48 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 701 231 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 212 460 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 323 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 231 61 12 bg=#e0e0e0 ink=#808080
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
@@ -87,21 +87,15 @@ question-34 "" 814 -1 370 177 bg=#e0e0e0 ink=#202020
 - "The \u{2066}box's\u{2069} disk is fast enough that 2 workers keep up with a normal day." 826 119 346 45 bg=#e0e0e0 ink=#202020
 - "Switchyard copied in design." 776 182 408 12 bg=#e0e0e0 ink=#606060
 - "Coordinator" 814 210 74 20 bg=#e0e0e0 ink=#202020
-- "10:40" 894 214 29 12 bg=#e0e0e0 ink=#202020
 - "Same cause as \u{2066}#50\u{2069}: the run \u{2066}folder's\u{2069} path was too long. The config fix is in." 814 232 370 45 bg=#e0e0e0 ink=#202020
 mark-owner "" 776 289 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 786 297 8 12 bg=#e0e0e0 ink=#202020
 - "You" 814 289 24 20 bg=#e0e0e0 ink=#202020
-- "10:52" 844 293 28 12 bg=#e0e0e0 ink=#e0e0e0
 - "A third slower is fine for a week. Go ahead, \u{2066}@flywheel\u{2069}.\u{a0}\u{e000}" 814 311 370 45 bg=#e0e0e0 ink=#202020
 - "Flywheel" 814 368 56 20 bg=#e0e0e0 ink=#202020
-- "10:15" 876 372 26 12 bg=#e0e0e0 ink=#606060
 - "Asks you" 826 402 346 12 bg=#e0e0e0 ink=#202020
 - "Keep the Mac's queue as a spare?\nIt costs one lane." 826 422 346 40 bg=#e0e0e0 ink=#202020
 - "•" 826 470 10 22 bg=#e0e0e0 ink=#606060
-- "The box has 2 workers to the \u{2066}Mac's\u{2069} 6." 842 470 330 22 bg=#e0e0e0 ink=#202020
-- "A" 832 504 8 12 bg=#e0e0e0 ink=#808080
-- "Move now with 2 workers" 854 500 318 20 bg=#e0e0e0 ink=#202020
 - "The Mac is free for lanes from today." 854 524 318 22 bg=#e0e0e0 ink=#202020
 - "Merges are slower for about a week." 854 550 318 22 bg=#e0e0e0 ink=#202020
 - "B" 832 585 7 12 bg=#202020 ink=#e0e0e0
