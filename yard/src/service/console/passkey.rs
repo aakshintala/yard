@@ -335,8 +335,6 @@ impl Console {
         let id = match Target::of(path) {
             Some(
                 Target::Reply(_)
-                | Target::Close(_)
-                | Target::Reopen(_)
                 | Target::Note(_)
                 | Target::Retract(_)
                 | Target::End(_)
@@ -352,7 +350,8 @@ impl Console {
                 | Target::Dismiss
                 | Target::Summary(_)
                 | Target::Seen(_)
-                | Target::SeenAll
+                // Mark all read: many `seen` writes at once.
+                | Target::SeenIn(_)
                 | Target::Title(_)
                 | Target::Picture
                 | Target::Files

@@ -168,8 +168,8 @@ fn a_later_counting_run_that_passes_ends_the_hold_and_the_held_ticket_merges() {
     let alerts = to_flywheel(&world, yard::store::PostKind::Alert);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert_eq!(
-        alerts[0].headline.as_deref(),
-        Some("The nightly release is red on example/widgets, so merges are held")
+        alerts[0].headline(),
+        "The nightly release is red on example/widgets, so merges are held"
     );
     assert!(
         alerts[0]
@@ -206,7 +206,7 @@ fn a_later_counting_run_that_passes_ends_the_hold_and_the_held_ticket_merges() {
         .posts_since(Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| post.kind == yard::store::PostKind::Closed && post.sender == "yardd")
+        .filter(yard::store::resolves)
         .map(|post| post.body)
         .collect();
     assert!(

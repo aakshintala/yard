@@ -23,7 +23,7 @@ use crate::client::topics::{self, Page, Row};
 use crate::client::ReadError;
 use entry::{day, day_line, entry, hm};
 
-pub(in crate::ui) use unread::dwell;
+pub(in crate::ui) use unread::{dwell, seek};
 
 mod direct;
 mod entry;
@@ -187,10 +187,15 @@ pub struct Channel {
     pub rows: Vec<Row>,
     /// The page of older threads to read on reaching the top; none on the last.
     next_before: Option<i64>,
-    /// How many unread threads the console holds beyond the ones in `rows`, which are all older
-    /// than them: the first page's `unread_total` less the unread rows loaded, and 0 when there
-    /// is no older page.
-    unloaded: u32,
+    /// Every unread thread in the channel, loaded or not: the console's count at the last read,
+    /// less the threads read here since. It does not move as older pages load.
+    count: u32,
+    /// The root of the oldest unread thread, as the console last said.
+    oldest: Option<u64>,
+    /// The thread the step is going to, which is on an older page: pages load until it is drawn.
+    seek: Option<u64>,
+    /// Reads of the channel's newest page that have landed.
+    reads: u32,
     /// A read of older threads is out.
     older: bool,
     /// The nav Home last read: the marks, and the names the box's panels list.
@@ -257,7 +262,10 @@ impl Channel {
             read: Read::Loading,
             rows: Vec::new(),
             next_before: None,
-            unloaded: 0,
+            count: 0,
+            oldest: None,
+            seek: None,
+            reads: 0,
             older: false,
             nav,
             names,
@@ -505,7 +513,7 @@ fn landed(
         (Ok(mut page), None) => {
             // The standing topic is the conversation, drawn as its messages, not as an entry.
             c.standing = page.standing;
-            let total = page.unread_total;
+            let told = page.unread;
             page.topics.retain(|r| Some(r.id) != page.standing);
             let mut moved = false;
             if let Some(s) = standing {
@@ -543,11 +551,15 @@ fn landed(
                 c.next_before
             };
             rows.extend(page.topics);
-            let held = rows.iter().filter(|r| r.new_replies()).count() as u32;
-            c.unloaded = match (total, next) {
-                (Some(t), Some(_)) => t.saturating_sub(held),
-                _ => 0,
+            // The console counts the whole channel; with no word from it, the rows are all there is.
+            (c.count, c.oldest) = match told {
+                Some(u) => (u.count, u.oldest),
+                None => (
+                    rows.iter().filter(|r| r.new_replies()).count() as u32,
+                    rows.iter().find(|r| r.new_replies()).map(|r| r.id),
+                ),
             };
+            c.reads += 1;
             // Nothing is redrawn, or placed again, for a read that found nothing new.
             if moved || rows != c.rows || next != c.next_before || !matches!(c.read, Read::Ready) {
                 c.rows = rows;
@@ -560,11 +572,6 @@ fn landed(
             c.relaid();
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id) && Some(r.id) != c.standing);
-            let found = rows.iter().filter(|r| r.new_replies()).count() as u32;
-            c.unloaded = match page.next_before {
-                Some(_) => c.unloaded.saturating_sub(found),
-                None => 0,
-            };
             rows.append(&mut c.rows);
             c.rows = rows;
             c.next_before = page.next_before;
@@ -1523,11 +1530,11 @@ pub(crate) mod tests {
             ],
             next_before: None,
             standing: None,
-            unread_total: None,
+            unread: None,
         };
         rt.update(|st, _| {
             landed(st, &place, None, new, Ok(sent.clone()), Proof::default());
-            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None, unread_total: None }), Proof::default());
+            landed(st, &place, None, old, Ok(Page { topics: vec![], next_before: None, standing: None, unread: None }), Proof::default());
         });
         let ids = channel(&mut rt, |c| c.rows.iter().map(|r| r.id).collect::<Vec<_>>());
         assert_eq!(ids, [500]);
@@ -1762,7 +1769,7 @@ pub(crate) mod tests {
         fake.lose_writes(stored);
         if stored {
             let body = json!({ "topics": list }).to_string();
-            fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+            fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         } else {
             serve_eval(&fake, list);
         }
@@ -1826,7 +1833,7 @@ pub(crate) mod tests {
         row["root_text"] = full[..600].into();
         row["root_more"] = true.into();
         let body = json!({ "topics": [row] }).to_string();
-        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut thread: Value = serde_json::from_str(crate::fixtures::thread::THREADS[0].1).unwrap();
         thread["id"] = 500.into();
         thread["posts"][0]["text"] = root.into();
@@ -2075,7 +2082,7 @@ pub(crate) mod tests {
         serve_eval(&fake, vec![]);
         let body = json!({ "topics": [started(500, "hi", at)] }).to_string();
         fake.lose_writes(true);
-        fake.after_write(EVAL, crate::fixtures::topics::page(&body, "work=eval"));
+        fake.after_write("POST /api/topics", EVAL, crate::fixtures::topics::page(&body, "work=eval"));
         let mut rt = left_while_sending(&fake);
         fake.release_uploads();
         until(&mut rt, |st| st.prefs.get::<Value>("unsure:draft:work:eval").is_some());

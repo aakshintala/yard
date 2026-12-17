@@ -136,6 +136,59 @@ fn status_counts_every_park() {
     );
 }
 
+/// `yard status` counts a ticket once however often it parked, leaves out a
+/// ticket that was unparked or closed, and its `parked:` count equals its
+/// `park:` lines.
+#[test]
+fn status_counts_one_park_per_open_ticket() {
+    let world = World::new("parks-once");
+    world.pending_ci();
+    let lines = |text: &str| text.lines().filter(|l| l.starts_with("park: ")).count();
+    let counted = |text: &str| -> usize {
+        text.lines()
+            .find_map(|l| l.strip_prefix("parked: "))
+            .map_or(0, |n| n.parse().unwrap_or(0))
+    };
+
+    // Parked, unparked and parked again: once.
+    let again = world.ticket("again", TicketKind::Task);
+    park(&world, again, "ci_failed");
+    world.ask(&["unpark", &again.to_string(), "--by", "flywheel"]);
+    park(&world, again, "job_failed");
+    park(&world, again, "job_failed");
+    // Parked, then closed: not at all.
+    let closed = world.ticket("closed", TicketKind::Task);
+    park(&world, closed, "ci_failed");
+    park(&world, closed, "job_failed");
+    world.store.close_ticket(closed).unwrap();
+    // A late park on a closed ticket does not show either.
+    park(&world, closed, "job_failed");
+    let live = world.ticket("live", TicketKind::Task);
+    park(&world, live, "questions");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 2);
+    assert_eq!(lines(&status.text), 2, "{}", status.text);
+    assert_eq!(
+        counted(&status.text),
+        lines(&status.text),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains(&format!("\npark: {again}\tjob_failed\t")),
+        "{}",
+        status.text
+    );
+    assert!(
+        !status.text.contains(&format!("park: {closed}")),
+        "{}",
+        status.text
+    );
+}
+
 /// `yard status` names each ticket whose merge waits on a second review
 /// (move.md, "A second review for named paths") and what it waits for.
 #[test]
@@ -153,6 +206,33 @@ fn status_names_a_merge_waiting_on_a_second_review() {
     assert!(
         status.text.contains(&format!(
             "\nmerge waits on a second review: {a}: surveyor's approval of c1 (`yard approve`)\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` names each ticket whose conflict waits for an overlapping
+/// ticket ahead, and what it waits for (conductor-holes.md section 4).
+#[test]
+fn status_names_a_conflict_waiting_on_an_overlapping_ticket() {
+    let mut world = World::new("overlap-status");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .cause("overlap")
+        .detail("waits for t-9 (src/widget.rs)");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["overlap"][0]["ticket"], json!(a));
+    assert_eq!(
+        status.value["overlap"][0]["detail"],
+        json!("waits for t-9 (src/widget.rs)")
+    );
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on an overlapping ticket ahead: {a}: waits for t-9 (src/widget.rs)\n"
         )),
         "{}",
         status.text
@@ -383,10 +463,14 @@ fn a_lane_stop_records_the_stop_and_reports_it_to_flywheel() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // The press to `all` is a `post` too: keep the one to flywheel.
+        .filter(|post| post.addressee == "flywheel")
+        .collect::<Vec<_>>();
     assert_eq!(reports.len(), 1, "{reports:?}");
     assert!(reports[0].body.contains("wrong approach"));
 }
@@ -789,7 +873,7 @@ fn a_cli_pause_and_resume_write_their_post_and_the_stored_pause_together() {
             .posts_since(Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| post.kind == yard::store::PostKind::Action)
+            .filter(|post| post.kind == yard::store::PostKind::Post)
             .count()
     };
     let db = rusqlite::Connection::open(&world.config().database).unwrap();
@@ -839,7 +923,7 @@ fn a_cli_pause_writes_an_action_post_from_its_actor_and_a_repeat_writes_none() {
     let store = &world.store;
     let lines = || -> Vec<(String, String)> {
         let mut posts = store.posts_since(yard::types::Timestamp(0)).unwrap();
-        posts.retain(|post| post.kind == yard::store::PostKind::Action);
+        posts.retain(|post| post.kind == yard::store::PostKind::Post);
         posts.into_iter().map(|p| (p.sender, p.body)).collect()
     };
     world.ask(&["pause", "--by", "flywheel", "--reason", "maintenance"]);

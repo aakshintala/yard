@@ -13,7 +13,7 @@
   "continued_in": [],
   "continues": null,
   "from": "flywheel",
-  "headline": null,
+  "headline": "flywheel wants to run Bash",
   "id": 1,
   "keep_list": false,
   "kind": "permission",
@@ -36,7 +36,7 @@
       "card_text": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "flywheel wants to run Bash",
       "id": 1,
       "kind": "permission",
       "permission": {

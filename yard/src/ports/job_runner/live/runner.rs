@@ -22,7 +22,16 @@ impl LiveJobRunner {
             sccache_wait: super::sccache::START_WAIT,
             #[cfg(test)]
             sample_every: None,
+            own_env: super::process_env,
         }
+    }
+
+    /// This runner with `lookup` as the worker's own environment for a model
+    /// job's bare `check_env` entries.
+    #[cfg(test)]
+    pub(crate) fn with_own_env(mut self, lookup: fn(&str) -> Option<OsString>) -> LiveJobRunner {
+        self.own_env = lookup;
+        self
     }
 
     /// This runner with `wait` as the limit on each detached sccache
@@ -189,10 +198,21 @@ impl LiveJobRunner {
         let key = spec.models.unwrap_or(spec.kind);
         let lists = |tier| self.config.models.get(&(key, tier)).map(Vec::as_slice);
         let (list, spec) = super::super::pin::walked(spec, lists)?;
-        Some(pick_refused(&list, &spec, |entry| {
+        let mut pick = pick_refused(&list, &spec, |entry| {
             let harness = self.config.harness.serving(&entry.model)?;
             refused.contains(&harness.name).then_some(harness.name)
-        }))
+        });
+        // The job's row names the harness its order will pick from the
+        // moment its model is recorded, so a job ended before its runner
+        // reports still says which harness it was for (t-932).
+        if let Some(chosen) = pick.chosen.as_mut() {
+            chosen.harness = self
+                .config
+                .harness
+                .serving(&chosen.model)
+                .map(|order| order.name);
+        }
+        Some(pick)
     }
 
     /// The `--model` argument for `spec`'s job: the picked entry, or why
@@ -308,9 +328,20 @@ impl LiveJobRunner {
             command.env(name, value);
         }
         // The host's limit on one `cargo test`, not a default: it is set
-        // last, over the order's and the host's own value.
-        if kind != JobKind::Activation && self.config.test_threads > 0 {
-            command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+        // last, over the order's and the host's own value, unless a
+        // `check_env` entry yard was given for the job names the variable
+        // (worker.md section 6c).
+        if kind != JobKind::Activation {
+            if !order.thread_env.is_empty() {
+                let entries = order.thread_env.iter().map(String::as_str);
+                for (name, value) in
+                    super::check_env_values_from(entries, &self.config.path, self.own_env)
+                {
+                    command.env(name, value);
+                }
+            } else if self.config.test_threads > 0 {
+                command.env("RUST_TEST_THREADS", self.config.test_threads.to_string());
+            }
         }
         let skills = order.tools.as_ref().map_or(&[][..], |tools| &tools.skills);
         self.tools_env(&mut command, dir, skills);

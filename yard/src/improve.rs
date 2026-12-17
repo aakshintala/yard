@@ -293,12 +293,16 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             text,
             ..
         }) => {
-            let to = to.as_deref().unwrap_or_default();
+            // A second `--to` is a tag (cli/board.rs, `recipients`).
+            let (to, more) = match to.split_first() {
+                Some((first, more)) => (first.as_str(), more),
+                None => ("", &[][..]),
+            };
             let only_owner = |names: &[String]| names.iter().all(|name| name == OWNER);
-            let report = *kind == PostKind::Report && to == role;
+            let report = *kind == PostKind::Post && to == role;
             // A topic opened to `owner` is a question or a note; any other
             // kind to owner is a standalone post.
-            let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Note);
+            let to_owner = to == OWNER && matches!(kind, PostKind::Question | PostKind::Post);
             // A proposed charter edit: a decision whose body is a diff that
             // applies to a charter, to the role that ratifies it or, for a change to
             // `## May decide`, to owner, never to itself.
@@ -307,7 +311,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 && store
                     .charter_edit_of(text.as_deref().unwrap_or(stdin))
                     .is_some();
-            if (report || to_owner || charter_edit) && only_owner(tags) {
+            if (report || to_owner || charter_edit) && only_owner(tags) && only_owner(more) {
                 return None;
             }
             return Some(
@@ -386,16 +390,16 @@ mod tests {
                 "post", "--from", ROLE, "--to", "owner", "--kind", kind, "--text", "x",
             ])
         };
-        // A topic opened to owner is a question or a note.
-        assert_eq!(to_owner("note"), None);
+        // A topic opened to owner is a question or a post.
+        assert_eq!(to_owner("post"), None);
         assert_eq!(to_owner("question"), None);
-        for kind in ["report", "alert", "decision", "answer"] {
+        for kind in ["alert", "decision", "answer"] {
             assert!(to_owner(kind).is_some(), "{kind} to owner is standalone");
         }
         // The report to itself is allowed.
         assert_eq!(
             refused(&[
-                "post", "--from", ROLE, "--to", ROLE, "--kind", "report", "--text", "x"
+                "post", "--from", ROLE, "--to", ROLE, "--kind", "post", "--text", "x"
             ]),
             None
         );
@@ -473,7 +477,7 @@ mod tests {
         assert!(post("switchyard", "decision", other).is_some());
         let bare = "--text=+++ roles.d/switchyard.md\n@@\n";
         assert!(post("switchyard", "decision", bare).is_some());
-        assert!(post("switchyard", "note", diff).is_some());
+        assert!(post("switchyard", "post", diff).is_some());
         assert!(post("switchyard", "question", diff).is_some());
         assert!(post(ROLE, "decision", diff).is_some());
         // A change to `## May decide` goes to owner; any other post there is
@@ -498,7 +502,7 @@ mod tests {
         execute(
             &store,
             "INSERT INTO posts (at, sender, addressee, kind, body, activation)
-             VALUES (?1, ?2, ?2, 'report', ?3, ?4)",
+             VALUES (?1, ?2, ?2, 'post', ?3, ?4)",
             params![now - 900, ROLE, body, 1],
         );
         let brief = build(
@@ -648,7 +652,7 @@ mod tests {
             execute(
                 &store,
                 "INSERT INTO posts (at, sender, addressee, kind, body)
-                 VALUES (?1, 'owner', ?2, 'note', ?3)",
+                 VALUES (?1, 'owner', ?2, 'post', ?3)",
                 params![
                     now - i * 60_000,
                     ROLE,

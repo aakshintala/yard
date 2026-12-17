@@ -45,8 +45,11 @@ impl Board<'_> {
     }
 
     fn fill_to(&mut self, id: i64) {
+        // A filler is a press: a post in no thread.
         while self.next < id {
-            self.write(post("flywheel", "surveyor", PostKind::Report, "Filler."));
+            let filler = self.world.store.action_post("flywheel", None, "Filler.");
+            assert_eq!(filler.unwrap().id, self.next);
+            self.next += 1;
         }
     }
 
@@ -66,10 +69,15 @@ impl Board<'_> {
         });
     }
 
-    /// A `closed` post with id `id`.
-    fn close(&mut self, id: i64, by: &str, topic: i64, text: &str) {
+    /// `yardd`'s resolving event with id `id`: a thread is never closed,
+    /// and `by` no longer resolves one.
+    fn close(&mut self, id: i64, _by: &str, topic: i64, text: &str) {
         self.fill_to(id);
-        let closed = self.world.store.close_topic(topic, by, Some(text)).unwrap();
+        let closed = self
+            .world
+            .store
+            .resolve_topic(topic, "yardd", Some(text))
+            .unwrap();
         assert_eq!(closed.id, id);
         self.next += 1;
     }
@@ -238,31 +246,31 @@ fn topic_reads_rebuild_the_fixtures() {
     at(&world, 1_796_192_000_000);
     board.root(95, post("switchyard", "owner", PostKind::Question, Q95));
     at(&world, 1_796_195_000_000);
-    board.root(100, post("owner", "flywheel", PostKind::Note, N100));
+    board.root(100, post("owner", "flywheel", PostKind::Post, N100));
     at(&world, 1_796_198_000_000);
-    board.root(101, post("owner", "surveyor", PostKind::Note, N101));
+    board.root(101, post("owner", "surveyor", PostKind::Post, N101));
     at(&world, 1_796_200_000_000);
     board.root(
         102,
-        about(post("owner", "flywheel", PostKind::Note, N102), t58),
+        about(post("owner", "flywheel", PostKind::Post, N102), t58),
     );
     at(&world, 1_796_202_000_000);
-    board.root(103, post("owner", "switchyard", PostKind::Note, N103));
+    board.root(103, post("owner", "switchyard", PostKind::Post, N103));
     at(&world, 1_796_204_000_000);
     board.reply(199, "owner", PostKind::Answer, 95, A199);
     at(&world, 1_796_206_000_000);
-    board.reply(203, "surveyor", PostKind::Reply, 101, R203);
+    board.reply(203, "surveyor", PostKind::Post, 101, R203);
     at(&world, 1_796_207_000_000);
     board.close(204, "owner", 203, C204);
     at(&world, 1_796_210_000_000);
-    board.reply(211, "flywheel", PostKind::Reply, 100, R211);
+    board.reply(211, "flywheel", PostKind::Post, 100, R211);
     at(&world, 1_796_213_000_000);
-    board.reply(212, "owner", PostKind::Reply, 1, R212);
+    board.reply(212, "owner", PostKind::Post, 1, R212);
     at(&world, 1_796_216_000_000);
     // Three rounds done: round 4 is starting, though its fix has not run.
     to_fix(&world, t44, 3);
     at(&world, 1_796_218_500_000);
-    board.reply(214, "surveyor", PostKind::Reply, 1, R214);
+    board.reply(214, "surveyor", PostKind::Post, 1, R214);
     at(&world, 1_796_219_700_000);
     board.root(
         215,
@@ -351,12 +359,13 @@ fn topic_reads_rebuild_the_fixtures() {
     let note = json_of(&world, "/api/topics/102");
     assert_eq!(note["label"], "fiber");
     assert_eq!(note["question"], Value::Null);
+    // A thread is settled by `yardd`'s resolving event, never by a close.
     let closed = json_of(&world, "/api/topics/101");
     assert_eq!(
         (&closed["closed_by"], &closed["closed_at"], &closed["owes"]),
-        (&json!("owner"), &json!(1_796_207_000_000_i64), &json!([]))
+        (&json!("yardd"), &json!(1_796_207_000_000_i64), &json!([]))
     );
-    // A filler report is in no topic.
+    // A filler press is in no topic.
     assert_eq!(status(&get(world.addr, "/api/topics/3")), "404");
 }
 
@@ -542,7 +551,7 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
             .new_post(&NewPost {
                 addressee: None,
                 reply_to: Some(asked),
-                ..post(sender, "all", PostKind::Reply, "More.")
+                ..post(sender, "all", PostKind::Post, "More.")
             })
             .unwrap();
     };
@@ -563,13 +572,14 @@ fn an_open_question_to_the_owner_stays_in_needs_you_through_the_owners_replies()
     );
 
     // A topic between roles is readable and listed only under `all=1`; a
-    // post in no topic and a post that does not exist are not found.
+    // post in no topic (a button press) and a post that does not exist are
+    // not found.
     let between = store
-        .new_post(&post("surveyor", "flywheel", PostKind::Note, "Between us."))
+        .new_post(&post("surveyor", "flywheel", PostKind::Post, "Between us."))
         .unwrap()
         .id;
     let report = store
-        .new_post(&post("surveyor", "owner", PostKind::Report, "Done."))
+        .action_post("owner", None, "Paused launching")
         .unwrap()
         .id;
     assert_eq!(
@@ -592,7 +602,7 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
     let mine = ticket(&world, "example/yard", "Mine", "", None);
     let mut roots = Vec::new();
     for n in 0..45 {
-        let note = post("owner", "surveyor", PostKind::Note, &format!("Note {n}."));
+        let note = post("owner", "surveyor", PostKind::Post, &format!("Note {n}."));
         let note = match n % 3 {
             0 => about(note, mine),
             _ => note,
@@ -601,7 +611,7 @@ fn the_archive_pages_through_45_closed_topics_newest_closed_first() {
     }
     // Closed in the reverse order of writing: the first note closes last.
     for root in roots.iter().rev() {
-        store.close_topic(*root, "owner", None).unwrap();
+        store.resolve_topic(*root, "yardd", None).unwrap();
     }
     let mut seen = Vec::new();
     let mut path = "/api/topics?state=closed".to_string();
@@ -640,14 +650,14 @@ fn the_role_filter_matches_any_member_of_a_topic_with_several_roles() {
     let world = world("topics-role-filter", Duration::from_secs(5));
     let store = &world.store;
     let root = store
-        .new_post(&post("owner", "surveyor", PostKind::Note, "Both."))
+        .new_post(&post("owner", "surveyor", PostKind::Post, "Both."))
         .unwrap()
         .id;
     let reply = NewPost {
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         reply_to: Some(root),
         addressee: None,
-        ..post("owner", "surveyor", PostKind::Reply, "Add flywheel.")
+        ..post("owner", "surveyor", PostKind::Post, "Add flywheel.")
     };
     store
         .new_post_tagged(&reply, &["flywheel".to_string()])
@@ -665,7 +675,7 @@ fn the_role_filter_keeps_an_all_topic_for_the_roles_tagged_in() {
     let root = world
         .store
         .new_post_tagged(
-            &post("owner", "all", PostKind::Note, "Everyone."),
+            &post("owner", "all", PostKind::Post, "Everyone."),
             &["surveyor".to_string(), "flywheel".to_string()],
         )
         .unwrap()
@@ -778,11 +788,11 @@ fn a_note_unanswered_raises_no_alert() {
     let world = world("topics-note-all", Duration::from_secs(5));
     world
         .store
-        .new_post(&post("owner", "flywheel", PostKind::Note, "For one."))
+        .new_post(&post("owner", "flywheel", PostKind::Post, "For one."))
         .unwrap();
     world
         .store
-        .new_post(&post("owner", "all", PostKind::Note, "For everyone."))
+        .new_post(&post("owner", "all", PostKind::Post, "For everyone."))
         .unwrap();
     at(&world, world.store.now().0 + 2 * 3_600_000);
     let needs = json_of(&world, "/api/needs-you");

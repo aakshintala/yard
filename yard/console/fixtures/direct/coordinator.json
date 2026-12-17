@@ -66,12 +66,15 @@
     }
   ],
   "next_before": null,
-  "unread_total": 1,
   "activity": [
     {
       "role": "coordinator",
       "state": "working",
       "since": 1796214240000
     }
-  ]
+  ],
+  "unread": {
+    "count": 1,
+    "oldest": 90
+  }
 }

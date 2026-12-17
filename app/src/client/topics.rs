@@ -62,10 +62,17 @@ pub struct Page {
     /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
     #[serde(default)]
     pub standing: Option<u64>,
-    /// How many threads of the whole list, every page, are unread (console-api.md, `GET
-    /// /api/topics`); none from a console that does not say.
+    /// A channel's unread threads over every page (console-api.md, `GET /api/topics`); none
+    /// from a console that does not say, and on a read that is not a channel's.
     #[serde(default)]
-    pub unread_total: Option<u32>,
+    pub unread: Option<Unread>,
+}
+
+/// The unread threads of a whole channel: how many, and the root of the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Unread {
+    pub count: u32,
+    pub oldest: Option<u64>,
 }
 
 /// One thread as an entry draws it.
@@ -111,17 +118,11 @@ impl Row {
     }
 }
 
-/// `POST <origin>/api/seen` with `{"in": <within>}`: marks every thread in a channel or role's
-/// page read. `within` is a work's slug, `general`, or `role:<name>`.
+/// `POST <origin>/api/seen?in=<within>`: marks every thread in a channel or role's page read.
+/// `within` is a work's slug, `general`, or `role:<name>`.
 pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
-    let body = json!({ "in": within }).to_string();
-    picture::write(
-        fetch,
-        Method::Json,
-        &format!("{origin}/api/seen"),
-        body.as_bytes(),
-    )
-    .map(|_| ())
+    let url = format!("{origin}/api/seen?in={}", escape(within));
+    picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
 }
 
 /// `to` of a new thread: one role, or several.

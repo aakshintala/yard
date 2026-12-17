@@ -36,6 +36,20 @@ fn seen_sent(fake: &Fake) -> Vec<(String, Value)> {
         .collect()
 }
 
+/// The `POST /api/seen?in=` writes sent, as (url, body).
+fn seen_all_sent(fake: &Fake) -> Vec<(String, Vec<u8>)> {
+    fake.written()
+        .into_iter()
+        .filter(|(m, url, _)| *m == Method::Post && url.contains("/api/seen?in="))
+        .map(|(_, url, body)| (url, body))
+        .collect()
+}
+
+/// How many times the newest page of eval has been asked for.
+fn newest_asked(fake: &Fake) -> usize {
+    fake.asked().iter().filter(|u| u.ends_with("order=started")).count()
+}
+
 /// Scrolls the list up by `dy` and lets it settle.
 fn scroll_up(rt: &mut Runtime<State>, dy: f32) {
     rt.wheel(195.0, 400.0, dy);
@@ -216,20 +230,18 @@ fn mark_all_read_clears_the_count_and_the_pill() {
     // Once the console has marked the channel, its next read has no unread thread.
     let mut read: Value = serde_json::from_str(&many(12)).unwrap();
     read["topics"].as_array_mut().unwrap().iter_mut().for_each(|t| t["unread"] = false.into());
-    fake.after_write(EVAL, crate::fixtures::topics::page(&read.to_string(), "work=eval"));
+    fake.after_write(
+        "POST /api/seen?in=eval",
+        EVAL,
+        crate::fixtures::topics::page(&read.to_string(), "work=eval"),
+    );
     rt.click("mark-all-read");
     until(&mut rt, |st| {
         st.screens
             .iter()
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.unseen().is_empty()))
     });
-    let posted: Vec<(String, Value)> = fake
-        .written()
-        .into_iter()
-        .filter(|(m, url, _)| *m == Method::Json && url.ends_with("/api/seen"))
-        .map(|(_, url, body)| (url, serde_json::from_slice(&body).unwrap()))
-        .collect();
-    assert_eq!(posted, vec![(format!("{KEPT}/api/seen"), json!({ "in": "eval" }))]);
+    assert_eq!(seen_all_sent(&fake), vec![(format!("{KEPT}/api/seen?in=eval"), Vec::new())]);
     assert!(!has(&rt, "new-replies") && !has(&rt, "mark-all-read"));
 }
 
@@ -302,7 +314,6 @@ fn the_count_covers_older_pages_not_yet_loaded_and_does_not_move_as_they_load() 
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
     });
     assert_eq!(channel(&mut rt, Channel::unread), 35, "the count did not move as the page loaded");
-    assert_eq!(channel(&mut rt, |c| c.unloaded), 0);
     assert!(texts(&rt).contains(&"↑ 35 unread threads".to_owned()), "{:?}", texts(&rt));
 }
 
@@ -340,10 +351,10 @@ fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
         crate::fixtures::topics::page(&body.to_string(), "work=eval")
     };
     // Once the console has marked everything, only the thread that gained a post is unread.
-    fake.after_write(EVAL, page(false));
+    fake.after_write("POST /api/seen?in=eval", EVAL, page(false));
     fake.hold_writes();
     rt.click("mark-all-read");
-    until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/api/seen")));
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
     // A refresh lands before the answer: thread 12 has a newer post, and is unread.
     fake.serve(EVAL, page(true));
     rt.update(|st, _| load(st, None));
@@ -362,6 +373,109 @@ fn mark_all_read_keeps_a_thread_that_gained_a_post_before_its_answer() {
     assert_eq!(channel(&mut rt, Channel::unseen), vec![12], "the thread with the new post stays unread");
     assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
     fake.release_reads();
+}
+
+#[test]
+fn one_press_reaches_the_oldest_unread_across_several_older_pages() {
+    let fake = Arc::new(Fake::console());
+    // 70 unread threads: pages of 41..70, 11..40 and 1..10.
+    let threads = many(70);
+    fake.serve(EVAL, crate::fixtures::topics::page(&threads, "work=eval"));
+    for before in [41, 11] {
+        fake.serve(
+            &format!("{EVAL}&before={before}"),
+            crate::fixtures::topics::page(&threads, &format!("work=eval&before={before}")),
+        );
+    }
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, |c| (c.rows.len(), c.count, c.oldest)), (30, 70, Some(1)));
+    press_as_pointer(&mut rt, "new-replies");
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.stepped == Some(1)))
+    });
+    for _ in 0..60 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, |c| c.rows.len()), 70, "every older page was read");
+    assert_eq!(channel(&mut rt, Channel::unread), 70, "the count did not move");
+    assert_eq!(side(&mut rt, 1), 0, "scrolled to the oldest unread");
+}
+
+#[test]
+fn mark_all_read_keeps_an_unread_thread_on_a_page_not_loaded_when_a_refresh_lands_first() {
+    let fake = Arc::new(Fake::console());
+    // 35 unread threads: the first page holds 6..35, and 1..5 are not loaded.
+    let all = many(35);
+    fake.serve(EVAL, crate::fixtures::topics::page(&all, "work=eval"));
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, Channel::unread), 35);
+    // What the console holds once it has marked the channel, but for thread 3, which gained a post.
+    let mut after: Value = serde_json::from_str(&all).unwrap();
+    for t in after["topics"].as_array_mut().unwrap() {
+        t["unread"] = (t["id"] == 3).into();
+    }
+    let after = crate::fixtures::topics::page(&after.to_string(), "work=eval");
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    // A refresh lands before the answer, and says thread 3 is unread.
+    fake.serve(EVAL, after);
+    rt.update(|st, _| load(st, None));
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1 && c.oldest == Some(3)))
+    });
+    // The answer comes, and the read after it is held back.
+    let before = newest_asked(&fake);
+    fake.hold_reads(EVAL);
+    fake.release_writes();
+    until(&mut rt, |_| newest_asked(&fake) > before);
+    assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)), "the answer did not erase it");
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+    fake.release_reads();
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert_eq!(channel(&mut rt, |c| (c.count, c.oldest)), (1, Some(3)));
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_failed_tell_is_undone_though_a_refresh_started_and_failed_meanwhile() {
+    let (fake, mut rt) = eval_with(|t| {
+        t["unread"] = (t["id"] == 12).into();
+        if t["id"] == 12 {
+            t["replies"] = 0.into();
+        }
+    });
+    fake.hold_writes();
+    rt.frame(1.1);
+    until(&mut rt, |_| !seen_sent(&fake).is_empty());
+    assert_eq!(channel(&mut rt, Channel::unread), 0, "read at once, before the answer");
+    // A refresh starts and fails: it says nothing about thread 12.
+    fake.serve(EVAL, "not a page");
+    let before = newest_asked(&fake);
+    rt.update(|st, _| load(st, None));
+    until(&mut rt, |_| newest_asked(&fake) > before);
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+    });
+    fake.answer_writes(500, "{}");
+    fake.release_writes();
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.count == 1))
+    });
+    assert_eq!(channel(&mut rt, Channel::unseen), vec![12]);
+    assert!(texts(&rt).contains(&"↑ 1 unread thread".to_owned()), "{:?}", texts(&rt));
 }
 
 #[test]

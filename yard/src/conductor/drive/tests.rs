@@ -518,11 +518,7 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     let ratify = |decision: i64| {
         let body = format!("RATIFIED {decision}");
         store
-            .new_post_headed(
-                &post("flywheel", PostKind::Reply, Some(decision), &body),
-                &[],
-                Some("Rule"),
-            )
+            .new_post(&post("flywheel", PostKind::Post, Some(decision), &body))
             .unwrap();
     };
     let decide = |body: &str, replaces: Option<i64>| {
@@ -530,7 +526,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
             .new_post_with(
                 &post("surveyor", PostKind::Decision, None, body),
                 &[],
-                Some("Decide"),
                 (None, None),
                 Some(&repo(replaces)),
             )
@@ -556,28 +551,20 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     let objected = decide("No crate may depend on the CLI.", None);
     let body = format!("OBJECTION {objected}\nToo wide.");
     store
-        .new_post_headed(
-            &post("switchyard", PostKind::Reply, Some(objected), &body),
-            &[],
-            Some("Rule"),
-        )
+        .new_post(&post("switchyard", PostKind::Post, Some(objected), &body))
         .unwrap();
     assert!(!amendments(&store, id).unwrap().contains("No crate may"));
     let minor = store
         .new_post_headed(
             &post("surveyor", PostKind::Decision, None, "One more round."),
             &[],
-            Some("Rule"),
+            "Rule",
         )
         .unwrap();
     assert!(amendments(&store, id).unwrap().contains("One more round."));
     let body = format!("OBJECTION {}", minor.id);
     store
-        .new_post_headed(
-            &post("switchyard", PostKind::Reply, Some(minor.id), &body),
-            &[],
-            Some("Rule"),
-        )
+        .new_post(&post("switchyard", PostKind::Post, Some(minor.id), &body))
         .unwrap();
     assert!(amendments(&store, id).unwrap().contains("One more round."));
 }

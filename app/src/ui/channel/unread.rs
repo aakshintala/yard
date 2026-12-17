@@ -20,7 +20,17 @@ impl Channel {
     /// Every unread thread in the channel, loaded or not: it moves only when a thread is read or
     /// a post arrives, never with scrolling or with a page of older threads loading.
     pub fn unread(&self) -> usize {
-        self.unseen().len() + self.unloaded as usize
+        self.count as usize
+    }
+
+    /// Reads thread `id` here, and takes it from the count. Whether it was unread.
+    fn read_row(&mut self, id: u64) -> bool {
+        let Some(r) = self.rows.iter_mut().find(|r| r.id == id && r.new_replies()) else {
+            return false;
+        };
+        r.unread = false;
+        self.count = self.count.saturating_sub(1);
+        true
     }
 }
 
@@ -63,16 +73,20 @@ pub(super) fn pill(c: &Channel, k: &Kit) -> Option<El> {
 }
 
 /// Scrolls to the oldest unread entry wholly above the view, else to the oldest wholly below it.
-/// Threads not loaded are older than every one that is, so they come first: it scrolls to the top,
-/// which reads the page of older threads, and the next press goes on from there.
+/// The console's oldest unread thread may be on an older page than any loaded: it is older than
+/// every entry drawn, so the step goes to it, and [`seek`] reads pages until it is drawn.
 pub(super) fn step(st: &mut State, tx: &mut Tx) {
     let Some(c) = find(st) else {
         return;
     };
-    if c.unloaded > 0 && c.next_before.is_some() {
+    let first = c.rows.first().map(|r| r.id);
+    if let (Some(oldest), Some(first)) = (c.oldest, first)
+        && oldest < first
+        && c.next_before.is_some()
+    {
+        c.seek = Some(oldest);
         tx.scroll_into_view("channel-top");
-        // The list may not have been laid out twice yet, which its own top-of-list read waits for.
-        top_shown(st);
+        seek(st, tx);
         return;
     }
     let Some([_, top, _, h]) = c.view else {
@@ -92,6 +106,37 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
         c.stepped = Some(id);
         tx.scroll_into_view(format!("entry-{id}"));
     }
+}
+
+/// Reads the pages of older threads, one after another, until the thread the step is going to is
+/// drawn, then scrolls to it. Runs each frame; returns whether it scrolled.
+pub(in crate::ui) fn seek(st: &mut State, tx: &mut Tx) -> bool {
+    if !drawn(st) {
+        return false;
+    }
+    let Some(c) = find(st) else {
+        return false;
+    };
+    let Some(oldest) = c.seek.filter(|_| matches!(c.read, Read::Ready)) else {
+        return false;
+    };
+    let id = oldest;
+    if c.rects.contains_key(&id) {
+        c.seek = None;
+        c.stepped = Some(id);
+        tx.scroll_into_view(format!("entry-{id}"));
+        return true;
+    }
+    if c.rows.iter().any(|r| r.id == id) {
+        // Drawn on the next frame, and placed by the one after.
+        return false;
+    }
+    match c.next_before {
+        // Not on any page: the next press goes by the threads that are loaded.
+        None => c.seek = None,
+        Some(_) => top_shown(st),
+    }
+    false
 }
 
 /// How long an entry with no reply has its foot on screen before its thread is read.
@@ -133,13 +178,13 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     if due.is_empty() {
         return false;
     }
-    for r in c.rows.iter_mut().filter(|r| due.contains(&r.id)) {
-        r.unread = false;
+    for &id in &due {
+        c.read_row(id);
     }
     for id in &due {
         c.dwell.remove(id);
     }
-    let (origin, place, round) = (c.origin.clone(), c.place.clone(), c.round);
+    let (origin, place, reads) = (c.origin.clone(), c.place.clone(), c.reads);
     for id in due {
         let (origin, place) = (origin.clone(), place.clone());
         // The root is the thread's only post, and has the thread's id.
@@ -147,13 +192,15 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             crate::client::thread::seen(fetch, &origin, id, id)
         };
         // A tell that fails leaves the thread unread, so its count and the pill come back,
-        // unless a read of the channel has landed since and said what the console holds.
+        // unless a read of the channel has landed since and said what the console holds. A read
+        // that started and failed has said nothing.
         crate::ui::run(st, work, move |st, answer, _| {
             if answer.is_err()
-                && let Some(c) = find(st).filter(|c| c.place == place && c.round == round)
+                && let Some(c) = find(st).filter(|c| c.place == place && c.reads == reads)
                 && let Some(r) = c.rows.iter_mut().find(|r| r.id == id && !r.unread)
             {
                 r.unread = true;
+                c.count += 1;
             }
         });
     }
@@ -162,14 +209,14 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
 
 /// The thread is read: opened, or its entry seen whole.
 pub(super) fn read_one(st: &mut State, id: u64) {
-    if let Some(r) = find(st).and_then(|c| c.rows.iter_mut().find(|r| r.id == id)) {
-        r.unread = false;
+    if let Some(c) = find(st) {
+        c.read_row(id);
     }
 }
 
 /// Mark all read: tells `yardd` every thread here is read. Once it has, the threads that were
-/// unread when it was sent are read here and the channel is read again, so a thread that
-/// gained a post meanwhile stays unread and the count is the console's.
+/// unread when it was sent are read here, and the channel is read again, so a thread that gained
+/// a post meanwhile stays unread and the count is the console's.
 pub(super) fn read_all(st: &mut State) {
     let Some(origin) = st.kept() else {
         return;
@@ -184,6 +231,9 @@ pub(super) fn read_all(st: &mut State) {
         .filter(|r| r.new_replies())
         .map(|r| (r.id, r.last_at))
         .collect();
+    // The unread threads on pages not loaded: the console reads them too.
+    let beyond = c.count.saturating_sub(sent.len() as u32);
+    let reads = c.reads;
     let within = place.within();
     let work = move |fetch: &dyn crate::client::Fetch| topics::seen(fetch, &origin, &within);
     crate::ui::run(st, work, move |st, answer, _| {
@@ -191,10 +241,23 @@ pub(super) fn read_all(st: &mut State) {
             return;
         }
         if let Some(open) = find(st).filter(|o| o.place == place) {
-            for r in open.rows.iter_mut().filter(|r| sent.contains(&(r.id, r.last_at))) {
+            let mut cleared = 0;
+            for r in open.rows.iter_mut().filter(|r| r.unread && sent.contains(&(r.id, r.last_at))) {
                 r.unread = false;
+                cleared += 1;
             }
-            open.unloaded = 0;
+            // A read of the channel that landed since says what the console holds, a thread that
+            // gained a post on a page not loaded among it: only what was cleared here leaves it.
+            // The read that follows settles the rest.
+            if open.reads == reads {
+                open.count = open.count.saturating_sub(cleared + beyond);
+                if open.count == 0 {
+                    open.oldest = None;
+                }
+            } else {
+                open.count = open.count.saturating_sub(cleared);
+            }
+            open.seek = None;
             load(st, None);
         }
     });
