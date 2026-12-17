@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use super::PortError;
 use crate::types::{CommitSha, TicketId};
 
+/// A file of a directory read from git: its name and its text.
+pub type DirFile = (String, String);
+
 /// A ticket's checkout and the branch it is on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -583,6 +586,18 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths the worktree changes against its head, as `git status`
+    /// names them (untracked files too, ignored ones not), whose file differs
+    /// from the one at `commit`: changed, or there on one side only. What a
+    /// regenerate after a merge of main wrote that is not main's copy, a
+    /// drawing the branch's code changed (repos.md section 2, `generated`).
+    /// A commit the worktree cannot read is an error. No fetch.
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError>;
+
     /// The paths each commit a push of `source` would send changes: those
     /// of `source` that `origin/<main>` (as last fetched) lacks, each
     /// against every parent, so an edit a later commit reverts is seen. An
@@ -630,6 +645,23 @@ pub trait Git {
         path: &str,
         quotes: &[String],
     ) -> Result<bool, PortError>;
+
+    /// Each regular file directly in directory `dir` at main as it is now
+    /// (`origin/<main>`, fetched first under the clone lock; nothing is
+    /// merged), as its name and its text, in name order. A directory main
+    /// lacks gives none. An unreadable base is an error. The conductor reads
+    /// the quarantine directory here (t-978).
+    fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError>;
+
+    /// Each regular file directly in directory `dir` at `commit`, as
+    /// `main_dir` gives them; a directory the commit lacks gives none. A
+    /// commit the worktree cannot read is an error. No fetch.
+    fn dir_at(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError>;
 
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only
@@ -758,7 +790,9 @@ pub trait Git {
     /// branch, on the remote branch `branch`, from the repo's clone and with
     /// no worktree (move.md section 8). Never forces: a branch that holds
     /// `saved` already is left alone and gives false, and one that has moved
-    /// past it on another path fails. True when it pushed.
+    /// past it on another path fails. A branch whose head is beside `saved`
+    /// (the same first parent) gets a merge of the two, as a worktree's push
+    /// does (parks.md, "A head beside the remote head"). True when it pushed.
     fn push_saved(
         &self,
         _repo: &str,

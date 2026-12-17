@@ -30,7 +30,7 @@ pub(super) fn checked(world: &World, ticket: TicketId) -> Vec<String> {
 
 #[test]
 fn a_commit_made_in_the_worktree_after_a_parked_check_is_checked_and_pushed_once() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world
         .jobs
@@ -180,7 +180,7 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
 
 #[test]
 fn the_push_loop_from_the_incident_parks_and_after_an_unpark_reaches_the_ci_wait() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     world.github.open_with(CheckState::Pending);
@@ -1320,7 +1320,7 @@ fn a_commit_by_hand_at_the_merge_step_is_not_hidden_under_a_merge_of_main() {
 /// `merge` is what merging main would then give. x9 is checked, pushed and
 /// reviewed twice before merge.
 fn commit_by_hand_at_the_merge_step(merge: MergeMain) {
-    let world = World::new();
+    let world = World::publish_first();
     world.git.set_repair(FakeRepair::Markers);
     let conflict = MergeMain::Conflict {
         main: sha("main1"),

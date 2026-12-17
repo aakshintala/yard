@@ -188,7 +188,7 @@ pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     (json!({"hosts": hosts}), lines.join("\n"))
 }
 
-/// The build and protocol a host's worker runs (t-719): yardd's own for a
+/// The build a host's worker runs (t-719): yardd's own for a
 /// host inside it; for a worker host, what its last `register` in this run
 /// named, with why yardd refused it, if it did. `None` before any.
 pub(super) fn worker_of(
@@ -196,12 +196,11 @@ pub(super) fn worker_of(
     name: &str,
     in_process: bool,
 ) -> Option<crate::ports::job_runner::remote::WorkerSent> {
-    use crate::worker::protocol::{BUILD, PROTOCOL, VERSION};
+    use crate::worker::protocol::{BUILD, VERSION};
     match in_process {
         true => Some(crate::ports::job_runner::remote::WorkerSent {
             version: VERSION.to_string(),
             build: Some(BUILD.to_string()),
-            protocol: Some(PROTOCOL),
             ..Default::default()
         }),
         false => shared.workers.sent(name),
@@ -213,22 +212,19 @@ pub(super) fn worker_json(worker: &Option<crate::ports::job_runner::remote::Work
         json!({
             "version": sent.version,
             "build": sent.build,
-            "protocol": sent.protocol,
             "refused": sent.refused,
         })
     })
 }
 
-/// `; worker build <b> protocol <n>`, and `; refused: <why>` after it.
+/// `; worker build <b>`, and `; refused: <why>` after it.
 pub(super) fn worker_line(worker: &Option<crate::ports::job_runner::remote::WorkerSent>) -> String {
     let Some(sent) = worker else {
         return "; worker build unknown".to_string();
     };
     let mut line = format!(
-        "; worker build {} protocol {}",
-        sent.build.as_deref().unwrap_or("unknown"),
-        sent.protocol
-            .map_or("unknown".to_string(), |n| n.to_string())
+        "; worker build {}",
+        sent.build.as_deref().unwrap_or("unknown")
     );
     if let Some(why) = &sent.refused {
         line.push_str(&format!("; refused: {why}"));
@@ -307,10 +303,16 @@ pub fn status(
     let merge_held = store.merge_holds()?;
     // Tickets whose merge waits for a second review or a role's approval
     // (move.md, "A second review for named paths").
-    let second_review: Vec<_> = store
-        .open_waits()?
-        .into_iter()
+    let open_waits = store.open_waits()?;
+    let second_review: Vec<_> = open_waits
+        .iter()
         .filter(|open| open.cause.as_deref() == Some("second_review"))
+        .collect();
+    // Tickets whose conflict waits for an overlapping ticket ahead
+    // (conductor-holes.md section 4).
+    let overlap: Vec<_> = open_waits
+        .iter()
+        .filter(|open| open.cause.as_deref() == Some(dispatcher::OVERLAP))
         .collect();
     let mut merge_held_lanes = 0;
     for (ticket, _) in &merge_held {
@@ -515,6 +517,17 @@ pub fn status(
             (repo.clone(), value, line)
         })
         .collect();
+    // Each repo's open ticket PRs against its lane count (order.md section
+    // 3, Open pull requests limit new starts).
+    let mut open_prs = Vec::new();
+    for repo in config.repos.keys() {
+        let prs = dispatcher::open_prs(&store, config, shared, repo)?;
+        open_prs.push((
+            repo.clone(),
+            prs,
+            format!("open PRs: {} of {}", prs.open, prs.limit),
+        ));
+    }
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
     let (red_held, red_not_held): (Vec<String>, Vec<String>) =
@@ -531,6 +544,9 @@ pub fn status(
         "red": state.red,
         "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
+        "open_prs": open_prs.iter().map(|(repo, prs, _)| json!({
+            "repo": repo, "open": prs.open, "limit": prs.limit,
+        })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
         "parks": parks.iter().map(|park| json!({
@@ -547,6 +563,11 @@ pub fn status(
         })).collect::<Vec<_>>(),
         "merge_held_lanes": merge_held_lanes,
         "second_review": second_review.iter().map(|open| json!({
+            "ticket": open.ticket,
+            "detail": open.detail,
+            "since": open.since.0,
+        })).collect::<Vec<_>>(),
+        "overlap": overlap.iter().map(|open| json!({
             "ticket": open.ticket,
             "detail": open.detail,
             "since": open.since.0,
@@ -589,6 +610,9 @@ pub fn status(
     for (repo, _, line) in &releases {
         repo_lines.entry(repo.as_str()).or_default().push(line);
     }
+    for (repo, _, line) in &open_prs {
+        repo_lines.entry(repo.as_str()).or_default().push(line);
+    }
     for (repo, lines) in repo_lines {
         text += &format!("\nrepo {repo}:");
         for line in lines {
@@ -613,6 +637,13 @@ pub fn status(
     for open in &second_review {
         text += &format!(
             "\nmerge waits on a second review: {}: {}",
+            open.ticket,
+            open.detail.as_deref().unwrap_or("")
+        );
+    }
+    for open in &overlap {
+        text += &format!(
+            "\nmerge waits on an overlapping ticket ahead: {}: {}",
             open.ticket,
             open.detail.as_deref().unwrap_or("")
         );
@@ -647,6 +678,9 @@ pub fn status(
             age(minutes)
         );
     }
+    for (key, ticket) in &state.unstopped {
+        text += &stuck_stop_line(&store, now, key, *ticket, state.stuck_stops.get(key))?;
+    }
     for (ticket, hold) in &merge_held {
         let minutes = (now.0 - hold.since.0).max(0) / 60_000;
         text += &format!(
@@ -673,6 +707,31 @@ pub fn status(
         text += &format!("\n{}", stop.line());
     }
     Ok((value, text))
+}
+
+/// The line for a job yardd is still trying to stop (t-888): job, ticket,
+/// host, how long its stop has failed and the last error.
+fn stuck_stop_line(
+    store: &Store,
+    now: crate::types::Timestamp,
+    key: &str,
+    ticket: crate::types::TicketId,
+    stuck: Option<&crate::service::StuckStop>,
+) -> Result<String, StoreError> {
+    let job = store
+        .jobs(ticket)?
+        .into_iter()
+        .find(|job| job.key == key)
+        .map_or_else(|| key.to_string(), |job| job.id.to_string());
+    Ok(match stuck {
+        Some(stuck) => format!(
+            "\nstopping: job {job}\t{ticket}\t{}\t{}\t{}",
+            stuck.host,
+            age((now.0 - stuck.since.0).max(0) / 60_000),
+            stuck.error
+        ),
+        None => format!("\nstopping: job {job}\t{ticket}"),
+    })
 }
 
 /// An age in whole minutes, as `45m`, `3h 5m` or `2d 4h`.

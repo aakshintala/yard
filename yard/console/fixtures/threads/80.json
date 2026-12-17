@@ -40,7 +40,7 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "The sign-in page reads like a legal notice.",
       "tags": [],
       "reply_to": null,
       "repo": null,
@@ -88,7 +88,7 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "",
       "tags": [],
       "reply_to": null,
       "repo": null,
@@ -118,6 +118,7 @@
       "title": "Sign-in page, second pass"
     }
   ],
+  "refs": [],
   "reading": [],
   "root_text": "The sign-in page reads like a legal notice.",
   "root_more": false,

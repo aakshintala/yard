@@ -11,7 +11,16 @@ use super::{Conductor, ConductorError};
 use crate::conductor::position::Facts;
 use crate::types::{CommitSha, JobId, TicketId};
 
-/// The event a review or verify job that left the worktree dirty records.
+/// The event a review or verify job that left the worktree dirty records:
+/// review, behaviour review or verify job `job` ended (whatever its end) with
+/// the worktree dirty, as `git status --porcelain` reports it, so the conductor
+/// put it back at `head`, the head the job judged: tracked files reset and
+/// untracked files that are not ignored deleted, ignored ones left
+/// (`docs/design/pipeline.md` section 1, the `review` node). `paths` names the
+/// first 50 stray paths, tracked and untracked, and `count` all of them.
+/// Written only when the worktree was dirty, with the job's end; nothing of
+/// such a job is saved to the wip ref. A discard that fails writes nothing and
+/// fails no job. The fold does not read it.
 pub const WORKTREE_RESET: &str = "worktree.reset";
 
 /// The most stray paths `worktree.reset` names; `count` gives them all.

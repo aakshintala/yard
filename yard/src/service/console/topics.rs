@@ -16,6 +16,8 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
+pub mod channel;
+
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
 
@@ -62,17 +64,10 @@ fn without_events(mut topic: Topic) -> Topic {
     topic
 }
 
-/// The post that closed a closed topic: its last `closed` post or answer,
-/// as nothing but an `event` follows a close.
+/// The post that settled a settled topic: its last answer to the root, or
+/// `yardd`'s event resolving it, which a reader without events still has.
 fn closing(topic: &Topic) -> Option<&Post> {
-    match topic.open {
-        true => None,
-        false => topic
-            .replies
-            .iter()
-            .rev()
-            .find(|post| matches!(post.kind, PostKind::Closed | PostKind::Answer)),
-    }
+    topic.settled_by.as_ref()
 }
 
 fn last_at(topic: &Topic) -> Timestamp {
@@ -127,7 +122,7 @@ fn named_at(post: &Post, name: &str) -> usize {
 
 /// The root of the park topic a job with subject `park:<seq>` works in, when
 /// the event `seq` is a stop that has one.
-fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
+pub(super) fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
     let Some(ticket) = store.event_ticket(seq)? else {
         return Ok(None);
     };
@@ -569,21 +564,28 @@ impl Thread {
         self.topic.replies.last().unwrap_or(&self.topic.root)
     }
 
-    /// Unread: open, the owner subscribed, and a post newer than the
+    /// Unread: the owner subscribed, and a post newer than the
     /// owner's last look (none when there is no `reads` row) that the owner
-    /// did not write. `event` posts are not in `topic.replies`. A new thread
+    /// did not write. A settled thread takes replies still, so it is unread
+    /// by what came after its settling, not by its history. `event` posts are not in `topic.replies`. A new thread
     /// holding only the owner's own post is read (D-214-4). It is unread
     /// too when anyone but the owner reacted to the owner's post after the
     /// owner's last look, or ever when there is no `reads` row (D-448-1).
     fn unread(&self) -> bool {
         let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
+        // Nothing before a settling counts: only what came after it.
+        let (after, settled_at) = self
+            .topic
+            .settled_by
+            .as_ref()
+            .map_or((0, 0), |event| (event.id, event.at.0));
         let new_post = std::iter::once(&self.topic.root)
             .chain(&self.topic.replies)
-            .any(|post| post.sender != OWNER && post.id > read);
+            .any(|post| post.sender != OWNER && post.id > read && post.id > after);
         let new_reaction = self
             .reacted
-            .is_some_and(|at| looked.is_none_or(|looked| at > looked));
-        self.topic.open && self.subscribed(OWNER) && (new_post || new_reaction)
+            .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at);
+        self.subscribed(OWNER) && (new_post || new_reaction)
     }
 }
 
@@ -731,7 +733,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
-        "headline": last.headline,
+        "headline": last.headline(),
         "subscribers": topic.subscribers,
         "root_tags": topic.root.tags,
         "triage_note": thread.triage_note,
@@ -781,7 +783,17 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
                 .ticket
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
     };
-    let mut listed: Vec<Thread> = threads(store)?.into_iter().filter(keep).collect();
+    let all = threads(store)?;
+    // A channel's read carries its whole unread count (New replies).
+    let channel = match (&query.work, query.general) {
+        (Some(slug), _) => Some(channel::Channel::Work(slug.clone())),
+        (None, true) => Some(channel::Channel::General),
+        (None, false) => None,
+    };
+    let unread = channel
+        .map(|channel| channel::unread(store, roles, channel, &all))
+        .transpose()?;
+    let mut listed: Vec<Thread> = all.into_iter().filter(keep).collect();
     // The cursor of a page: the id of the post that closed a closed topic,
     // or of the newest post in a list of any state.
     let cursor = |thread: &Thread| match query.state {
@@ -815,7 +827,11 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         .iter()
         .map(|thread| thread_summary(store, roles, thread))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({ "topics": topics, "next_before": next_before }))
+    let mut value = json!({ "topics": topics, "next_before": next_before });
+    if let Some(unread) = unread {
+        value["unread"] = unread;
+    }
+    Ok(value)
 }
 
 /// On the owner's post, who picked it up and whether every role whose
@@ -853,10 +869,11 @@ fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
         return Value::Null;
     };
     let text = text_of(quoted);
-    let line = quoted
-        .headline
-        .as_deref()
-        .unwrap_or_else(|| first_line(&text));
+    let headline = quoted.headline();
+    let line = match headline.is_empty() {
+        true => first_line(&text),
+        false => headline.as_str(),
+    };
     json!({
         "id": quoted.id,
         "sender": quoted.sender,
@@ -890,7 +907,7 @@ fn post_json(
         "kind": post.kind.word(),
         "text": text_of(post),
         "repo": post.decision.as_ref().and_then(|reach| reach.repo.clone()),
-        "headline": post.headline,
+        "headline": post.headline(),
         "tags": post.tags,
         "reply_to": post.reply_to,
         "quote": quote_json(post, topic, quotes),
@@ -1023,6 +1040,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
+        "refs": super::refs::of(store, &topic)?,
         "ci_failed": ci_failed(store, &topic)?,
         "ticket_repo": match topic.root.ticket {
             Some(ticket) => json!(store.ticket(ticket)?.repo),
@@ -1099,7 +1117,9 @@ pub fn direct(
     // The standing topic stays in this stream even after the role is tagged
     // into it and it has more than two subscribers (roles.md section 10).
     let standing = store.standing_topic(role)?;
-    let listed: Vec<Thread> = threads(store)?
+    let all = threads(store)?;
+    let unread = channel::unread(store, roles, channel::Channel::Role(role.into()), &all)?;
+    let listed: Vec<Thread> = all
         .into_iter()
         .filter(|thread| thread.direct_with(role) || Some(thread.topic.root.id) == standing)
         .collect();
@@ -1132,6 +1152,7 @@ pub fn direct(
         "topics": topics,
         "next_before": next_before,
         "activity": activity,
+        "unread": unread,
     })))
 }
 
@@ -1323,11 +1344,7 @@ mod tests {
         let new = NewPost {
             sender: sender.to_string(),
             addressee: reply_to.is_none().then(|| to.to_string()),
-            kind: if reply_to.is_some() {
-                PostKind::Reply
-            } else {
-                PostKind::Note
-            },
+            kind: PostKind::Post,
             ticket: None,
             reply_to,
             body: "Text.".to_string(),
@@ -1524,7 +1541,7 @@ mod tests {
         let reply = NewPost {
             sender: OWNER.to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: Some(ticket),
             reply_to: Some(root.id),
             body: "Go on.".to_string(),
@@ -1575,7 +1592,7 @@ mod tests {
         assert_eq!(thread["posts"][0]["repo"], json!("example/yard"));
         // A post with no reach has none.
         let plain = store.new_post(&NewPost {
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             addressee: None,
             reply_to: Some(root.id),
             body: "ok".to_string(),
@@ -1779,7 +1796,7 @@ mod tests {
             (json!("working"), json!("has_it"))
         );
         // A closed thread has none.
-        store.close_topic(other, OWNER, None).unwrap();
+        store.resolve_topic(other, "yardd", None).unwrap();
         let after = nav(&store, &ROLES, false).unwrap()["direct"].clone();
         assert_eq!(
             after
@@ -1812,13 +1829,13 @@ mod tests {
     #[test]
     fn a_reply_counts_the_roles_still_owing_from_an_earlier_post() {
         let (store, _clock) = store();
-        // An unanswered question to flywheel, then the owner's reply to all
-        // that tags switchyard: both owe, so both must pick it up.
+        // A thread to flywheel, then the owner's reply to all that tags
+        // switchyard: both owe, so both must pick it up.
         let root = store
             .new_post(&NewPost {
                 sender: "switchyard".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Question,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "Which?".to_string(),

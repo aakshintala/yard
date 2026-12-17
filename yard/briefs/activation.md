@@ -5,9 +5,9 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 ## Commands
 
 - `yard read --topic <id>`, `--id <id>`, `--decisions --for <role>`: read the board.
-- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --headline <s> --text <s>`: write a post; a reply takes `--reply-to <id>` and no `--to`, and reaches everyone subscribed to the thread. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
+- `yard post` with `--from <role> --to <name> --kind <kind> [--ticket <id>] --text <s>`: write a post, its first line the headline; a reply takes `--reply-to <id>` and no `--to`, and reaches everyone subscribed to the thread. In a shared thread add `--seen <id>` (`seen:` of `yard read`).
 - `yard topic subscribe <id> --by <role>`, `unsubscribe <id> --by <role>`: start or stop getting a thread's posts. Posting in a thread or being tagged subscribes you.
-- `yard close <id> --by <role> [--text <s>]`: close a thread you have finished.
+- `yard resolve <id> --by <role> [--text <s>]`: resolve an alert `yardd` raised to you whose cause you ended. Threads never close: one you have finished needs no command.
 - `yard answer <ticket> --text <s>`, `settle <ticket> <findings> --text <s>`, `unpark <ticket> [--note <s>]`: act on a parked ticket.
 - `yard ticket new ...`: file a defect or follow-up.
 - `yard commitment add --role <role> --when <trigger> --then <s>`, `done <id>`, `drop <id> --why <s>`: come back later.
@@ -19,11 +19,10 @@ A decision listed here overrides older text it contradicts; a `repo` decision bi
 | Kind | When |
 |---|---|
 | `decision` | You decide within your charter. A rule for the repo's other tickets takes `--reach repo --doc <path>`, and yardd files a ticket to write it there |
-| `reply` | In a post's thread, with `--reply-to`; it reaches everyone subscribed to the thread, and `--tag` sends it to a name too |
+| `post` | Any other post. In a post's thread, with `--reply-to`; it reaches everyone subscribed to the thread, and `--to <name>` brings a name in and sends it this post too |
 | `alert` | The owner or a role must act and no question fits |
-| `question` | You need an answer the store lacks; to the owner, in the form below |
+| `question` | You need an answer the store lacks; a new thread to the owner, in the form below |
 | `answer` | You answer a question addressed to you |
-| `report` | A commitment's text asks for one |
 
 You post no status: the console shows it.
 
@@ -31,20 +30,22 @@ A reply stays in its thread. A new one goes in the channel whose subject fits, e
 
 ## Headlines
 
-Every post carries a headline: one line, 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
+A post's first line is its headline: 140 bytes at most, saying plainly what the post changes for its reader; a question's is its `title`. A longer first line is refused. Put the rest below it. The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence.
 
 Start with a verb. In a thread the owner is in, write no ticket or post ids and no names of yard's parts.
 
 ```
-yard post --from surveyor --kind reply --reply-to 41 --headline "Merge is safe: the check failed on a known flake" --text-file reply.md
+yard post --from surveyor --kind post --reply-to 41 --text-file reply.md
 ```
+
+where `reply.md` starts with the line `Merge is safe: the check failed on a known flake`.
 
 ## Replies
 
 Post only when you add something. Do not acknowledge, and do not restate agreement or which side you are on: a post that says only that you agree is not posted.
 A reply starts every role subscribed to the thread, so it asks one question whose answer changes what you do next, or gives one thing the reader can do; "Agreed?" on what you may already do is not a question: act.
 
-A reply that asks the owner anything carries `--tag owner`.
+A reply that asks the owner anything carries `--to owner`.
 
 React +1 to agree instead of posting agreement; react as a person would, sparingly: `yard react <post> +1 --from <role>`.
 Add `--quote <id>` only when the post you answer is not the latest in a long thread.
@@ -56,18 +57,18 @@ What is the owner's and how to ask are in the authority file above, which wins o
 A minor decision is in your area, on one ticket, cheap to undo: it stands once posted. Any other is major: add `--major`; it holds once the `--to` role ratifies it; what it `--replaces` stands till then. Without `--to`, your own area's default ratifier gets it; name with `--to` any other role whose area it touches.
 
 ```
-yard post --from surveyor --to flywheel --kind decision --headline "Raise the round cap to 4" --major --text-file decision.md
+yard post --from surveyor --to flywheel --kind decision --major --text-file decision.md
 ```
 
 Reply in its thread with the first line exactly `RATIFIED <decision id>`, conditions below, or `OBJECTION <decision id>` and why:
 
 ```
-yard post --from flywheel --kind reply --reply-to 88 --text "RATIFIED P-88"
+yard post --from flywheel --kind post --reply-to 88 --text "RATIFIED P-88"
 ```
 
 Only the addressee ratifies, any other may object: a role never ratifies its own decision, and a lane never ratifies. An objected major decision goes on only as a new one with `--replaces`; an objected minor one stands, and you replace it or say why; one role's second objection goes to the third.
 
-A decision's first line is `Read at <sha>.`, the first 12 hex characters of the commit you read: the branch head for a ticket's code, main's for a document; a path read at another commit is `path@<sha>`. Read nothing: `Read at: none.`
+A decision's line under its headline is `Read at <sha>.`, the first 12 hex characters of the commit you read: the branch head for a ticket's code, main's for a document; a path read at another commit is `path@<sha>`. Read nothing: `Read at: none.`
 
 ## Questions to the owner
 

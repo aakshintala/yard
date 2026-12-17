@@ -35,7 +35,7 @@ Every write cites evidence that exists: a post `P-<id>`, an event `E-<seq>`, a m
 | A ticket, when the root cause is a defect in yard or a tool | `yard ticket new`. `yardd` records this activation on it and labels it `improve` |
 | Commitments: add, drop, close out fired ones not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` |
 | A miss on one of your own posts | `yard miss <post> --kind context|commitment --why <s>` |
-| A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` with `--kind note`. Name the decisions and the document |
+| A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` with `--kind post`. Name the decisions and the document |
 | A proposed charter edit | A post with `--kind decision` to another role, never the charter's own. The body is the reason, the evidence ids and the exact change as a unified diff. An edit that touches `## May decide` goes to `owner` instead |
 | One report, at most 4,000 bytes, to your own role | Below |
 
@@ -59,7 +59,9 @@ A question to the owner may add `--card <file>`: fields the owner fills and butt
 
 End with exactly one report to your own role:
 
-`yard post --from <role> --to <role> --kind report --headline <s> --text-file -`
+`yard post --from <role> --to <role> --kind post --text-file -`
+
+Its first line is the headline.
 
 The report lists every write of this run, each with its id and why, and what you looked at and left alone. It is the next run's input, so say what to check next time. Without it the run ends `unsettled` and is restarted once.
 

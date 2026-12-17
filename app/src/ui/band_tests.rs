@@ -207,6 +207,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     });
     settled(&mut rt);
     out.push(("ticket-sheet", rt));
+    out.push(("text-size", settings(&["settings-text-size"])));
     let mut rt = home_ready(size);
     rt.update(|st, _| {
         crate::ui::push(
@@ -261,7 +262,9 @@ fn in_the_band(elements: &[ElementInfo], width: f32, band: f32, image: bool) -> 
                     .is_some_and(|bar| bar.starts_with(&format!("{}/", e.path)));
             key != "window-band" && !its_page
         })
-        .filter(|e| overlap(e.rect, [0.0, 0.0, width, band]))
+        // What an ancestor's clip hides is not drawn: a channel's list scrolled under its header
+        // keeps its rows' places above the list, and those are not in the band.
+        .filter(|e| overlap(e.visible, [0.0, 0.0, width, band]))
         .map(|e| format!("{:?} {:?} at {}", e.key, e.rect, e.path))
         .collect()
 }
@@ -293,6 +296,7 @@ fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
     stray.key = Some("stray".into());
     stray.focusable = true;
     stray.rect = [100.0, 10.0, 50.0, 20.0];
+    stray.visible = stray.rect;
     all.push(stray);
     let found = in_the_band(&all, WIDE.0, 28.0, false);
     assert_eq!(found.len(), 1, "{found:?}");
@@ -330,7 +334,7 @@ fn no_screen_draws_anything_in_the_band() {
         for size in [(600.0, 800.0), WIDE] {
             let screens = every_screen(size);
             let shown: Vec<&str> = screens.iter().map(|(n, _)| *n).collect();
-            assert_eq!(shown.len(), 22, "every Screen variant: {shown:?}");
+            assert_eq!(shown.len(), 23, "every Screen variant: {shown:?}");
             for (name, mut rt) in screens {
                 mac_window(&mut rt, top);
                 let opened = crate::ui_tests::read(&mut rt, |st| match st.top() {
@@ -354,6 +358,7 @@ fn no_screen_draws_anything_in_the_band() {
                     Screen::Sheet(_) => "sheet",
                     Screen::Ticket(_) => "ticket",
                     Screen::TicketSheet(_) => "ticket-sheet",
+                    Screen::TextSize(_) => "text-size",
                     Screen::NoPost(_) => "no-post",
                     Screen::Tickets(_) => "tickets",
                 });

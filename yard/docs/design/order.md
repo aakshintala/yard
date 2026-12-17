@@ -74,12 +74,12 @@ There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wai
 
 ### Open pull requests limit new starts
 
-No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count.
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened.
 
 A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does.
 
 - Started tickets are not held: they already have their pull request, and finishing them is what lowers the count.
-- While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held.
+- While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held. A red release run does not make main red: it lifts no limit (section 4 lets it past a lane cap only).
 - A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
 - `yard status` shows `open PRs: <n> of <limit>` for each repo.
 
@@ -295,7 +295,7 @@ Two larger designs were weighed and left until the data asks for them:
 | contracts.md Store | Waiting cause `release_red` on reason `merge`; condition `release:<repo>` |
 | contracts.md Service | A red main holds merges and no start, unless the repo's `red_main_holds_merges` is `false`; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Service | A red release run holds a repo's merges until a later counting run passes; a `fixes_main` ticket merges through it; the read and its limits |
-| contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
+| `src/conductor/event.rs` | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones` (read once, to seed the `milestones` table); `[repos."<owner>/<name>"] red_main_holds_merges`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels`; `[repos."<owner>/<name>".release_hold]` `workflow`, `events`, `jobs` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |

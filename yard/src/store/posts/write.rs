@@ -53,13 +53,13 @@ impl Store {
     /// Write a post and return it with its id: [`Store::new_post_with`]
     /// with no tags, no copies and no reach.
     pub fn new_post(&self, new: &NewPost) -> Result<Post, StoreError> {
-        self.new_post_with(new, &[], None, (None, None), None)
+        self.new_post_with(new, &[], (None, None), None)
     }
 
     /// [`Store::new_post`], with tags: [`Store::new_post_with`] with no
     /// reach.
     pub fn new_post_tagged(&self, new: &NewPost, tags: &[String]) -> Result<Post, StoreError> {
-        self.new_post_with(new, tags, None, (None, None), None)
+        self.new_post_with(new, tags, (None, None), None)
     }
 
     /// [`Store::new_post_tagged`], opening the topic already placed in the
@@ -75,19 +75,23 @@ impl Store {
         work: Option<&str>,
         key: Option<&str>,
     ) -> Result<Post, StoreError> {
-        self.new_post_with(new, tags, None, (work, key), None)
+        self.new_post_with(new, tags, (work, key), None)
     }
 
-    /// [`Store::new_post_tagged`] with the headline the writer gave, held to
-    /// the rules of [`post_headline`]: [`Store::new_post_with`] with no
-    /// reach.
+    /// [`Store::new_post_tagged`] for `yardd`'s templates: the body written
+    /// is `headline` fitted as its first line, then the body
+    /// ([`headed`]; console-api.md, Headlines).
     pub fn new_post_headed(
         &self,
         new: &NewPost,
         tags: &[String],
-        headline: Option<&str>,
+        headline: &str,
     ) -> Result<Post, StoreError> {
-        self.new_post_with(new, tags, headline, (None, None), None)
+        let new = NewPost {
+            body: headed(headline, &new.body),
+            ..new.clone()
+        };
+        self.new_post_with(&new, tags, (None, None), None)
     }
 
     /// [`Store::new_post`], with a decision's reach (section 2b of
@@ -99,31 +103,28 @@ impl Store {
         new: &NewPost,
         asked: Option<&super::super::reach::NewReach>,
     ) -> Result<Post, StoreError> {
-        self.new_post_with(new, &[], None, (None, None), asked)
+        self.new_post_with(new, &[], (None, None), asked)
     }
 
-    /// Write a post that tags the names in `tags`, has the headline the writer gave, held to the rules of
-    /// [`post_headline`], opens the topic placed in the piece of work or stream
-    /// `work` names (with `key` for a stream's), and, on a decision, has the reach `asked`, and
-    /// return it with its id. Fails, writing nothing, on a bad
-    /// name, a blank body, an unknown ticket or post, a reply, answer or
-    /// question inside a topic that the topic rules refuse (one that names
-    /// no post in a topic, one on a closed topic, a reply given `--to`, an
+    /// Write a post that tags the names in `tags`, opens the topic placed
+    /// in the piece of work or stream `work` names (with `key` for a
+    /// stream's), and, on a decision, has the reach `asked`, and return it
+    /// with its id. Fails, writing nothing, on a bad name, a blank body, a
+    /// first line over 140 bytes ([`check_headline`]), an unknown ticket or
+    /// post, a reply, answer or question that the topic rules refuse (a
+    /// reply given `--to`, a question that is not a root to the owner, an
     /// answer with an addressee other than its question's writer), a tag
-    /// the rules refuse (contracts.md, Board), a headline the
-    /// rules refuse, a `work` or `key` [`Store::new_post_placed`] refuses,
-    /// and a reach the rules refuse. A `closed` post
-    /// is written by [`Store::close_topic`] only, and an `event` by `yardd`
-    /// only.
+    /// the rules refuse (contracts.md, Board), a `work` or `key`
+    /// [`Store::new_post_placed`] refuses, and a reach the rules refuse. An
+    /// `event` is written by `yardd` only.
     pub fn new_post_with(
         &self,
         new: &NewPost,
         tags: &[String],
-        headline: Option<&str>,
         (work, key): (Option<&str>, Option<&str>),
         asked: Option<&super::super::reach::NewReach>,
     ) -> Result<Post, StoreError> {
-        self.write_post_seen(new, tags, headline, (work, key), asked, None, &[])
+        self.write_post_seen(new, tags, (work, key), asked, None, &[])
     }
 
     /// [`Store::new_post_tagged`] with the uploads `files` put on the post
@@ -140,7 +141,7 @@ impl Store {
         seen: Option<i64>,
     ) -> Result<Post, StoreError> {
         self.joined(|| {
-            let post = self.write_post_seen(new, tags, None, (None, None), None, seen, files)?;
+            let post = self.write_post_seen(new, tags, (None, None), None, seen, files)?;
             self.attach_files(post.id, files, by)?;
             Ok(post)
         })
@@ -159,7 +160,6 @@ impl Store {
         &self,
         new: &NewPost,
         tags: &[String],
-        headline: Option<&str>,
         (work, key): (Option<&str>, Option<&str>),
         asked: Option<&super::super::reach::NewReach>,
         seen: Option<i64>,
@@ -197,8 +197,6 @@ impl Store {
         // The owner's line in a standing topic tags its role: it is sent
         // the post, not only subscribed to it.
         tagged.extend(standing_role);
-        let headline =
-            post_headline(&new.sender, new.kind, &new.body, headline).map_err(StoreError::Board)?;
         if let Some(addressee) = &new.addressee
             && addressee != "all"
         {
@@ -210,6 +208,12 @@ impl Store {
         if new.body.trim().is_empty() && files.is_empty() {
             return Err(StoreError::BlankPost);
         }
+        // The first line is the headline (console-api.md, Headlines);
+        // `yardd`'s templates fit theirs, so only another writer's is held
+        // to it. A post of files alone has none.
+        if new.sender != super::super::commitments::YARDD && !new.body.trim().is_empty() {
+            check_headline(new.kind, &new.body).map_err(StoreError::Board)?;
+        }
         self.check_lane_note(new, tags)?;
         let tx = self.join()?;
         if let Some(ticket) = new.ticket {
@@ -217,12 +221,22 @@ impl Store {
         }
         // A reply in a stand-up's topic, and its first line when it objects
         // or withdraws (roles.md section 4).
-        let standup = match (new.kind, new.reply_to) {
-            (PostKind::Reply, Some(id)) => match self.topic_root(id) {
-                Ok(root) => self.standup_of_topic(root.id)?,
-                Err(_) => None,
+        // A plain post whose `reply_to` names a post in a thread, with no
+        // addressee, is a post in that thread (console-api.md, Kinds).
+        // `yardd`'s post to one name that points at a post (the item a
+        // reaction sends) is in no thread (console-api.md, Reactions).
+        let pointer = new.sender == super::super::commitments::YARDD && new.addressee.is_some();
+        let thread = match (new.kind, new.reply_to) {
+            (PostKind::Post, Some(id)) if !pointer => match self.topic_root(id) {
+                Ok(root) => Some(root),
+                Err(StoreError::NotInTopic(_)) => None,
+                Err(error) => return Err(error),
             },
             _ => None,
+        };
+        let standup = match &thread {
+            Some(root) => self.standup_of_topic(root.id)?,
+            None => None,
         };
         let standup_word = standup.and_then(|_| super::super::standup::standup_line(&new.body));
         // The chair's summary of a stand-up.
@@ -236,7 +250,6 @@ impl Store {
             self.check_key(work.as_ref(), key, None)?;
         }
         let (addressee, topic) = match (new.kind, new.reply_to) {
-            (PostKind::Closed, _) => return Err(StoreError::CloseByPost),
             (PostKind::Due, _) => return Err(StoreError::DueByPost),
             (PostKind::Park, _) => return Err(StoreError::ParkByPost),
             (PostKind::Event, _) => {
@@ -244,80 +257,82 @@ impl Store {
                     "only yardd writes a post of kind event, inside a topic".into(),
                 ));
             }
-            (PostKind::Action, _) => return Err(StoreError::ActionByPost),
             (PostKind::Permission, _) => return Err(StoreError::PermissionByPost),
             (PostKind::Answer, None) => return Err(StoreError::AnswerWithoutQuestion),
-            (PostKind::Reply, None) => return Err(StoreError::ReplyWithoutPost),
-            // A reply goes to everyone subscribed to its thread: it names no
-            // addressee (console-api.md, The board).
-            (PostKind::Reply, Some(_)) if new.addressee.is_some() => {
-                return Err(StoreError::Board(
-                    "a reply goes to everyone subscribed to its thread: drop --to, and --tag \
-                     a name to send it the post"
-                        .into(),
-                ));
-            }
             (PostKind::Answer, Some(id)) => {
                 let (addressee, root) = self.answer_rules(new, id, seen)?;
                 (addressee, Some(root))
             }
-            (PostKind::Reply, Some(id)) if let Some(standup) = standup => {
-                let root = self.topic_root(id)?;
-                self.refuse_closed_seen(root.id, seen)?;
+            // A question is a root to the owner (console-api.md, Kinds).
+            (PostKind::Question, reply_to) => {
+                if new.addressee.as_deref() != Some(OWNER) || reply_to.is_some() {
+                    return Err(StoreError::Board(
+                        "a question is a root to the owner only: write --to owner and no \
+                         --reply-to; to ask a role, post to it"
+                            .into(),
+                    ));
+                }
+                (OWNER.to_string(), None)
+            }
+            // A post in a thread goes to everyone subscribed to it: it names
+            // no addressee (console-api.md, The board).
+            (PostKind::Post, Some(_)) if thread.is_some() && new.addressee.is_some() => {
+                return Err(StoreError::Board(
+                    "a post in a thread goes to everyone subscribed to it: drop --to, and \
+                     --tag a name to send it the post"
+                        .into(),
+                ));
+            }
+            (PostKind::Post, Some(_)) if let Some(standup) = standup => {
+                let root = thread.as_ref().map_or(0, |root| root.id);
+                self.given_seen(root, seen)?;
                 if let Some(said) = &standup_word {
                     let said = said.clone().map_err(StoreError::Board)?;
                     self.check_standup_word(standup, &new.sender, said)?;
                 }
-                ("all".to_string(), Some(root.id))
+                ("all".to_string(), Some(root))
             }
-            (PostKind::Reply, Some(id))
-                if let Some(said) = super::super::major::verdict_line(&new.body) =>
+            (PostKind::Post, Some(_))
+                if let Some(root) = &thread
+                    && let Some(said) = super::super::major::verdict_line(&new.body) =>
             {
                 let said = said.map_err(StoreError::Board)?;
-                let root = self.topic_root(id)?;
                 // The verdict is sent to the one who answers it, as a tag.
-                let to = self.verdict_addressee(new, &root, said)?;
+                let to = self.verdict_addressee(new, root, said)?;
                 if !tagged.contains(&to) {
                     tagged.push(to);
                 }
                 // Before the reopening event: a refusal rolls it back, and
                 // its id must not be offered as the retry's `--seen`.
                 self.check_seen(&new.sender, Some(root.id), seen)?;
-                self.reopen_for_verdict(&root, &new.sender, said.0)?;
+                self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 ("all".to_string(), Some(root.id))
             }
-            (PostKind::Reply, Some(id)) => {
-                let root = self.topic_root(id)?;
-                self.refuse_closed_seen(root.id, seen)?;
-                // `yardd` reads nothing: the owner's reply in its thread is
+            (PostKind::Post, Some(_)) if let Some(root) = &thread => {
+                self.given_seen(root.id, seen)?;
+                // `yardd` reads nothing: the owner's post in its thread is
                 // sent to a role as a tag (console-api.md Amendment 14, "A
                 // reply to yardd").
                 if root.sender == super::super::commitments::YARDD
                     && new.sender == OWNER
                     && !self.is_standing_topic(root.id)?
                 {
-                    let reader = self.yardd_reader(&root)?;
+                    let reader = self.yardd_reader(root)?;
                     if !tagged.contains(&reader) {
                         tagged.push(reader);
                     }
                 }
                 ("all".to_string(), Some(root.id))
             }
-            (PostKind::Question, Some(id)) if self.topic_root(id).is_ok() => {
-                let root = self.topic_root(id)?;
-                self.refuse_closed_seen(root.id, seen)?;
-                let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
-                if addressee == "all" {
-                    return Err(StoreError::Board(
-                        "a question in a thread names a role or owner, not all".into(),
-                    ));
-                }
-                (addressee, Some(root.id))
-            }
             (_, reply_to) => {
                 if let Some(id) = reply_to {
                     self.post(id)?;
+                    // A post that answers another is a post in its thread:
+                    // the one it answers must be in one.
+                    if new.kind == PostKind::Post && !pointer {
+                        return Err(StoreError::NotInTopic(id));
+                    }
                 }
                 let addressee = new.addressee.clone().ok_or(StoreError::NoAddressee)?;
                 (addressee, None)
@@ -346,24 +361,31 @@ impl Store {
             PostKind::Decision => self.decision_at()?,
             _ => self.now(),
         };
-        let post = self.insert_post(Post {
-            id: 0,
-            at,
-            sender: new.sender.clone(),
-            addressee,
-            kind: new.kind,
-            ticket: new.ticket,
-            reply_to: new.reply_to,
-            body: new.body.clone(),
-            topic,
-            tags: tags.to_vec(),
-            decision: reach,
-            headline,
-            detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
-        })?;
+        // A standup's summary asks nothing, so it opens no thread.
+        let insert = match summary {
+            Some(_) => Self::insert_unrooted,
+            None => Self::insert_post,
+        };
+        let post = insert(
+            self,
+            Post {
+                id: 0,
+                at,
+                sender: new.sender.clone(),
+                addressee,
+                kind: new.kind,
+                ticket: new.ticket,
+                reply_to: new.reply_to,
+                body: new.body.clone(),
+                topic,
+                tags: tags.to_vec(),
+                decision: reach,
+                detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
+            },
+        )?;
         let post = self.file_doc_ticket(post)?;
         if let Some(verdict) = verdict {
             self.record_verdict(&post, verdict)?;
@@ -386,7 +408,9 @@ impl Store {
         if !tags.is_empty() {
             if post.topic.is_none() && !self.is_root(&post)? {
                 return Err(StoreError::Board(
-                    "--tag is valid only on a topic root or a reply".into(),
+                    "more than one --to, or --to on a reply, is valid only on a topic root \
+                     or a reply"
+                        .into(),
                 ));
             }
             for name in tags {
@@ -423,8 +447,8 @@ impl Store {
             return Ok(());
         }
         let refuse = |why: &str| Err(StoreError::Board(format!("a post to lane {why}")));
-        if new.kind != PostKind::Note {
-            return refuse("is a note: --kind note");
+        if new.kind != PostKind::Post {
+            return refuse("is a plain post: --kind post");
         }
         if new.ticket.is_none() {
             return refuse("names the ticket whose job it is for: --ticket");
@@ -445,7 +469,8 @@ impl Store {
     /// The addressee and topic of an answer replying to post `id`, or why
     /// it is refused. An answer naming a question inside a topic answers
     /// that question: its addressee or the owner answers it, once. Any
-    /// other answer answers the root's question, and closes the topic.
+    /// other answer answers the root's question, once, which settles the
+    /// thread: its addressee, its writer, the owner or `yardd` gives it.
     fn answer_rules(
         &self,
         new: &NewPost,
@@ -457,7 +482,7 @@ impl Store {
             Err(StoreError::NotInTopic(_)) => return Err(StoreError::NotAQuestion(id)),
             root => root?,
         };
-        self.refuse_closed_seen(root.id, seen)?;
+        self.given_seen(root.id, seen)?;
         let inner = target.kind == PostKind::Question && target.topic.is_some();
         let question = match (inner, root.kind) {
             (true, _) => target,
@@ -483,16 +508,28 @@ impl Store {
                 )));
             }
         } else {
-            // An answer to the root closes the topic, so only who may close
-            // it may give it.
+            // A question for `all`, written before a question went to the
+            // owner only (t-695), is answered by its author alone.
             if root.addressee == "all" && new.sender != root.sender {
-                return Err(StoreError::MayNotClose {
+                return Err(StoreError::NotAParty {
                     name: new.sender.clone(),
                     topic: root.id,
                 });
             }
-            self.check_may_close(&root, &new.sender)?;
-            // A reopen leaves the root question answered: it takes no second answer.
+            let may = [
+                root.addressee.as_str(),
+                root.sender.as_str(),
+                OWNER,
+                super::super::commitments::YARDD,
+            ]
+            .contains(&new.sender.as_str());
+            if !may {
+                return Err(StoreError::Board(format!(
+                    "{} may not answer question {}: its addressee, its writer or the owner \
+                     answers it",
+                    new.sender, root.id
+                )));
+            }
             let replies = self.topic_replies(root.id)?;
             if replies.iter().any(|post| {
                 post.kind == PostKind::Answer && answered_by(post, &root, &replies) == root.id
@@ -552,64 +589,17 @@ impl Store {
         let by = post.sender.as_str();
         if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name}: only a role or the owner may"
+                "{by} may not tag {name}: only a role or the owner may name it in --to"
             )));
         }
         self.check_known(name)?;
         if by != OWNER && self.routing.unbudgeted.iter().any(|role| role == name) {
             return Err(StoreError::Board(format!(
-                "{by} may not tag {name}: role {name} starts activations and has no \
+                "{by} may not tag {name} with --to: role {name} starts activations and has no \
                  max_tokens_per_day; set max_tokens_per_day in [roles.{name}]"
             )));
         }
         Ok(())
-    }
-
-    /// Whether `by` may close the topic of `root`, by a `closed` post or by
-    /// answering its root question: the root's author, and in a topic of two
-    /// subscribers its recipient; the owner, any topic; `yardd`, by its own
-    /// rules. Here a topic the owner started is closed only by the owner or
-    /// `yardd`; `close_topic` lets a subscribed role finish one too
-    /// ([`Self::check_role_may_finish`]), but not by answering its root.
-    pub(super) fn check_may_close(&self, root: &Post, by: &str) -> Result<(), StoreError> {
-        let two_names = root.addressee != "all" && self.subscribers(root.id)?.len() <= 2;
-        let may = by == OWNER
-            || by == super::super::commitments::YARDD
-            || (root.sender != OWNER && (by == root.sender || (two_names && by == root.addressee)));
-        match may {
-            true => Ok(()),
-            false => Err(StoreError::MayNotClose {
-                name: by.to_string(),
-                topic: root.id,
-            }),
-        }
-    }
-
-    /// A subscribed role closes a thread, the owner's or a role's, once no
-    /// post sent to it there waits on it, no question to the owner in it is
-    /// unanswered, and its ticket, if any, is merged or closed. Refused
-    /// naming the first that fails.
-    pub(super) fn check_role_may_finish(&self, root: &Post, by: &str) -> Result<(), StoreError> {
-        let topic = self.read_topic(root.clone())?;
-        let reason = if topic.waiting_on(by).is_some() {
-            Some("a post sent to you in it is not replied to".to_string())
-        } else if unanswered(&topic).any(|question| question.addressee == OWNER) {
-            Some("a question to the owner is open".to_string())
-        } else {
-            match root.ticket {
-                Some(ticket) if self.ticket(ticket)?.state != super::super::TicketState::Closed => {
-                    Some(format!("{ticket} is not merged or closed"))
-                }
-                _ => None,
-            }
-        };
-        match reason {
-            None => Ok(()),
-            Some(reason) => Err(StoreError::Board(format!(
-                "{by} may not mark thread {} done yet: {reason}",
-                root.id
-            ))),
-        }
     }
 
     /// `name` must be a configured role or the owner.

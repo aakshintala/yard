@@ -17,15 +17,6 @@ use crate::types::{CommitSha, TicketId};
 /// git checkout (`build.rs`), so it differs between builds of different code.
 pub const VERSION: &str = env!("YARD_VERSION");
 
-/// The protocol both sides speak: a worker whose `register.protocol` differs
-/// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
-/// with any change to a message either side sends: a new message or call, a
-/// new required field, a changed meaning (t-719): the test in
-/// `protocol/fingerprint.rs` fails until it is raised, and regenerates it in
-/// `protocol/version.rs`.
-pub use version::PROTOCOL;
-mod version;
-
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
 pub const BUILD: &str = match option_env!("YARD_BUILD") {
@@ -328,6 +319,10 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    DifferFrom {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     PushedPaths {
         worktree: Worktree,
         source: String,
@@ -371,6 +366,15 @@ pub enum GitCall {
         worktree: Worktree,
         path: String,
         quotes: Vec<String>,
+    },
+    MainDir {
+        worktree: Worktree,
+        dir: String,
+    },
+    DirAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        dir: String,
     },
     AheadOfMain {
         worktree: Worktree,
@@ -469,6 +473,7 @@ impl GitCall {
             | GitCall::Resolution { worktree, .. }
             | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::DifferFrom { worktree, .. }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
@@ -479,6 +484,8 @@ impl GitCall {
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::MainDir { worktree, .. }
+            | GitCall::DirAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -614,10 +621,6 @@ pub struct Scope {
     pub review: bool,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
 /// One lives per line read or written, briefly, so the size of `Launch`
 /// costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
@@ -629,10 +632,6 @@ pub enum Message {
         host: String,
         token: String,
         version: String,
-        /// The protocol the worker speaks ([`PROTOCOL`]). A worker from
-        /// before it sends none: protocol 0, which no `yardd` speaks.
-        #[serde(default, skip_serializing_if = "is_zero")]
-        protocol: u32,
         /// The commit the worker was built from ([`BUILD`]); absent from a
         /// worker before it, shown as [`UNKNOWN_BUILD`].
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -987,10 +986,6 @@ impl Message {
 }
 
 #[cfg(test)]
-#[path = "protocol/fingerprint.rs"]
-mod fingerprint;
-
-#[cfg(test)]
 mod tests {
     /// A register over any number of ended dirs stays under the budget and
     /// keeps every unfinished one.
@@ -1074,7 +1069,6 @@ mod tests {
             host: "box".to_string(),
             token: "secret".to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
@@ -1201,6 +1195,7 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                passed_test_pattern: None,
                 cache_max_gb: None,
                 running_test_pattern: None,
                 test_report: None,
@@ -1208,6 +1203,7 @@ mod tests {
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
             permission: None,

@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
-    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
+    ClosedWorkflows, DirFile, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
     Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
@@ -354,6 +354,18 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::ChangedPaths { worktree })
     }
 
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        let commit = commit.clone();
+        self.in_worktree(worktree, |worktree| GitCall::DifferFrom {
+            worktree,
+            commit,
+        })
+    }
+
     fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
         let source = source.to_string();
         self.in_worktree(worktree, |worktree| GitCall::PushedPaths {
@@ -429,6 +441,25 @@ impl Git for RemoteGit {
             worktree,
             path,
             quotes,
+        })
+    }
+
+    fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let dir = dir.to_string();
+        self.in_worktree(worktree, |worktree| GitCall::MainDir { worktree, dir })
+    }
+
+    fn dir_at(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError> {
+        let (commit, dir) = (commit.clone(), dir.to_string());
+        self.in_worktree(worktree, |worktree| GitCall::DirAt {
+            worktree,
+            commit,
+            dir,
         })
     }
 

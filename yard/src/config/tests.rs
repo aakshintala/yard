@@ -224,7 +224,7 @@ fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
     let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
     let error = Config::parse(&refused, dir).unwrap_err().to_string();
     assert!(
-        error.contains("only a review's `approved` leads to a merge"),
+        error.contains("only a review's `approved` or a wait_ci's `pass` leads to a merge"),
         "{error}"
     );
 }
@@ -245,7 +245,7 @@ fail = "repair"
 
 [pipeline.lint.check]
 type = "check"
-pass = "publish"
+pass = "review"
 fail = "repair"
 
 [pipeline.lint.repair]
@@ -254,19 +254,19 @@ brief = "repair"
 limit = { park = 2, reason = "job_failed" }
 done = "lint"
 
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "publish"
+findings = "fix"
+
 [pipeline.lint.publish]
 type = "publish"
 done = "wait_ci"
 
 [pipeline.lint.wait_ci]
 type = "wait_ci"
-pass = "review"
-
-[pipeline.lint.review]
-type = "review"
-kind = "code"
-approved = "merge"
-findings = "fix"
+pass = "merge"
 
 [pipeline.lint.fix]
 type = "job"
@@ -1115,6 +1115,19 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
     let config = Config::parse(&list, Path::new("")).unwrap();
     let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
     assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+    // `passed_test_pattern` is read as `failed_test_pattern` is (t-864).
+    for bad in [
+        "passed_test_pattern = '('",
+        "passed_test_pattern = 'PASS .*'",
+        "passed_test_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("passed_test_pattern"), "{error}");
+    }
+    let set = with("passed_test_pattern = ['PASS \\[.*\\] \\S+ (.+)', '^ok (.+)$']");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    let patterns = config.repos["example/widgets"].passed_test_pattern.clone();
+    assert_eq!(patterns.map(|p| p.list().len()), Some(2));
     for bad in [
         "running_test_pattern = '('",
         "running_test_pattern = 'running .*'",
@@ -1158,6 +1171,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         base_timeout_secs: None,
         check_env: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
@@ -1193,6 +1207,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        overlap_wait_minutes: 240,
         pipeline: None,
         ticket_template: None,
         pr_template: None,

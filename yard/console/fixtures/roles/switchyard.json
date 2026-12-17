@@ -6,18 +6,6 @@
   "name": "switchyard",
   "posts": [
     {
-      "at": 1796214000000,
-      "decision": null,
-      "id": 18,
-      "kind": "report",
-      "lines": [
-        "Codex quota 31%, resets Fri 00:00",
-        "Light-tier reviews move to OpenCode"
-      ],
-      "sender": "switchyard",
-      "ticket": null
-    },
-    {
       "at": 1796203800000,
       "decision": {
         "id": null,
@@ -28,18 +16,6 @@
       "kind": "decision",
       "lines": [
         "Mac build slots stay at 1 while the Mac is on battery."
-      ],
-      "sender": "switchyard",
-      "ticket": null
-    },
-    {
-      "at": 1796197200000,
-      "decision": null,
-      "id": 9,
-      "kind": "report",
-      "lines": [
-        "Nightly backup pushed 03:00",
-        "Store 41 MB"
       ],
       "sender": "switchyard",
       "ticket": null
