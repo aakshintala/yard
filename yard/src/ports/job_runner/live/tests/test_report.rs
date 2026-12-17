@@ -489,3 +489,65 @@ fn a_base_run_runs_the_branchs_copy_of_the_rerun_script() {
     let log = fs::read_to_string(base).unwrap();
     assert!(log.contains("branch copy: widgets::a\n"), "{log}");
 }
+
+/// A file the `check_tests` command only names as an argument (a manifest) is
+/// not the rerun script: the base run sees main's copy of it, or none.
+#[test]
+fn a_base_run_gets_no_branch_copy_of_a_manifest_the_command_names() {
+    let setup = Setup::new("base-branch-manifest");
+    let lane = setup.repo();
+    fs::create_dir_all(lane.join("scripts")).unwrap();
+    fs::write(lane.join("Cargo.toml"), "branch manifest\n").unwrap();
+    fs::write(
+        lane.join("scripts/rerun.sh"),
+        "echo \"manifest: $(cat Cargo.toml 2>/dev/null || echo none)\"\n\
+         echo 'test widgets::a ... FAILED'\nexit 101\n",
+    )
+    .unwrap();
+    let mut config = setup.config();
+    config.check = flaky_check(&setup, &["widgets::a"], &["widgets::a"]);
+    config.check_tests = Some("sh scripts/rerun.sh --manifest-path Cargo.toml".to_string());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let log = fs::read_to_string(setup.root.join(format!("state/{key}-base/stdout"))).unwrap();
+    assert!(log.contains("manifest: none\n"), "{log}");
+}
+
+/// Which file of a `check_tests` command is its rerun script.
+#[test]
+fn the_rerun_script_is_the_path_or_the_shells_first_file() {
+    let cases = [
+        (
+            "bash yard/scripts/check-tests.sh",
+            Some("yard/scripts/check-tests.sh"),
+        ),
+        (
+            "sh -e scripts/rerun.sh -- --exact",
+            Some("scripts/rerun.sh"),
+        ),
+        ("scripts/rerun.sh --exact", Some("scripts/rerun.sh")),
+        ("cargo test --manifest-path Cargo.toml", None),
+        ("sh -c 'cargo test'", None),
+        ("bash", None),
+        ("", None),
+    ];
+    for (command, want) in cases {
+        assert_eq!(
+            super::super::runner::rerun_script(command),
+            want,
+            "{command}"
+        );
+    }
+}

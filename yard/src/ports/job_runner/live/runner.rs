@@ -1071,9 +1071,9 @@ impl LiveJobRunner {
             return self.drop_base(key, base);
         }
         if !dir.join("lock").exists() {
-            // The base run uses the branch's own copy of the files its
-            // command names, so a change to the rerun script governs the
-            // base run too (D-864-11).
+            // The base run uses the branch's own copy of the rerun script
+            // its command runs, so a change to the script governs the base
+            // run too (D-864-11).
             overlay_check_files(tests, &self.lane(key)?, &checkout)?;
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
@@ -1175,28 +1175,48 @@ fn write_exit(dir: &Path, exit: &Path, ended: &str) -> Result<(), PortError> {
     }
 }
 
-/// Copy each file the `check_tests` command names by a relative path from the
-/// lane onto the same path in the base `checkout`, so the base run runs the
-/// branch's copy of a rerun script, not the base branch's older one. A word
-/// that is not a plain file in the lane (an option, a program, an absolute
-/// path, a path with `..`) is left alone.
-fn overlay_check_files(tests: &str, lane: &Path, checkout: &Path) -> Result<(), PortError> {
-    for word in tests.split_whitespace() {
-        let path = Path::new(word);
-        let plain = path
-            .components()
-            .all(|part| matches!(part, std::path::Component::Normal(_)));
-        let from = lane.join(path);
-        let is_file = fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file());
-        if !plain || !is_file {
-            continue;
-        }
-        let to = checkout.join(path);
-        if let Some(parent) = to.parent() {
-            fs::create_dir_all(parent).map_err(io_failed(parent))?;
-        }
-        fs::copy(&from, &to).map_err(io_failed(&to))?;
+/// The rerun script a `check_tests` command runs: its first word when that is
+/// a path (`scripts/rerun.sh`), or the first word after a shell and its
+/// options (`bash scripts/rerun.sh`). A program (`cargo`) or a shell given its
+/// command with `-c` names none, and a file only an argument names (`cargo
+/// test --manifest-path Cargo.toml`) is not the script.
+pub(super) fn rerun_script(tests: &str) -> Option<&str> {
+    let mut words = tests.split_whitespace();
+    let first = words.next()?;
+    if first.contains('/') {
+        return Some(first);
     }
+    if !matches!(first, "sh" | "bash" | "zsh" | "dash") {
+        return None;
+    }
+    let mut words = words.skip_while(|word| word.starts_with('-') && *word != "-c");
+    words.next().filter(|word| !word.starts_with('-'))
+}
+
+/// Copy the rerun script of the `check_tests` command from the lane onto the
+/// same path in the base `checkout`, so the base run runs the branch's copy of
+/// it, not the base branch's older one. Nothing else the command names is
+/// copied: a manifest or a config the branch changed would change which tests
+/// the base run builds and runs. A script that is not a plain relative file in
+/// the lane (an absolute path, a path with `..`) is left alone.
+fn overlay_check_files(tests: &str, lane: &Path, checkout: &Path) -> Result<(), PortError> {
+    let Some(script) = rerun_script(tests) else {
+        return Ok(());
+    };
+    let path = Path::new(script);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    let from = lane.join(path);
+    let is_file = fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file());
+    if !plain || !is_file {
+        return Ok(());
+    }
+    let to = checkout.join(path);
+    if let Some(parent) = to.parent() {
+        fs::create_dir_all(parent).map_err(io_failed(parent))?;
+    }
+    fs::copy(&from, &to).map_err(io_failed(&to))?;
     Ok(())
 }
 
