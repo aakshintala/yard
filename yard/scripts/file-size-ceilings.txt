@@ -1524,3 +1524,9 @@
 1545 yard/src/ports/git/live/port.rs
 # t-914: the merge of main (1895 -> 1898 lines): the worker runs the reset-keep git call, on top of main's growth
 1898 yard/src/worker/runner.rs
+# t-914: the fake can fail the head read after reset_keep, for the put-back test
+1893 yard/src/ports/git/fake.rs
+# t-914: is_ancestor fetches the commit it is asked about by its own name when the branch did not bring it
+1555 yard/src/ports/git/live/port.rs
+# t-914: the test that a head that cannot be read after the move puts the worktree back
+1545 yard/tests/end_to_end/adoption_and_notes.rs

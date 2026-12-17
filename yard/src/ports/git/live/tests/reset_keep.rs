@@ -61,3 +61,32 @@ fn reset_keep_refuses_to_overwrite_an_edit_and_moves_nothing() {
         "mine\n"
     );
 }
+
+#[test]
+fn a_captured_head_is_fetched_though_the_branch_was_rewritten_since() {
+    let sandbox = Sandbox::new();
+    let (worktree, before, after) = pushed_from_another_clone(&sandbox);
+    // As GitHub serves a commit by its name.
+    let remote = sandbox.root.join("remote.git");
+    sandbox.run(
+        &remote,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    // The branch is put back on the first commit before the fetch: `after`
+    // is no longer on it.
+    let other = sandbox.root.join("other");
+    sandbox.run(
+        &other,
+        &[
+            "push",
+            "--quiet",
+            "--force",
+            "origin",
+            &format!("{}:fix/thing", before.0),
+        ],
+    );
+
+    assert!(sandbox.git.is_ancestor(&worktree, &before, &after).unwrap());
+    sandbox.git.reset_keep(&worktree, &after).unwrap();
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), after);
+}

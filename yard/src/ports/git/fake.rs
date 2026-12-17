@@ -189,6 +189,8 @@ pub struct FakeGit {
     dirty: Cell<Option<bool>>,
     /// Whether the next `reset_keep` finds an edit it would overwrite.
     edit_at_reset_keep: Cell<bool>,
+    /// The head read after the next `reset_keep` fails, once (a worker gone).
+    head_fails_after_reset_keep: Cell<u8>,
     /// What the next `discard_strays` finds, and each discard so far: the
     /// head it reset to and the paths it found.
     strays: RefCell<Vec<String>>,
@@ -318,6 +320,7 @@ impl FakeGit {
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
             dirty: Cell::new(None),
             edit_at_reset_keep: Cell::new(false),
+            head_fails_after_reset_keep: Cell::new(0),
             strays: RefCell::new(Vec::new()),
             discards: RefCell::new(Vec::new()),
             fail_discard: Cell::new(false),
@@ -490,6 +493,12 @@ impl FakeGit {
     /// which live git refuses to overwrite.
     pub fn edit_before_reset_keep(&self) {
         self.edit_at_reset_keep.set(true);
+    }
+
+    /// Make the head read right after the next `reset_keep` fail, once, as a
+    /// worker that went away would.
+    pub fn fail_head_after_reset_keep(&self) {
+        self.head_fails_after_reset_keep.set(1);
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -1287,6 +1296,13 @@ impl Git for FakeGit {
     }
 
     fn current_head(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+        if self.head_fails_after_reset_keep.get() == 2 {
+            self.head_fails_after_reset_keep.set(0);
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the worker went away".to_string(),
+            });
+        }
         self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "the branch has no commit".to_string(),
@@ -1507,7 +1523,11 @@ impl Git for FakeGit {
                 message: "local changes would be overwritten".to_string(),
             });
         }
-        self.reset(worktree, to)
+        self.reset(worktree, to)?;
+        if self.head_fails_after_reset_keep.get() == 1 {
+            self.head_fails_after_reset_keep.set(2);
+        }
+        Ok(())
     }
 
     fn stray_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {

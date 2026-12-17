@@ -1303,7 +1303,17 @@ impl Git for LiveGit {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
             let target = self.upstream(path, &worktree.branch)?;
-            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+            let fetched = self.git(path, &["fetch", "--quiet", REMOTE, &target]);
+            // The commit asked about may no longer be on the branch (a
+            // rewrite or a deletion since it was read): take it by its own
+            // name, as a captured head is (t-914).
+            let probe = format!("{}^{{commit}}", descendant.0);
+            let held = self.run(path, &["cat-file", "-e", &probe])?.code == Some(0);
+            if !held {
+                self.git(path, &["fetch", "--quiet", REMOTE, &descendant.0])?;
+            } else {
+                fetched?;
+            }
         }
         self.contains(path, &ancestor.0, &descendant.0)
     }

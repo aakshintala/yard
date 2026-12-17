@@ -184,8 +184,10 @@ fn check(
 /// nothing if the head is not `head` or the worktree is not clean. The reset
 /// is `Git::reset_keep`, which also refuses where it would overwrite an edit.
 /// A commit or an edit in the instant between that recheck and the reset is
-/// accepted: the lane is parked, so no job writes the worktree, and the next
-/// pass sees the head. If the head is not `shown` after the reset, the
+/// accepted: the lane was parked, so no job writes the worktree, and the next
+/// pass sees the head. The `unparked` record is already written, so a pass
+/// may start the lane while this runs: that window is accepted too (D-914-1),
+/// and the recheck above refuses when a commit or an edit came first. If the head is not `shown` after the reset, the
 /// worktree is put back at `head`.
 fn move_worktree(
     git: &dyn Git,
@@ -204,10 +206,14 @@ fn move_worktree(
         ));
     }
     git.reset_keep(worktree, shown).map_err(|e| e.to_string())?;
-    let at = git.current_head(worktree).map_err(|e| e.to_string())?;
-    if &at != shown {
-        git.reset_keep(worktree, head).map_err(|e| e.to_string())?;
-        return Err(format!("the worktree's head is {at}, not {shown}"));
+    // A head that cannot be read after the move is put back like a wrong one.
+    let back = |why: String| match git.reset_keep(worktree, head) {
+        Ok(()) => why,
+        Err(e) => format!("{why}, and the worktree could not be put back at {head}: {e}"),
+    };
+    match git.current_head(worktree) {
+        Ok(at) if &at == shown => Ok(()),
+        Ok(at) => Err(back(format!("the worktree's head is {at}, not {shown}"))),
+        Err(e) => Err(back(format!("the head was not read after the move: {e}"))),
     }
-    Ok(())
 }

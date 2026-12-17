@@ -531,6 +531,15 @@ fn a_head_that_moves_before_the_reset_is_not_reset_away() {
 }
 
 #[test]
+fn a_head_that_cannot_be_read_after_the_move_puts_the_worktree_back() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    world.git.leave_unchanged_for(3);
+    world.git.fail_head_after_reset_keep();
+    adoption_recorded_but_not_moved(&world, ticket, "not read after the move", &sha("c1"));
+}
+
+#[test]
 fn a_worktree_edited_before_the_reset_is_not_moved() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
