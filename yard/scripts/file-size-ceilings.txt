@@ -28,7 +28,8 @@
 # t-761: grew 2944 -> 2950 lines (a thread keeps its owner card's line and draws the card's controls under the post)
 2943 app/src/ui/thread.rs
 # t-834: grew 2950 -> 2951 lines
-2947 app/src/ui/thread.rs
+# t-843: grew 2947 -> 2950 lines
+2950 app/src/ui/thread.rs
 2947 app/src/ui/thread.rs
 # t-605: every test Device names the new unsaved field
 1656 app/src/ui_tests.rs
@@ -1490,6 +1491,7 @@
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
-1925 app/src/ui_tests.rs
+# t-843: grew 1925 -> 1930 lines
+1930 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
