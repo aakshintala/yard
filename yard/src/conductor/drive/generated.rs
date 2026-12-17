@@ -17,13 +17,13 @@ impl Conductor<'_> {
     /// The files of `files` a `generated` glob matches, grouped by the first
     /// entry that matches each, in the entries' order.
     pub(super) fn regenerates(&self, files: &[String]) -> Vec<Regenerate> {
-        let config = self.config();
+        let generated = self.settings().generated();
         let mut groups: Vec<Regenerate> = Vec::new();
-        for entry in &config.generated {
+        for entry in &generated {
             let paths: Vec<String> = files
                 .iter()
                 .filter(|file| {
-                    crate::config::Generated::matching(&config.generated, file)
+                    crate::config::Generated::matching(&generated, file)
                         .is_some_and(|first| first == entry)
                 })
                 .cloned()
