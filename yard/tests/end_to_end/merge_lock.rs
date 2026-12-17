@@ -381,7 +381,7 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
                 github: FakeGitHub::new(),
                 jobs: FakeJobRunner::new(),
                 git: FakeGit::new(),
-                parks_ci: false,
+                pipelines: Default::default(),
             };
             // The local check, then the merge check, during which the clock
             // runs on past the lease.
@@ -1022,7 +1022,7 @@ const SHARED_VERSION: &str = "migration version 202612071600 is in two files:\n 
 
 #[test]
 fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its_output() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     // The build's check passes, the merge check on the merge with main
     // fails, and after the repair both pass.

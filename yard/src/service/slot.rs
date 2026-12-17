@@ -101,6 +101,16 @@ pub fn take(
     let mut need = Need::of_ticket(config, store, &repo, lane);
     need.hold_secs = Some(timeout.as_secs()).filter(|secs| *secs > 0);
     need.claim_within = Some(CLAIM_WITHIN);
+    // After a restart a worker host's holds come back only once its worker
+    // registers: until then no slot is given there, or one a running build
+    // still holds would go to a second build, over the cap (t-922).
+    let Some(bound) = restored_within(shared, &host, bound, gone) else {
+        let held = super::gate::HeldBack::Restoring;
+        return Ok(output(
+            json!({ "held": held.cause(), "why": held.to_string() }),
+            format!("waiting for a build slot: {held}"),
+        ));
+    };
     let host_slots = shared.slots(&host);
     let fix_now = &mut |asked: &super::gate::Need| {
         asked
@@ -132,6 +142,38 @@ pub fn take(
             json!({ "held": held.cause(), "why": held.to_string() }),
             format!("waiting for a build slot: {held}"),
         )),
+    }
+}
+
+/// How often a take on a host whose holds are not yet restored looks again.
+const RESTORED_EVERY: Duration = Duration::from_millis(200);
+
+/// Waits at most `bound`, or until `gone`, for `host`'s holds kept from
+/// before a restart to be restored (the host leaves `awaiting`). Answers the
+/// part of `bound` left, or `None` when the host is still awaited.
+fn restored_within(
+    shared: &Shared,
+    host: &str,
+    bound: Duration,
+    gone: &mut dyn FnMut() -> bool,
+) -> Option<Duration> {
+    let deadline = std::time::Instant::now() + bound;
+    loop {
+        // The review worker is not in `awaiting`: its holds are restored as it
+        // registers, before its connection is inserted (worker.md 6a), so it
+        // is restored once a connection to it is there.
+        let restored = match host == crate::store::REVIEW_WORKER {
+            true => shared.workers.get(host).is_some(),
+            false => !shared.lock().awaiting.contains(host),
+        };
+        if restored {
+            return Some(deadline.saturating_duration_since(std::time::Instant::now()));
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() || gone() {
+            return None;
+        }
+        std::thread::sleep(left.min(RESTORED_EVERY));
     }
 }
 
@@ -480,6 +522,18 @@ mod tests {
         (id, job.key)
     }
 
+    /// Registers a worker connection for `host`, as its register leaves one.
+    fn connect(shared: &Shared, host: &str) -> std::net::TcpStream {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let peer = listener.accept().unwrap().0;
+        let connection = Arc::new(crate::ports::job_runner::remote::Connection::new(
+            host, stream,
+        ));
+        assert!(shared.workers.insert(connection));
+        peer
+    }
+
     fn never() -> impl FnMut() -> bool {
         || false
     }
@@ -610,6 +664,7 @@ mod tests {
             .unwrap();
         let review = crate::store::REVIEW_WORKER;
         shared.slots(review).set_cap(1);
+        let _peer = connect(&shared, review);
         let taken = take(
             &config,
             &store,
@@ -1061,6 +1116,180 @@ mod tests {
         )
         .unwrap();
         assert_eq!(taken.value["slot"], 1);
+    }
+
+    /// After a restart a worker host's holds are restored only when its worker
+    /// registers; a take before then must not be given a slot (t-922).
+    #[test]
+    fn a_take_on_a_host_whose_holds_are_not_yet_restored_gets_no_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let shared = Shared::new(2);
+        shared.lock().awaiting.insert(host.clone());
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            id,
+            &job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert!(taken.value.get("slot").is_none(), "{:?}", taken.value);
+        assert_eq!(shared.slots(&host).in_use(), 0);
+    }
+
+    /// After a restart the review worker's holds are restored as it registers;
+    /// a take before then gets no slot (t-922), and one after does.
+    #[test]
+    fn a_take_on_the_review_worker_before_it_registers_gets_no_slot() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let shared = Shared::new(1);
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let run = store.start_run(id, &host).unwrap();
+        let job = store.new_job(run, id, JobKind::Verify).unwrap().key;
+        store
+            .order_review(&job, &crate::types::CommitSha("a".repeat(40)))
+            .unwrap();
+        let review = crate::store::REVIEW_WORKER;
+        shared.slots(review).set_cap(1);
+        let ask = || {
+            take(
+                &config,
+                &store,
+                &shared,
+                id,
+                &job,
+                Duration::ZERO,
+                &mut never(),
+            )
+        };
+        let before = ask().unwrap();
+        assert!(before.value.get("slot").is_none(), "{:?}", before.value);
+        assert_eq!(shared.slots(review).in_use(), 0);
+        let _peer = connect(&shared, review);
+        assert_eq!(ask().unwrap().value["slot"], 1);
+    }
+
+    /// A kept hold of a slot run, as a restart finds it.
+    fn kept(store: &Store, host: &str, id: TicketId, key: &str, slot: u32) {
+        let far = crate::ports::job_runner::remote::now_ms() + 3_600_000;
+        store
+            .keep_slot_hold(&SlotHold {
+                key: key.to_string(),
+                host: host.to_string(),
+                ticket: Some(id.0),
+                repo: "example/widgets".to_string(),
+                slot,
+                builds: None,
+                mem_mb: 0,
+                disk_gb: 0,
+                until_ms: Some(far),
+                claim_by_ms: None,
+                guard_pid: None,
+            })
+            .unwrap();
+    }
+
+    /// The restore a worker's registration runs: its kept holds reserved,
+    /// and the host no longer awaited.
+    fn restore(config: &Config, store: &Store, shared: &Shared, host: &str) {
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        crate::service::reserve_unfinished(store, config, host, shared, &jobs, None, Some(&[]))
+            .unwrap();
+        shared.lock().awaiting.remove(host);
+    }
+
+    /// t-922: a slot run's command that still runs across a restart keeps
+    /// its slot. A take before the worker registers waits, and one after is
+    /// given another free slot, never the running command's.
+    #[test]
+    fn a_live_hold_from_before_a_restart_is_not_given_to_another_build() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let live = format!("{job}{MARK}1-1");
+        kept(&store, &host, id, &live, 1);
+        let shared = Shared::new(2);
+        shared.lock().awaiting.insert(host.clone());
+        let take_now = |bound| take(&config, &store, &shared, id, &job, bound, &mut never());
+        let held = take_now(Duration::ZERO).unwrap();
+        assert_eq!(held.value["held"], "restoring", "{:?}", held.value);
+        assert_eq!(shared.slots(&host).in_use(), 0);
+        restore(&config, &store, &shared, &host);
+        assert_eq!(shared.slots(&host).number(&live), Some(1));
+        // The fake runner has no job, so the restore ended the first lane's:
+        // the next build is another lane's.
+        let (next, next_job) = lane(&store, &host);
+        let taken = take(
+            &config,
+            &store,
+            &shared,
+            next,
+            &next_job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(taken.value["slot"], 2, "{:?}", taken.value);
+    }
+
+    /// t-922: holds at the host's cap before a restart keep it at the cap
+    /// after: a new build waits.
+    #[test]
+    fn holds_at_the_cap_before_a_restart_hold_a_new_build_after_it() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        kept(&store, &host, id, &format!("{job}{MARK}1-1"), 1);
+        kept(&store, &host, id, &format!("{job}{MARK}1-2"), 2);
+        let shared = Shared::new(2);
+        shared.lock().awaiting.insert(host.clone());
+        let take_now = |bound| take(&config, &store, &shared, id, &job, bound, &mut never());
+        assert_eq!(take_now(Duration::ZERO).unwrap().value["held"], "restoring");
+        restore(&config, &store, &shared, &host);
+        assert_eq!(shared.slots(&host).in_use(), 2);
+        let (next, next_job) = lane(&store, &host);
+        let held = take(
+            &config,
+            &store,
+            &shared,
+            next,
+            &next_job,
+            Duration::ZERO,
+            &mut never(),
+        )
+        .unwrap();
+        assert_eq!(held.value["held"], "full", "{:?}", held.value);
+        assert_eq!(shared.slots(&host).in_use(), 2);
+    }
+
+    /// A take that waits on a host being restored is given its slot once
+    /// the worker registers, within its wait.
+    #[test]
+    fn a_waiting_take_gets_its_slot_once_the_hosts_holds_are_restored() {
+        let config = config(Path::new("/tmp/yard-none"));
+        let (store, _) = store();
+        let host = config.service.host.clone();
+        let (id, job) = lane(&store, &host);
+        let shared = Shared::new(2);
+        shared.lock().awaiting.insert(host.clone());
+        let bound = Duration::from_secs(20);
+        let taken = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(300));
+                shared.lock().awaiting.remove(&host);
+            });
+            take(&config, &store, &shared, id, &job, bound, &mut never()).unwrap()
+        });
+        assert_eq!(taken.value["slot"], 1, "{:?}", taken.value);
     }
 
     #[test]

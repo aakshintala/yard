@@ -762,7 +762,8 @@ fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Ki
 
 /// A question's card, in place of its post's text: the question in bold, the context, each
 /// option, then the answer buttons while the owner owes it. Answered, it folds to one row: a
-/// tick, the question, the option chosen, and Show. A form card on it draws under it.
+/// tick (the owner's answer's receipt tick), the question, the option chosen, and Show. A form
+/// card on it draws under it.
 pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: &Kit) -> El {
     let id = t.id;
     let a = answer_of(p, q, &thread.posts);
@@ -774,24 +775,23 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         .filter(|a| !a.note.is_empty())
         .map(|a| md(&a.note, format!("qnote-{}", p.id), k));
     if answered && form.is_none() && !t.cards.unfolded.contains(&p.id) {
-        let mut head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                rune::icon(&super::icons::CHECK, super::icons::GLYPH)
-                    .color(k.c.success.fg)
-                    .role("image")
-                    .label("Answered"),
-            )
-            .child(
-                text(p.text.clone())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
+        // The owner's own answer is folded into the card, so its receipt tick stands here in
+        // place of the plain check (app.md, How the app draws cards).
+        let tick = match a.as_ref().map(|a| a.post) {
+            Some(x) if x.sender == "owner" => super::thread::tick_mark(x, k),
+            _ => rune::icon(&super::icons::CHECK, super::icons::GLYPH)
+                .color(k.c.success.fg)
+                .role("image")
+                .label("Answered"),
+        };
+        let mut head = row().w_full().gap(8.0).center_y().child(tick).child(
+            text(p.text.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        );
         if let Some(o) = a.as_ref().and_then(|a| a.opt) {
             head = head.child(
                 el().px(8.0)
@@ -1107,7 +1107,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
         }
         Field::Pick { options, .. } => {
             let now = form.value(key);
-            let mut list = col().gap(6.0).child(small(label, k));
+            let mut list = col().w_full().min_w(0.0).gap(6.0).child(small(label, k));
             for o in options {
                 let ticked = now.as_array().is_some_and(|a| a.contains(&o.value));
                 let (key, v) = (key.to_owned(), o.value.clone());
@@ -1331,7 +1331,8 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::thread::THREADS;
     use crate::ui_tests::{
-        KEPT, PHONE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, colours, compare, has, home_settled, kept, press, read, rect, runtime, texts,
+        until,
     };
 
     /// Tall enough that a thread's last posts and the reply box are all in sight.
@@ -1459,6 +1460,74 @@ mod tests {
         assert!(!has(&rt, "pick-34-A"));
         click(&mut rt, "unfold-34");
         assert!(!has(&rt, "option-34-A"));
+    }
+
+    #[test]
+    fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
+        fn labels(rt: &Runtime<State>) -> Vec<String> {
+            rt.elements().into_iter().filter_map(|e| e.label).collect()
+        }
+        /// The colours rendered on the tick: `bg=… ink=…`, as the kept drawings write them.
+        fn tick_colours(rt: &mut Runtime<State>) -> String {
+            let screen = rect(rt, "kit-root");
+            let at = rect(rt, "tick-35");
+            let (w, h, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .expect("the screen renders with no window")
+                .to_rgba()
+                .expect("the render has pixels");
+            colours(w, h, &rgba, w as f32 / screen[2], at)
+        }
+        // Stored, not yet picked up: grey, "Sent", and no plain Answered check beside it.
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 30, |t| {
+            let p = post(t, 35);
+            p["sender"] = json!("owner");
+            p["picked_up"] = json!([]);
+            p["picked_up_by_all"] = json!(false);
+        });
+        let mut rt = opened(&fake, TALL, 30);
+        assert!(has(&rt, "chip-34"), "the question is folded");
+        assert!(
+            has(&rt, "tick-35"),
+            "the folded row carries the answer's receipt tick"
+        );
+        let l = labels(&rt);
+        assert!(l.contains(&"Sent".to_owned()), "{l:?}");
+        assert!(
+            !l.contains(&"Answered".to_owned()),
+            "the tick replaces the check: {l:?}"
+        );
+        let grey = tick_colours(&mut rt);
+
+        // Picked up by every role: the tick says by whom and when.
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 30, |t| {
+            let p = post(t, 35);
+            p["sender"] = json!("owner");
+            p["picked_up"] = json!([{"role": "surveyor", "at": 1_796_209_810_000u64}]);
+            p["picked_up_by_all"] = json!(true);
+        });
+        let mut rt = opened(&fake, TALL, 30);
+        let l = labels(&rt);
+        // "Picked up by Surveyor, HH:MM": the role and the time, in the device's zone.
+        let time_ok = |x: &String| {
+            x.strip_prefix("Picked up by Surveyor, ").is_some_and(|t| {
+                let b = t.as_bytes();
+                b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
+            })
+        };
+        assert!(l.iter().any(time_ok), "{l:?}");
+        // Filled blue once every role has picked it up: not the grey of the stored tick.
+        let blue = tick_colours(&mut rt);
+        assert_ne!(
+            blue, grey,
+            "the picked-up tick is filled, the stored one is not"
+        );
+        assert!(
+            !l.contains(&"Sent".to_owned()) && !l.contains(&"Answered".to_owned()),
+            "{l:?}"
+        );
     }
 
     #[test]

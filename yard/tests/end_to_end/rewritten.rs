@@ -32,7 +32,7 @@ fn adopted(world: &World, ticket: TicketId) -> serde_json::Value {
 
 #[test]
 fn a_rebased_branch_is_adopted_with_rewritten_and_both_reviews_run_on_it_again() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
@@ -152,7 +152,7 @@ fn amended(world: &World, ticket: TicketId, remote: &str) -> (Vec<String>, Outco
 
 #[test]
 fn an_amended_pushed_head_is_pushed_rebuilt_on_it_without_a_second_check() {
-    let world = World::new().parking_ci();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let (rows, outcome) = amended(&world, ticket, "c1");
 

@@ -1,7 +1,7 @@
 //! `[pipeline.<name>]` and `[forms.<name>]` from config, with every refusal
 //! of `docs/design/pipeline.md`, section 1: the load refuses a pipeline
-//! unless, on every path to a merge, passed CI and an approving review come
-//! after the last node that can change the tree.
+//! unless, on every path into a merge, each review's `approved` and a
+//! wait_ci's `pass` come after the last job node.
 
 use std::collections::BTreeMap;
 
@@ -830,63 +830,63 @@ pub fn refusals(pipeline: &Pipeline, forms: &BTreeMap<String, FormSpec>) -> Vec<
             }
         }
     }
-    // The order: on every path to a merge, passed CI and an approving
-    // review come after the last node that can change the tree.
-    let clean = ci_clean(pipeline);
-    let reviews = pipeline
-        .nodes
-        .iter()
-        .any(|node| matches!(node.kind, NodeType::Review(_)));
-    if !reviews && !pipeline.unreviewed {
+    // The order (`docs/design/pipeline.md`, section 1): an edge into a
+    // merge comes from a wait_ci's `pass` or a review's `approved`, and on
+    // every path into a merge, after the last job node, each review node's
+    // `approved` and a wait_ci's `pass` come, in either order.
+    let reviews = (pipeline.nodes.iter())
+        .filter(|node| matches!(node.kind, NodeType::Review(_)))
+        .count();
+    if reviews == 0 && !pipeline.unreviewed {
         faults.push(format!(
             "{at}: no review node; a pipeline merges only after a review, unless the owner \
              sets unreviewed = true"
         ));
     }
     // The first node is entered with nothing passed.
-    if let Some(first) = pipeline.nodes.first() {
-        match first.kind {
-            NodeType::Merge => faults.push(format!(
-                "{at}: starts at the merge node {}, with no review or passed CI before it",
-                first.name
-            )),
-            NodeType::Review(_) => faults.push(format!(
-                "{at}: starts at the review {}: a path reaches the review without passing \
-                 wait_ci `pass` after the last node that changes the tree",
-                first.name
-            )),
-            _ => {}
-        }
+    if let Some(first) = pipeline.nodes.first()
+        && first.kind == NodeType::Merge
+    {
+        faults.push(format!(
+            "{at}: starts at the merge node {}, with no review or passed CI before it",
+            first.name
+        ));
     }
+    if reviews > Gates::MAX_REVIEWS {
+        faults.push(format!(
+            "{at}: {reviews} review nodes; a pipeline may have at most {}",
+            Gates::MAX_REVIEWS
+        ));
+    }
+    let gates = Gates::of(pipeline);
+    let held = gates.held(pipeline);
     for (from, node) in pipeline.nodes.iter().enumerate() {
         for (outcome, to) in &node.edges {
             let Some(target) = pipeline.node(to) else {
                 continue;
             };
+            if target.kind != NodeType::Merge {
+                continue;
+            }
             let edge = format!("{at} {} `{outcome}` → {to}", node.name);
-            match target.kind {
-                NodeType::Merge => {
-                    let approved =
-                        matches!(node.kind, NodeType::Review(_)) && outcome == "approved";
-                    let ci =
-                        pipeline.unreviewed && node.kind == NodeType::WaitCi && outcome == "pass";
-                    if !approved && !ci {
-                        faults.push(format!(
-                            "{edge}: only a review's `approved`{} leads to a merge",
-                            match pipeline.unreviewed {
-                                true => " or a wait_ci's `pass`",
-                                false => "",
-                            }
-                        ));
-                    }
-                }
-                NodeType::Review(_) if !out_clean(&pipeline.nodes[from], outcome, clean[from]) => {
-                    faults.push(format!(
-                        "{edge}: a path reaches the review without passing wait_ci `pass` after \
-                         the last node that changes the tree"
-                    ));
-                }
-                _ => {}
+            let approved = matches!(node.kind, NodeType::Review(_)) && outcome == "approved";
+            let ci = node.kind == NodeType::WaitCi && outcome == "pass";
+            if !approved && !ci {
+                faults.push(format!(
+                    "{edge}: only a review's `approved` or a wait_ci's `pass` leads to a merge"
+                ));
+                continue;
+            }
+            let short = held[from]
+                .iter()
+                .filter_map(|bits| gates.out(node, outcome, *bits))
+                .map(|bits| gates.missing(bits))
+                .find(|missing| !missing.is_empty());
+            if let Some(missing) = short {
+                faults.push(format!(
+                    "{edge}: a path reaches the merge without {} after the last job node",
+                    missing.join(" and ")
+                ));
             }
         }
     }
@@ -901,38 +901,101 @@ fn type_word(kind: NodeType) -> String {
     }
 }
 
-/// Whether CI has passed since the tree last changed on leaving `node` by
-/// `outcome`, entering it so (`clean`). A job may change the tree; a
-/// `wait_ci` `pass` is CI passed on it.
-fn out_clean(node: &Node, outcome: &str, clean: bool) -> bool {
-    match node.kind {
-        NodeType::Job(_) => false,
-        NodeType::WaitCi => outcome == "pass" || clean,
-        _ => clean,
-    }
+/// The outcomes a path into a merge must pass after the last job node, one
+/// bit each: a review node's `approved` (bit `i` for the `i`th review
+/// node), and a wait_ci's `pass`. A pipeline that sets `unreviewed = true`
+/// needs the wait_ci's alone. One more bit is a review's `findings` passed
+/// on: the walk takes no review's `approved` edge while it holds them (the
+/// merge guard sends the ticket to their fix), so a path that would is one
+/// it never takes.
+struct Gates<'a> {
+    /// The review nodes' names, by their bit.
+    reviews: Vec<&'a str>,
+    unreviewed: bool,
 }
 
-/// For each node, whether every path from the start that reaches it has
-/// passed CI since the last node that can change the tree. The start is
-/// reached with nothing passed.
-fn ci_clean(pipeline: &Pipeline) -> Vec<bool> {
-    let index = |name: &str| pipeline.nodes.iter().position(|node| node.name == name);
-    let mut clean = vec![true; pipeline.nodes.len()];
-    clean[0] = false;
-    loop {
-        let mut changed = false;
-        for (from, node) in pipeline.nodes.iter().enumerate() {
+impl<'a> Gates<'a> {
+    const CI: u64 = 1 << 63;
+    const FINDINGS: u64 = 1 << 62;
+    /// One bit each, below the two above.
+    const MAX_REVIEWS: usize = 62;
+
+    fn of(pipeline: &'a Pipeline) -> Gates<'a> {
+        let reviews = (pipeline.nodes.iter())
+            .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .map(|node| node.name.as_str())
+            .take(Self::MAX_REVIEWS)
+            .collect();
+        Gates {
+            reviews,
+            unreviewed: pipeline.unreviewed,
+        }
+    }
+
+    fn wanted(&self) -> u64 {
+        match self.unreviewed {
+            true => Self::CI,
+            false => (0..self.reviews.len()).fold(Self::CI, |bits, bit| bits | 1 << bit),
+        }
+    }
+
+    /// What a path holds on leaving `node` by `outcome`, entering it with
+    /// `held`; `None` when the walk never leaves it so. A job may change
+    /// the tree, so nothing is held after it.
+    fn out(&self, node: &Node, outcome: &str, held: u64) -> Option<u64> {
+        Some(match node.kind {
+            NodeType::Job(_) => 0,
+            NodeType::WaitCi if outcome == "pass" => held | Self::CI,
+            NodeType::Review(_) if outcome == "findings" => held | Self::FINDINGS,
+            NodeType::Review(_) if outcome == "approved" => {
+                if held & Self::FINDINGS != 0 {
+                    return None;
+                }
+                match self.reviews.iter().position(|name| *name == node.name) {
+                    Some(bit) => held | 1 << bit,
+                    None => held,
+                }
+            }
+            _ => held,
+        })
+    }
+
+    /// For each node, every set of outcomes a path from the start can hold
+    /// on reaching it. The start is entered holding nothing.
+    fn held(&self, pipeline: &Pipeline) -> Vec<Vec<u64>> {
+        let index = |name: &str| pipeline.nodes.iter().position(|node| node.name == name);
+        let mut held: Vec<Vec<u64>> = vec![Vec::new(); pipeline.nodes.len()];
+        let mut queue: Vec<(usize, u64)> = Vec::new();
+        if !pipeline.nodes.is_empty() {
+            held[0].push(0);
+            queue.push((0, 0));
+        }
+        while let Some((from, bits)) = queue.pop() {
+            let node = &pipeline.nodes[from];
             for (outcome, to) in &node.edges {
-                let Some(to) = index(to) else { continue };
-                if clean[to] && !out_clean(node, outcome, clean[from]) {
-                    clean[to] = false;
-                    changed = true;
+                let (Some(to), Some(out)) = (index(to), self.out(node, outcome, bits)) else {
+                    continue;
+                };
+                if !held[to].contains(&out) {
+                    held[to].push(out);
+                    queue.push((to, out));
                 }
             }
         }
-        if !changed {
-            return clean;
+        held
+    }
+
+    /// The outcomes `held` lacks of those a merge wants, named.
+    fn missing(&self, held: u64) -> Vec<String> {
+        let lacks = self.wanted() & !held;
+        let mut names: Vec<String> = (self.reviews.iter().enumerate())
+            .filter(|(bit, _)| lacks & 1 << bit != 0)
+            .map(|(_, name)| format!("{name} `approved`"))
+            .collect();
+        if lacks & Self::CI != 0 {
+            names.push("wait_ci `pass`".to_string());
         }
+        names
     }
 }
 
@@ -998,10 +1061,13 @@ fn unbounded_cycle(pipeline: &Pipeline) -> Option<Vec<String>> {
 }
 
 #[cfg(test)]
+mod limits;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Today's default written as config: the base each test changes.
+    /// The built-in default written as config: the base each test changes.
     const DEFAULT: &str = r#"
 [pipeline.p]
 rounds_node = "fix"
@@ -1025,7 +1091,7 @@ done = "check"
 
 [pipeline.p.check]
 type = "check"
-pass = "publish"
+pass = "code_review"
 fail = "repair"
 
 [pipeline.p.repair]
@@ -1034,15 +1100,6 @@ brief = "repair"
 session = "continue"
 limit = { park = 2, reason = "job_failed" }
 done = "check"
-
-[pipeline.p.publish]
-type = "publish"
-done = "wait_ci"
-
-[pipeline.p.wait_ci]
-type = "wait_ci"
-pass = "code_review"
-fail = "fix_ci"
 
 [pipeline.p.code_review]
 type = "review"
@@ -1053,7 +1110,7 @@ findings = "behaviour_review"
 [pipeline.p.behaviour_review]
 type = "review"
 kind = "behaviour"
-approved = "merge"
+approved = "publish"
 findings = "fix"
 
 [pipeline.p.fix]
@@ -1069,9 +1126,27 @@ brief = "fix-ci"
 limit = { alert = 3, park = 5, reason = "ci_failed" }
 done = "check"
 
+[pipeline.p.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.p.wait_ci]
+type = "wait_ci"
+pass = "merge"
+fail = "fix_ci"
+
 [pipeline.p.merge]
 type = "merge"
 "#;
+
+    /// The order before review moved ahead of the first push: CI, then the
+    /// reviews, then the merge. It still loads.
+    fn publish_first() -> String {
+        DEFAULT
+            .replace("pass = \"code_review\"", "pass = \"publish\"")
+            .replace("approved = \"publish\"", "approved = \"merge\"")
+            .replace("pass = \"merge\"", "pass = \"code_review\"")
+    }
 
     fn refused(text: &str) -> Vec<String> {
         match load(text) {
@@ -1128,13 +1203,11 @@ type = "merge"
             .replace("[pipeline.p.fix_ci]", "[pipeline.p.mend]");
         has(&refused(&text), "mend: a fix-ci job node is named fix_ci");
         // With no `fail` edge, a CI failure parks `ci_failed` as before.
-        let text = DEFAULT
-            .split("[pipeline.p.fix_ci]")
-            .next()
-            .unwrap()
-            .to_string()
-            + "[pipeline.p.merge]\ntype = \"merge\"\n";
-        let loaded = load(&text.replace("fail = \"fix_ci\"\n", "")).unwrap();
+        let without_node = DEFAULT.replace(
+            "[pipeline.p.fix_ci]\ntype = \"job\"\nbrief = \"fix-ci\"\nlimit = { alert = 3, park = 5, reason = \"ci_failed\" }\ndone = \"check\"\n\n",
+            "",
+        );
+        let loaded = load(&without_node.replace("fail = \"fix_ci\"\n", "")).unwrap();
         assert!(!loaded.get("p").unwrap().fixes_ci());
     }
 
@@ -1211,22 +1284,25 @@ fail = "repair"
 
     #[test]
     fn a_pipeline_with_no_review_is_refused_without_unreviewed() {
-        // wait_ci passes straight to the merge; the reviews and fix are gone.
+        // The check passes straight to the push; the reviews and fix are
+        // gone, and wait_ci's `pass` leads to the merge.
         let cut = DEFAULT
             .split("[pipeline.p.code_review]")
             .next()
             .unwrap()
             .to_string()
-            + "[pipeline.p.merge]\ntype = \"merge\"\n";
+            + "[pipeline.p.publish]\ntype = \"publish\"\ndone = \"wait_ci\"\n\n\
+               [pipeline.p.wait_ci]\ntype = \"wait_ci\"\npass = \"merge\"\n\n\
+               [pipeline.p.merge]\ntype = \"merge\"\n";
         let text = cut
             .replace("rounds_node = \"fix\"\n", "")
-            .replace("fail = \"fix_ci\"\n", "")
-            .replace("pass = \"code_review\"", "pass = \"merge\"");
-        let faults = refused(&text);
-        has(&faults, "no review node");
-        has(
-            &faults,
-            "wait_ci `pass` → merge: only a review's `approved` leads to a merge",
+            .replace("pass = \"code_review\"", "pass = \"publish\"");
+        assert_eq!(
+            refused(&text),
+            [
+                "[pipeline.p]: no review node; a pipeline merges only after a review, unless the \
+              owner sets unreviewed = true"
+            ]
         );
         // The owner's setting, and only it, lets it load. This is the one
         // test that sets it.
@@ -1237,18 +1313,18 @@ fail = "repair"
     #[test]
     fn a_review_s_findings_edge_into_the_merge_is_refused() {
         let text = DEFAULT.replace(
-            "approved = \"merge\"\nfindings = \"fix\"",
-            "approved = \"merge\"\nfindings = \"merge\"",
+            "approved = \"publish\"\nfindings = \"fix\"",
+            "approved = \"publish\"\nfindings = \"merge\"",
         );
-        let faults = refused(&text);
         has(
-            &faults,
-            "behaviour_review `findings` → merge: only a review's `approved`",
+            &refused(&text),
+            "behaviour_review `findings` → merge: only a review's `approved` or a wait_ci's \
+             `pass` leads to a merge",
         );
     }
 
-    /// A pipeline that starts at a review or a merge reaches it with no CI
-    /// passed: refused, though every incoming edge is clean.
+    /// A pipeline that starts at a review reaches the merge with no CI
+    /// passed after the fix; one that starts at the merge has nothing.
     #[test]
     fn a_pipeline_starting_at_a_review_or_a_merge_is_refused() {
         let review = r#"
@@ -1275,7 +1351,11 @@ pass = "review"
 [pipeline.p.merge]
 type = "merge"
 "#;
-        has(&refused(review), "starts at the review review");
+        has(
+            &refused(review),
+            "review `approved` → merge: a path reaches the merge without wait_ci `pass` after \
+             the last job node",
+        );
         let merge = "[pipeline.p.merge]\ntype = \"merge\"\n";
         has(&refused(merge), "starts at the merge node merge");
     }
@@ -1287,19 +1367,70 @@ type = "merge"
             "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"check\"",
             "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"merge\"",
         );
-        has(&refused(&text), "fix `done` → merge");
+        has(
+            &refused(&text),
+            "fix `done` → merge: only a review's `approved` or a wait_ci's `pass`",
+        );
     }
 
+    /// The old order, CI before the reviews, still loads under the new
+    /// rule; the old rule's refusal of an edge into a review with no CI
+    /// after a change is gone, and the default, which the old rule refused
+    /// at `check` `pass` → code_review, loads.
     #[test]
-    fn a_review_reached_with_no_ci_after_a_change_is_refused() {
-        // The fix goes straight back to the review: its change has no CI.
-        let text = DEFAULT.replace(
+    fn the_old_order_loads_and_the_edge_into_a_review_is_no_longer_refused() {
+        let old = load(&publish_first()).unwrap();
+        let old = old.get("p").unwrap();
+        assert_eq!(
+            old.node("wait_ci").unwrap().edge("pass"),
+            Some("code_review")
+        );
+        assert_eq!(
+            old.node("behaviour_review").unwrap().edge("approved"),
+            Some("merge")
+        );
+        let ours = load(DEFAULT).unwrap();
+        assert_eq!(
+            ours.get("p").unwrap().node("check").unwrap().edge("pass"),
+            Some("code_review")
+        );
+    }
+
+    /// A fix that goes straight back to the reviews, in the old order,
+    /// reaches the merge with no CI after its change.
+    #[test]
+    fn a_path_with_no_wait_ci_pass_after_the_last_job_is_refused() {
+        let text = publish_first().replace(
             "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"check\"",
             "session = \"continue\"\nlimit = { alert = 4, park = 6, reason = \"round_limit\" }\ndone = \"code_review\"",
         );
         has(
             &refused(&text),
-            "fix `done` → code_review: a path reaches the review without passing wait_ci",
+            "behaviour_review `approved` → merge: a path reaches the merge without wait_ci \
+             `pass` after the last job node",
+        );
+        // The same in the new order: the check skips the push.
+        let skipped = DEFAULT.replace("approved = \"publish\"", "approved = \"merge\"");
+        has(
+            &refused(&skipped),
+            "behaviour_review `approved` → merge: a path reaches the merge without wait_ci \
+             `pass`",
+        );
+    }
+
+    /// A review a path into the merge skips after the last job node, its
+    /// `approved` going straight to the push, is refused. One reached by
+    /// another review's `findings` is not skipped: it passes them on.
+    #[test]
+    fn a_path_that_skips_a_review_after_the_last_job_is_refused() {
+        let text = DEFAULT.replace(
+            "approved = \"behaviour_review\"\nfindings = \"behaviour_review\"",
+            "approved = \"publish\"\nfindings = \"behaviour_review\"",
+        );
+        has(
+            &refused(&text),
+            "wait_ci `pass` → merge: a path reaches the merge without behaviour_review \
+             `approved` after the last job node",
         );
     }
 
@@ -1308,8 +1439,8 @@ type = "merge"
         // An outcome with no edge.
         has(
             &refused(&DEFAULT.replace(
-                "pass = \"publish\"\nfail = \"repair\"",
-                "pass = \"publish\"",
+                "pass = \"code_review\"\nfail = \"repair\"",
+                "pass = \"code_review\"",
             )),
             "check: outcome `fail` has no edge",
         );

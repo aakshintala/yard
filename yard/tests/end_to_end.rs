@@ -3,6 +3,11 @@
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/publish_first.rs"]
+mod publish_first;
+#[path = "end_to_end/review_first.rs"]
+mod review_first;
+use publish_first::PUBLISH_FIRST;
 #[path = "end_to_end/review_notes.rs"]
 mod review_notes;
 
@@ -101,9 +106,8 @@ struct World {
     github: FakeGitHub,
     jobs: FakeJobRunner,
     git: FakeGit,
-    /// The repo's pipeline has no `wait_ci` `fail` edge: a CI failure parks
-    /// `ci_failed` rather than starting a `fix_ci` job.
-    parks_ci: bool,
+    /// The repo's pipelines: the built-in default unless a test pins one.
+    pipelines: yard::conductor::pipeline_load::RepoPipelines,
 }
 
 impl World {
@@ -123,15 +127,31 @@ impl World {
             github: FakeGitHub::new(),
             jobs: FakeJobRunner::new(),
             git: FakeGit::new(),
-            parks_ci: false,
+            pipelines: Default::default(),
         }
+    }
+
+    /// A world whose repo runs the publish-first order (`PUBLISH_FIRST`).
+    fn publish_first() -> World {
+        World::new().publishing_first()
+    }
+
+    /// This world, its repo running the publish-first order.
+    fn publishing_first(mut self) -> World {
+        self.pipelines = yard::conductor::pipeline_load::RepoPipelines {
+            loaded: yard::conductor::pipeline_load::load(PUBLISH_FIRST).unwrap(),
+            setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+                "publish_first".into(),
+            )),
+        };
+        self
     }
 
     /// This world with the default pipeline less its `wait_ci` `fail` edge
     /// and `fix_ci` node, the pipeline a repo writes to park a CI failure
     /// with a role (ci-throughput.md, section 3).
     fn parking_ci(mut self) -> World {
-        self.parks_ci = true;
+        self.pipelines = parking_ci_pipelines();
         self
     }
 
@@ -172,10 +192,7 @@ impl World {
                 rerun_failed_checks: true,
                 pull_requests: Default::default(),
                 check_timeout: std::time::Duration::from_secs(1800),
-                pipelines: match self.parks_ci {
-                    true => parking_ci_pipelines(),
-                    false => Default::default(),
-                },
+                pipelines: self.pipelines.clone(),
                 pr_template: Default::default(),
                 subjects: Default::default(),
                 briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -308,7 +325,7 @@ fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
-        parks_ci: false,
+        pipelines: Default::default(),
     };
     (world, hook)
 }
@@ -483,7 +500,7 @@ mod workflow_edit {
     #[test]
     fn a_workflow_edit_parks_before_the_push_and_its_unpark_goes_on_at_the_pr() {
         let remote = Arc::new(Mutex::new(None));
-        let world = world(remote.clone());
+        let world = world(remote.clone()).publishing_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let edited = CI.replace("cargo test", "cargo test --all");
         world.git.set_workflow_files(&[file(&edited, None)]);
@@ -1355,7 +1372,13 @@ mod workflow_edit {
         }
         assert_eq!(
             world.record(ticket)[3..],
-            ["check.done", "push.held", "parked"]
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked"
+            ]
         );
 
         // The role pushed it from yardd's clone: the next pass drops the ref.
@@ -1413,7 +1436,14 @@ mod workflow_edit {
         assert!(report.seen.contains("yard park bundle"), "{}", report.seen);
         assert_eq!(
             world.record(ticket)[3..],
-            ["check.done", "push.held", "parked_save.failed", "parked"]
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked_save.failed",
+                "parked"
+            ]
         );
         let events = world.store.events(ticket).unwrap();
         let failed = events

@@ -95,7 +95,7 @@ fn held_at_merge(world: &mut World, ticket: TicketId) {
     pr_green(world, ticket);
     world.clock.advance(WAIT);
     world.tick();
-    assert_eq!(world.last_event(ticket), "review.done");
+    assert_eq!(world.last_event(ticket), "wait_ci.done");
 }
 
 /// A marked ticket starts, passes its checks and merges through the hold.
@@ -146,7 +146,7 @@ fn a_red_release_run_holds_unmarked_merges_and_lets_each_marked_fix_through() {
     // A fix's merge does not end the hold.
     world.clock.advance(WAIT);
     world.tick();
-    assert_eq!(world.last_event(a), "review.done");
+    assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(release_holders(&world), Some(vec![a]));
 }
 
@@ -244,7 +244,7 @@ fn a_green_run_that_skipped_the_named_jobs_does_not_end_the_hold() {
     );
     world.clock.advance(RELEASE_READ);
     world.tick();
-    assert_eq!(world.last_event(a), "review.done");
+    assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(release_holders(&world), Some(vec![a]));
 
     // A rerun of the first that passes, with its work done, ends it.
@@ -368,7 +368,7 @@ fn with_main_red_and_the_release_run_red_an_unmarked_ticket_merges_once_both_cle
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
     world.tick();
-    assert_eq!(world.last_event(a), "review.done");
+    assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(
         waits_with(&world, a),
         ("merge".to_string(), Some("release_red".to_string()))
@@ -457,7 +457,7 @@ fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_l
     );
     world.clock.advance(RELEASE_READ);
     world.tick();
-    assert_eq!(world.last_event(b), "review.done");
+    assert_eq!(world.last_event(b), "wait_ci.done");
     assert_eq!(release_holders(&world), Some(vec![b]));
 }
 

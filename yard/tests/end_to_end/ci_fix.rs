@@ -227,7 +227,7 @@ fn not_this_change_world(name: &str) -> (World, TicketId, std::path::PathBuf) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
-        parks_ci: true,
+        pipelines: parking_ci_pipelines(),
     };
     let ticket = failed_after_rerun(&world, &long_log(3));
     let reason = "x".repeat(400);

@@ -5,8 +5,10 @@
 use super::*;
 
 fn waiting_for_ci() -> Vec<Event> {
+    // The default order reviews before it publishes: both reviews are in
+    // the record, and CI has not yet passed.
     let mut events = up_to_review(&[]);
-    events.truncate(6);
+    events.retain(|event| !matches!(event, Event::CiPassed { .. }));
     events
 }
 
