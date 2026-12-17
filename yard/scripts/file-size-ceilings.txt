@@ -354,7 +354,7 @@
 2413 yard/src/service/console/tests/writes.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1877 yard/src/service/console/topics.rs
-3838 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 2658 yard/src/service/mod.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -384,14 +384,14 @@
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
 # t-686: the stale-refresh race test sits in gate::tests beside the build-slot tests it extends, and take_refreshing re-reads the fix mark once the slot frees
 # t-265: Gated carries the spend factor in force to the brake
-4580 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-721: the stale-read test waits until a read begun after the older one has applied, instead of racing two threads; the test now also waits on the older waiter's next read before checking the mark
-4620 yard/src/service/gate.rs
-4184 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
-4185 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-4257 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # raised for t-623 (DECISION-trial-1): red-main fix gets one review round and first claim on build slots
@@ -709,7 +709,7 @@
 # t-265: its Gated literal names spend_factor
 2182 yard/src/service/console/tests/writes.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
-4258 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 2741 yard/src/service/mod.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -931,7 +931,7 @@
 # t-181: the system read passes each host's slot count and slot directories to the builds rows
 1725 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, through the hold ledger
-4585 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-181: the store-backed hold ledger records a build's wait
 2771 yard/src/service/mod.rs
 # t-181: a slot free carries the build's peak memory
@@ -939,7 +939,7 @@
 # t-181: the store exports the builds measures
 1599 yard/src/store/mod.rs
 # t-181: the wait of a check kept across takes that ran out (F-3244), with its test
-4641 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes
 1232 yard/src/conductor/drive.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -1055,7 +1055,7 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 397 yard/src/dispatcher.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
-4681 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 2771 yard/src/service/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
@@ -1157,7 +1157,7 @@
 # t-181: the system read passes the host's slots to the builds rows; the split tickets cut it after this lands (D-181-3)
 1732 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, kept across takes; the split tickets cut it after this lands (D-181-3)
-4751 yard/src/service/gate.rs
+392 yard/src/service/gate.rs
 # t-181: the hold ledger records a build's wait; the split tickets cut it after this lands (D-181-3)
 2786 yard/src/service/mod.rs
 # t-181: a slot free carries the build's peak memory; the split tickets cut it after this lands (D-181-3)
@@ -1489,3 +1489,7 @@
 1546 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
+# t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
+1831 yard/src/service/slot.rs
+# t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
+1885 yard/src/service/slot.rs
