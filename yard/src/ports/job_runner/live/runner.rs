@@ -166,6 +166,16 @@ impl LiveJobRunner {
             .map_err(|_| failed(format!("{}: not a job kind: {text}", path.display())))
     }
 
+    /// The kind of the job under `key`, `None` when its dir is gone, even if
+    /// it went after the read began (t-888).
+    pub(super) fn kind_if_present(&self, key: &str) -> Result<Option<JobKind>, PortError> {
+        match self.kind(key) {
+            Ok(kind) => Ok(Some(kind)),
+            Err(_) if !self.dir(key).is_dir() => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     /// The pick over the list of `spec`'s kind at its tier. `None` for a
     /// kind with no list.
     pub(super) fn pick_entry(&self, spec: &JobSpec) -> Option<Pick> {
