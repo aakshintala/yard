@@ -285,6 +285,25 @@ fn pushed_paths_reads_the_commits_of_the_source() {
     }
 }
 
+/// A commit another ticket pushed (one this clone has not fetched) is read
+/// by `pushed_paths` from this ticket's worktree, as the overlap check does.
+#[test]
+fn pushed_paths_reads_a_commit_another_ticket_pushed() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let other = sandbox.checkout("other-ticket");
+    sandbox.write(&other, "src/other.rs", "x\n");
+    sandbox.run(&other, &["add", "src/other.rs"]);
+    sandbox.run(&other, &["commit", "--quiet", "-m", "t-8: code"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/yard/t-8"],
+    );
+    let pushed = sandbox.run(&other, &["rev-parse", "HEAD"]);
+    let paths = sandbox.git.pushed_paths(&worktree, pushed.trim()).unwrap();
+    assert_eq!(paths, vec!["src/other.rs".to_string()]);
+}
+
 /// A binary file already dirty that changes again shows in the diff: the
 /// patch's `index` line carries the file's new hash, so a command that
 /// rewrites it is seen (F-2734).
