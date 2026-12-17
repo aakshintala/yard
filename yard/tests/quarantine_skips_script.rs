@@ -87,6 +87,23 @@ fn each_workspace_reads_only_its_own_folder() {
 }
 
 #[test]
+fn an_entry_file_outside_a_workspace_folder_fails_every_mode() {
+    let root = setup("quarantine-skips-legacy", &ENTRIES);
+    std::fs::write(root.join("quarantine/old::tests::flaky"), "t-5\n").unwrap();
+    let list = list(&root);
+    for args in [
+        vec!["yard"],
+        vec!["app", "--nextest"],
+        vec!["yard", "--check-listed", list.to_str().unwrap()],
+    ] {
+        let out = output(&root, &args);
+        assert!(!out.status.success(), "{args:?}: {out:?}");
+        let err = String::from_utf8(out.stderr).unwrap();
+        assert!(err.contains("old::tests::flaky"), "{args:?}: {err}");
+    }
+}
+
+#[test]
 fn no_workspace_is_refused() {
     let root = setup("quarantine-skips-no-workspace", &ENTRIES);
     assert!(!output(&root, &[]).status.success());

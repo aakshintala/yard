@@ -9,6 +9,10 @@ workspace. Every entry must name a test the workspace compiles on Linux: each
 workspace's Linux CI job checks its folder against its `cargo nextest list`
 and fails on an entry that names no test there, as after a rename or a move.
 
+A file straight in this directory, other than this README, is an entry in the
+old place: no workspace reads it, so quarantine-skips.sh fails on it. Move it
+into yard/ or app/.
+
 The coordinator adds a file the day a test is seen to flake; the fixing PR
 deletes it. One file per entry, so parallel adds and removals never conflict.
 

@@ -25,7 +25,16 @@ case "$ws" in
   yard | app) ;;
   *) echo "usage: quarantine-skips.sh yard|app [--nextest | --check-listed <list.json>]" >&2; exit 2 ;;
 esac
-dir="$(dirname "$0")/quarantine/$ws"
+root="$(dirname "$0")/quarantine"
+# A file straight in quarantine/ is an entry from before the folders (a branch
+# started earlier can still add one): no workspace reads it, so refuse it.
+for path in "$root"/*; do
+  if [ -f "$path" ] && [ "$(basename "$path")" != README ]; then
+    echo "quarantine-skips: error: scripts/quarantine/$(basename "$path") is outside a workspace folder and skips nothing; move it to scripts/quarantine/yard/ or scripts/quarantine/app/" >&2
+    exit 1
+  fi
+done
+dir="$root/$ws"
 names=()
 for path in "$dir"/*; do
   [ -f "$path" ] && names+=("$(basename "$path")")
