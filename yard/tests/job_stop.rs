@@ -443,6 +443,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         job_timeout: Some(Duration::from_secs(2)),
