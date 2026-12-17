@@ -785,6 +785,10 @@ fn t849_runner(
                     id,
                     ok: serde_json::to_value(&ended).unwrap(),
                 },
+                Message::Cancel { id, .. } if cancel_error.is_empty() => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
                 Message::Cancel { id, .. } => Message::Error {
                     id,
                     error: CallError {
@@ -913,6 +917,50 @@ fn stopped_remote_jobs_of_each_kind_with_no_files_are_collected_on_every_pass() 
             let exit = runner.policy.state().join(key).join("exit");
             assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
         }
+    }
+}
+
+/// t-920: the stop of a ticket's jobs ends, in the store, a job of each kind
+/// its worker ended `stopped` with no files: it leaves the unfinished list
+/// and is not left to fail on every pass.
+#[test]
+fn stop_jobs_ends_each_kind_of_job_its_worker_ended_stopped_with_no_files() {
+    use crate::ports::job_runner::JobKind;
+    use crate::service::Shared;
+    use crate::service::pass::stop_jobs;
+    use crate::store::Store;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-stop-jobs");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let kinds = [JobKind::Check, JobKind::Fix, JobKind::Questions];
+    let mut keys = Vec::new();
+    for kind in kinds {
+        let job = store.new_job(run, ticket, kind).unwrap();
+        store.set_job_handle(job.id, &job.key).unwrap();
+        keys.push(job.key);
+    }
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "");
+    let shared = Shared::new(1);
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert!(
+        shared.lock().unstopped.is_empty(),
+        "{:?}",
+        shared.lock().unstopped
+    );
+    assert!(store.unfinished_jobs_on("lane-host").unwrap().is_empty());
+    // A second pass has nothing to fail on.
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    for key in &keys {
+        let exit = runner.policy.state().join(key).join("exit");
+        assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
     }
 }
 
