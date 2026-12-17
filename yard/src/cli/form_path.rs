@@ -206,4 +206,18 @@ mod tests {
             }
         }
     }
+
+    /// Yard's own build and fix briefs say what an app screenshot is, and
+    /// write the PNGs under `$TMPDIR`, out of the tree (t-911, D-911-1).
+    #[test]
+    fn yards_build_and_fix_briefs_write_app_screenshots_to_tmpdir() {
+        let line = "Screenshots of an app screen, on the phone or the Mac, mean the PNGs the \
+                    app's headless drawing tests write: `yard slot run -- env \
+                    SCREENSHOTS=\"$TMPDIR/shots\" cargo test` in `app/` writes `<drawing>.png` for each kept drawing.";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for name in ["build.md", "fix.md"] {
+            let brief = std::fs::read_to_string(root.join("deploy/briefs/yard").join(name));
+            assert!(brief.unwrap().contains(line), "{name}");
+        }
+    }
 }

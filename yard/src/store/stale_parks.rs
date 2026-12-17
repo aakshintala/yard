@@ -10,7 +10,7 @@
 
 use rusqlite::params;
 
-use super::cards::{Card, cap, duration_words};
+use super::cards::{Card, cap, duration_words, key_line};
 use super::posts::{OWNER, PostKind};
 use super::{Park, Post, Store, StoreError, TicketState};
 
@@ -38,20 +38,43 @@ impl Store {
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Vec<Post>, StoreError> {
+        // One scan of every park a tick, read outside any write transaction:
+        // a scan per park under the write lock starved every other writer
+        // once the parks numbered in the thousands (t-942).
+        let parks = self.parks()?;
         for (key, root) in self.open_cards(STALE_PARK_PREFIX)? {
             let Some(topic) = key
                 .strip_prefix(STALE_PARK_PREFIX)
-                .and_then(|n| n.parse().ok())
+                .and_then(|n| n.parse::<i64>().ok())
             else {
                 continue;
             };
+            let open = parks.iter().find(|park| park.topic == topic);
+            if let Some(park) = open
+                && self.resolve_why(park, root)?.is_none()
+            {
+                continue;
+            }
             self.joined(|| self.resolve_if_ended(&key, root, topic))?;
         }
+        let sent = self.stale_alerts_sent()?;
         let mut written = Vec::new();
-        for park in self.parks()? {
-            // Each park is decided and written in one transaction that takes
-            // the write lock first, so a taker's post, unpark or move cannot
-            // land between the reads and the alert.
+        for park in &parks {
+            let key = stale_park_key(park.topic);
+            let alerted = sent.iter().any(|(detail, body)| {
+                let line = key_line(&key);
+                detail
+                    .as_deref()
+                    .is_some_and(|detail| detail == line || detail.ends_with(&format!("\n{line}")))
+                    || body.contains(&key)
+            });
+            if alerted || self.stale(park, stale_hours, absent_minutes)?.is_none() {
+                continue;
+            }
+            // A park stale by the scan is decided again and written in one
+            // transaction that takes the write lock first, reading only that
+            // park, so a taker's post, unpark or move cannot land between the
+            // reads and the alert.
             let alert =
                 self.joined(|| self.alert_if_stale(park.topic, stale_hours, absent_minutes))?;
             written.extend(alert);
@@ -67,30 +90,33 @@ impl Store {
     /// "When it ends": resolving closes nothing). Run inside one
     /// transaction.
     fn resolve_if_ended(&self, key: &str, root: i64, topic: i64) -> Result<(), StoreError> {
-        let park = self.parks()?.into_iter().find(|park| park.topic == topic);
-        let why = match park {
+        let why = match self.park_at(topic)? {
             None => Some("The park ended.".to_string()),
-            Some(park) if self.ticket(park.ticket)?.state == TicketState::Closed => {
-                Some("The ticket closed.".to_string())
-            }
-            Some(park) => {
-                let alerted: i64 =
-                    self.conn
-                        .query_row("SELECT at FROM posts WHERE id = ?1", [root], |row| {
-                            row.get(0)
-                        })?;
-                // `>=`: an alert is written only once the taker has been
-                // quiet for at least a minute, so any action at the alert's
-                // own millisecond came after it, and timestamps do not
-                // order two writes inside one millisecond.
-                (self.last_taker_action(&park)? >= alerted)
-                    .then(|| format!("{} acted on the park.", cap(&park.taker)))
-            }
+            Some(park) => self.resolve_why(&park, root)?,
         };
         if let Some(why) = why {
             self.resolve_card(key, &why)?;
         }
         Ok(())
+    }
+
+    /// Why the stale alert `root` for the open `park` has ended: its ticket
+    /// closed or its taker acted after the alert; `None` while it stands.
+    fn resolve_why(&self, park: &Park, root: i64) -> Result<Option<String>, StoreError> {
+        if self.ticket(park.ticket)?.state == TicketState::Closed {
+            return Ok(Some("The ticket closed.".to_string()));
+        }
+        let alerted: i64 =
+            self.conn
+                .query_row("SELECT at FROM posts WHERE id = ?1", [root], |row| {
+                    row.get(0)
+                })?;
+        // `>=`: an alert is written only once the taker has been quiet for at
+        // least a minute, so any action at the alert's own millisecond came
+        // after it, and timestamps do not order two writes inside one
+        // millisecond.
+        Ok((self.last_taker_action(park)? >= alerted)
+            .then(|| format!("{} acted on the park.", cap(&park.taker))))
     }
 
     /// The alert for the park whose topic is `topic`, if it is still open
@@ -101,9 +127,24 @@ impl Store {
         stale_hours: u32,
         absent_minutes: u32,
     ) -> Result<Option<Post>, StoreError> {
-        let Some(park) = self.parks()?.into_iter().find(|park| park.topic == topic) else {
+        let Some(park) = self.park_at(topic)? else {
             return Ok(None);
         };
+        match self.stale(&park, stale_hours, absent_minutes)? {
+            Some((there, quiet_ms)) => self.stale_park_alert(&park, there, quiet_ms),
+            None => Ok(None),
+        }
+    }
+
+    /// Whether `park` is stale: not the owner's, its ticket open, and its
+    /// taker quiet past the limit. Gives whether the taker is there and how
+    /// long it has been quiet.
+    fn stale(
+        &self,
+        park: &Park,
+        stale_hours: u32,
+        absent_minutes: u32,
+    ) -> Result<Option<(bool, i64)>, StoreError> {
         if park.taker == OWNER || self.ticket(park.ticket)?.state == TicketState::Closed {
             return Ok(None);
         }
@@ -117,11 +158,23 @@ impl Store {
             true => i64::from(stale_hours) * 3_600_000,
             false => i64::from(absent_minutes) * 60_000,
         };
-        let last = self.last_taker_action(&park)?;
-        if now - last < limit_ms {
-            return Ok(None);
-        }
-        self.stale_park_alert(&park, there, now - last)
+        let quiet_ms = now - self.last_taker_action(park)?;
+        Ok((quiet_ms >= limit_ms).then_some((there, quiet_ms)))
+    }
+
+    /// The detail and body of every stale-park alert ever written, read once
+    /// a pass, so a park alerted already is passed over without a write
+    /// transaction. `card_once` decides again, by the same rule, inside it.
+    fn stale_alerts_sent(&self) -> Result<Vec<(Option<String>, String)>, StoreError> {
+        let mut statement = self.conn.prepare(
+            "SELECT detail, body FROM posts
+             WHERE sender = 'yardd' AND addressee = ?1 AND kind = 'alert'
+               AND (instr(detail, ?2) > 0 OR instr(body, ?2) > 0)",
+        )?;
+        let rows = statement.query_map(params![OWNER, STALE_PARK_PREFIX], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
     }
 
     /// When the taker last acted on `park`: the latest of the topic's
@@ -456,6 +509,39 @@ mod tests {
             }
         }
         assert!(landed_once, "some step let the post land");
+    }
+
+    /// A pass reads the parks once and writes only for a park it alerts or
+    /// an alert it resolves: with nothing to do it takes no write lock, so
+    /// another writer holding the lock neither waits for it nor fails it
+    /// (t-942).
+    #[test]
+    fn a_pass_with_nothing_stale_takes_no_write_lock() {
+        use std::sync::Arc;
+
+        use crate::ports::clock::fake::FakeClock;
+        use crate::types::Timestamp;
+
+        let dir = crate::testing::TempDir::new("stale_parks", "no_lock");
+        let path = dir.join("yard.db");
+        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
+        let store = Store::open(&path, clock.clone()).unwrap();
+        let (_, topic) = parked(&store);
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        for _ in 0..3 {
+            parked(&store);
+        }
+        store.conn.busy_timeout(Duration::ZERO).unwrap();
+        let other = rusqlite::Connection::open(&path).unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        clock.advance(MINUTE * 10);
+        assert!(
+            store.alert_stale_parks(4, 30).unwrap().is_empty(),
+            "nothing new is stale and the old alert stands"
+        );
+        other.execute_batch("COMMIT").unwrap();
+        assert!(open_alert(&store, topic).is_some(), "the alert stands");
     }
 
     /// The clearing line `yardd` wrote on the alert for `topic`: the body of

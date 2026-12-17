@@ -1275,6 +1275,29 @@ impl Store {
         for ticket in tickets {
             roots.extend(self.open_park(TicketId(ticket))?);
         }
+        self.parks_of(roots)
+    }
+
+    /// The park whose topic is `topic`, if that park is still open: one
+    /// keyed read, not a scan of every park.
+    pub(crate) fn park_at(&self, topic: i64) -> Result<Option<Park>, StoreError> {
+        let post = match self.post(topic) {
+            Ok(post) => post,
+            Err(StoreError::NoPost(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if post.kind != PostKind::Park {
+            return Ok(None);
+        }
+        let Some(ticket) = post.ticket else {
+            return Ok(None);
+        };
+        let open = self.open_park(ticket)?.filter(|root| root.id == topic);
+        Ok(self.parks_of(open.into_iter().collect())?.pop())
+    }
+
+    /// The parks of the open park posts `roots`.
+    fn parks_of(&self, roots: Vec<Post>) -> Result<Vec<Park>, StoreError> {
         let mut parks = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
