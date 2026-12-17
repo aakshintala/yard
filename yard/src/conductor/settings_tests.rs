@@ -327,7 +327,10 @@ fn store_with_a_set_limit(file: &Config) -> crate::store::Store {
 
 /// What `--direct` reads: the config in force, resolved once.
 fn direct(file: &Config, store: &crate::store::Store, repo: &str) -> Read {
-    read(&crate::conductor::settings::in_force(file, store).unwrap(), repo)
+    read(
+        &crate::conductor::settings::in_force(file, store).unwrap(),
+        repo,
+    )
 }
 
 /// What yardd reads: the pass starts on the config in force, and a fresh
