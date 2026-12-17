@@ -1,6 +1,11 @@
 //! `yard lesson`, `yard miss` and `yard session`: a role's lessons, the
 //! misses marked against posts, and a long session's usage per day
 //! (`docs/design/roles.md`, sections 2c, 9 and 6).
+//!
+//! Holds: The commands over the session log.
+//!
+//! Edit it for: `yard session list`, `show`, `search`
+//! (`docs/design/harness.md`, section 3).
 
 use clap::Subcommand;
 use serde::{Deserialize, Serialize};

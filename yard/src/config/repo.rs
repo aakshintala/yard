@@ -69,6 +69,13 @@ pub struct Repo {
     /// with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    /// As `failed_test_pattern`, for a passing test: a regex with one group,
+    /// the test's name, or a list of them, matched against each line of a
+    /// rerun's log. A failed test passes its rerun only when the rerun's log
+    /// names it so. Unset: the libtest line `test <name> ... ok`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub passed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check
@@ -276,6 +283,11 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// The most minutes a conflict waits for an overlapping ticket ahead
+    /// before it repairs anyway (conductor-holes.md section 4, "Overlap
+    /// waits for the ticket ahead"). Default 240.
+    #[serde(default = "default_overlap_wait_minutes")]
+    pub overlap_wait_minutes: u64,
     /// The pipeline its tickets run: a `[pipeline.<name>]`'s name, or one
     /// per kind (`{ task = "default", bug = "default", sweep = "sweep" }`).
     /// Unset, or a kind not named: the built-in `default`, or the
@@ -503,6 +515,10 @@ fn default_receipt_days() -> u32 {
     3
 }
 
+fn default_overlap_wait_minutes() -> u64 {
+    240
+}
+
 /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -641,10 +657,17 @@ impl SecondReview {
 /// The prefix every repo's check-change gate holds: GitHub Actions workflows.
 pub const WORKFLOW_PATH: &str = ".github/workflows";
 
-/// The files besides the workflows that decide a repo's CI verdict: a
+/// The paths besides the workflows that decide a repo's CI verdict: a
 /// head that changes one is held as a workflow change is, for a repo that
-/// sets `ci_verdict`.
-pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine.txt"];
+/// sets `ci_verdict`. Each is a prefix (`paths_under`), so the quarantine
+/// directory holds every entry file in it.
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_DIR];
+
+/// The quarantine directory: one file per flaky test CI and the local check
+/// skip, named by the test's full name, whose first line is the ticket that
+/// fixes it. The conductor reads main's copy before it files a flake ticket
+/// (t-978).
+pub const QUARANTINE_DIR: &str = "yard/scripts/quarantine";
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
@@ -1124,6 +1147,14 @@ impl Repo {
             (Some(_), None) => Err("sets `check_build` without `check_test`".to_string()),
             (None, Some(_)) => Err("sets `check_test` without `check_build`".to_string()),
         }
+    }
+
+    /// The table of a repo the config does not name: `main` its base
+    /// branch, a check that fails, and every other key its default.
+    #[allow(clippy::expect_used)] // a fixed table, parsed by a test
+    pub fn unnamed() -> Repo {
+        toml::from_str("base_branch = \"main\"\ncheck = \"false\"\n")
+            .expect("a repo table with only its two needed keys parses")
     }
 
     /// How long a PR at the pushed head may wait with no check started on it.

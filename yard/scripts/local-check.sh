@@ -13,7 +13,7 @@
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
 # the build-script test binaries, the console check, the eval unit tests, and
-# the app's check or its live tests. Tests in quarantine.txt are skipped.
+# the app's check or its live tests. Tests in scripts/quarantine/<workspace>/ are skipped.
 #
 # Every part runs even when one before it failed, so one run names every
 # failure, except that no test runs when the test targets did not build. Each
@@ -74,8 +74,14 @@ if [ "$build_script" = 1 ]; then
   tests+=(--test build_script --test build_version)
 fi
 
-skips=()
-while IFS= read -r arg; do skips+=("$arg"); done < <(bash yard/scripts/quarantine-skips.sh)
+skips=() app_skips=()
+# Each list is read into a variable first: a process substitution would hide
+# the script's failure (an entry outside a workspace folder) behind an empty
+# list, and every quarantined test would run.
+yard_skips_out="$(bash yard/scripts/quarantine-skips.sh yard)" || exit 1
+app_skips_out="$(bash yard/scripts/quarantine-skips.sh app)" || exit 1
+while IFS= read -r arg; do [ -n "$arg" ] && skips+=("$arg"); done <<<"$yard_skips_out"
+while IFS= read -r arg; do [ -n "$arg" ] && app_skips+=("$arg"); done <<<"$app_skips_out"
 
 # The app is its own workspace, on its own toolchain: it builds beside the
 # slot's target directory, never in it, so neither rebuilds the other.
@@ -139,9 +145,9 @@ fi
 if [ "$app" = 1 ]; then
   part app-fmt app cargo fmt --check
   part app-clippy app ${app_env[@]+"${app_env[@]}"} cargo clippy --locked --all-targets -- -D warnings
-  part app-tests app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast -- ${skips[@]+"${skips[@]}"}
+  part app-tests app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast -- ${app_skips[@]+"${app_skips[@]}"}
 elif [ "$app_live" = 1 ]; then
-  part app-live app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast live_tests -- ${skips[@]+"${skips[@]}"}
+  part app-live app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast live_tests -- ${app_skips[@]+"${app_skips[@]}"}
 fi
 
 [ "$dry" = 1 ] && exit 0

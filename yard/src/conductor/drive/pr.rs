@@ -87,8 +87,7 @@ impl Conductor<'_> {
         ticket: TicketId,
         facts: &Facts,
     ) -> Result<bool, Halt> {
-        let config = self.config();
-        let Some(gate) = &config.second_review else {
+        let Some(gate) = self.settings().second_review() else {
             return Ok(false);
         };
         let worktree = need(&facts.worktree, "a worktree")?;
@@ -207,7 +206,7 @@ impl Conductor<'_> {
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;
-            if touches_deep(&self.config().deep_paths, &paths) {
+            if touches_deep(&self.settings().deep_paths(), &paths) {
                 let to = Tier::Deep;
                 self.append(ticket, &Event::TierRaised { to, paths })?;
                 return Ok(to);
@@ -271,8 +270,8 @@ impl Conductor<'_> {
             return Ok(known);
         };
         let pattern = self
-            .config()
-            .failed_test_pattern
+            .settings()
+            .failed_test_pattern()
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
@@ -303,8 +302,8 @@ impl Conductor<'_> {
             .map(|pr| format!(" (PR #{})", pr.0))
             .unwrap_or_default();
         let text = self
-            .config()
-            .briefs
+            .settings()
+            .briefs()
             .fill(EXISTING_WORK_BRIEF, &[("pr", &pr)])
             .map_err(|message| PortError::Failed {
                 port: "briefs",
@@ -324,7 +323,7 @@ impl Conductor<'_> {
         repairs: Option<&str>,
     ) -> Result<String, ConductorError> {
         self.with_pr_parts(ticket, repairs, |_, parts| {
-            describe::render(&self.config.pr_template, parts)
+            describe::render(&self.started().pr_template(), parts)
         })
     }
 
@@ -345,14 +344,14 @@ impl Conductor<'_> {
             self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
                 (
                     ticket.clone(),
-                    describe::render(&self.config.pr_template, parts),
-                    describe::squash_message(&self.config.pr_template, parts),
+                    describe::render(&self.started().pr_template(), parts),
+                    describe::squash_message(&self.started().pr_template(), parts),
                 )
             })?;
         let title = self.pr_title(&current, step)?;
         // The repo's `commit_message` is the whole subject; unset, it is
         // `<PR title> (#N)` (repos.md section 2, D-655-1).
-        let subject = match &self.config.subjects.commit_message {
+        let subject = match &self.started().subjects().commit_message {
             Some(template) => self.subject(&current, template, "commit_message", step)?,
             None => format!("{title} (#{pr})"),
         };
@@ -362,13 +361,18 @@ impl Conductor<'_> {
         Ok(Squash {
             title: describe::unlink_closing(&subject).to_string(),
             message,
-            method: self.config.merge_method,
+            method: self.started().merge_method(),
         })
     }
 
     /// The PR's title: the repo's `pr_title` filled for `ticket`.
     pub(super) fn pr_title(&self, ticket: &Ticket, step: Step) -> Result<String, Halt> {
-        self.subject(ticket, &self.config.subjects.pr_title, "pr_title", step)
+        self.subject(
+            ticket,
+            &self.started().subjects().pr_title,
+            "pr_title",
+            step,
+        )
     }
 
     /// `template`, the repo's `key`, filled for `ticket` as one line cut at
@@ -381,7 +385,7 @@ impl Conductor<'_> {
         key: &str,
         step: Step,
     ) -> Result<String, Halt> {
-        let max = self.config.title_max;
+        let max = self.started().title_max();
         template
             .render(ticket.id, &ticket.title, ticket.github_issue, max)
             .map_err(|crate::subjects::NoIssue| {

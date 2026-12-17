@@ -746,6 +746,7 @@ impl FullHost {
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(30),
             spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+            paused: &|| None,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }
@@ -1202,54 +1203,11 @@ fn try_run_with_deep_paths(
     ticket: TicketId,
     deep_paths: &[&str],
 ) -> Result<Report, ConductorError> {
-    let conductor = Conductor {
-        fresh: None,
-        store: &world.store,
-        github: &world.github,
-        jobs: &world.jobs,
-        git: &world.git,
-        config: Config {
-            merge_check: None,
-            merge_method: Default::default(),
-            migrations: None,
-            generated: Vec::new(),
-            quota: Default::default(),
-            models: Default::default(),
-            holder: "lane-a".to_string(),
-            host: "test-host".to_string(),
-            lease: LEASE,
-            passes: world.passes.clone(),
-            deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
-            ci_start: CI_START,
-            required_checks: Vec::new(),
-            main_checks: Vec::new(),
-            waits: Default::default(),
-            environment_hints: Vec::new(),
-            docs: Default::default(),
-            merge: Default::default(),
-            fix_cancel: Default::default(),
-            receipt_days: 0,
-            merge_lock_lease: std::time::Duration::from_secs(60),
-            rerun_failed_checks: true,
-            pull_requests: Default::default(),
-            check_timeout: std::time::Duration::from_secs(1800),
-            pipelines: Default::default(),
-            pr_template: Default::default(),
-            subjects: Default::default(),
-            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("briefs")
-                .into(),
-            title_max: 80,
-            dispatch_stop_after: 5,
-            failed_test_pattern: None,
-            second_review: None,
-            flake: Default::default(),
-            file_flake_tickets: true,
-            ci_verdict: None,
-            close_issue: Default::default(),
-            limits: Default::default(),
-        },
-    };
+    let mut conductor = world.conductor("lane-a");
+    use_pipelines(&mut conductor, Default::default());
+    let repo = conductor.repo_mut();
+    repo.receipt_days = 0;
+    repo.deep_paths = deep_paths.iter().map(|path| path.to_string()).collect();
     conductor.run(ticket)
 }
 

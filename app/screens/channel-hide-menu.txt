@@ -42,21 +42,21 @@ channel "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "Flaky tests" 316 36 804 21 bg=#e0e0e0 ink=#202020
 channel-counts "3 threads" 316 57 804 12 bg=#e0e0e0 ink=#808080
 - "More" 1140 42 32 20 bg=#e0e0e0 ink=#202020
-channel-list "" 300 77 900 663 bg=#e0e0e0 ink=#202020
-- "2 Dec" 735 488 30 12 bg=#e0e0e0 ink=#808080
-- "Switchyard" 354 512 69 20 bg=#e0e0e0 ink=#202020
-- "08:00" 431 516 31 12 bg=#e0e0e0 ink=#808080
-- "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 354 536 830 20 bg=#e0e0e0 ink=#202020
-- "2 replies" 354 562 44 12 bg=#e0e0e0 ink=#606060
-- "Last reply 10:00" 448 562 82 12 bg=#e0e0e0 ink=#808080
-- "Flywheel" 354 592 56 20 bg=#e0e0e0 ink=#202020
-- "12:00" 418 596 28 12 bg=#e0e0e0 ink=#808080
-- "One sighting so far. Watching it." 354 616 830 20 bg=#e0e0e0 ink=#202020
-- "1 Dec" 736 656 28 12 bg=#e0e0e0 ink=#808080
-- "Coordinator" 354 680 74 20 bg=#e0e0e0 ink=#202020
-- "13:40" 436 684 28 12 bg=#e0e0e0 ink=#808080
-- "Fixed by pinning the time zone." 354 704 830 20 bg=#e0e0e0 ink=#202020
-compose "" 312 744 876 44 bg=#e0e0e0 ink=#202020
-compose-text "" 364 749 772 34 bg=#e0e0e0 ink=#808080
-compose-send "" 1144 744 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+channel-list "" 300 77 900 582 bg=#e0e0e0 ink=#202020
+- "2 Dec" 735 407 30 12 bg=#e0e0e0 ink=#808080
+- "Switchyard" 354 431 69 20 bg=#e0e0e0 ink=#202020
+- "08:00" 431 435 31 12 bg=#e0e0e0 ink=#808080
+- "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac." 354 455 830 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 354 481 44 12 bg=#e0e0e0 ink=#606060
+- "Last reply 10:00" 448 481 82 12 bg=#e0e0e0 ink=#808080
+- "Flywheel" 354 511 56 20 bg=#e0e0e0 ink=#202020
+- "12:00" 418 515 28 12 bg=#e0e0e0 ink=#808080
+- "One sighting so far. Watching it." 354 535 830 20 bg=#e0e0e0 ink=#202020
+- "1 Dec" 736 575 28 12 bg=#e0e0e0 ink=#808080
+- "Coordinator" 354 599 74 20 bg=#e0e0e0 ink=#202020
+- "13:40" 436 603 28 12 bg=#e0e0e0 ink=#808080
+- "Fixed by pinning the time zone." 354 623 830 20 bg=#e0e0e0 ink=#202020
+compose "" 312 663 876 126 bg=#e0e0e0 ink=#202020
+compose-text "" 316 709 868 34 bg=#e0e0e0 ink=#808080
+compose-send "" 1140 742 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "Hide" 1038 78 28 16 bg=#e0e0e0 ink=#202020

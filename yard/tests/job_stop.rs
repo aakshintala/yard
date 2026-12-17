@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use yard::cli::{JobStop, stop_jobs};
-use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason};
+use yard::conductor::{Conductor, Event, Outcome, ParkReason};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -20,6 +20,8 @@ use yard::ports::job_runner::{
 };
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
+
+const REPO: &str = "example/widgets";
 
 const LEASE: Duration = Duration::from_secs(600);
 
@@ -157,47 +159,16 @@ impl World {
             github: &self.github,
             jobs,
             git: &self.git,
-            config: Config {
-                merge_check: None,
-                merge_method: Default::default(),
-                migrations: None,
-                generated: Vec::new(),
-                quota: Default::default(),
-                models: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: LEASE,
-                passes: self.passes.clone(),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(15 * 60),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                fix_cancel: Default::default(),
-                receipt_days: 0,
-                pipelines: Default::default(),
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                rerun_failed_checks: true,
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pr_template: Default::default(),
-                subjects: Default::default(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                flake: Default::default(),
-                file_flake_tickets: true,
-                ci_verdict: None,
-                close_issue: Default::default(),
-                limits: Default::default(),
-            },
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            passes: self.passes.clone(),
+            repo: REPO.to_string(),
+            config: std::sync::Arc::new({
+                let mut config = yard::conductor::settings::testing::config_leased(REPO, LEASE);
+                let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
+                repo.receipt_days = 0;
+                config
+            }),
         };
         conductor.run(ticket).unwrap().outcome
     }
@@ -442,6 +413,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         job_timeout: Some(Duration::from_secs(2)),

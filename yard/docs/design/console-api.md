@@ -178,6 +178,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
 | `next_before` | integer or null | The cursor for the next page, as above; `null` on the last page. A list that pages ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice | as above |
+| `unread.count`, `unread.oldest` | integer, integer or null | Only under `work=<slug>` or `general=1`: a channel's read. `count` is every thread in the channel, open or closed and on any page, that the owner is subscribed to and that is unread by `topics[].unread`'s rule; `oldest` is the root id of the oldest of them, null when none. It is computed over the whole channel, not the page returned, so it does not move as older pages load; a post arriving or a thread being read changes the next read's. An unknown slug gives 0 and null. The New replies pill reads it (t-937) | reads, posts |
 
 The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
 
@@ -250,6 +251,7 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
 | `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
+| `unread.count`, `unread.oldest` | integer, integer or null | As a channel's read gives them, over every thread this read lists on any page | reads, posts |
 
 ### GET /api/tickets
 
@@ -483,7 +485,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `hosts[].jobs` | integer or null | The host's job slots: its job cap in effect (worker.md section 6a); `null` for no cap | memory: the job slots' cap |
 | `hosts[].jobs_busy` | integer | Job slots in use | memory: the job slots' count |
 | `hosts[].waiting.lanes`, `hosts[].waiting.builds`, `hosts[].waiting.jobs` | integer, integer, integer | Tickets whose open row of `ticket_waits` names this host with reason `lane_cap`, `build_slot` or `job_cap`. A row with no host counts on no host | ticket_waits |
-| `hosts[].worker` | object or null | `{version, build, protocol, refused, threads}`: the worker's version, the `build` and `protocol` its `register` named (worker.md section 2), why `yardd` refused that register (null if it did not), and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run, and after a restart of `yardd` only `version` and `threads` are kept. A host inside `yardd` gives `yardd`'s version, build and protocol and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
+| `hosts[].worker` | object or null | `{version, build, refused, threads}`: the worker's version, the `build` its `register` named (worker.md section 2), why `yardd` refused that register (null if it did not), and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run, and after a restart of `yardd` only `version` and `threads` are kept. A host inside `yardd` gives `yardd`'s version and build and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
 | `hosts[].worker_token` | object or null | The host's worker token, when it needs saying: `state` is `not_issued`, `expires_soon` or `expired`, and `days`, the whole days left, comes with `expires_soon` only. `null` when a token is issued with more than 7 days left, and for a host that runs in process. The System page's host row shows one line: "Worker token not issued", "Worker token expires in <n> days" or "Worker token expired", the last in the warning colour | tokens: the `worker:<host>` rows (identities.md (A worker's token on its link)) |
 | `hosts[].serves_none` | string or null | What the host's open `host:<name>:serves_none` condition names (parks.md section 1, D-820-1), as "Serves none of <repo> (no clone)" or "(only_marked)", repos joined with ", ": the host is connected with a free lane and has served none of the repos with ready tickets for 10 minutes. `null` while that condition is not open. The System page's host row shows it, "<Host>, takes nothing", in the warning colour | conditions: `host:<name>:serves_none` |
 | `repo_hosts[].repo`, `repo_hosts[].host` | string, string | One entry per repo (`<owner>/<name>`) and host with a build that held a slot in the last 7 days: a conductor check or a `yard slot run` command (repos.md section 6), or with a `cache_suspect` or `worktree_build_gb` of its own. Ordered by repo, then host; none gives `[]` | builds |
@@ -500,6 +502,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
 | `launching.since` | ms or null | When launching was paused; `null` while it is on. A second pause while paused keeps it. Lost on a restart, as the pause is | memory (pause state) |
+| `paused_repos[]` | object[] | `{repo, by, since, reason}`, one per repo whose launching is paused on its own (settings.md (A pause for one repo)), by repo name; `[]` when none. Read only: no button sets or lifts it, and `launching` and `system.state` stay the global pause's | store `repo_pauses` |
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
 | `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |
@@ -590,6 +593,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `tickets` | integer | Tickets counted | `merge.done` in the window |
 | `per_ticket[].rounds` | `0`, `1`, `2`, `3`, `4+` | Fix-round bucket, as a string | |
 | `per_ticket[].tickets` | integer | Tickets with that many fix rounds | `fix.done` per ticket |
+| `fix_ci_rounds` | integer | Rounds at the `fix_ci` node of the tickets counted: each `fix.done` of node `fix_ci`, each `fix_ci.flake` and each `fix_ci.blocked` is one (ci-throughput.md, section 7, measure 3). Over `tickets` it is the rounds per merged ticket | `fix.done`.node, `fix_ci.flake`, `fix_ci.blocked` |
 | `by_cause[].cause` | string | A finding cause | findings.cause, NULL read as `implementation` |
 | `by_cause[].rounds` | number | Fix rounds given to the cause, one decimal place: a round sent `n` findings gives 1/`n` to each one's cause. Most rounds first | `fix.done`.findings |
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
@@ -600,6 +604,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `parks[].median_secs` | integer | Median length, whole seconds, nearest rank: from the `parked` record to its `unparked`, `close.requested` or `after_merge.done`; an open park runs to now | `unparked`, `close.requested`, `after_merge.done` |
 | `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
 | `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
+| `parks[].total_secs` | integer | The lengths summed, whole seconds, as `median_secs` measures each: the ticket-hours parked with the reason (`ci_failed`'s is measure 3 of ci-throughput.md, section 7) | as above |
 | `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
 | `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5) | condition_spans.opened_at |
 | `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
@@ -651,7 +656,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
-| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`. 404 for no such channel or role. A session write |
+| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`, `n` the threads whose `reads` row moved (it was behind the newest post, or the thread was unread), so a repeat call returns 0 (D-937-1). No body is needed; an empty JSON object is taken. 400 with no `in`, 404 for no such channel or role. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
@@ -784,7 +789,7 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
 
 ### Who gets a post
 
@@ -805,9 +810,16 @@ A role's alert escalates to the owner after `owner_after_minutes`.
 
 ### Tags
 
-`yard post --tag <name>` tags a configured role or `owner`. A tag subscribes one who is not subscribed, so it gets this post and the rest. A tag is how to bring someone in, never needed to get an answer from a subscriber. `--tag` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). `--tag` is valid only on a thread's root or a reply; on a post that belongs to no thread it is refused. Tags have no count limit of their own.
+One flag names a post's recipients: `yard post --to <name>`, repeatable.
 
-A role that wants the owner to see a thread tags the owner.
+- On a thread's root each name is an addressee and is subscribed. With several, `posts.addressee` holds the first, for older readers, and `posts.tags` holds every one, so each is a tag and the rules below hold for each. `all` stands alone.
+- On a reply each name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag is how to bring someone in, never needed to get an answer from a subscriber.
+- On an answer `--to` is unchanged: the question's writer, or omitted.
+- `--tag <name>`, the older flag, is taken as `--to` for one release with a line on stderr saying it is deprecated, then refused.
+
+A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
+
+A role that wants the owner to see a thread names the owner in `--to`.
 
 ### Needs you
 
@@ -908,7 +920,7 @@ The press answers 200 with `{"ok": true, "text": "...", "summary": {...}, "job":
 |---|---|
 | Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read made by anyone but that role records nothing. A `yard wait --for <role>` made by that role or by admin records the pick-up: until each role's session runs on the box with its own token (identities.md section 1), role sessions call `yard` as admin, and `wait` is the call a session makes to receive its posts. Once role sessions hold role tokens, an admin wait records nothing again. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
 | Whose pick-up counts | Each role subscribed to the thread when the owner's post is written |
-| The tick | The owner's own post carries one tick: grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two: stored and delivered are one moment here. It is not told by colour alone: the read tick is filled and its label says "Picked up by <role>, <time>", one line per role |
+| The tick | The owner's own post carries one tick at the end of its text: a bare check mark, grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two: stored and delivered are one moment here. Its label says the state, "Sent" or "Picked up by <role>, <time>", one line per role, so it is not told by colour alone. |
 | What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
 
 ### Whether anything is being done
@@ -1305,7 +1317,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | A post | The writer's picture or mark, the name, the time, then the text at full width, the same for every writer. The owner's name reads "You". Consecutive posts by one writer within five minutes show the picture and name once |
 | A role's post | Drawn in full in every thread, with "Show more" past 2,000 bytes, cut at a line end. The headline is what a notification and search show. A card from `yardd` keeps its own "Show the detail": that fold holds a command and log names, not the message |
 | An event | One quiet line |
-| The tick | On the owner's posts, beside the time (under "Pick-ups") |
+| The tick | On the owner's posts (under "Pick-ups"): a bare check after the last word of the text, on the text's baseline and no taller than its x-height, never in the header or at the column's edge. A post that ends in a code block, an image or another block that is not text carries it at the start of a line of its own after the block. A long press on iPhone and hover on the Mac show its label, "Sent" or "Picked up by <role>, <time>". The web page keeps the tick beside the time, because the page takes no new work |
 | Days | A line for each day between posts |
 | Activity | The activity line (under "Pick-ups") sits after the last post |
 | Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
@@ -1452,7 +1464,7 @@ The text decides, by its picks, in this order. `POST /api/topics` takes `work`, 
 
 | Picks | The thread |
 |---|---|
-| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
+| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work. The slug `general` is reserved for General: opening a piece of work or a stream with it is refused, so `in=general` and `#general` always mean General. A store that holds one anyway keeps it readable through `work=general`, and `in=general` marks General |
 | General, or no channel, and no tagged role | No `work` and no `to`. The triage role is the addressee and places the thread. A thread whose only roles are the owner and the triage role reads as Direct with the triage role |
 | General and one tagged role | No `work` and no `to`; the role goes in `tags`. The triage role is the addressee, as for any General thread, and the tagged role is subscribed, so the thread shows in General, where it was started. When the tagged role is the triage role it adds no subscriber, and the root's tag keeps the thread, a triage note, out of Direct. A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role | `to` is that role: the Direct conversation with it |

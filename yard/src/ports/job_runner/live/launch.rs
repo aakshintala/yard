@@ -20,7 +20,13 @@ impl LiveJobRunner {
         // rides beside the prompt, not in it: a resume replaces the prompt,
         // and the supervisor puts the section last, after `ending`.
         if order.prompt.is_some() {
-            order.every_job = Some(self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?);
+            let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
+            // The CPU rule reaches every lane: a repo's `every-job.md`
+            // replaces the first file, never this one (t-979).
+            let cpu = crate::briefs::Briefs::from(self.config.briefs.shared.clone())
+                .read(HOST_CPU_BRIEF)
+                .map_err(failed)?;
+            order.every_job = Some(format!("{}\n\n{}\n", every.trim_end(), cpu.trim_end()));
         }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
@@ -46,6 +52,7 @@ impl LiveJobRunner {
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
             tools: None,
@@ -111,6 +118,15 @@ impl LiveJobRunner {
             });
             return Ok(order);
         }
+        // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
+        // host's `test_threads` off the job (worker.md section 6c).
+        order.thread_env = self
+            .config
+            .check_env
+            .iter()
+            .filter(|entry| names(entry, "RUST_TEST_THREADS"))
+            .cloned()
+            .collect();
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
@@ -471,11 +487,14 @@ impl LiveJobRunner {
             let Some(again) = self.supervised(&rerun, left)? else {
                 return Ok(None);
             };
-            if check_state(&again) == JobState::Succeeded {
+            // A rerun that passed without running a failed test (a
+            // `check_tests` that matches none of them) leaves it failed.
+            let failed = self.after_rerun(key)?.0;
+            if check_state(&again) == JobState::Succeeded && failed.is_empty() {
                 self.stop_base(key)?;
                 return Ok(Some(JobState::Succeeded));
             }
-            self.after_rerun(key)?.0
+            failed
         } else {
             let (failed, running) = self.check_named(key)?;
             failed.into_iter().chain(running).collect()

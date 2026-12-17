@@ -214,9 +214,9 @@ fn each_slot_has_its_own_copy_and_the_cap_counts_it() {
     let root = TempDir::new("slot-copy", "slots");
     let lane = lane(&root);
     let worktrees = root.join("worktrees");
-    let one = SlotPaths::new(&worktrees, Path::new("o/r"), 1);
-    let two = SlotPaths::new(&worktrees, Path::new("o/r"), 2);
-    for paths in [&one, &two] {
+    let mut one = SlotPaths::new(&worktrees, Path::new("o/r"), 1);
+    let mut two = SlotPaths::new(&worktrees, Path::new("o/r"), 2);
+    for paths in [&mut one, &mut two] {
         paths.make(None).unwrap();
         SlotCopy::prepare(&lane, &paths.slot_dir, true).unwrap();
     }
@@ -283,7 +283,7 @@ fn a_copy_back_that_fails_says_so() {
 
     let hold = Hold::default();
     hold.set(Some(copy));
-    hold.copy_back();
+    hold.copy_back(|| Ok::<_, String>(()));
     assert_eq!(
         hold.code(0),
         1,
@@ -337,4 +337,37 @@ fn a_file_whose_name_is_not_utf8_is_copied() {
         fs::read_to_string(slot_dir.join("src").join(name)).unwrap(),
         "odd\n"
     );
+}
+
+#[test]
+fn a_late_copy_back_with_the_copy_moved_away_deletes_nothing() {
+    let root = TempDir::new("slot-copy", "moved");
+    let lane = lane(&root);
+    let slot_dir = root.join("cache/slot-1");
+    let copy = SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    // Expiry set the directory aside: the copy's path is gone.
+    fs::rename(&slot_dir, root.join("cache/slot-1.expired")).unwrap();
+
+    assert!(copy.copy_back().is_err());
+
+    assert!(lane.join("src/lib.rs").exists());
+    assert!(lane.join("src/new.rs").exists());
+    assert!(lane.join("notes.txt").exists());
+}
+
+#[test]
+fn a_copy_back_the_slot_refuses_changes_nothing_and_fails_the_command() {
+    let root = TempDir::new("slot-copy", "refused");
+    let lane = lane(&root);
+    let slot_dir = root.join("cache/slot-1");
+    let copy = SlotCopy::prepare(&lane, &slot_dir, true).unwrap();
+    run_in(&slot_dir.join("src"), "echo made > made.rs && rm notes.txt");
+    let hold = Hold::default();
+    hold.set(Some(copy));
+
+    hold.copy_back(|| Err::<(), _>("the slot was expired".to_string()));
+
+    assert!(!lane.join("made.rs").exists());
+    assert!(lane.join("notes.txt").exists());
+    assert_eq!(hold.code(0), 1);
 }

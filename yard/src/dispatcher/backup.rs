@@ -1,5 +1,10 @@
 //! The hourly backup of the store, and the nightly push that follows it
 //! (contracts.md, the store).
+//!
+//! Holds: The hourly backup: writing, gzipping and pruning copies in
+//! `backup_dir`, and starting the nightly push.
+//!
+//! Edit it for: The backup schedule, its copies' names and pruning.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

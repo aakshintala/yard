@@ -1,5 +1,9 @@
 //! One ticket through the conductor, in process: the in-memory store and the
 //! fakes for GitHub, git and the job runner. No network, no child process.
+//!
+//! Holds: One ticket through the conductor on fakes.
+//!
+//! Edit it for: A case for new conductor behaviour.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
@@ -16,9 +20,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use yard::conductor::{
-    Conductor, ConductorError, Config, Event, Outcome, ParkReason, Report, Step, Wait,
-};
+use yard::conductor::{Conductor, ConductorError, Event, Outcome, ParkReason, Report, Step, Wait};
 use yard::config::{Glob, MergeMeasure};
 use yard::ports::PortError;
 use yard::ports::clock::Clock;
@@ -78,6 +80,54 @@ impl Drop for World {
     }
 }
 
+/// The default pipeline with no `wait_ci` `fail` edge, as a repo's own: a
+/// CI failure goes to yardd's own CI-fix round, which these tests cover.
+fn parking_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    use yard::conductor::pipeline::Pipeline;
+    static PARKING: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
+    let pipeline = PARKING.get_or_init(|| {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        pipeline.nodes.retain(|node| node.name != "fix_ci");
+        for node in &mut pipeline.nodes {
+            node.edges
+                .retain(|(outcome, _)| node.name != "wait_ci" || outcome != "fail");
+        }
+        Box::leak(Box::new(pipeline))
+    });
+    pipelines_of(pipeline)
+}
+
+/// The default pipeline with the `fix_ci` node and its `wait_ci` edge kept
+/// and its round limit at 0: a CI failure that stands reaches the
+/// `ci_failed` park through the real route.
+fn zero_fix_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
+    use yard::conductor::pipeline::Pipeline;
+    static ZERO: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
+    let pipeline = ZERO.get_or_init(|| {
+        let mut pipeline = Pipeline::default_pipeline().clone();
+        for node in &mut pipeline.nodes {
+            if node.name == "fix_ci" {
+                let limit = node.limit.as_mut().expect("fix_ci has a limit");
+                limit.alert = None;
+                limit.park = 0;
+            }
+        }
+        Box::leak(Box::new(pipeline))
+    });
+    pipelines_of(pipeline)
+}
+
+fn pipelines_of(
+    pipeline: &'static yard::conductor::pipeline::Pipeline,
+) -> yard::conductor::pipeline_load::RepoPipelines {
+    let mut loaded = yard::conductor::pipeline_load::Loaded::default();
+    loaded.pipelines.insert("default".to_string(), pipeline);
+    yard::conductor::pipeline_load::RepoPipelines {
+        loaded,
+        setting: None,
+    }
+}
+
 struct World {
     passes: std::path::PathBuf,
     clock: Arc<FakeClock>,
@@ -87,6 +137,16 @@ struct World {
     git: FakeGit,
     /// The repo's pipelines: the built-in default unless a test pins one.
     pipelines: yard::conductor::pipeline_load::RepoPipelines,
+}
+
+/// Put `pipelines` on `conductor`: the loaded ones in its config, the
+/// setting on its repo.
+fn use_pipelines(
+    conductor: &mut Conductor<'_>,
+    pipelines: yard::conductor::pipeline_load::RepoPipelines,
+) {
+    conductor.config_mut().pipelines = pipelines.loaded;
+    conductor.repo_mut().pipeline = pipelines.setting;
 }
 
 impl World {
@@ -126,59 +186,39 @@ impl World {
         self
     }
 
+    /// This world with the default pipeline less its `wait_ci` `fail` edge
+    /// and `fix_ci` node, the pipeline a repo writes to park a CI failure
+    /// with a role (ci-throughput.md, section 3).
+    fn zero_fix_ci(mut self) -> World {
+        self.pipelines = zero_fix_ci_pipelines();
+        self
+    }
+
+    fn parking_ci(mut self) -> World {
+        self.pipelines = parking_ci_pipelines();
+        self
+    }
+
     fn conductor(&self, holder: &str) -> Conductor<'_> {
         self.conductor_over(holder, &self.jobs)
     }
 
     /// A conductor whose jobs start through `jobs`.
     fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
+        let mut config = yard::conductor::settings::testing::config_leased(REPO, LEASE);
+        config.pipelines = self.pipelines.loaded.clone();
+        config.repos.get_mut(REPO).unwrap().pipeline = self.pipelines.setting.clone();
         Conductor {
             fresh: None,
             store: &self.store,
             github: &self.github,
             jobs,
             git: &self.git,
-            config: Config {
-                merge_check: None,
-                merge_method: Default::default(),
-                migrations: None,
-                generated: Vec::new(),
-                quota: Default::default(),
-                models: Default::default(),
-                holder: holder.to_string(),
-                host: "test-host".to_string(),
-                lease: LEASE,
-                passes: self.passes.clone(),
-                deep_paths: Vec::new(),
-                ci_start: CI_START,
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                fix_cancel: Default::default(),
-                receipt_days: 3,
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                rerun_failed_checks: true,
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pipelines: self.pipelines.clone(),
-                pr_template: Default::default(),
-                subjects: Default::default(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                flake: Default::default(),
-                file_flake_tickets: true,
-                ci_verdict: None,
-                close_issue: Default::default(),
-                limits: Default::default(),
-            },
+            holder: holder.to_string(),
+            host: "test-host".to_string(),
+            passes: self.passes.clone(),
+            repo: REPO.to_string(),
+            config: Arc::new(config),
         }
     }
 
@@ -186,10 +226,10 @@ impl World {
         self.conductor("lane-a").run(ticket).unwrap()
     }
 
-    /// Run `ticket` with the conductor's config changed by `change`.
-    fn run_with(&self, ticket: TicketId, change: impl FnOnce(&mut Config)) -> Report {
+    /// Run `ticket` with the conductor's repo's settings changed by `change`.
+    fn run_with(&self, ticket: TicketId, change: impl FnOnce(&mut yard::config::Repo)) -> Report {
         let mut conductor = self.conductor("lane-a");
-        change(&mut conductor.config);
+        change(conductor.repo_mut());
         conductor.run(ticket).unwrap()
     }
 
@@ -350,6 +390,8 @@ mod cache_suspect;
 mod ci_fix;
 #[path = "end_to_end/flake_policy.rs"]
 mod flake_policy;
+#[path = "end_to_end/quarantine.rs"]
+mod quarantine;
 
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
@@ -394,20 +436,23 @@ use adoption_and_notes::{description_is, hand_pushed, posts_on};
 mod merge_repairs;
 use merge_repairs::{EditAtPick, file_world};
 
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
 #[path = "end_to_end/merge_follow_ups.rs"]
 mod merge_follow_ups;
 #[path = "end_to_end/merge_generated.rs"]
 mod merge_generated;
-
-#[path = "end_to_end/fix_cancel.rs"]
-mod fix_cancel;
+#[path = "end_to_end/merge_overlap.rs"]
+mod merge_overlap;
 #[path = "end_to_end/red_main.rs"]
 mod red_main;
 use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
 
+#[path = "end_to_end/fix_ci.rs"]
+mod fix_ci;
+
 #[path = "end_to_end/ci_verdict.rs"]
 mod ci_verdict;
-
 #[path = "end_to_end/merge_lock.rs"]
 mod merge_lock;
 use merge_lock::{

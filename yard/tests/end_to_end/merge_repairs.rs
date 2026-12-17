@@ -178,7 +178,10 @@ fn repaired_to_done(
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.merge = measure;
+    let repo = conductor.repo_mut();
+    repo.merge_full_review_lines = measure.limit;
+    repo.merge_uncounted = measure.uncounted;
+    repo.merge_always_full = measure.always_full;
     let report = conductor.run(ticket).unwrap();
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
     assert_eq!(times(world, ticket, "merge.repaired"), 1);
@@ -1328,6 +1331,7 @@ fn each_job_starts_with_its_own_lane_token_and_every_one_dies_at_after_merge() {
         queue: LEASE / 2,
         retry: LEASE,
         spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+        paused: &|| None,
         need: &|_| yard::service::gate::Need::default(),
     };
     let conductor = world.conductor_over("lane-a", &gate);

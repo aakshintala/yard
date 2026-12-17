@@ -2,6 +2,12 @@
 //! fires an open commitment once, in the store call that writes what its
 //! trigger names, by posting a `due` post from `yardd` to the role
 //! (`docs/design/roles.md`, section 2a).
+//!
+//! Holds: Commitments (`C-<n>`): add, list, done, drop; firing in the store
+//! call that appends the matching event or writes the matching post, on ticket
+//! close, and on the dispatcher's tick for `at:`.
+//!
+//! Edit it for: `yard commitment`, triggers (`docs/design/roles.md`).
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

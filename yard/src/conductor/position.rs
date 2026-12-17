@@ -1,9 +1,13 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
+//!
+//! Holds: `position` (pure), `Facts`.
+//!
+//! Edit it for: Where a ticket is.
 
 use super::event::Event;
-use super::pipeline::Pipeline;
-use super::rounds::Rounds;
+use super::pipeline::{Brief, NodeType, Pipeline};
+use super::rounds::{Limit, Rounds};
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::config::Limits;
 use crate::ports::github::{
@@ -261,6 +265,41 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                 "reproduces only where the local check does not run; no CI job runs there"
                     .to_string(),
             ),
+            // A CI failure that stood after wait_ci's own rerun starts a
+            // `fix_ci` round at once, under its node's limit: every round
+            // counts, a suspected flake's too. A ruling on its park buys one
+            // round past it (ci-throughput.md, section 3).
+            Step::Fix
+                if let Some(node) = shape.pipeline.job_due(shape, facts, Step::Fix)
+                    && node.kind == NodeType::Job(Brief::FixCi) =>
+            {
+                let limit = node.limit.unwrap_or(Limit::FIX_CI);
+                // A suspected flake's owed rerun finishes a round already
+                // counted: no new round starts, so no limit parks or alerts.
+                rounds = match facts.flake_owed {
+                    Some(_) => Rounds::during(facts.fix_ci_rounds),
+                    None => limit.starting(facts.fix_ci_rounds + 1, facts.acknowledged),
+                };
+                rounds.stop &= facts.fix_owed.is_none() && facts.flake_owed.is_none();
+                let failing = facts
+                    .ci_failure
+                    .as_ref()
+                    .map(|failure| failure.checks.join(", "))
+                    .unwrap_or_default();
+                if rounds.stop {
+                    park(
+                        Step::Fix,
+                        limit.reason,
+                        format!(
+                            "fix_ci round {} would start and no role has acknowledged; \
+                             failing: {failing}",
+                            rounds.round
+                        ),
+                    )
+                } else {
+                    Position::Run(Step::Fix)
+                }
+            }
             // A finding the host or a tool caused is no fix either: it waits
             // on the tooling role's repair, then on the verify run again. It
             // parks first: that verify decides whether a spec gap still

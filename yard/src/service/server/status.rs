@@ -188,7 +188,7 @@ pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     (json!({"hosts": hosts}), lines.join("\n"))
 }
 
-/// The build and protocol a host's worker runs (t-719): yardd's own for a
+/// The build a host's worker runs (t-719): yardd's own for a
 /// host inside it; for a worker host, what its last `register` in this run
 /// named, with why yardd refused it, if it did. `None` before any.
 pub(super) fn worker_of(
@@ -196,12 +196,11 @@ pub(super) fn worker_of(
     name: &str,
     in_process: bool,
 ) -> Option<crate::ports::job_runner::remote::WorkerSent> {
-    use crate::worker::protocol::{BUILD, PROTOCOL, VERSION};
+    use crate::worker::protocol::{BUILD, VERSION};
     match in_process {
         true => Some(crate::ports::job_runner::remote::WorkerSent {
             version: VERSION.to_string(),
             build: Some(BUILD.to_string()),
-            protocol: Some(PROTOCOL),
             ..Default::default()
         }),
         false => shared.workers.sent(name),
@@ -213,22 +212,19 @@ pub(super) fn worker_json(worker: &Option<crate::ports::job_runner::remote::Work
         json!({
             "version": sent.version,
             "build": sent.build,
-            "protocol": sent.protocol,
             "refused": sent.refused,
         })
     })
 }
 
-/// `; worker build <b> protocol <n>`, and `; refused: <why>` after it.
+/// `; worker build <b>`, and `; refused: <why>` after it.
 pub(super) fn worker_line(worker: &Option<crate::ports::job_runner::remote::WorkerSent>) -> String {
     let Some(sent) = worker else {
         return "; worker build unknown".to_string();
     };
     let mut line = format!(
-        "; worker build {} protocol {}",
-        sent.build.as_deref().unwrap_or("unknown"),
-        sent.protocol
-            .map_or("unknown".to_string(), |n| n.to_string())
+        "; worker build {}",
+        sent.build.as_deref().unwrap_or("unknown")
     );
     if let Some(why) = &sent.refused {
         line.push_str(&format!("; refused: {why}"));
@@ -307,10 +303,16 @@ pub fn status(
     let merge_held = store.merge_holds()?;
     // Tickets whose merge waits for a second review or a role's approval
     // (move.md, "A second review for named paths").
-    let second_review: Vec<_> = store
-        .open_waits()?
-        .into_iter()
+    let open_waits = store.open_waits()?;
+    let second_review: Vec<_> = open_waits
+        .iter()
         .filter(|open| open.cause.as_deref() == Some("second_review"))
+        .collect();
+    // Tickets whose conflict waits for an overlapping ticket ahead
+    // (conductor-holes.md section 4).
+    let overlap: Vec<_> = open_waits
+        .iter()
+        .filter(|open| open.cause.as_deref() == Some(dispatcher::OVERLAP))
         .collect();
     let mut merge_held_lanes = 0;
     for (ticket, _) in &merge_held {
@@ -374,6 +376,7 @@ pub fn status(
         if !disks.is_empty() {
             sizes.insert(0, format!("disks: {}", disks.join(", ")));
         }
+        let (held_json, held_line) = held_slots(&store, name, store.now().0)?;
         let test_threads = test_threads_of(config, shared, name);
         let worker = worker_of(shared, name, in_process);
         let (serves, serves_none, serving_line) = serving(shared, &conditions, name, in_process);
@@ -397,6 +400,7 @@ pub fn status(
             "builds": {"in_use": host_slots.in_use(), "cap": caps.builds},
             "test_threads": test_threads,
             "guards": host_slots.gauges_json(),
+            "held": held_json,
             "worker_token": super::super::workers::TokenState::json(token),
             "worker": worker_json(&worker),
             "serves": serves,
@@ -436,6 +440,7 @@ pub fn status(
         if !sizes.is_empty() {
             host_lines.push(format!("\n  {}", sizes.join("; ")));
         }
+        host_lines.extend(held_line);
     }
     // The review worker registers as its own host, with job slots and no
     // lanes (worker.md section 6a); it is shown while connected, and when
@@ -444,7 +449,9 @@ pub fn status(
     let review_connected = shared.workers.get(review).is_some();
     let review_refused =
         worker_of(shared, review, false).is_some_and(|sent| sent.refused.is_some());
-    if review_connected || review_refused {
+    let (review_held, review_held_line) = held_slots(&store, review, store.now().0)?;
+    // Holds a restart kept show with their host even when it is not connected.
+    if review_connected || review_refused || !review_held.is_empty() {
         let review_slots = shared.slots(review);
         let cap = dispatcher::job_caps(&store, config, shared, review, 0)?.cap;
         let worker = worker_of(shared, review, false);
@@ -454,6 +461,7 @@ pub fn status(
             "in_process": false,
             "job_slots": {"in_use": review_slots.jobs_in_use(), "cap": cap},
             "test_threads": test_threads_of(config, shared, review),
+            "held": review_held,
             "worker": worker_json(&worker),
         }));
         host_lines.push(format!(
@@ -468,6 +476,7 @@ pub fn status(
                 .map_or("unknown".to_string(), |n| n.to_string()),
             worker_line(&worker)
         ));
+        host_lines.extend(review_held_line);
     }
     let unplaced: Vec<_> = state
         .unplaced
@@ -539,6 +548,7 @@ pub fn status(
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
+        "paused_repos": state.paused_repos_json(),
         "red": state.red,
         "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
@@ -561,6 +571,11 @@ pub fn status(
         })).collect::<Vec<_>>(),
         "merge_held_lanes": merge_held_lanes,
         "second_review": second_review.iter().map(|open| json!({
+            "ticket": open.ticket,
+            "detail": open.detail,
+            "since": open.since.0,
+        })).collect::<Vec<_>>(),
+        "overlap": overlap.iter().map(|open| json!({
             "ticket": open.ticket,
             "detail": open.detail,
             "since": open.since.0,
@@ -592,6 +607,20 @@ pub fn status(
         true => "none".to_string(),
         false => items.join(", "),
     };
+    // Each repo paused on its own, apart from the global pause
+    // (settings.md, "A pause for one repo").
+    let now = store.now();
+    for (repo, pause) in &state.paused_repos {
+        let minutes = (now.0 - pause.since.0).max(0) / 60_000;
+        text += &format!(
+            "\nlaunching for {repo}: paused by {} {} ago",
+            pause.by,
+            age(minutes)
+        );
+        if let Some(reason) = &pause.reason {
+            text += &format!(": {reason}");
+        }
+    }
     text += &format!("\nred main, merges held: {}", list(red_held));
     let mut repo_lines: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
     for repo in &red_not_held {
@@ -634,6 +663,13 @@ pub fn status(
             open.detail.as_deref().unwrap_or("")
         );
     }
+    for open in &overlap {
+        text += &format!(
+            "\nmerge waits on an overlapping ticket ahead: {}: {}",
+            open.ticket,
+            open.detail.as_deref().unwrap_or("")
+        );
+    }
     text += &format!("\nlanes: {} of {lane_cap}", lanes.taking.len());
     text += &format!("\nwaiting: {}", waiting(&lanes.taking, &slots));
     text += &format!("\njobs: {}", jobs_text(&slots, job_cap));
@@ -653,7 +689,6 @@ pub fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    let now = store.now();
     for park in &parks {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(
@@ -727,4 +762,41 @@ pub(super) fn age(minutes: i64) -> String {
         m if m < 24 * 60 => format!("{}h {}m", m / 60, m % 60),
         m => format!("{}d {}h", m / (24 * 60), m / 60 % 24),
     }
+}
+
+/// Each slot `host`'s builds hold, with its holder: ticket, job, when its
+/// command started and its age, so a stuck hold shows without reading the
+/// store (t-848). The JSON rows, and a text line when any is held.
+fn held_slots(
+    store: &Store,
+    host: &str,
+    now_ms: i64,
+) -> Result<(Vec<Value>, Option<String>), StoreError> {
+    let holds = store.slot_holds(host)?;
+    let mut rows = Vec::new();
+    let mut parts = Vec::new();
+    for hold in &holds {
+        let job = hold
+            .key
+            .split_once(crate::service::slot::MARK)
+            .map_or(hold.key.as_str(), |(job, _)| job);
+        let age_secs = hold.started_ms.map(|at| (now_ms - at).max(0) / 1000);
+        rows.push(json!({
+            "repo": hold.repo, "slot": hold.slot, "ticket": hold.ticket, "job": job,
+            "started_ms": hold.started_ms, "age_secs": age_secs,
+        }));
+        let ticket = hold
+            .ticket
+            .map_or("no ticket".to_string(), |t| format!("t-{t}"));
+        let since = match (hold.started_ms, age_secs) {
+            (Some(at), Some(age)) => format!("started {at} (ms since the epoch), age {age}s"),
+            _ => "not started".to_string(),
+        };
+        parts.push(format!(
+            "slot {} of {} by {ticket} job {job}, {since}",
+            hold.slot, hold.repo
+        ));
+    }
+    let line = (!parts.is_empty()).then(|| format!("\n  held: {}", parts.join("; ")));
+    Ok((rows, line))
 }

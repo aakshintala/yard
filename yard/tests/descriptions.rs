@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use yard::conductor::{Conductor, Config, Report};
+use yard::conductor::{Conductor, Report};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
@@ -107,47 +107,23 @@ impl World {
             github,
             jobs: &self.jobs,
             git: &self.git,
-            config: Config {
-                merge_check: None,
-                merge_method: self.merge_method,
-                migrations: None,
-                generated: Vec::new(),
-                quota: Default::default(),
-                models: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: Duration::from_secs(600),
-                passes: self.passes.clone(),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(900),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                fix_cancel: Default::default(),
-                receipt_days: 0,
-                pipelines: Default::default(),
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                rerun_failed_checks: true,
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pr_template: self.pr_template.clone(),
-                subjects: self.subjects.clone(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                flake: Default::default(),
-                file_flake_tickets: true,
-                ci_verdict: None,
-                close_issue: Default::default(),
-                limits: Default::default(),
-            },
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            passes: self.passes.clone(),
+            repo: REPO.to_string(),
+            config: std::sync::Arc::new({
+                let mut config = yard::conductor::settings::testing::config_leased(
+                    REPO,
+                    Duration::from_secs(600),
+                );
+                let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
+                repo.receipt_days = 0;
+                repo.merge_method = self.merge_method;
+                repo.pr_title = Some(self.subjects.pr_title.clone());
+                repo.commit_message = self.subjects.commit_message.clone();
+                config.templates.pr = self.pr_template.clone();
+                config
+            }),
         };
         conductor.run(ticket).unwrap()
     }

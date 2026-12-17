@@ -377,7 +377,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Field | Meaning |
 |---|---|
-| `parks[]` | Per reason, most first: `{reason, count, median_secs, p90_secs, repeat_share}`. Every park that began in the window, on a merged ticket or not (by park time, as `description_notes`). A park runs from the `parked` record that stops the ticket to its `unparked`, `close.requested` or the `after_merge.done` that closes it (a ticket may close while parked); a repeated `parked` record while it is already parked is the same park. A `spend.stopped` begins no park here: it is a brake, and `unassisted` counts it. An open park is counted and runs to now. A repeat is a park whose ticket has an earlier, ended park with the same reason, at any time; `repeat_share` is repeats over count, in whole percent as `by_cause`. Durations are whole seconds, nearest rank |
+| `parks[]` | Per reason, most first: `{reason, count, median_secs, p90_secs, repeat_share, total_secs}`. Every park that began in the window, on a merged ticket or not (by park time, as `description_notes`). A park runs from the `parked` record that stops the ticket to its `unparked`, `close.requested` or the `after_merge.done` that closes it (a ticket may close while parked); a repeated `parked` record while it is already parked is the same park. A `spend.stopped` begins no park here: it is a brake, and `unassisted` counts it. An open park is counted and runs to now. A repeat is a park whose ticket has an earlier, ended park with the same reason, at any time; `repeat_share` is repeats over count, in whole percent as `by_cause`. Durations are whole seconds, nearest rank; `total_secs` is their sum |
 | `park_moves[]` | Per reason and pair of roles: how often `yard park move` sent it from the first to the second. A reason that mostly moves gets a new default taker |
 | `waits[]` | Per condition, longest open first: `{condition, opened, open_secs, peak_tickets}`: times opened, total time open in whole seconds, most tickets held at once. A span counts in the window it opened in, whole: its full time open and its own peak, even past the window's end. A span that opened before the window does not count, and nothing is clipped, so a peak is never one from before the window |
 | `waits_from` | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. Time before it is not counted |
@@ -431,20 +431,20 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 |---|---|
 | spec.md glossary | Remove "lane agent" |
 | spec.md 4.4, "Leaving the common path" | Replace "Any other park gets a lane agent ..." with: every park has one taker, a role (this document); a condition that clears by itself is a wait |
-| contracts.md Events, `parked` | Adds `for` |
-| contracts.md Events | New `park.moved` (`from`, `to`, `by`) |
+| `src/conductor/event.rs`, `parked` | Adds `for` |
+| `src/conductor/event.rs` | New `park.moved` (`from`, `to`, `by`) |
 | contracts.md Board | New post kind `park`, written only by `yardd`, from `yardd` to the taker, and a topic root beside `question` and `note`. `yardd`, its author, closes the topic on `unparked`, `close.requested` or `park.moved`. The two-party rules are unchanged |
 | contracts.md Service | Wait conditions, their alert and clearing note, `[waits] alert_after_minutes` and `ci_minutes`; `[parks] stale_hours` and `absent_minutes` |
-| contracts.md Events, reasons | Adds `environment`, `denied` |
+| contracts.md, the `reason` values | Adds `environment`, `denied` |
 | contracts.md Jobs | A job's result may carry `blocked` (`kind`, `text`, `command`) |
 | contracts.md Conductor | After every job the work is saved to `refs/yard/wip/<branch>`, and the branch is pushed at the push step only; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
 | contracts.md CLI | `yard note`; `yard ticket mark` and `yard ticket block` exist |
-| contracts.md Events | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
+| `src/conductor/event.rs` | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
 | worker.md section 5 | A ticket runs on the host its newest `placed` or `placement.moved` names |
 | briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
 | console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
-| contracts.md Events, `push.held` | Adds `remote` |
-| contracts.md Events, `worktree.rerooted`, `after_merge.save_unused`, `after_merge.branch_deleted` | A reroot from a save leaves the worktree clean and the next author job lays the save over; an unused save is noted with the branch's delete (D-747-1) |
+| `src/conductor/event.rs`, `push.held` | Adds `remote` |
+| `src/conductor/event.rs`, `worktree.rerooted`, `after_merge.save_unused`, `after_merge.branch_deleted` | A reroot from a save leaves the worktree clean and the next author job lays the save over; an unused save is noted with the branch's delete (D-747-1) |
 | contracts.md CLI | `yard park bundle <ticket> --out <file>` |
 | contracts.md Conductor | `yard unpark --ruling` on a `workflow_edit` park with nothing pushed starts a fix job; a close whose saved commit changes a workflow parks `workflow_edit` |
 | identities.md section 5, the `workflows` permission | Points here for the two cases |

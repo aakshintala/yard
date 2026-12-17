@@ -8,7 +8,7 @@ use yard::config::CloseIssue;
 /// Run `ticket` to done under `close_issue`.
 fn run_under(world: &World, ticket: TicketId, close_issue: CloseIssue) {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.close_issue = close_issue;
+    conductor.repo_mut().close_issue = close_issue;
     assert_eq!(conductor.run(ticket).unwrap(), done());
 }
 

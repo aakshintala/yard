@@ -1256,6 +1256,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_commits(repo, n))
     }
 
+    fn commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
+        self.scoped(|github| github.commit_ci(repo, commit))
+    }
+
     fn commit_main_state(
         &self,
         repo: &str,
@@ -1350,6 +1354,11 @@ impl TestPatterns {
     /// one, and refused when the list is empty.
     pub fn compile(&self) -> Result<FailedTestPattern, String> {
         FailedTestPattern::all(self.list())
+    }
+
+    /// As [`TestPatterns::compile`], with config key `key` named in an error.
+    pub fn compile_for(&self, key: &str) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed(key, self.list())
     }
 }
 

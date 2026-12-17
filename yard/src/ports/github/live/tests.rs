@@ -25,7 +25,7 @@ mod tokens;
 
 use super::stub::{Reply, Stub, reply};
 use super::*;
-use crate::conductor::{Conductor, Config, Outcome};
+use crate::conductor::{Conductor, Outcome};
 use crate::ports::clock::Clock;
 use crate::ports::clock::fake::FakeClock;
 use crate::ports::git::fake::FakeGit;

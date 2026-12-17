@@ -6,6 +6,11 @@
 //! from `[pipeline.<name>]` (`pipeline_load`). What a node does stays its
 //! type's: whether a node is done is read from the folded record, keyed on
 //! the head where the type says so.
+//!
+//! Holds: `Pipeline` (pure).
+//!
+//! Edit it for: The step order as nodes, types and edges; the walk and the
+//! merge guard.
 
 use std::fmt::Write as _;
 use std::sync::LazyLock;
@@ -19,6 +24,11 @@ use crate::store::ReviewKind;
 /// The pipeline node of the second review for named paths.
 pub const SECOND_REVIEW: &str = "second_review";
 
+/// The pipeline node of the job a CI failure starts (ci-throughput.md,
+/// section 3). A `fix-ci` job node goes by this name: its `fix.done` is
+/// told from a review fix's by it.
+pub const FIX_CI_NODE: &str = "fix_ci";
+
 /// The brief a `job` node runs. Each has its own rule for being done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Brief {
@@ -28,6 +38,9 @@ pub enum Brief {
     /// The repair of a failed local check. The check step runs it today.
     Repair,
     Fix,
+    /// The fix of a CI failure that stood after wait_ci's own rerun: the
+    /// fix step runs it, on the failure alone.
+    FixCi,
 }
 
 impl Brief {
@@ -39,7 +52,7 @@ impl Brief {
             Brief::Diagnose => Some(Step::Diagnose),
             Brief::Build => Some(Step::Build),
             Brief::Fix => Some(Step::Fix),
-            Brief::Repair => None,
+            Brief::Repair | Brief::FixCi => None,
         }
     }
 
@@ -50,6 +63,7 @@ impl Brief {
             Brief::Build => "build",
             Brief::Repair => "check-repair",
             Brief::Fix => "fix",
+            Brief::FixCi => "fix-ci",
         }
     }
 }
@@ -99,8 +113,9 @@ impl NodeType {
 
     /// The outcomes a node of this type leads on by an edge, each of which
     /// must name one. The others are the type's own: a job's `question` and
-    /// `blocked` park, as does `wait_ci` `fail`, and `merged` goes to the
-    /// after-merge work, which is not a node.
+    /// `blocked` park, `wait_ci` `fail` parks `ci_failed` when no edge
+    /// names it, and `merged` goes to the after-merge work, which is not a
+    /// node.
     pub fn routed(self) -> &'static [&'static str] {
         match self {
             NodeType::Job(_) | NodeType::Publish => &["done"],
@@ -110,6 +125,13 @@ impl NodeType {
             NodeType::WaitCi => &["pass"],
             NodeType::Merge => &[],
         }
+    }
+
+    /// The outcomes a node of this type may lead on by an edge: the routed
+    /// ones, and `wait_ci` `fail`, which leads to a `fix-ci` job when an
+    /// edge names one and parks `ci_failed` when none does.
+    pub fn may_route(self, outcome: &str) -> bool {
+        self.routed().contains(&outcome) || (self == NodeType::WaitCi && outcome == "fail")
     }
 }
 
@@ -178,7 +200,8 @@ pub struct Node {
     pub name: String,
     pub kind: NodeType,
     /// Each routed outcome and the node it leads to. An outcome with no
-    /// edge is the type's to handle (a park), as `wait_ci` `fail` is.
+    /// edge is the type's to handle (a park), as `wait_ci` `fail` is when
+    /// no edge names it.
     pub edges: Vec<(String, String)>,
     pub limit: Option<Limit>,
     pub when: Option<When>,
@@ -263,8 +286,9 @@ impl Pipeline {
     ///
     /// ```text
     /// questions → diagnose (bugs) → build → check → code_review → behaviour_review → second_review (named paths) → publish → wait_ci → merge
-    ///                                        ↑                          │ findings         │ findings
-    ///                                        └────────── fix ←──────────┴──────────────────┘
+    ///                                        ↑                          │ findings         │ findings          │ fail
+    ///                                        ├────────── fix ←──────────┴──────────────────┘                   │
+    ///                                        └───────────────────────── fix_ci ←───────────────────────────────┘
     /// ```
     fn built_in() -> Pipeline {
         let mut diagnose = Node::new(
@@ -281,6 +305,12 @@ impl Pipeline {
         });
         let mut fix = Node::new("fix", NodeType::Job(Brief::Fix), &[("done", "check")]);
         fix.limit = Some(Limit::ROUNDS);
+        let mut fix_ci = Node::new(
+            FIX_CI_NODE,
+            NodeType::Job(Brief::FixCi),
+            &[("done", "check")],
+        );
+        fix_ci.limit = Some(Limit::FIX_CI);
         // The question pass runs before the work has a shape: its session
         // is its own.
         let mut questions = Node::new(
@@ -324,8 +354,13 @@ impl Pipeline {
                 ),
                 second_review,
                 fix,
+                fix_ci,
                 Node::new("publish", NodeType::Publish, &[("done", "wait_ci")]),
-                Node::new("wait_ci", NodeType::WaitCi, &[("pass", "merge")]),
+                Node::new(
+                    "wait_ci",
+                    NodeType::WaitCi,
+                    &[("pass", "merge"), ("fail", FIX_CI_NODE)],
+                ),
                 Node::new("merge", NodeType::Merge, &[]),
             ],
             rounds_node: Some("fix".to_string()),
@@ -408,6 +443,14 @@ impl Pipeline {
         None
     }
 
+    /// Whether a CI failure that stands after wait_ci's own rerun leads to
+    /// a `fix_ci` job: a `wait_ci` node's `fail` has an edge.
+    pub fn fixes_ci(&self) -> bool {
+        self.nodes
+            .iter()
+            .any(|node| node.kind == NodeType::WaitCi && node.edge("fail").is_some())
+    }
+
     /// The limit `rounds_before` counts toward: the round rule. The
     /// `rounds_node`'s, else the first `fix` job node's that has one.
     pub fn rounds_limit(&self) -> Limit {
@@ -437,7 +480,7 @@ impl Pipeline {
         let node = node.filter(|_| found == step)?;
         let limit = node.limit?;
         let key = match node.kind {
-            NodeType::Job(Brief::Fix | Brief::Repair) => return None,
+            NodeType::Job(Brief::Fix | Brief::Repair | Brief::FixCi) => return None,
             NodeType::Job(brief) => brief.name(),
             NodeType::Command => node.name.as_str(),
             _ => return None,
@@ -658,6 +701,10 @@ impl Pipeline {
                 State::Done("done")
             }
             NodeType::Job(Brief::Fix) => State::Run(Step::Fix),
+            // Reached by `wait_ci` `fail`: it runs while that failure stands
+            // on the head, and a new head ends it.
+            NodeType::Job(Brief::FixCi) if facts.ci_failed_on(head) => State::Run(Step::Fix),
+            NodeType::Job(Brief::FixCi) => State::Done("done"),
             // A visit in a cycle is done by its own record: the k-th visit
             // needs the k-th check that ended on the head.
             NodeType::Check if !facts.check_results.is_empty() => {
@@ -701,6 +748,9 @@ impl Pipeline {
             NodeType::Publish if facts.pr.is_none() => State::Run(Step::OpenPr),
             NodeType::Publish => State::Done("done"),
             NodeType::WaitCi if facts.ci_passed.as_ref() == head => State::Done("pass"),
+            NodeType::WaitCi if node.edge("fail").is_some() && facts.ci_failed_on(head) => {
+                State::Done("fail")
+            }
             NodeType::WaitCi => State::Run(Step::WaitCi),
             // Not run yet: it runs only for a head the merge found due one,
             // and after the findings already open are fixed. Once run, its
@@ -835,12 +885,7 @@ impl Pipeline {
                 None
             }
         };
-        let all_read = self
-            .nodes
-            .iter()
-            .filter(|node| matches!(node.kind, NodeType::Review(_)))
-            .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
-            .all(|node| facts.reviewed_nodes.contains(&node.name));
+        let all_read = self.all_read(facts);
         let reviewed = || {
             if !all_read || !facts.resolution.is_empty() {
                 Some(Step::Review)
@@ -858,6 +903,26 @@ impl Pipeline {
             published().or_else(reviewed)
         };
         step.unwrap_or(Step::Merge)
+    }
+
+    /// Whether every `review` node the head is due has read it.
+    fn all_read(&self, facts: &Facts) -> bool {
+        self.nodes
+            .iter()
+            .filter(|node| matches!(node.kind, NodeType::Review(_)))
+            .filter(|node| node.when != Some(When::SecondReview) || facts.second_review_runs())
+            .all(|node| facts.reviewed_nodes.contains(&node.name))
+    }
+
+    /// Whether the ticket has passed every review node: each has read the
+    /// head, any fix is verified and no finding is open, as the merge guard
+    /// reads them. An overlap wait's order reads it (conductor-holes.md
+    /// section 4, "Overlap waits for the ticket ahead").
+    pub fn reviews_passed(&self, facts: &Facts) -> bool {
+        self.all_read(facts)
+            && facts.resolution.is_empty()
+            && !facts.fix_unverified
+            && facts.open_findings.is_empty()
     }
 
     /// Whether the walk can come to a `review` node before any `publish`
@@ -910,6 +975,9 @@ impl Pipeline {
             Event::Diagnosed { node, .. } => job(Brief::Diagnose, node),
             Event::Built { node, .. } => job(Brief::Build, node),
             Event::CheckRepaired { node, .. } => job(Brief::Repair, node),
+            Event::Fixed { node, .. } if node.as_deref() == Some(FIX_CI_NODE) => {
+                job(Brief::FixCi, node)
+            }
             Event::Fixed { node, .. } => job(Brief::Fix, node),
             Event::Checked { .. } | Event::CheckFailed { .. } => typed(NodeType::Check, "check"),
             Event::Pushed { .. } | Event::PrOpened { .. } => typed(NodeType::Publish, "publish"),
@@ -1045,6 +1113,7 @@ mod tests {
                 "behaviour_review",
                 "second_review",
                 "fix",
+                "fix_ci",
                 "publish",
                 "wait_ci",
                 "merge"
@@ -1081,6 +1150,26 @@ mod tests {
             Some("fix")
         );
         assert_eq!(pipeline.node("fix").unwrap().edge("done"), Some("check"));
+        // A CI failure leads to fix_ci, which carries its own limit.
+        assert_eq!(
+            pipeline.node("wait_ci").unwrap().edge("fail"),
+            Some("fix_ci")
+        );
+        assert!(pipeline.fixes_ci());
+        let fix_ci = pipeline.node("fix_ci").unwrap();
+        assert_eq!(fix_ci.kind, NodeType::Job(Brief::FixCi));
+        assert_eq!(fix_ci.limit, Some(Limit::FIX_CI));
+        assert_eq!(fix_ci.edge("done"), Some("check"));
+    }
+
+    #[test]
+    fn the_fix_ci_limit_alerts_from_round_3_and_parks_ci_failed_from_round_5() {
+        let limit = Limit::FIX_CI;
+        let alerts: Vec<bool> = (1..=6).map(|n| limit.starting(n, false).alert).collect();
+        assert_eq!(alerts, [false, false, true, true, true, true]);
+        let stops: Vec<bool> = (1..=6).map(|n| limit.starting(n, false).stop).collect();
+        assert_eq!(stops, [false, false, false, false, true, true]);
+        assert_eq!(limit.reason, ParkReason::CiFailed);
     }
 
     #[test]
@@ -1103,6 +1192,7 @@ mod tests {
             "behaviour_review  review (behaviour)  approved → second_review, findings → fix",
             "second_review     review (code)       approved → publish, findings → fix  [second_review paths only]",
             "fix               job (fix)           done → check  [limit: alert 4, park 6 round_limit]",
+            "fix_ci            job (fix-ci)        done → check  [limit: alert 3, park 5 ci_failed]",
             "merge             merge               merged → after-merge",
         ] {
             assert!(table.contains(line), "{line}\n{table}");

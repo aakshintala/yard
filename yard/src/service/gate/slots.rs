@@ -26,8 +26,8 @@ pub(super) struct Taken {
     /// them, each with when it is given back if none does. Kept with the hold
     /// (`claim_by_ms`), so a restart restores it with the same end.
     unclaimed: HashMap<String, Instant>,
-    /// When the kept holds were last read for one past its end whose guard
-    /// is gone ([`BuildSlots::reap_ended`]).
+    /// When the kept holds were last read for one past its deadline or whose
+    /// command is gone ([`BuildSlots::reap_ended`]).
     ends_read: Option<Instant>,
     /// The repos whose build cache is being cleared, each with how many
     /// clears: no build of one takes a slot meanwhile.
@@ -337,6 +337,7 @@ impl BuildSlots {
                     .map(|secs| after(Duration::from_secs(secs) + HOLD_GRACE)),
                 claim_by_ms: need.claim_within.map(after),
                 guard_pid: None,
+                started_ms: None,
             });
         }
         Ok(())
@@ -355,12 +356,30 @@ impl BuildSlots {
         }
     }
 
-    /// Give back every claimed slot whose hold is past its end and whose
-    /// guard and command's group are gone, as yardd's start does
-    /// ([`super::reserve_unfinished`]): a guard killed outright never frees
-    /// its slot. A hold whose guard still runs is extended. A hold on a host
-    /// yardd does not run is left alone. Reads the kept
-    /// holds at most every [`ENDS_EVERY`]; whether a slot was given back.
+    /// Read the kept holds of `yard slot run`s and free each claimed one whose
+    /// command is over (repos.md, The command), at most every [`ENDS_EVERY`]:
+    /// the dispatcher's tick calls it, and so does a take that finds no slot.
+    pub fn sweep_holds(&self) {
+        let mut taken = self.lock();
+        self.reap_ended(&mut taken);
+    }
+
+    /// [`BuildSlots::sweep_holds`] without waiting out [`ENDS_EVERY`].
+    #[cfg(test)]
+    pub fn sweep_holds_now(&self) {
+        let mut taken = self.lock();
+        taken.ends_read = None;
+        self.reap_ended(&mut taken);
+    }
+
+    /// Give back every claimed slot whose hold is past its deadline, whatever
+    /// still runs (D-848-1, [`HoldLedger::expired`]), and, on a host yardd
+    /// runs, every one whose guard and command's group are gone, as yardd's
+    /// start does ([`super::reserve_unfinished`]): a guard killed outright
+    /// never frees its slot. A worker host's live holds are judged by its
+    /// guard listings ([`crate::service::dead_holds`]) and, each sweep, by the
+    /// guards it names now ([`HoldLedger::check_on_worker`]). Reads the kept holds
+    /// at most every [`ENDS_EVERY`]; whether a slot was given back.
     fn reap_ended(&self, taken: &mut Taken) -> bool {
         let Some((host, ledger)) = self.ledger.get() else {
             return false;
@@ -373,25 +392,26 @@ impl BuildSlots {
         let here = ledger.runs_here(host);
         let mut gave = false;
         for hold in ledger.holds(host) {
-            let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+            let ended = ledger.passed(&hold, now_ms);
             let claimed = hold.claim_by_ms.is_none() && !taken.unclaimed.contains_key(&hold.key);
             let run = hold.key.contains(crate::service::slot::MARK);
-            if !run || !ended || !claimed || !taken.keys.contains_key(&hold.key) {
+            if !run || !claimed || !taken.keys.contains_key(&hold.key) {
                 continue;
             }
-            // A worker's guard and group cannot be asked after from here:
-            // its hold is kept, as nothing says its command is gone.
-            if !here {
-                continue;
-            }
-            if crate::service::slot::guard_alive(&hold) {
-                let grace = i64::try_from(HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
-                ledger.extended(&hold.key, now_ms.saturating_add(grace));
-            } else {
-                taken.give_back(&hold.key);
+            if ended {
+                if !ledger.expired(&hold) {
+                    continue;
+                }
+            } else if here && hold.guard_pid.is_some() && !ledger.runs(&hold) {
                 ledger.dropped(&hold.key);
-                gave = true;
+            } else {
+                if !here && hold.guard_pid.is_some() {
+                    ledger.check_on_worker(&hold);
+                }
+                continue;
             }
+            taken.give_back(&hold.key);
+            gave = true;
         }
         if gave {
             self.changed.notify_all();

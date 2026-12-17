@@ -1,3 +1,8 @@
+//! The `yard activation` commands: an activation's lines, `activation cost`,
+//! and `restore`, which puts an activation's brief back after a compaction.
+//!
+//! Edit it for: A change to what `yard activation` prints or does.
+
 use super::*;
 
 /// One line of `yard activation cost`: the activations' figures, then the
