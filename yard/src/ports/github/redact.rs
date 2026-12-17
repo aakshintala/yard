@@ -719,6 +719,14 @@ impl GitHub for Redacting<'_> {
         self.github.base_commits(repo, n)
     }
 
+    fn commit_ci(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<crate::ports::github::CommitCi, PortError> {
+        self.github.commit_ci(repo, commit)
+    }
+
     fn commit_main_state(
         &self,
         repo: &str,

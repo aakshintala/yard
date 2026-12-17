@@ -1256,6 +1256,10 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.base_commits(repo, n))
     }
 
+    fn commit_ci(&self, repo: &str, commit: &str) -> Result<CommitCi, PortError> {
+        self.scoped(|github| github.commit_ci(repo, commit))
+    }
+
     fn commit_main_state(
         &self,
         repo: &str,
