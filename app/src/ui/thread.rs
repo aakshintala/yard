@@ -1855,7 +1855,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         type_reply(&mut rt, "Yes");
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
@@ -1942,7 +1942,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         rt.update(|st, _| {
             set_draft(st, "Yes");
             send(st, 10);
@@ -1984,7 +1984,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         send_and_reopen(&mut rt);
         rt.frame(1.0 / 60.0);
         assert!(send_disabled(&mut rt), "Send is held");
@@ -2063,7 +2063,7 @@ pub(crate) mod tests {
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         // A reply the console stored without answering is read back from memory, not sent again.
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         rt.update(|st, _| {
             set_draft(st, "Yes");
             send(st, 10);
@@ -2689,7 +2689,7 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         type_reply(&mut rt, "Yes");
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", after);
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", after);
         rt.click("send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_none_or(|u| u.check != Check::Reading))
@@ -2911,7 +2911,7 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         type_reply(&mut rt, "Yes");
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_files("Yes", None));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_files("Yes", None));
         rt.click("send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))
