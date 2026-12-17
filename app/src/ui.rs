@@ -64,6 +64,7 @@ screens! {
     System: system,
     Thread: thread,
     Ticket: ticket,
+    TextSize: text_size,
     TicketSheet: ticket_sheet,
     Tickets: tickets,
 }
@@ -127,6 +128,9 @@ pub struct Device {
     pub unsaved: bool,
     /// iPhone's box: which is focused and whose + menu is open (`phone_box`). Set when drawn.
     pub boxed: phone_box::Focus,
+    /// The app's own text size, in percent of the device's (`text_size`): the device's first step
+    /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
+    pub text_size: u32,
 }
 
 impl Device {
@@ -143,6 +147,7 @@ impl Device {
             band: 0.0,
             unsaved: false,
             boxed: phone_box::Focus::default(),
+            text_size: text_size::first(cfg!(target_os = "ios")),
         }
     }
 }
@@ -152,7 +157,7 @@ pub struct State {
     prefs: Prefs,
     /// Lands the answer of a read made off the UI thread. `None` only in a `--snap` run.
     handle: Option<AppHandle<State>>,
-    device: Device,
+    pub(crate) device: Device,
     /// The About sheet is open.
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
@@ -239,6 +244,8 @@ pub struct State {
     placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
+    /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
+    pub(crate) text_size: u32,
     /// A sign-in keeps its token in the Keychain; not in a `--data-dir` copy, which writes no
     /// credential.
     pub(crate) keep_session: bool,
@@ -300,6 +307,7 @@ impl State {
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            text_size: text_size::kept(&prefs, device.text_size),
             prefs,
             handle,
             device,
@@ -565,15 +573,15 @@ pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
 }
 
-/// A text that is cut with "…" to one line at the device's own text size, and wraps at a larger
-/// one, so large text loses no words.
+/// A text that is cut with "…" to one line at the device's own text size with the app's first
+/// step, and wraps at a larger one, so large text loses no words.
 pub(crate) trait Fit {
     fn fit(self, k: &Kit) -> Self;
 }
 
 impl Fit for El {
     fn fit(self, k: &Kit) -> Self {
-        if k.text_scale() > 1.0 {
+        if text_size::larger_than_plain(k) {
             self.wrap()
         } else {
             self.truncate()
@@ -720,8 +728,10 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
-    // Text follows the device's text size (app.md, Accessibility).
-    let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
+    // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
+    let device_scale = cx.system_text_scale();
+    text_size::set_plain(st.device.text_size as f32 / 100.0);
+    let k = text_size::kit(cx.system_dark(), device_scale, st.text_size);
     let [safe_top, right, bottom, left] = cx.safe_area();
     // An image opened at full size covers the window, on Rune's stack, at any width, with the
     // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
@@ -741,6 +751,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         },
         band,
         unsaved: st.unsaved,
+        text_size: st.text_size,
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,

@@ -82,14 +82,14 @@ use admits::{host_lanes_between, lanes_in_use};
 #[cfg(test)]
 use hosts::resume_with;
 pub use hosts::{
-    Fit, JobCaps, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
-    mark_bars, only_marked, only_marked_hosts, pinned, place_ready, placement, running_jobs,
-    serves,
+    Fit, JobCaps, OpenPrs, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
+    mark_bars, only_marked, only_marked_hosts, open_prs, pinned, place_ready, placement,
+    running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};
 pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
-pub use passes::{Medians, brake, note_stop, park_here, park_stopped, pass};
+pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]

@@ -489,7 +489,9 @@ mod tests {
     #[test]
     fn a_thread_reads_its_refs_and_a_fixture_without_them_reads_none() {
         let fake = Fake::console();
-        assert!(get(&fake, ORIGIN, 1).unwrap().refs.is_empty());
+        let older = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
+        fake.serve("/api/topics/501", older.to_string());
+        assert!(get(&fake, ORIGIN, 501).unwrap().refs.is_empty());
         let body = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": [], "refs": [
             {"id": "t-9", "title": "Nine", "state": "parked", "made_here": true,
              "waits_on_owner": true, "ref": "t-9"},

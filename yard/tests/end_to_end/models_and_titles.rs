@@ -6,7 +6,7 @@ use super::*;
 /// B closes, and the ticket merges instead of parking for ever.
 #[test]
 fn a_verify_already_running_cannot_undo_a_settlement() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
@@ -240,7 +240,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
 /// the fix commit is pushed and the verify gets a diff, not an empty range.
 #[test]
 fn a_fix_committed_before_the_pass_died_is_pushed_and_verified() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
@@ -1388,7 +1388,7 @@ pub(super) fn from_repair(world: &World, ticket: TicketId) -> Vec<String> {
 
 #[test]
 fn a_conflict_merging_main_at_the_ci_wait_is_repaired_by_a_fix_job_and_the_ticket_merges() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
 

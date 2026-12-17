@@ -117,6 +117,8 @@ questions → diagnose (bugs) → build → check → review → publish → wai
 
 `review` is still two nodes in a row, `code` then `behaviour`. A fix leads to `check` and then to `review`, whose scoped verify reads the fix. A fix-CI job (section 3) does the same. After the verify approves, `publish` pushes and `wait_ci` waits.
 
+The reviewer reads a head nobody has pushed to a branch from its wip ref (D-859-2). The job that made the head (build, fix or fix-CI) has saved it to `refs/yard/wip/<branch>`, as every job does (parks.md section 3), and the review order names that ref. The review worker fetches it, and reviews only when the fetched commit is the head yardd recorded for the job; a ref at any other commit, or none, fails the job as a host error, not a finding, and the sha is not fetched in its place (D-859-9). The order says whether a push already carried the head to its branch: only a head already pushed is fetched by its sha. `publish` then pushes the same commit to `refs/heads/<branch>` and opens the PR. A push to a ref outside `refs/heads` and `refs/tags` starts no workflow, so CI still runs once, on the reviewed head.
+
 Most reviews ask for changes. Today each costs a CI run on a head that will change; after this, CI runs once on a head the reviewers approved, and again only for a CI failure.
 
 The merge rule does not change: the merge node merges only a head whose CI is green and on which every review node is approved. What changes is how config load proves the order. pipeline.md section 1's two rules on edges into `merge` and into `review` are replaced by:
@@ -263,6 +265,11 @@ A cancelled run gives no verdict, so it is no failure: no fix round, no rerun co
 - Cancels already made for the fix in its current queued stretch count toward what it needs, so one stretch never cancels more runs than the fix has waiting jobs.
 - `ci.cancelled_for_fix` and `ci.requeued` are recorded on the ticket whose run it was, with {`run`, `attempt`, `for`}. The rerun is asked on that ticket's own pass, once the fix's queued stretch has ended, it closed, or it no longer fixes a red main.
 - Measure 8 reads from the record: `ci.cancelled_for_fix` carries `saved_secs`, the median less the time the run had run (the most the fix could have waited for that runner). An eviction's saved time is from its `ticket.evicted` to the `unparked` that a freed lane ended, which is when the fix would otherwise have had a lane. The weekly report of section 7 is not built for any measure yet.
+
+### Decided while building (t-913)
+
+- GitHub cancels a run by its id, on whichever attempt is current, so the `attempt` yard records can be older than the one it cancelled when the run was rerun between the list and the cancel. The read decides, not the cancel: a failed check of that run that ended `cancelled` at the recorded attempt or any later one is no verdict, and one before the recorded attempt waits as before. A later attempt that passed or failed is read as any result is, so a real rerun's failure is never hidden (D-913-1).
+- An old `ci.cancelled_for_fix` without `attempt` makes any attempt of that run that ended `cancelled` no verdict.
 
 ## 7. Measures
 

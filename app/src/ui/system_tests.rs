@@ -1021,7 +1021,16 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
 /// Whether Machines is drawn as a table (a header row above the hosts) in a window of `size`, and
 /// the right edge of the widest text drawn.
 fn machines_table(size: (f32, f32)) -> (bool, f32) {
+    machines_table_at(size, None)
+}
+
+/// As `machines_table`, with the app's text size at `step` percent when given.
+fn machines_table_at(size: (f32, f32), step: Option<u32>) -> (bool, f32) {
     let (_, mut rt) = system(SYSTEM, size);
+    if let Some(step) = step {
+        rt.update(move |st, _| st.text_size = step);
+        rt.frame(1.0 / 60.0);
+    }
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
     rt.frame(1.0 / 60.0);
     let row = rect(&rt, "machine-box")[1];
@@ -1053,8 +1062,17 @@ fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
     // Without the left column the phone's whole width is what there is.
     let (table, _) = machines_table(PHONE);
     assert!(!table);
-    assert!(super::system_page::content(900.0) < super::system_page::table());
-    assert!(super::system_page::content(1200.0) >= super::system_page::table());
+}
+
+#[test]
+fn machines_is_a_table_while_its_columns_fit_at_the_text_size() {
+    // The Mac's 115% still fits 828 points; 200% widens the columns past it.
+    let (table, right) = machines_table_at(WIDE, Some(115));
+    assert!(table, "no table at 115%");
+    assert!(right <= 1200.5, "{right}");
+    let (table, right) = machines_table_at(WIDE, Some(200));
+    assert!(!table, "a table at 200%");
+    assert!(right <= 1200.5, "{right}");
 }
 
 /// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
