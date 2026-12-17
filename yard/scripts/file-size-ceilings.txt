@@ -1474,3 +1474,5 @@
 2904 yard/tests/job_end.rs
 # t-917: each Conductor and Config literal in a test names the host checks it runs (others, host_checks), and each Gated its host check
 1506 yard/tests/end_to_end/merge_conflicts.rs
+# t-917: the World's Conductor and Config name the host checks it runs (others, host_checks), and the host_checks module is registered beside merge_lock; main brought the file to 1500
+1504 yard/tests/end_to_end.rs
