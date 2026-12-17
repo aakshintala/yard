@@ -974,70 +974,170 @@ mod tests {
         assert_eq!(edit.blocks(), &[rune::Block::Code]);
     }
 
-    /// The thread drawn with one post saying `text`, as the pixels of its screen.
-    fn drawn_post(text: &str) -> (u32, u32, Vec<u8>) {
-        let fake = Arc::new(Fake::console());
-        let body = serde_json::json!({"id": 500, "title": "T", "state": "open",
-            "members": ["design", "surveyor"],
-            "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
-                "kind": "reply", "text": text}]});
-        fake.serve("/api/topics/500", body.to_string());
-        let mut rt = opened(&fake, crate::ui_tests::MAC, 500);
-        rt.capture_subtree_pixels("kit-root")
-            .expect("the thread renders with no window")
-            .to_rgba()
-            .expect("the render has pixels")
+    /// What one element draws: the size of its box in pixels and the pixels in it, cut to what is
+    /// drawn (a capture of one element is transparent where nothing is).
+    type Ink = (u32, u32, Vec<[u8; 4]>);
+
+    fn ink((w, h, rgba): &(u32, u32, Vec<u8>)) -> Ink {
+        let at = |x: u32, y: u32| {
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (*w, *h, 0, 0);
+        for (x, y) in (0..*h).flat_map(|y| (0..*w).map(move |x| (x, y))) {
+            if at(x, y)[3] > 0x08 {
+                (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+            }
+        }
+        if x1 <= x0 {
+            return (0, 0, Vec::new());
+        }
+        let cut = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| at(x, y)))
+            .collect();
+        (x1 - x0, y1 - y0, cut)
     }
 
-    /// app.md, What the box shows is what the thread draws: for each formatting row and a
-    /// pill, the Markdown the box sends, drawn as a post, is the drawing of that Markdown
-    /// as written, and differs from the same words with no formatting.
-    #[test]
-    fn what_the_box_sends_is_drawn_in_the_thread_as_the_box_shows_it() {
-        let roles = vec!["surveyor".to_owned()];
-        // (what is typed, the same words with the formatting off)
-        let rows = [
-            ("a **b** c", "a b c"),
-            ("a _b_ c", "a b c"),
-            ("a ~~b~~ c", "a b c"),
-            ("a `b` c", "a b c"),
-            ("a [b](https://x.io) c", "a b c"),
-            ("- a\n- b", "a\nb"),
-            ("1. a\n2. b", "a\nb"),
-            ("> a", "a"),
-            ("```\na\n```", "a"),
-            ("@surveyor hi", "surveyor hi"),
-        ];
-        for (md, plain) in rows {
-            let edit = rich::from_markdown(md, &roles);
-            let sent = rich::to_markdown(&edit);
-            assert_eq!(sent, md, "the box writes back what was typed");
-            let (_, _, sent_px) = drawn_post(&sent);
-            let (_, _, typed_px) = drawn_post(md);
-            assert!(
-                sent_px == typed_px,
-                "{md:?}: the sent post draws as the typed text does"
-            );
-            let (_, _, plain_px) = drawn_post(plain);
-            assert!(
-                sent_px != plain_px,
-                "{md:?}: the formatting shows in the thread"
-            );
+    /// The width, height and weight (the sum of the opacity) of what is drawn.
+    fn size(i: &Ink) -> [f32; 3] {
+        [
+            i.0 as f32,
+            i.1 as f32,
+            i.2.iter().map(|p| f32::from(p[3]) / 255.0).sum(),
+        ]
+    }
+
+    /// How much more `i` draws than `plain`, in width, height and weight. A ratio is the same in
+    /// the box and in the thread whichever type size each draws at.
+    fn against(i: &Ink, plain: &Ink) -> [f32; 3] {
+        let (a, b) = (size(i), size(plain));
+        [a[0] / b[0], a[1] / b[1], a[2] / b[2]]
+    }
+
+    /// How alike two drawings are in shape: `a` stretched to the size of `b`, then the share of
+    /// pixels drawn in either that are drawn in both.
+    fn alike(a: &Ink, b: &Ink) -> f32 {
+        let drawn = |i: &Ink, x: u32, y: u32| i.2[(y * i.0 + x) as usize][3] > 0x30;
+        let (mut both, mut either) = (0_u32, 0_u32);
+        for (x, y) in (0..b.1).flat_map(|y| (0..b.0).map(move |x| (x, y))) {
+            let (da, db) = (drawn(a, x * a.0 / b.0, y * a.1 / b.1), drawn(b, x, y));
+            both += u32::from(da && db);
+            either += u32::from(da || db);
         }
-        // A pill is a role's name; its counterpart in the thread is the role link.
-        let sent = rich::to_markdown(&rich::from_markdown("@surveyor hi", &roles));
+        both as f32 / either.max(1) as f32
+    }
+
+    /// The reply box holding what `md` reads as, and the post that the box would send, drawn in
+    /// one window: the window, the box's own drawing of its text and the thread's drawing of the
+    /// post's body.
+    fn box_and_post(md: &str) -> (Runtime<State>, Ink, Ink) {
+        let roles = vec!["surveyor".to_owned()];
+        let edit = rich::from_markdown(md, &roles);
+        let sent = rich::to_markdown(&edit);
+        assert_eq!(sent, md, "the box writes back what was typed");
         let fake = Arc::new(Fake::console());
         let body = serde_json::json!({"id": 500, "title": "T", "state": "open",
             "members": ["design", "surveyor"],
             "posts": [{"id": 1, "at": 1_796_209_800_000_i64, "sender": "design",
                 "kind": "reply", "text": sent}]});
         fake.serve("/api/topics/500", body.to_string());
-        let rt = opened(&fake, crate::ui_tests::MAC, 500);
+        let mut rt = opened(&fake, MAC, 500);
+        rt.update(|st, _| *thread::draft(st, 500) = edit);
+        frame(&mut rt);
+        let mut shot = |key: &str| {
+            let px = rt
+                .capture_subtree_pixels(key)
+                .expect("the element renders with no window");
+            ink(&px.to_rgba().expect("the render has pixels"))
+        };
+        let (drawn_box, drawn_post) = (shot("reply"), shot("body-1"));
+        (rt, drawn_box, drawn_post)
+    }
+
+    /// app.md, What the box shows is what the thread draws: for each row of the formatting row
+    /// and a pill, the box's own drawing of its text and the thread's drawing of the Markdown the
+    /// box sends show the same mark. A mark is measured against the same words with no
+    /// formatting, in the box and in the thread, since the two draw at their own type sizes.
+    #[test]
+    fn what_the_box_sends_is_drawn_in_the_thread_as_the_box_shows_it() {
+        /// What a row's two drawings must show, as ratios against the unformatted words.
+        enum Show {
+            /// At least this wide, tall and heavy in both, and the same in both to a tenth.
+            Same([f32; 3]),
+            /// At least this wide, tall and heavy in both: the box and the thread paint the mark
+            /// with their own chip, panel or marker.
+            Atleast([f32; 3]),
+            /// The shape of the words, which no ratio tells from upright text: the box's drawing
+            /// is nearer to the thread's drawing than to the thread's drawing of plain words.
+            Shape,
+        }
+        use Show::{Atleast, Same, Shape};
+        // (what the box holds, the same words with the formatting off, what both must show)
+        let rows = [
+            ("a **b** c", "a b c", Same([1.0, 1.0, 1.05])),
+            ("a _b_ c", "a b c", Shape),
+            ("a ~~b~~ c", "a b c", Same([1.0, 1.0, 1.03])),
+            ("a `b` c", "a b c", Atleast([1.0, 1.3, 1.0])),
+            ("a [b](https://x.io) c", "a b c", Same([1.0, 1.15, 1.04])),
+            ("- a\n- b", "a\n\nb", Atleast([2.5, 0.5, 1.3])),
+            ("1. a\n2. b", "a\n\nb", Atleast([3.0, 0.5, 1.5])),
+            ("> a", "a", Atleast([2.5, 1.2, 1.1])),
+            ("```\na\n```", "a", Atleast([30.0, 2.0, 30.0])),
+            ("@surveyor hi", "surveyor hi", Same([1.3, 1.3, 2.0])),
+        ];
+        for (md, plain, show) in rows {
+            let (_, boxed, posted) = box_and_post(md);
+            let (_, plain_box, plain_post) = box_and_post(plain);
+            let (b, p) = (against(&boxed, &plain_box), against(&posted, &plain_post));
+            let what = format!("{md:?}: the box draws {b:?}, the thread {p:?}");
+            match show {
+                Same(least) | Atleast(least) => {
+                    assert!(
+                        (0..3).all(|k| b[k] >= least[k] && p[k] >= least[k]),
+                        "{what}"
+                    );
+                    if matches!(show, Same(_)) {
+                        assert!((0..3).all(|k| (b[k] - p[k]).abs() <= 0.1 * b[k]), "{what}");
+                    }
+                }
+                Shape => assert!(
+                    alike(&boxed, &posted) > alike(&boxed, &plain_post) + 0.05,
+                    "{md:?}: the thread draws it as the box does, not as plain words"
+                ),
+            }
+        }
+    }
+
+    /// D-938-3: the thread draws `@role` for a role the nav names as the pill the box shows,
+    /// and the pill stays a link to that role; `@word` naming no role stays plain text.
+    #[test]
+    fn a_pill_sent_is_drawn_in_the_thread_as_a_pill_that_links_to_the_role() {
+        let (mut rt, pill_box, pill_post) = box_and_post("@surveyor hi");
+        let (_, _, linked) = box_and_post("[@surveyor](https://x.io) hi");
         assert!(
-            rt.elements().iter().any(|e| {
-                e.role == "link" && e.text.as_deref().is_some_and(|t| t.contains("@surveyor"))
+            alike(&pill_box, &pill_post) > 0.9,
+            "the thread draws the pill as the box does: {}",
+            alike(&pill_box, &pill_post)
+        );
+        assert!(
+            alike(&pill_box, &pill_post) > alike(&pill_box, &linked) + 0.3,
+            "not as a link set in the text"
+        );
+        let press = |rt: &mut Runtime<State>, words: &str| {
+            rt.accessibility_action_by_role("link", words, rune::accesskit::Action::Click, None)
+        };
+        assert_eq!(press(&mut rt, "@surveyor"), Ok(true), "the pill is a link");
+        frame(&mut rt);
+        assert!(
+            rt.state.screens.iter().any(|(_, s)| {
+                matches!(s, crate::ui::Screen::Channel(c) if c.place == channel::Place::Role("surveyor".into()))
             }),
-            "the pill is drawn as a link to the role"
+            "the pill opens the role"
+        );
+        let (mut rt, _, _) = box_and_post("@nobody hi");
+        assert!(
+            press(&mut rt, "@nobody").is_err(),
+            "a name that is no role is plain text"
         );
     }
 }

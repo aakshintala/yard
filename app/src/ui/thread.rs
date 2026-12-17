@@ -1079,10 +1079,8 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         Read::Ready(r) => r.ticket_repo.as_deref(),
         _ => None,
     };
-    let shown = links::link(
-        shown,
-        &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
-    );
+    let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
+    let shown = links::link(shown, &known);
     let markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
@@ -1091,6 +1089,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(links::press)
+        .link_pill(links::pill)
         .build(k);
     let mut out = col()
         .w_full()
