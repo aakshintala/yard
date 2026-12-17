@@ -602,3 +602,5 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
     }
     assert_eq!(builds(&lane), [build]);
 }
+
+mod ends;
