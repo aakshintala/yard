@@ -761,6 +761,17 @@ impl Store {
         })
     }
 
+    /// The ids of `ticket`'s jobs a `job.stopped` names: `yard job stop`
+    /// or a close stopped each, whether or not it has ended since.
+    pub fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .filter(|row| row.name == "job.stopped")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect())
+    }
+
     /// Every job of every run of a ticket, oldest first.
     pub fn jobs(&self, ticket: TicketId) -> Result<Vec<Job>, StoreError> {
         let mut statement = self.conn.prepare(&format!(

@@ -435,6 +435,16 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         .w_full()
         .child(heading("What you see", k))
         .child(
+            line(
+                "settings-text-size".into(),
+                "Text size",
+                Some(super::text_size::percent(device.text_size)),
+                false,
+                k,
+            )
+            .on_press(super::text_size::open),
+        )
+        .child(
             line("settings-notifications".into(), "Notifications", None, false, k)
                 .on_press(open_notifications(p.read.is_some(), p.app_off.clone())),
         )
@@ -600,6 +610,7 @@ pub(super) mod tests {
         }
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
+            ("settings-text-size", "text-size"),
             ("settings-notifications", "stub"),
             ("settings-hidden", "hidden"),
             ("settings-picture", "picture"),

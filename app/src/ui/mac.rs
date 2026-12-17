@@ -10,7 +10,7 @@ use rune::{AppHandle, LiveRegion, MenuItem, Tx, WindowPlacement};
 use serde::{Deserialize, Serialize};
 
 use super::channel::Place;
-use super::{Screen, State, channel, home, thread};
+use super::{Screen, State, channel, home, text_size, thread};
 use crate::client::nav::Nav;
 use crate::client::topics::Channel;
 use crate::platform;
@@ -26,14 +26,20 @@ pub struct Enabled {
     /// Reply and Find in thread: a thread is open.
     pub thread: bool,
     pub back: bool,
+    /// Larger text and Smaller text: a step above, and below, the app's text size.
+    pub larger: bool,
+    pub smaller: bool,
 }
 
 /// What can run on the screens open in `st`.
 pub fn enabled(st: &State) -> Enabled {
+    let (larger, smaller) = text_size::room(st.text_size);
     Enabled {
         walk: list(st).is_some(),
         thread: open_thread(st).is_some(),
         back: st.depth() > 1,
+        larger,
+        smaller,
     }
 }
 
@@ -64,6 +70,27 @@ pub fn items(on: Enabled) -> Vec<MenuItem<State>> {
         .menu("Edit")
         .key_equivalent(key("cmd+f"))
         .enabled(on.thread),
+        // The app's text size (app.md, Text size). Command-+ is Command-Shift-=, the same key.
+        MenuItem::new("Larger Text", text_size::larger)
+            .id("larger-text")
+            .menu("View")
+            .key_equivalent(key("cmd+equal"))
+            .enabled(on.larger),
+        MenuItem::new("Larger Text", text_size::larger)
+            .id("larger-text-plus")
+            .menu("View")
+            .key_equivalent(key("cmd+shift+equal"))
+            .alternate()
+            .enabled(on.larger),
+        MenuItem::new("Smaller Text", text_size::smaller)
+            .id("smaller-text")
+            .menu("View")
+            .key_equivalent(key("cmd+minus"))
+            .enabled(on.smaller),
+        MenuItem::new("Actual Size", text_size::actual)
+            .id("actual-size")
+            .menu("View")
+            .key_equivalent(key("cmd+0")),
         MenuItem::new("Back", super::back)
             .id("back")
             .menu("Go")
@@ -387,6 +414,10 @@ mod tests {
             ("next-thread", "alt+down"),
             ("next-needs-you", "alt+shift+down"),
             ("reply", "cmd+r"),
+            ("larger-text", "cmd+equal"),
+            ("larger-text-plus", "cmd+shift+equal"),
+            ("smaller-text", "cmd+minus"),
+            ("actual-size", "cmd+0"),
         ] {
             let found = keys.iter().find(|(i, _)| i == item);
             let want = format!("{:?}", key(shortcut));
@@ -405,12 +436,23 @@ mod tests {
         let none = Enabled::default();
         assert!(on(none, "new-thread") && on(none, "next-needs-you") && on(none, "settings"));
         assert!(!on(none, "next-thread") && !on(none, "reply") && !on(none, "back"));
+        assert!(!on(none, "larger-text") && !on(none, "smaller-text") && on(none, "actual-size"));
         let all = Enabled {
             walk: true,
             thread: true,
             back: true,
+            larger: true,
+            smaller: true,
         };
         assert!(on(all, "next-thread") && on(all, "find-in-thread") && on(all, "back"));
+        assert!(on(all, "larger-text") && on(all, "larger-text-plus") && on(all, "smaller-text"));
+        let plus = items(all)
+            .into_iter()
+            .find(|i| i.item_id() == "larger-text-plus");
+        assert!(
+            plus.is_some_and(|i| i.is_alternate()),
+            "Command-+ stands behind Larger Text"
+        );
     }
 
     #[test]
@@ -443,7 +485,12 @@ mod tests {
         // nav.json: 5 need the owner, 1 answer on its way.
         assert_eq!(read(&mut rt, |st| st.badge), Some(6));
         let started = read(&mut rt, |st| (st.closed, enabled(st)));
-        assert_eq!(started, (false, Enabled::default()), "Home holds no list");
+        let text = Enabled {
+            larger: true,
+            smaller: true,
+            ..Enabled::default()
+        };
+        assert_eq!(started, (false, text), "Home holds no list");
         rt.update(|st, _| assert!(!tick_closed(st), "open, the window reads on its own"));
         rt.update(closed);
         let asked = fake.asked().len();

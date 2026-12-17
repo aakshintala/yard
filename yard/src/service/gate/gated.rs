@@ -268,6 +268,10 @@ impl JobRunner for Gated<'_> {
         self.jobs.recorded_lost(job)
     }
 
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.jobs.supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.jobs.same_harness(job, model)
     }

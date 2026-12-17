@@ -127,7 +127,7 @@ fn named_at(post: &Post, name: &str) -> usize {
 
 /// The root of the park topic a job with subject `park:<seq>` works in, when
 /// the event `seq` is a stop that has one.
-fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
+pub(super) fn park_root(store: &Store, seq: i64) -> Result<Option<i64>, StoreError> {
     let Some(ticket) = store.event_ticket(seq)? else {
         return Ok(None);
     };
@@ -1023,6 +1023,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
         "continued_in": continued_in,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
+        "refs": super::refs::of(store, &topic)?,
         "ci_failed": ci_failed(store, &topic)?,
         "ticket_repo": match topic.root.ticket {
             Some(ticket) => json!(store.ticket(ticket)?.repo),
