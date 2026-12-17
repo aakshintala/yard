@@ -23,7 +23,11 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         // A head no build or fix made (a merge) goes back to a fix job, when
         // a ruling asked for the repair.
+        // A placement at `build` names the build job, even when a fix made
+        // the head (t-912).
+        let placed_build = facts.placed.as_deref() == Some("build") && !facts.placed_repaired;
         let kind = match (facts.head_job, &facts.answering) {
+            (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
             (None, Some(_)) => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
@@ -208,6 +212,11 @@ impl Conductor<'_> {
             .filter(|file| !generated.contains(file))
             .cloned()
             .collect();
+        // Only the regenerate command runs when nothing else conflicts,
+        // unless a ruling released the park: a ruling always reaches a model
+        // job, so the fix job runs with it, the generated paths and the park
+        // naming the command's failure in its brief (t-912).
+        let mechanical = text.is_empty() && !regenerates.is_empty() && facts.answering.is_none();
         let mut why_failed = None;
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
@@ -223,7 +232,7 @@ impl Conductor<'_> {
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
         let has_job = newest.is_some();
         let finished = match newest {
-            _ if text.is_empty() && !regenerates.is_empty() => None,
+            _ if mechanical => None,
             Some(job)
                 if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
             {
@@ -237,7 +246,7 @@ impl Conductor<'_> {
         };
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
-            None if text.is_empty() && !regenerates.is_empty() => {
+            None if mechanical => {
                 let (job, state, log, why) =
                     self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
                 why_failed = why;

@@ -1109,7 +1109,12 @@ impl RemoteJobRunner {
     /// lane host's worker. Called after a `find` found no job under `key`,
     /// so an earlier launch's nonce is replaced only by a launch that goes
     /// out.
-    fn for_review(&self, order: &mut Order, spec: &JobSpec, key: &str) -> Result<(), PortError> {
+    pub(crate) fn for_review(
+        &self,
+        order: &mut Order,
+        spec: &JobSpec,
+        key: &str,
+    ) -> Result<(), PortError> {
         let Some(repo) = &self.review else {
             return Ok(());
         };
@@ -1129,6 +1134,8 @@ impl RemoteJobRunner {
             repo: repo.clone(),
             commit,
             base_branch: self.policy.check_order().base_branch,
+            wip_ref: Some(crate::ports::git::wip_ref(&format!("yard/{}", spec.ticket))),
+            published: spec.lane.head_published,
             fetch_token: None,
             nonce,
         });

@@ -452,6 +452,19 @@ fn a_hosts_ssh_login_cannot_reach_a_remote_through_yards_git() {
     assert!(!used.exists(), "the host's ssh was run");
 }
 
+/// t-905: an adapter given neither a URL nor a config, as a test's is,
+/// removes `YARD_URL` (and under test `YARD_CONFIG`), so its helper never reaches a
+/// `yardd` named by the environment it inherited (a lane's: the live one).
+#[test]
+fn git_with_neither_url_nor_config_inherits_no_yardd() {
+    let mut sandbox = Sandbox::new();
+    sandbox.git.url = None;
+    sandbox.git.credential_config = None;
+    let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
+    assert_eq!(env["YARD_URL"], None);
+    assert_eq!(env["YARD_CONFIG"], None);
+}
+
 #[test]
 fn on_a_host_reached_by_url_git_carries_the_url_and_the_lanes_token() {
     let mut sandbox = Sandbox::new();
@@ -479,8 +492,9 @@ fn on_a_host_reached_by_socket_git_carries_the_lanes_token_too() {
     sandbox.git.token = Some("yard_lane_x".to_string());
     let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
     assert_eq!(env["YARD_TOKEN"], Some(OsString::from("yard_lane_x")));
-    // No URL: nothing says where yardd is but the config the helper reads.
-    assert!(!env.contains_key("YARD_URL"));
+    // No URL: nothing says where yardd is but the config the helper reads,
+    // never an inherited `YARD_URL` (t-905).
+    assert_eq!(env["YARD_URL"], None);
     // With no token, a socket host's git leaves `YARD_TOKEN` as it is.
     sandbox.git.token = None;
     let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();

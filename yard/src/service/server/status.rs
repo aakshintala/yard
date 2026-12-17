@@ -515,6 +515,17 @@ pub fn status(
             (repo.clone(), value, line)
         })
         .collect();
+    // Each repo's open ticket PRs against its lane count (order.md section
+    // 3, Open pull requests limit new starts).
+    let mut open_prs = Vec::new();
+    for repo in config.repos.keys() {
+        let prs = dispatcher::open_prs(&store, config, shared, repo)?;
+        open_prs.push((
+            repo.clone(),
+            prs,
+            format!("open PRs: {} of {}", prs.open, prs.limit),
+        ));
+    }
     // A red main whose repo sets `red_main_holds_merges = false` is red and
     // holds nothing (order.md, Amendment 2026-12-12).
     let (red_held, red_not_held): (Vec<String>, Vec<String>) =
@@ -531,6 +542,9 @@ pub fn status(
         "red": state.red,
         "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
+        "open_prs": open_prs.iter().map(|(repo, prs, _)| json!({
+            "repo": repo, "open": prs.open, "limit": prs.limit,
+        })).collect::<Vec<_>>(),
         "running": state.running,
         "parked": parked,
         "parks": parks.iter().map(|park| json!({
@@ -587,6 +601,9 @@ pub fn status(
             .push("main: red, merges not held");
     }
     for (repo, _, line) in &releases {
+        repo_lines.entry(repo.as_str()).or_default().push(line);
+    }
+    for (repo, _, line) in &open_prs {
         repo_lines.entry(repo.as_str()).or_default().push(line);
     }
     for (repo, lines) in repo_lines {
