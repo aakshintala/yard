@@ -155,7 +155,7 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
 
 /// True when `path`/`text` declares the test `name` (a full libtest name):
 /// `#[test] fn <leaf>(` outside a comment, in a file whose path or `mod`
-/// lines carry every module segment of the name (bar `tests`).
+/// sits at exactly the name's module path.
 fn declares_test(path: &Path, text: &str, name: &str) -> bool {
     let (module, leaf) = name.rsplit_once("::").unwrap_or(("", name));
     let decl = format!("fn {leaf}(");
@@ -168,22 +168,46 @@ fn declares_test(path: &Path, text: &str, name: &str) -> bool {
                 .iter()
                 .any(|p| p.trim() == "#[test]")
     });
-    let parts: Vec<String> = path
+    // The module path the file itself sits at: its components under `src`,
+    // `mod.rs` naming its directory, and `x_tests.rs` (a `#[path]` child) as
+    // `x::tests`. Inline `mod` blocks then follow, in declaration order.
+    let comps: Vec<String> = path
         .with_extension("")
         .components()
-        .map(|c| {
-            let s = c.as_os_str().to_string_lossy().to_string();
-            s.strip_suffix("_tests").unwrap_or(&s).to_string()
-        })
+        .map(|c| c.as_os_str().to_string_lossy().to_string())
         .collect();
-    is_test
-        && module
-            .split("::")
-            .filter(|seg| !seg.is_empty() && *seg != "tests")
-            .all(|seg| {
-                let seg = seg.strip_suffix("_tests").unwrap_or(seg);
-                parts.iter().any(|p| p == seg) || text.contains(&format!("mod {seg}"))
-            })
+    let mut base: Vec<String> = match comps.iter().position(|c| c == "src") {
+        Some(i) => comps[i + 1..].to_vec(),
+        None => Vec::new(),
+    };
+    if matches!(base.last().map(String::as_str), Some("mod" | "lib" | "main")) {
+        base.pop();
+    }
+    // `x_tests.rs` is either module `x_tests` or, by `#[path]`, `x::tests`.
+    let mut alt = base.clone();
+    if let Some(last) = alt.last_mut() {
+        if let Some(stem) = last.strip_suffix("_tests") {
+            *last = stem.to_string();
+            alt.push("tests".to_string());
+        }
+    }
+    let segs: Vec<&str> = module.split("::").filter(|s| !s.is_empty()).collect();
+    [base, alt].iter().any(|base| {
+        if segs.len() < base.len() || segs[..base.len()].iter().zip(base).any(|(a, b)| a != b) {
+            return false;
+        }
+        let mut from = 0;
+        segs[base.len()..].iter().all(|seg| {
+            let needle = format!("mod {seg}");
+            match text[from..].find(&needle) {
+                Some(at) => {
+                    from += at + needle.len();
+                    true
+                }
+                None => false,
+            }
+        })
+    }) && is_test
 }
 
 /// t-981: the skip matches a test by its exact name, so a line naming a
@@ -221,4 +245,9 @@ fn a_quarantine_name_with_the_wrong_module_or_a_non_test_fn_is_refused() {
     assert!(!declares_test(path, text, "ui::elsewhere::tests::here"));
     assert!(!declares_test(path, text, "ui::owner_cards::tests::helper"));
     assert!(!declares_test(path, text, "ui::owner_cards::tests::gone"));
+    // Reordered, repeated or extra segments are not the registered name.
+    assert!(!declares_test(path, text, "owner_cards::ui::tests::here"));
+    assert!(!declares_test(path, text, "ui::owner_cards::owner_cards::tests::here"));
+    assert!(!declares_test(path, text, "ui::owner_cards::here"));
+    assert!(!declares_test(path, text, "owner_cards::tests::here"));
 }
