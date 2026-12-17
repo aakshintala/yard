@@ -1499,3 +1499,5 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-967: the remote copy lets a job that ended `stopped` with no files through, like `lost`
+1557 yard/src/ports/job_runner/remote.rs
