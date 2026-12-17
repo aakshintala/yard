@@ -262,7 +262,7 @@
 # t-649: briefs per repo; raised to the size after the change
 # t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
 # t-667 (repos.md S7): the new tests live in tests/threads.rs; the merge with main adds its mod line
-7146 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
 1102 yard/src/ports/job_runner/live.rs
@@ -747,7 +747,7 @@
 # t-638: test_report setting and its fields, on top of merges of main
 1102 yard/src/ports/job_runner/live.rs
 # t-638: test_report setting and its fields, on top of merges of main
-7143 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-638: test_report setting and its fields, on top of merges of main
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
@@ -793,7 +793,7 @@
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 1102 yard/src/ports/job_runner/live.rs
 # t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
-7169 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-659: park_clean keys and the boxed read_config, as merged with main again
 7106 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
@@ -885,7 +885,7 @@
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
 516 yard/tests/service.rs
 # t-554: the merge review brief's example form now holds a blocking finding and a note
-7169 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2184 yard/src/cli.rs
 2191 yard/src/cli.rs
@@ -931,7 +931,7 @@
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 1102 yard/src/ports/job_runner/live.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-7169 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 755 yard/src/service/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -955,7 +955,7 @@
 # t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
 1102 yard/src/ports/job_runner/live.rs
 # t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
-7169 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 1230 yard/src/worker/tests.rs
 # t-646 (D-646-1): merge of main plus slot run's cap passing its bound and ask through the dispatch arm
@@ -1051,7 +1051,7 @@
 # t-554: after merging main, the notes field and module sit on top of main's growth
 1226 yard/src/conductor/drive.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
-7169 yard/src/ports/job_runner/live/tests.rs
+7126 yard/src/ports/job_runner/live/tests.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 3132 yard/src/service/workers.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
@@ -1496,6 +1496,8 @@
 1925 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
+# t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
+1583 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
