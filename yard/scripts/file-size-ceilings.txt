@@ -2005,7 +2005,8 @@
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs
 # t-949: a test that the drawing's colour count by runs matches a count of each pixel
-2002 app/src/ui_tests.rs
+# t-949: grew 2002 -> 2003 lines
+2003 app/src/ui_tests.rs
 # t-860: grew 1568 -> 1570 lines: main's two added lines on top of the fix_ci end-to-end world
 1544 yard/tests/end_to_end.rs
 # t-860: grew 2003 -> 2004 lines: main's added line on top of the fix_ci console rows
