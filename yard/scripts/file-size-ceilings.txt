@@ -1555,7 +1555,8 @@
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the protocol file at its merged size
 # t-955: grew 1614 -> 1619 lines
 # t-955: grew 1597 -> 1598 lines
-1598 yard/src/worker/protocol.rs
+# t-955: grew 1598 -> 1599 lines
+1599 yard/src/worker/protocol.rs
 1592 yard/src/worker/protocol.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the runner at its merged size
 1844 yard/src/worker/runner.rs
@@ -1618,7 +1619,8 @@
 1862 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 # t-955: grew 2903 -> 2904 lines
-2904 yard/tests/job_end.rs
+# t-955: grew 2904 -> 2905 lines
+2905 yard/tests/job_end.rs
 # t-955: grew 1500 -> 1501 lines
 1501 yard/tests/end_to_end.rs
 # t-955: grew 1500 -> 1501 lines
