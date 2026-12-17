@@ -48,8 +48,8 @@ impl Conductor<'_> {
         self.note_cache_suspect(ticket, facts, pr)?;
         let github = self.github.for_ticket(ticket.id);
         let pattern = self
-            .config()
-            .failed_test_pattern
+            .settings()
+            .failed_test_pattern()
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
         // What GitHub still holds decides which failed check has a log: a
@@ -148,7 +148,7 @@ impl Conductor<'_> {
             self.store,
             ticket.id,
             &mut crate::dispatcher::Medians::new(),
-            self.config().limits.spend_factor,
+            self.settings().limits().spend_factor,
             Some(&about),
         )?;
         if stopped {

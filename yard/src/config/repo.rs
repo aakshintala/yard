@@ -1117,6 +1117,14 @@ fn at_least_one_minute<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 }
 
 impl Repo {
+    /// The table of a repo the config does not name: `main` its base
+    /// branch, a check that fails, and every other key its default.
+    #[allow(clippy::expect_used)] // a fixed table, parsed by a test
+    pub fn unnamed() -> Repo {
+        toml::from_str("base_branch = \"main\"\ncheck = \"false\"\n")
+            .expect("a repo table with only its two needed keys parses")
+    }
+
     /// How long a PR at the pushed head may wait with no check started on it.
     pub fn ci_start(&self) -> Duration {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))

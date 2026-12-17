@@ -98,8 +98,8 @@ impl Conductor<'_> {
                 // the ticket's marks: time does not cure that, so the ticket
                 // parks and its lane frees (`docs/design/models.md`, M6).
                 if harness_gap {
-                    let host = self.config.holder.strip_prefix("run@");
-                    let host = host.unwrap_or(&self.config.holder);
+                    let host = self.holder.strip_prefix("run@");
+                    let host = host.unwrap_or(&self.holder);
                     return Err(Halt::Park(ParkReport {
                         step,
                         reason: ParkReason::HostFit,
@@ -268,7 +268,7 @@ impl Conductor<'_> {
         if session.model.as_deref().map(id) != model.map(id) {
             return LanePlan::New(Some("model"));
         }
-        if session.host.as_deref() != Some(self.config.host.as_str()) {
+        if session.host.as_deref() != Some(self.host.as_str()) {
             return LanePlan::New(Some("host"));
         }
         if session.worktree.as_deref() != Some(&*spec.worktree.to_string_lossy()) {
@@ -389,7 +389,7 @@ impl Conductor<'_> {
             .and_then(|job| job.model);
         let place = crate::store::LanePlace {
             model: model.as_deref(),
-            host: &self.config.host,
+            host: &self.host,
             worktree: &worktree,
         };
         self.store
@@ -446,19 +446,19 @@ impl Conductor<'_> {
     /// the base head, which are logged, then the `rule`. Empty when the
     /// config names nothing.
     pub(super) fn docs(&self, ticket: TicketId, kind: JobKind) -> Result<String, Halt> {
-        let docs = &self.config().docs;
+        let docs = &self.settings().docs();
         // The questions job checks its estimate against this repo's limit,
         // which it cannot read from the repo.
         let limit = match kind == JobKind::Questions {
             true => {
-                let config = self.config();
+                let generated = self.settings().generated();
                 let mut text = format!(
                     "\nThis repo's `split_lines` is {}.\n",
                     self.store.split_lines(&self.store.ticket(ticket)?.repo)
                 );
-                if !config.generated.is_empty() {
+                if !generated.is_empty() {
                     text.push_str("Its generated paths, which the size does not count:\n");
-                    for entry in &config.generated {
+                    for entry in &generated {
                         text.push_str(&format!("- `{}`\n", entry.paths.as_str()));
                     }
                 }

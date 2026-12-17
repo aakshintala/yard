@@ -130,6 +130,8 @@ pub struct FakeGit {
     commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
+    /// Calls to `changed` left before the head moves, and where to.
+    moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
     merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
     /// The paths `take_main` resolved to main's copy, in order.
@@ -205,6 +207,11 @@ pub struct FakeGit {
     /// Once [`FakeGit::track_changes`] is called, whether the worktree holds
     /// a change: what `changed` answers, before any other rule.
     dirty: Cell<Option<bool>>,
+    /// Whether the next `reset_keep` finds an edit it would overwrite.
+    edit_at_reset_keep: Cell<bool>,
+    /// The head read after the next `reset_keep` fails, once (a worker gone).
+    head_fails_after_reset_keep: Cell<u8>,
+    head_moves_after_reset_keep: RefCell<Option<CommitSha>>,
     /// What the next `discard_strays` finds, and each discard so far: the
     /// head it reset to and the paths it found.
     strays: RefCell<Vec<String>>,
@@ -302,6 +309,7 @@ impl FakeGit {
             branch_dirs: RefCell::new(HashMap::new()),
             commit_dirs: RefCell::new(HashMap::new()),
             moves_on_ancestor: RefCell::new(None),
+            moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
             taken: RefCell::new(Vec::new()),
             repair: Cell::new(FakeRepair::Merged),
@@ -337,6 +345,9 @@ impl FakeGit {
             trees: RefCell::new(HashMap::new()),
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
             dirty: Cell::new(None),
+            edit_at_reset_keep: Cell::new(false),
+            head_fails_after_reset_keep: Cell::new(0),
+            head_moves_after_reset_keep: RefCell::new(None),
             strays: RefCell::new(Vec::new()),
             discards: RefCell::new(Vec::new()),
             fail_discard: Cell::new(false),
@@ -503,6 +514,24 @@ impl FakeGit {
     /// [`FakeGit::track_changes`] is on.
     pub fn touch(&self) {
         self.dirty.set(Some(true));
+    }
+
+    /// Make the next `reset_keep` find an edit made since the last `changed`,
+    /// which live git refuses to overwrite.
+    pub fn edit_before_reset_keep(&self) {
+        self.edit_at_reset_keep.set(true);
+    }
+
+    /// Move the head to `head` right after the next `reset_keep`, as a commit
+    /// made by someone else before the head is read again.
+    pub fn move_head_after_reset_keep(&self, head: &CommitSha) {
+        *self.head_moves_after_reset_keep.borrow_mut() = Some(head.clone());
+    }
+
+    /// Make the head read right after the next `reset_keep` fail, once, as a
+    /// worker that went away would.
+    pub fn fail_head_after_reset_keep(&self) {
+        self.head_fails_after_reset_keep.set(1);
     }
 
     /// Make the next `changed` say the worktree has nothing to commit, as
@@ -761,6 +790,13 @@ impl FakeGit {
     /// now (1 is the next) runs, as a commit made during its fetch would.
     pub fn move_head_on_ancestor(&self, call: u32, head: CommitSha) {
         *self.moves_on_ancestor.borrow_mut() = Some((call, head));
+    }
+
+    /// Move the branch head to `head` while the `call`th `changed` from now
+    /// (1 is the next) runs, as a commit made just after the head was read
+    /// would.
+    pub fn move_head_on_changed(&self, call: u32, head: CommitSha) {
+        *self.moves_on_changed.borrow_mut() = Some((call, head));
     }
 
     /// Merge main onto the branch head as `commit` with no record of it, as
@@ -1310,6 +1346,14 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        let mut moves = self.moves_on_changed.borrow_mut();
+        if let Some((call, head)) = moves.take() {
+            match call {
+                1 => self.set_head(head),
+                _ => *moves = Some((call - 1, head)),
+            }
+        }
+        drop(moves);
         if let Some(dirty) = self.dirty.get() {
             return Ok(dirty);
         }
@@ -1359,6 +1403,13 @@ impl Git for FakeGit {
     }
 
     fn current_head(&self, _worktree: &Worktree) -> Result<CommitSha, PortError> {
+        if self.head_fails_after_reset_keep.get() == 2 {
+            self.head_fails_after_reset_keep.set(0);
+            return Err(PortError::Failed {
+                port: "git",
+                message: "the worker went away".to_string(),
+            });
+        }
         self.head.borrow().clone().ok_or(PortError::Failed {
             port: "git",
             message: "the branch has no commit".to_string(),
@@ -1569,6 +1620,23 @@ impl Git for FakeGit {
         self.markers.borrow_mut().clear();
         self.uncommitted.borrow_mut().clear();
         *self.head.borrow_mut() = Some(to.clone());
+        Ok(())
+    }
+
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        if self.edit_at_reset_keep.replace(false) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "local changes would be overwritten".to_string(),
+            });
+        }
+        self.reset(worktree, to)?;
+        if self.head_fails_after_reset_keep.get() == 1 {
+            self.head_fails_after_reset_keep.set(2);
+        }
+        if let Some(head) = self.head_moves_after_reset_keep.borrow_mut().take() {
+            *self.head.borrow_mut() = Some(head);
+        }
         Ok(())
     }
 

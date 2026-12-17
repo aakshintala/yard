@@ -182,7 +182,12 @@ fn the_questions_job_is_told_the_repos_split_lines() {
         .jobs
         .script(JobKind::Questions, JobState::Succeeded, output);
     let mut conductor = world.conductor("lane-a");
-    conductor.config.generated = toml::from_str::<GeneratedList>(
+    conductor
+        .config_mut()
+        .repos
+        .get_mut(crate::REPO)
+        .unwrap()
+        .generated = toml::from_str::<GeneratedList>(
         "generated = [{ paths = \"gen/**\", regenerate = \"make gen\" }]",
     )
     .unwrap()

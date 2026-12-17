@@ -206,7 +206,7 @@ fn a_head_failing_a_check_that_passes_on_a_red_main_goes_on_as_on_a_green_one() 
 fn only_main_checks_count_as_what_fails_on_a_red_main() {
     fn main_checks(world: &World) -> Conductor<'_> {
         let mut conductor = world.conductor("lane-a");
-        conductor.config.main_checks = vec!["ci".to_string()];
+        conductor.repo_mut().main_checks = vec!["ci".to_string()];
         conductor
     }
     // `lint` fails on main, but main's redness is `ci`'s: a head failing
@@ -453,7 +453,7 @@ fn a_repair_blocked_on_main_goes_on_when_only_an_outside_check_failed_and_others
         .jobs
         .script(JobKind::Fix, JobState::Failed, blocked_on_main());
     let mut conductor = world.conductor("lane-a");
-    conductor.config.main_checks = vec!["ci".to_string()];
+    conductor.repo_mut().main_checks = vec!["ci".to_string()];
     let outcome = drive_with(&world, &conductor, ticket);
     assert!(waits_main_red(&outcome, "ci"), "{outcome:?}");
 
@@ -514,7 +514,7 @@ const LIMIT: &str = r"usage limit reached(?: until (?P<reset>\d+))?";
 /// `world`'s conductor, with [`LIMIT`] as the one limit pattern.
 pub(super) fn with_limits(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.quota.limit_patterns = vec![LIMIT.to_string()];
+    conductor.config_mut().quota.limit_patterns = vec![LIMIT.to_string()];
     conductor
 }
 
@@ -793,14 +793,17 @@ fn a_limit_on_a_node_s_own_list_takes_the_reset_of_that_entry_s_quota() {
             "brief = \"build\"\nmodels = \"diagnose\"\ndone = \"format\"",
         );
     let mut conductor = with_limits(&world);
-    conductor.config.models.build = on("session");
-    conductor.config.models.diagnose = on("weekly");
-    conductor.config.pipelines = yard::conductor::pipeline_load::RepoPipelines {
-        loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
-        setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
-            "fmt".to_string(),
-        )),
-    };
+    conductor.config_mut().models.build = on("session");
+    conductor.config_mut().models.diagnose = on("weekly");
+    use_pipelines(
+        &mut conductor,
+        yard::conductor::pipeline_load::RepoPipelines {
+            loaded: yard::conductor::pipeline_load::load(&text).unwrap(),
+            setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
+                "fmt".to_string(),
+            )),
+        },
+    );
 
     conductor.run(ticket).unwrap();
 
@@ -906,7 +909,7 @@ fn a_limit_with_no_backoff_does_not_start_the_same_entry_again() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     hits_limit(&world, JobKind::Build, "usage limit reached\n");
     let mut conductor = with_limits(&world);
-    conductor.config.quota.backoff_minutes = 0;
+    conductor.config_mut().quota.backoff_minutes = 0;
 
     let outcome = conductor.run(ticket).unwrap().outcome;
 
@@ -937,7 +940,7 @@ fn a_limit_on_every_entry_with_no_backoff_ends_after_the_list_s_length() {
     hits_limit(&world, JobKind::Build, "usage limit reached\n");
     hits_limit(&world, JobKind::Build, "usage limit reached\n");
     let mut conductor = with_limits(&world);
-    conductor.config.quota.backoff_minutes = 0;
+    conductor.config_mut().quota.backoff_minutes = 0;
 
     let outcome = conductor.run(ticket).unwrap().outcome;
 

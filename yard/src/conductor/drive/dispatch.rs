@@ -61,7 +61,7 @@ impl Conductor<'_> {
                 // The host goes in the record before anything touches its
                 // disk, so a pass that dies here runs again on this host
                 // and finds the worktree it made.
-                let host = &self.config().host;
+                let host = &self.host;
                 let events = self.store.events(ticket.id)?;
                 match placed(&events) {
                     Some(placed) if placed != host => {
@@ -95,7 +95,7 @@ impl Conductor<'_> {
                     }));
                 }
                 Event::Claimed {
-                    holder: self.config().holder.clone(),
+                    holder: self.holder.clone(),
                     worktree,
                 }
             }
@@ -112,7 +112,7 @@ impl Conductor<'_> {
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                let note = missing_parts_note(ticket, description, self.config().title_max);
+                let note = missing_parts_note(ticket, description, self.settings().title_max());
                 let asked = Event::QuestionsAsked {
                     job,
                     questions,
@@ -295,8 +295,8 @@ impl Conductor<'_> {
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: self.pr_title(&current, step)?,
                     body: self.pr_body(&current, None)?,
-                    draft: self.config().pull_requests.draft,
-                    labels: self.config().pull_requests.labels.clone(),
+                    draft: self.settings().pull_requests().draft,
+                    labels: self.settings().pull_requests().labels.clone(),
                 })?;
                 // `open_pr` sets the body on a PR already open for the branch,
                 // opened before `pr.opened` was recorded or by hand. A role
@@ -350,7 +350,8 @@ impl Conductor<'_> {
                 // The repo's `flake = fail`: CI green only after its rerun
                 // is a failed CI, which parks as a failure after a rerun
                 // does. Its tests are still sighted, once per commit.
-                if facts.rerun.as_ref() == Some(&commit) && self.config().flake == FlakePolicy::Fail
+                if facts.rerun.as_ref() == Some(&commit)
+                    && self.settings().flake() == FlakePolicy::Fail
                 {
                     return self.rerun_pass_parks(ticket, facts, commit);
                 }
@@ -398,7 +399,7 @@ impl Conductor<'_> {
                 // Yard marks it ready with its own credentials; the next pass
                 // expects `required_checks`, so the merge waits on them
                 // (move.md, "Draft pull requests").
-                if self.config().pull_requests.draft && !facts.marked_ready {
+                if self.settings().pull_requests().draft && !facts.marked_ready {
                     return self.mark_ready(ticket.id, &ticket.repo, pr, facts);
                 }
                 // One merge at a time per repo that sets `merge_check`: the
@@ -406,7 +407,7 @@ impl Conductor<'_> {
                 // so no other yard merge lands between them (t-473). A
                 // ticket that finds it held waits, and its next pass reads
                 // main and checks again.
-                let lock = match &self.config().merge_check {
+                let lock = match &self.settings().merge_check() {
                     Some(_) => Some(self.merge_lock(ticket)?),
                     None => None,
                 };
@@ -418,7 +419,7 @@ impl Conductor<'_> {
                 // record open.
                 let squash = self.squash(ticket, pr, facts, step)?;
                 let mut checked_base = None;
-                if let Some(command) = &self.config().merge_check {
+                if let Some(command) = &self.settings().merge_check() {
                     // The merge call guards the PR head only, not the base the
                     // check read. The base is read before the check and again
                     // right before the merge call (below); a move in between
@@ -478,7 +479,7 @@ impl Conductor<'_> {
                 if let Some(lock) = &lock
                     && !lock.renew()?
                 {
-                    let lease = self.config().merge_lock_lease;
+                    let lease = self.settings().merge_lock_lease();
                     // Nobody else took it: the wait names this ticket, and
                     // the next pass takes it again.
                     let holder = self.store.merge_lock_holder(&ticket.repo)?;
@@ -686,9 +687,9 @@ impl Conductor<'_> {
         let worktree = need(&facts.worktree, "a worktree")?;
         let size = crate::conductor::split::size(
             &self.git.branch_lines(worktree)?,
-            &self.config().generated,
+            &self.settings().generated(),
         );
-        let limit = self.config().split_lines.saturating_mul(2);
+        let limit = self.settings().split_lines().saturating_mul(2);
         if size.lines <= limit {
             return Ok(None);
         }

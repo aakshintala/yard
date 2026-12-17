@@ -489,6 +489,12 @@ pub trait Git {
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
+    /// As [`Git::reset`] (`git reset --keep`), but fails, changing nothing,
+    /// when a tracked file has an uncommitted change that moving to `to`
+    /// would overwrite: git refuses in the same step that moves, so an edit
+    /// made after a read of [`Git::changed`] is never lost.
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
+
     /// The paths [`Git::discard_strays`] would discard, and nothing else
     /// done: read first, so the record of them is written before they are
     /// destroyed.

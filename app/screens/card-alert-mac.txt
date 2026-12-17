@@ -61,18 +61,18 @@ thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 884 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
-thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
-thread-top "" 776 487 408 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 936 515 88 12 bg=#e0e0e0 ink=#606060
-- "Y" 786 551 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 814 543 28 20 bg=#e0e0e0 ink=#202020
-- "12:58" 848 547 28 12 bg=#e0e0e0 ink=#808080
-dismiss-60 "Dismiss" 1143 547 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 814 565 370 45 bg=#e0e0e0 ink=#202020
-- "Show the detail" 826 616 96 20 bg=#e0e0e0 ink=#202020
-- "Surveyor added flywheel." 776 644 408 12 bg=#e0e0e0 ink=#808080
-- "Flywheel" 814 672 56 20 bg=#e0e0e0 ink=#202020
-- "13:00" 876 676 28 12 bg=#e0e0e0 ink=#808080
-- "Undoing the merge." 814 694 370 22 bg=#e0e0e0 ink=#202020
-reply "" 828 741 304 51 bg=#e0e0e0 ink=#808080
-send "" 1140 741 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+thread-posts "" 760 76 440 560 bg=#e0e0e0 ink=#202020
+thread-top "" 776 395 408 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 936 423 88 12 bg=#e0e0e0 ink=#606060
+- "Y" 786 459 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 814 451 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 848 455 28 12 bg=#e0e0e0 ink=#808080
+dismiss-60 "Dismiss" 1143 455 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
+- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 814 473 370 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 826 524 96 20 bg=#e0e0e0 ink=#202020
+- "Surveyor added flywheel." 776 552 408 12 bg=#e0e0e0 ink=#808080
+- "Flywheel" 814 580 56 20 bg=#e0e0e0 ink=#202020
+- "13:00" 876 584 28 12 bg=#e0e0e0 ink=#808080
+- "Undoing the merge." 814 602 370 22 bg=#e0e0e0 ink=#202020
+reply "" 780 695 400 51 bg=#e0e0e0 ink=#808080
+send "" 1136 746 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

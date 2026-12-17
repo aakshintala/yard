@@ -196,7 +196,7 @@ fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
     other.name = "buildkite".to_string();
     snapshot.checks.push(other);
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
-    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let fixes = fixes(&world);
     assert_eq!(fixes.len(), 1);
     let brief = &fixes[0].brief;
@@ -480,7 +480,7 @@ fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
         snapshot.checks.push(other);
     }
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
-    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let sent = world
         .store
         .events(ticket)
@@ -509,7 +509,7 @@ fn an_actions_job_whose_log_is_empty_still_sends_the_round_naming_it() {
     world.github.add_failed_log(&sha("c1"), "ci", "");
     let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
     world.github.set_pr(PrNumber(1), failed).unwrap();
-    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let fixes = fixes(&world);
     assert_eq!(fixes.len(), 1);
     let brief = &fixes[0].brief;
@@ -524,12 +524,12 @@ fn an_actions_job_whose_log_is_empty_still_sends_the_round_naming_it() {
 fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() {
     let world = World::new();
     let first = failed_after_rerun(&world, &long_log(3));
-    let sent = world.run_with(first, |config| config.rerun_failed_checks = false);
+    let sent = world.run_with(first, |repo| repo.rerun_failed_checks = false);
     assert_eq!(fixes(&world).len(), 1, "{sent:?}");
     world.github.add_failed_log(&sha("c2"), "ci", &long_log(3));
     let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
     world.github.set_pr(PrNumber(1), failed).unwrap();
-    ci_park(world.run_with(first, |config| config.rerun_failed_checks = false));
+    ci_park(world.run_with(first, |repo| repo.rerun_failed_checks = false));
     let seen = world
         .store
         .events(first)
@@ -543,7 +543,7 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
     // The next ticket, on commits of its own, fails the same test.
     let second = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
-    world.run_with(second, |config| config.rerun_failed_checks = false);
+    world.run_with(second, |repo| repo.rerun_failed_checks = false);
     let head = world
         .store
         .events(second)
@@ -557,7 +557,7 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
     world.github.add_failed_log(&sha(&head), "ci", &long_log(3));
     let failed = FakeGitHub::snapshot_at(&sha(&head), CheckState::Failed, 2);
     world.github.set_pr(PrNumber(2), failed).unwrap();
-    let report = ci_park(world.run_with(second, |config| config.rerun_failed_checks = false));
+    let report = ci_park(world.run_with(second, |repo| repo.rerun_failed_checks = false));
     assert_eq!(
         report.seen,
         format!("shared failure: {TEST} also on {first}")

@@ -64,9 +64,14 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
+        World::on(name, &testing::text("yard.db"))
+    }
+
+    /// A world whose config file is `text`.
+    fn on(name: &str, text: &str) -> World {
         let dir = temp_dir(name);
         let path = dir.join("yard.toml");
-        std::fs::write(&path, testing::text("yard.db")).unwrap();
+        std::fs::write(&path, text).unwrap();
         let config = Config::load(&path).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         World {

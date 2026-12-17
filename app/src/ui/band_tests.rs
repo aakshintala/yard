@@ -237,8 +237,9 @@ fn mac_window(rt: &mut Runtime<State>, top: f32) {
 }
 
 /// Every element of the whole laid-out tree, the screen's own content included, that draws text
-/// or takes focus and lies in the band at the top of the window, `width` wide and `band` high
-/// (D-430-3, D-430-4). The window-band itself is empty. Only on the image screen is its own page
+/// or takes focus and is drawn in the band at the top of the window, `width` wide and `band` high
+/// (D-430-3, D-430-4): the part its ancestors' clips leave visible counts, so a list's entry
+/// scrolled up under its viewport's top is not in the band. The window-band itself is empty. Only on the image screen is its own page
 /// (the `stack-page-` container holding `image-bar`), which holds the picture that draws under
 /// the band by design (D-430-1), named and left out; the controls and text on it are not. A page
 /// container of any other screen is checked like the rest.
@@ -301,6 +302,10 @@ fn the_band_check_reaches_a_focusable_element_inside_a_screens_content() {
     let found = in_the_band(&all, WIDE.0, 28.0, false);
     assert_eq!(found.len(), 1, "{found:?}");
     assert!(found[0].contains("stray"), "{found:?}");
+    // The same element scrolled out of its viewport is not drawn there.
+    all.last_mut().expect("the stray").visible = [100.0, 77.0, 50.0, 0.0];
+    assert!(in_the_band(&all, WIDE.0, 28.0, false).is_empty());
+    all.last_mut().expect("the stray").visible = [100.0, 10.0, 50.0, 20.0];
 
     // A focusable page container of a screen that is not the image is not exempt (D-430-3).
     let mut page = all.pop().expect("the stray");

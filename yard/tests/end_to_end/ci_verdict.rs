@@ -23,7 +23,9 @@ fn gate() -> CiVerdictGate {
 
 fn verdict_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.ci_verdict = Some(gate());
+    let gate = gate();
+    conductor.repo_mut().ci_verdict = Some(gate.mode);
+    conductor.repo_mut().ci_test_jobs = gate.test_jobs;
     conductor
 }
 
@@ -271,7 +273,7 @@ fn a_nextest_retry_flake_is_sighted_once_under_either_policy() {
         let world = World::new();
         let ticket = flaky_head(&world);
         let mut conductor = verdict_conductor(&world);
-        conductor.config.flake = policy;
+        conductor.repo_mut().flake = policy;
         conductor.run(ticket).unwrap();
         // The same head read again records nothing new.
         conductor.run(ticket).unwrap();
