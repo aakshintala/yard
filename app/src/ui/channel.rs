@@ -25,7 +25,7 @@ use entry::{day, day_line, entry, hm};
 
 pub(in crate::ui) use unread::{dwell, seek};
 
-mod direct;
+pub(super) mod direct;
 mod entry;
 mod head;
 mod unread;

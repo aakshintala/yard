@@ -116,8 +116,6 @@ fn the_standing_topic_is_the_conversation_and_a_split_thread_keeps_its_fold() {
         assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{name}");
         assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{name}");
         // The page tells yardd the owner has seen the conversation's newest post.
-        for _ in 0..100 { rt.frame(1.0/60.0); }
-        rt.update(|st, _| for (_, s) in st.screens.iter() { if let Screen::Channel(c) = s { eprintln!("DBG {name} view={:?} foot={:?} marked={} marking={} standing={:?}", c.view, c.foot, c.marked, c.marking, c.standing); } });
         until(&mut rt, |_| seen_writes(&fake).contains(&93));
         compare(&mut rt, name);
     }
@@ -322,36 +320,141 @@ fn a_message_is_markdown_and_its_ticket_reference_opens_the_ticket() {
     until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
 }
 
-#[test]
-fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
-    let fake = Arc::new(Fake::console());
-    // Enough messages that the list scrolls.
-    let many: Vec<(u64, i64, &str, &str)> = (91..=140)
+/// Fifty messages, enough that the list scrolls on both layouts.
+fn fifty() -> Vec<(u64, i64, &'static str, &'static str)> {
+    (91..=140)
         .map(|i| (i, i as i64 - 90, "coordinator", "A line of the conversation, long enough to wrap over more than one line on a phone."))
-        .collect();
-    serve(&fake, &many);
-    let mut rt = opened(&fake, PHONE);
-    until(&mut rt, |_| !seen_writes(&fake).is_empty());
-    assert_eq!(seen_writes(&fake).last(), Some(&140), "at the foot, the newest is seen");
-    // The owner reads further up.
-    for _ in 0..6 {
-        rt.wheel(195.0, 400.0, 400.0);
-        rt.frame(1.0 / 60.0);
-    }
-    let mut more = many.clone();
+        .collect()
+}
+
+/// Serves the standing topic with `posts` and message 141 after them, reads it, and waits until
+/// 141 is drawn.
+fn arrives(rt: &mut Runtime<State>, fake: &Fake, posts: &[(u64, i64, &str, &str)]) {
+    let mut more = posts.to_vec();
     more.push((141, 60, "coordinator", "New."));
     fake.serve("/api/topics/90", standing(&more));
     rt.update(|st, _| {
         tick(st);
     });
-    until(&mut rt, |st| {
+    until(rt, |st| {
         st.screens
             .iter()
             .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 141)))
     });
-    rt.frame(1.0 / 60.0);
-    assert!(top(&rt, "message-141") > size_of(PHONE), "message 141 is below the screen");
-    assert_eq!(seen_writes(&fake).last(), Some(&140), "the new post is not marked seen");
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+#[test]
+fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        let many = fifty();
+        serve(&fake, &many);
+        let mut rt = opened(&fake, size);
+        until(&mut rt, |_| !seen_writes(&fake).is_empty());
+        assert_eq!(seen_writes(&fake).last(), Some(&140), "{size:?}: at the foot, the newest is seen");
+        // The owner reads further up.
+        for _ in 0..12 {
+            rt.wheel(size.0 - 195.0, 400.0, 400.0);
+            rt.frame(1.0 / 60.0);
+        }
+        arrives(&mut rt, &fake, &many);
+        assert!(top(&rt, "message-141") > size_of(size), "{size:?}: message 141 is below the screen");
+        assert_eq!(seen_writes(&fake).last(), Some(&140), "{size:?}: the new post is not marked seen");
+        // The owner scrolls down to it: then it is seen.
+        for _ in 0..30 {
+            rt.wheel(size.0 - 195.0, 400.0, -400.0);
+            rt.frame(1.0 / 60.0);
+        }
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&141));
+    }
+}
+
+#[test]
+fn a_post_drawn_while_the_window_is_hidden_or_the_app_behind_is_seen_once_it_shows() {
+    for size in [PHONE, WIDE] {
+        for hidden in [true, false] {
+            let fake = Arc::new(Fake::console());
+            serve(&fake, THREE);
+            let mut rt = opened(&fake, size);
+            until(&mut rt, |_| seen_writes(&fake).last() == Some(&93));
+            // Minimised or hidden on the Mac, in the background on iPhone; or another app in front.
+            if hidden {
+                rt.update(|st, tx| crate::ui::shown(st, false, tx));
+            } else {
+                rt.window_focus(false);
+            }
+            arrives(&mut rt, &fake, THREE);
+            for _ in 0..60 {
+                rt.frame(1.0 / 60.0);
+            }
+            assert!(has(&rt, "message-141"), "{size:?} hidden={hidden}: drawn at the foot");
+            assert_eq!(
+                seen_writes(&fake).last(),
+                Some(&93),
+                "{size:?} hidden={hidden}: not seen while the owner cannot see the window"
+            );
+            if hidden {
+                rt.update(|st, tx| crate::ui::shown(st, true, tx));
+            } else {
+                rt.window_focus(true);
+            }
+            until(&mut rt, |_| seen_writes(&fake).last() == Some(&141));
+        }
+    }
+}
+
+#[test]
+fn a_post_that_arrives_at_the_foot_is_marked_seen_when_drawn() {
+    for (size, long) in [(PHONE, true), (PHONE, false), (WIDE, true)] {
+        let fake = Arc::new(Fake::console());
+        let many: Vec<(u64, i64, &str, &str)> = if long {
+            (91..=140)
+                .map(|i| (i, i as i64 - 90, "coordinator", "A line of the conversation, long enough to wrap over more than one line on a phone."))
+                .collect()
+        } else {
+            THREE.to_vec()
+        };
+        let last = many.last().unwrap().0;
+        serve(&fake, &many);
+        let mut rt = opened(&fake, size);
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&last));
+        // yardd counts the post unread until `seen` lands, and Home's nav, which holds the
+        // role's count in the sidebar, was read before it did: nav must be read again once
+        // `seen` answers, not left to Home's own 10 s clock. The count is taken before the post
+        // is read, so it holds every nav read until then.
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        until(&mut rt, |st| !home::reading(st));
+        let before = navs(&fake);
+        let mut more = many.clone();
+        more.push((last + 1, 60, "coordinator", "New."));
+        fake.serve("/api/topics/90", standing(&more));
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == last + 1))
+            })
+        });
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert_eq!(
+            seen_writes(&fake).last(),
+            Some(&(last + 1)),
+            "long={long} size={size:?}: the new post at the foot is marked seen"
+        );
+        for _ in 0..120 {
+            rt.frame(1.0 / 60.0);
+        }
+        assert!(
+            navs(&fake) > before,
+            "long={long} size={size:?}: nav is not read again after the seen tell answered"
+        );
+    }
 }
 
 #[test]

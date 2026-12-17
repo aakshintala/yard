@@ -37,10 +37,15 @@ fn laid(st: &mut State, id: u64, rect: [f32; 4]) {
 }
 
 /// Whether the conversation's newest message, as last laid out, has its foot within the list's
-/// viewport: then the owner can see it, and `yardd` is told so (console-api.md, Direct). A post
-/// off screen, or one that arrived while the owner read further up, stays unread. Checked when
-/// the message or the viewport is laid out, whichever comes second.
-pub(super) fn check(st: &mut State) {
+/// viewport while the window is on screen and the app in front: then the owner can see it, and
+/// `yardd` is told so (console-api.md, Direct; app.md, Direct). A post off screen, one that
+/// arrived while the owner read further up, or one drawn while the window was hidden or the app
+/// behind another, stays unread. Checked when the message or the viewport is laid out, whichever
+/// comes second, and when the window shows again or the app comes to the front.
+pub(crate) fn check(st: &mut State) {
+    if st.hidden || st.behind {
+        return;
+    }
     let Some(c) = find(st) else {
         return;
     };
@@ -56,7 +61,9 @@ pub(super) fn check(st: &mut State) {
 }
 
 /// Tells `yardd` the newest standing post is seen, when it has not been told. One tell is out at
-/// a time; a failed one is made again the next time the post is laid out.
+/// a time; a failed one is made again the next time the post is laid out. Once `yardd` has it,
+/// Home's nav is read again: the role's count in the sidebar and Home was read with the post
+/// still unread, and would otherwise stay up until Home's next read.
 fn mark(st: &mut State) {
     let Some(c) = find(st) else {
         return;
@@ -77,6 +84,7 @@ fn mark(st: &mut State) {
                 c.marking = false;
                 if answer.is_ok() {
                     c.marked = c.marked.max(post);
+                    home::refresh(st);
                 }
             }
         },
