@@ -349,7 +349,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-heading",
         "thread-place",
         "thread-rail",
-        "thread-actions",
+        "thread-more",
         "thread-details",
         "rail-panel",
         "rail-body",

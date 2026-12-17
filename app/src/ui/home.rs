@@ -485,7 +485,17 @@ pub(super) fn owed_row_with(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> E
         };
         super::thread::open(st, origin, id, title.clone())
     };
+    let named = t.title.clone();
+    let right = t.title.clone();
     press_row(format!("owed-{id}"), t.title.clone(), open)
+        // A long press or a right click opens the thread's ⋯; rows in lists have no swipe
+        // (console-api.md, app.md).
+        .on_long_press(move |st: &mut State, e: rune::PointerEvent, _tx: &mut rune::Tx| {
+            super::thread::menu::open_at(st, id, named.clone(), [e.window_x, e.window_y])
+        })
+        .on_secondary_press(move |st: &mut State, p: rune::PointerPress, _tx: &mut rune::Tx| {
+            super::thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
+        })
         .center_y()
         .children(owed_parts(t, nav, false, line, k))
 }

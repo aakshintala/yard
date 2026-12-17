@@ -245,12 +245,12 @@ fn copy_link_copies_the_post_number_from_a_right_click_on_the_mac() {
     rt.secondary_up(x + 40.0, y + h / 2.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "post-copy-link"), "{:?}", texts(&rt));
-    rt.click("post-copy-link");
+    assert!(has(&rt, "menu-link"), "{:?}", texts(&rt));
+    rt.click("menu-link");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.take_copy_request().map(|c| c.content().text().to_owned()).as_deref(), Some("#1"));
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "post-copy-link"), "the menu closes");
+    assert!(!has(&rt, "menu-link"), "the menu closes");
 }
 
 #[test]
@@ -267,8 +267,8 @@ fn copy_link_copies_the_post_number_from_a_long_press_on_iphone() {
     }
     rt.touch(1, rune::TouchPhase::Ended, x, y, t + 0.8);
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "post-copy-link"), "{:?}", texts(&rt));
-    rt.click("post-copy-link");
+    assert!(has(&rt, "menu-link"), "{:?}", texts(&rt));
+    rt.click("menu-link");
     rt.frame(1.0 / 60.0);
     assert_eq!(rt.take_copy_request().map(|c| c.content().text().to_owned()).as_deref(), Some("#1"));
 }
