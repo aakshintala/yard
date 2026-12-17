@@ -295,7 +295,10 @@ fn pushed_paths_reads_a_commit_another_ticket_pushed() {
     sandbox.write(&other, "src/other.rs", "x\n");
     sandbox.run(&other, &["add", "src/other.rs"]);
     sandbox.run(&other, &["commit", "--quiet", "-m", "t-8: code"]);
-    sandbox.run(&other, &["push", "--quiet", "origin", "HEAD:refs/heads/yard/t-8"]);
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "HEAD:refs/heads/yard/t-8"],
+    );
     let pushed = sandbox.run(&other, &["rev-parse", "HEAD"]);
     let paths = sandbox.git.pushed_paths(&worktree, pushed.trim()).unwrap();
     assert_eq!(paths, vec!["src/other.rs".to_string()]);
