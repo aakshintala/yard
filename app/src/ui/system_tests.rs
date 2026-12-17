@@ -1209,7 +1209,7 @@ fn lost_write(
 fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet() {
     let (_, mut rt) = lost_write(
         SYSTEM,
-        "/api/actions/pause",
+        "POST /api/actions/pause",
         PAUSED,
         true,
         &["system-more", "system-menu-pause", "pause-go"],
@@ -1228,7 +1228,7 @@ fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet(
 fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
     let (_, mut rt) = lost_write(
         PAUSED,
-        "/api/actions/resume",
+        "POST /api/actions/resume",
         SYSTEM,
         true,
         &["system-resume"],
@@ -1242,7 +1242,7 @@ fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
 fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
     let (_, rt) = lost_write(
         SYSTEM,
-        "/api/actions/pause",
+        "POST /api/actions/pause",
         SYSTEM,
         false,
         &["system-more", "system-menu-pause", "pause-go"],

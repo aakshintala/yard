@@ -366,7 +366,7 @@ fn a_confirm_that_was_taken_but_whose_reply_was_lost_shows_its_state_and_not_not
     let fake = Arc::new(Fake::console());
     fake.lose_writes(true);
     fake.after_write(
-        "/api/decisions/D-131-1/confirm",
+        "POST /api/decisions/D-131-1/confirm",
         "/api/system",
         system_with("used"),
     );
@@ -383,7 +383,7 @@ fn a_confirm_that_was_taken_but_whose_reply_was_lost_shows_its_state_and_not_not
     let fake = Arc::new(Fake::console());
     fake.lose_writes(true);
     fake.after_write(
-        "/api/decisions/D-131-1/retract",
+        "POST /api/decisions/D-131-1/retract",
         "/api/system",
         system_with("retracted"),
     );

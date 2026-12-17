@@ -80,6 +80,8 @@ pub struct Fake {
     /// What a stored write changes, as `(write, path, body)`: once a write to `write` is
     /// stored, `body` is served at `path` from then on. Any other write changes nothing.
     after: Mutex<Vec<(String, String, String)>>,
+    /// The URL of each write once its after-pages were served: see [`Fake::handled`].
+    handled: Mutex<Vec<String>>,
     /// The challenges given and not yet used, by id: the path and body each was asked for.
     issued: Mutex<HashMap<String, (String, String)>>,
     /// Every challenge asked for, as `(path, body)`.
@@ -128,6 +130,7 @@ impl Fake {
             writes: Mutex::new((200, "{\"ok\":true}".into())),
             lost: Mutex::new(None),
             after: Mutex::default(),
+            handled: Mutex::default(),
             issued: Mutex::default(),
             challenged: Mutex::default(),
             assertion: Mutex::new(false),
@@ -293,9 +296,9 @@ impl Fake {
         self.writes_held.1.notify_all();
     }
 
-    /// From now on, when a write to `write` (a path, as `/api/topics`) is stored, serve `body` at
-    /// `path`, as the console's read would then answer. Writes to other paths, such as a page's
-    /// own `/seen`, change nothing.
+    /// From now on, when a write named `write` (its method and path, as `POST /api/topics`) is
+    /// stored, serve `body` at `path`, as the console's read would then answer. Any other write,
+    /// such as a page's own `/seen` or a `DELETE` of the same path, changes nothing.
     pub fn after_write(&self, write: &str, path: &str, body: impl Into<String>) {
         self.after
             .lock()
@@ -325,6 +328,12 @@ impl Fake {
     }
 
     /// Every write: its method, URL and body.
+    /// The URLs of the writes the console has finished taking in, after-pages served: unlike
+    /// [`Fake::written`], which a write joins as it arrives.
+    pub fn handled(&self) -> Vec<String> {
+        self.handled.lock().unwrap().clone()
+    }
+
     pub fn written(&self) -> Vec<(Method, String, Vec<u8>)> {
         self.written.lock().unwrap().clone()
     }
@@ -707,10 +716,16 @@ impl Fake {
             });
         }
         for (write, read, body) in self.after.lock().unwrap().clone() {
-            if write == path {
+            let verb = if method == Method::Delete {
+                "DELETE"
+            } else {
+                "POST"
+            };
+            if write == format!("{verb} {path}") {
                 self.serve(&read, body);
             }
         }
+        self.handled.lock().unwrap().push(url.to_owned());
         let mut held = self.writes_held.0.lock().unwrap();
         while *held {
             held = self.writes_held.1.wait(held).unwrap();

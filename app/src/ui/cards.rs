@@ -1796,7 +1796,7 @@ mod tests {
         t["owes"] = json!([]);
     }
 
-    const ANSWER: &str = "/api/questions/18/answer";
+    const ANSWER: &str = "POST /api/questions/18/answer";
     /// What `GET /api/topics/{id}` really gives for a waiting permission request: a thread the
     /// server's own test wrote (`yard/src/service/console/tests/topics.rs`).
     const SERVER_PERMISSION: &str = include_str!(concat!(
