@@ -460,7 +460,7 @@ impl Drop for Yard {
 
 /// An address on loopback no one listens on now. Another process may take it
 /// before yardd does; `Yard::start_with` tries another then.
-fn free_address() -> String {
+pub fn free_address() -> String {
     let port = std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()

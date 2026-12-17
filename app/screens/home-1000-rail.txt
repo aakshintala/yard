@@ -1,40 +1,44 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
-side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
-needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
-- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
-- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
-- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
-side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
-side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
@@ -48,11 +52,14 @@ thread-bar "" 300 28 700 48 bg=#e0e0e0 ink=#202020
 back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 368 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 424 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
-thread-rail "" 933 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 979 46 5 12 bg=#e0e0e0 ink=#806000
+thread-rail "" 893 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 939 46 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 951 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 963 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 300 76 700 560 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -236 668 16 empty
 - "Wed 2 Dec 2026" 606 -208 88 12 empty
+- "Reply" 301 211 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 354 -180 74 20 empty
 - "12:10" 434 -176 26 12 empty
 - "Asks you" 366 -146 606 12 empty
@@ -81,5 +88,11 @@ thread-top "" 316 -236 668 16 empty
 - "A, Create them now" 378 500 582 20 bg=#e0e0e0 ink=#202020
 - "B, Create each repo when its task first runs" 378 542 582 20 bg=#e0e0e0 ink=#202020
 - "C, Create the first 5 now and the rest later" 378 584 582 20 bg=#e0e0e0 ink=#202020
+- "+1" 760 -200 14 20 empty
+- "👍" 800 -200 9 20 empty
+- "👀" 835 -200 9 20 empty
+- "☺+" 869 -200 17 20 empty
+- "↪" 913 -200 15 20 empty
+- "⋮" 953 -200 9 20 empty
 reply "" 320 695 660 51 bg=#e0e0e0 ink=#808080
 send "" 936 746 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

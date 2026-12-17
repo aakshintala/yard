@@ -899,6 +899,7 @@ fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..merge_checked(&world)
     };
@@ -942,6 +943,7 @@ fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..merge_checked(&world)
     };

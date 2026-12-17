@@ -210,6 +210,7 @@ impl World {
         config.repos.get_mut(REPO).unwrap().pipeline = self.pipelines.setting.clone();
         Conductor {
             fresh: None,
+            hosts: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -355,6 +356,9 @@ fn done() -> Report {
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
 
+#[path = "end_to_end/diagnose_hosts.rs"]
+mod diagnose_hosts;
+
 #[path = "end_to_end/ceilings_clamp.rs"]
 mod ceilings_clamp;
 
@@ -407,6 +411,9 @@ use receipts::{
     failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
     unpark_ruling, unparked_after_a_repair_that_changed_nothing,
 };
+
+#[path = "end_to_end/split_receipts.rs"]
+mod split_receipts;
 
 #[path = "end_to_end/ruled_parks.rs"]
 mod ruled_parks;

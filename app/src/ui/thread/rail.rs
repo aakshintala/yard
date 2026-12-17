@@ -5,11 +5,11 @@
 //!
 //! From 900 points the rail is a 360 point panel that drops under the thread's bar from its own
 //! glyph there, and closes on the glyph, Escape or a press outside it (app.md, On the Mac). Under
-//! 900 it is the first line of the thread's ⋯ sheet, which then shows the rail in full.
+//! 900 it is the first line of the thread's ⋯ menu, which opens the rail as a sheet.
 
 use rune::{Cx, El, Icon, ScrollSpec, Tx, col, el, icon, row, text};
 use rune_kit::{
-    IconButton, IconButtonVariant, Kit, Popover, Sheet, SheetDetent, SheetState,
+    IconButton, IconButtonVariant, Kit, MenuItem, Popover, Sheet, SheetDetent, SheetState,
 };
 
 use super::{Read, Thread};
@@ -20,12 +20,6 @@ use crate::ui::{Screen, State, WIDE, cards};
 static PANEL: Icon = Icon::svg(
     "thread-panel",
     r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16"/></svg>"#,
-);
-
-/// ⋯: the thread's actions.
-static MORE: Icon = Icon::svg(
-    "thread-more",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M5 12h.01M12 12h.01M19 12h.01"/></svg>"#,
 );
 
 /// A thread row's chevron.
@@ -209,31 +203,15 @@ fn count(waiting: usize, k: &Kit) -> Option<El> {
     })
 }
 
-/// The control in the thread's bar: from 900 points the rail's glyph; under it ⋯, whose sheet's
-/// first line opens the rail. Nothing when the rail would be empty.
+/// The control in the thread's bar, from 900 points: the rail's glyph, before the ⋯. Nothing
+/// when the rail would be empty, and under 900, where [`details_item`] is the ⋯'s first line.
 pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) -> Option<El> {
     let rail = Rail::of(thread, false);
-    if rail.is_empty() {
+    if rail.is_empty() || !wide {
         return None;
     }
     let id = t.id;
     let open = t.rail_open;
-    if !wide {
-        return Some(
-            IconButton::new(&MORE)
-                .variant(IconButtonVariant::Ghost)
-                .side(44.0)
-                .help("Thread actions")
-                .on_press(move |st: &mut State| {
-                    st.rail.details = false;
-                    st.rail.panel = Some(id);
-                    drop(st.rail.sheet.open_at(SheetDetent::Medium));
-                })
-                .build(k)
-                .key("thread-actions")
-                .label("Thread actions"),
-        );
-    }
     let button = IconButton::new(&PANEL)
         .variant(IconButtonVariant::Ghost)
         .side(44.0)
@@ -253,6 +231,43 @@ pub(super) fn control(t: &Thread, thread: &client::Thread, wide: bool, k: &Kit) 
         .label(name(rail.waiting));
     let trigger = row().center_y().gap(2.0).child(button).children(count(rail.waiting, k));
     Some(Popover::new("thread-rail-panel").trigger(trigger).open(open).build_trigger(k))
+}
+
+/// The first line of thread `id`'s ⋯ under 900 points, "Thread details" with the count of
+/// "Waiting on you": nothing from 900, or when the rail would be empty.
+pub(super) fn details_label(st: &State, id: u64) -> Option<String> {
+    if st.width.get() >= WIDE {
+        return None;
+    }
+    let open = st.nav.entries();
+    let thread = st.screens.iter().filter(|(i, _)| open.contains(i)).find_map(|(_, s)| match s {
+        Screen::Thread(t) if t.id == id => match &t.read {
+            Read::Ready(th) => Some(&**th),
+            _ => None,
+        },
+        _ => None,
+    })?;
+    let rail = Rail::of(thread, false);
+    (!rail.is_empty()).then(|| name(rail.waiting))
+}
+
+/// Opens thread `id`'s rail as a sheet, from the ⋯.
+pub(super) fn open_details(st: &mut State, id: u64) {
+    st.acts.thread.close();
+    st.rail.details = true;
+    st.rail.panel = Some(id);
+    drop(st.rail.sheet.open_at(SheetDetent::Large));
+}
+
+/// Under 900 points, the first line of thread `id`'s ⋯ menu: "Thread details", which opens the
+/// rail as a sheet. Nothing from 900, or when the rail would be empty.
+pub(super) fn details_item(st: &State, id: u64) -> Option<MenuItem> {
+    let label = details_label(st, id)?;
+    Some(
+        MenuItem::new(label)
+            .key("thread-details")
+            .on_select(move |st: &mut State| open_details(st, id)),
+    )
 }
 
 /// Marks the thread screen `id` as showing its panel, so its glyph reads as expanded.
@@ -613,7 +628,7 @@ mod tests {
         served(&fake);
         let mut rt = opened(&fake, PHONE, 500);
         assert!(!has(&rt, "thread-rail"), "no panel glyph under 900");
-        rt.click("thread-actions");
+        rt.click("thread-more");
         rt.frame(1.0 / 60.0);
         let line = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("thread-details"));
         assert_eq!(line.and_then(|e| e.label).as_deref(), Some("Thread details, 2 waiting on you"));

@@ -811,36 +811,9 @@ impl Server {
     }
 
     /// Why `ticket` may not be marked `host:<host>`, or `None` when it may
-    /// (identities.md section 3): a host not in `[hosts]`, and, for a host
-    /// whose worker has said what it takes, a repo it does not list or an
-    /// `outside` ticket for a host that takes only marked tickets.
+    /// ([`dispatcher::mark_refusal`]).
     fn host_mark_refusal(&self, host: &str, ticket: &crate::store::Ticket) -> Option<String> {
-        let config = self.config.get();
-        if !config.hosts.contains_key(host) {
-            return Some(format!("host {host} is not in yardd's [hosts]"));
-        }
-        // A worker's repos and `only_marked` are known once it has sent
-        // its `capacity`; a host in this process lists every repo.
-        let heard = !config.remote(host)
-            || self
-                .shared
-                .workers
-                .get(host)
-                .and_then(|connection| connection.capacity())
-                .is_some();
-        if !heard {
-            return None;
-        }
-        if !dispatcher::serves(&config, &self.shared, host, &ticket.repo) {
-            return Some(format!("{host} does not list {}", ticket.repo));
-        }
-        if ticket.outside && dispatcher::only_marked(&config, &self.shared, host) {
-            return Some(format!(
-                "{host} takes only marked tickets, and {}'s text came from outside the team",
-                ticket.id
-            ));
-        }
-        None
+        dispatcher::mark_refusal(&self.config.get(), Some(&self.shared), host, ticket)
     }
 
     /// `yard ticket new --host <name>`: the ticket filed and marked in one

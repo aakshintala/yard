@@ -133,11 +133,20 @@ pub(super) fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
     if let Some(files) = files {
         body = body.child(if alone && !r.root_more { foot(files) } else { files });
     }
+    let at = crate::ui::post_actions::At {
+        thread: r.id,
+        post: r.id,
+        entry: true,
+        root: false,
+    };
+    if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
+        body = body.child(chips);
+    }
     if let Some(line) = replies(r, nav, k) {
         body = body.child(line);
     }
     let title = r.title.clone();
-    row()
+    let entry = row()
         .key(format!("entry-{id}"))
         .w_full()
         .px(16.0)
@@ -158,7 +167,8 @@ pub(super) fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
             }
         })
         .child(mark_of(nav, &from, 28.0, k))
-        .child(body)
+        .child(body);
+    crate::ui::post_actions::wrap(at, r.title.clone(), entry, k)
 }
 
 pub(super) fn day_line(words: String, k: &Kit) -> El {
