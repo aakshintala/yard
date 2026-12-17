@@ -64,6 +64,7 @@ mod finding;
 mod live;
 mod park;
 mod roles;
+mod stats;
 mod stop;
 mod thread_export;
 mod ticket_args;
@@ -77,6 +78,7 @@ pub use finding::FindingCommand;
 pub use live::*;
 pub use park::*;
 pub use roles::*;
+pub use stats::StatsCommand;
 pub use stop::*;
 pub use thread_export::export_topic;
 pub use ticket_args::*;
@@ -526,6 +528,11 @@ pub enum Command {
         #[command(subcommand)]
         command: FlakeCommand,
     },
+    /// Measures read from the store (`docs/design/pipeline.md`, section 6).
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
@@ -719,7 +726,8 @@ fn reads_only(command: &Command) -> bool {
         | Command::Waits(_)
         | Command::Query(_)
         | Command::Search { .. }
-        | Command::Pipeline { .. } => true,
+        | Command::Pipeline { .. }
+        | Command::Stats { .. } => true,
         Command::Status(StatusArgs { role, .. }) => role.is_none(),
         Command::Ticket { command } => {
             matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
@@ -1716,6 +1724,7 @@ pub fn execute_store_on(
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
+        Command::Stats { command } => stats::stats_command(command, store, config),
         Command::Flake {
             command: FlakeCommand::List,
         } => flake_list(store),
