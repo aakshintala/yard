@@ -78,7 +78,8 @@
 # t-955: grew 1992 -> 1993 lines
 1993 yard/docs/design/console-api.md
 # t-929: Tags and Subscriptions say --to, repeatable, with --tag accepted for one release
-1999 yard/docs/design/console-api.md
+# t-955: grew 1999 -> 2000 lines
+2000 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 # t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
 1828 yard/docs/design/console-api.md
