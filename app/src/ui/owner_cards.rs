@@ -8,7 +8,7 @@
 use std::sync::Arc;
 
 use rune::{El, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{ButtonVariant, Kit};
 
 use super::channel::{self, Place};
 use super::thread::{Read, Thread};
@@ -151,13 +151,14 @@ fn effect(words: String, k: &Kit) -> El {
         .w_full()
 }
 
+/// A card's button. Its label wraps at a large text size: a post's swipe row clips what runs
+/// past the post's side.
 fn control(label: String, key: String, press: impl Fn(&mut State) + 'static, k: &Kit) -> El {
-    row().child(
-        Button::new(label)
-            .variant(ButtonVariant::Outline)
-            .on_press(press)
-            .build(k)
-            .key(key),
+    row().min_w(0.0).child(
+        super::wrapping(label, k, |b| {
+            b.variant(ButtonVariant::Outline).on_press(press)
+        })
+        .key(key),
     )
 }
 

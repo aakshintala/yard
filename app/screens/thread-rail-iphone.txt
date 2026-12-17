@@ -3,22 +3,26 @@ thread-bar "" 0 0 390 48 bg=#c0c0c0 ink=#202020
 back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
 thread-heading "Thread" 68 14 48 21 bg=#c0c0c0 ink=#202020
 thread-place "#fiber-cutover" 124 14 88 20 bg=#c0c0c0 ink=#404040 label="#fiber-cutover"
-thread-actions "" 330 2 44 44 bg=#c0c0c0 ink=#202020 label="Thread actions"
+thread-more "" 341 12 33 24 bg=#c0c0c0 ink=#202020 label="Thread actions"
+- "⋯" 353 14 9 20 bg=#c0c0c0 ink=#202020
 thread-posts "" 0 48 390 658 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -489 358 44 empty
 thread-continues "Continues The box's first week." 16 -477 358 12 empty
 thread-continued-in "Continued in The third worker." 16 -461 358 12 empty
 - "Wed 2 Dec 2026" 151 -433 88 12 empty
+- "Reply" 1 -382 29 12 empty
 mark-owner "" 16 -405 28 28 empty
 - "Y" 26 -397 8 12 empty
 - "You" 54 -405 24 20 empty
 - "10:00" 84 -401 28 12 empty
 - "Can the merge queue run on the box now, or is the box still too small?\u{a0}\u{e000}" 54 -383 320 45 empty
 - "Surveyor put this in Fiber cutover and added flywheel." 16 -332 358 12 empty
+- "Reply" 39 -282 29 12 empty
 - "Flywheel" 54 -304 56 20 empty
 - "10:09" 116 -300 28 12 empty
 - "Most of a merge is waiting on tests, and the box runs those as fast as the Mac." 54 -282 320 45 empty
 - "Flywheel recorded your answer: \"Install it on the box.\nThen restart the queue, and tell me when the first lane has picked up a ticket from the new queue. If it does not pick one up within the hour, stop it.\"" 16 -231 358 48 empty
+- "Reply" 39 -29 29 12 empty
 - "Flywheel" 54 -167 56 20 empty
 - "10:15" 116 -163 26 12 empty
 question-34 "" 54 -145 320 277 bg=#e0e0e0 ink=#202020

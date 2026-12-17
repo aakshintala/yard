@@ -65,11 +65,14 @@ thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#eval" 884 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
-thread-rail "" 1133 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1179 46 5 12 bg=#e0e0e0 ink=#806000
+thread-rail "" 1093 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1139 46 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 1151 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 760 76 440 560 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -460 408 16 empty
 - "Wed 2 Dec 2026" 936 -432 88 12 empty
+- "Reply" 761 99 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Coordinator" 814 -404 74 20 empty
 - "12:10" 894 -400 26 12 empty
 - "Asks you" 826 -370 346 12 empty
