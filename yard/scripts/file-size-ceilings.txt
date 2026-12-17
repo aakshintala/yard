@@ -1706,3 +1706,11 @@
 1600 yard/src/worker/protocol.rs
 # t-914 a rollback keeps a commit made since the move
 1582 yard/tests/end_to_end/adoption_and_notes.rs
+# t-914 adopt from another clone
+1981 yard/src/ports/git/fake.rs
+# t-914 adopt from another clone
+1578 yard/src/ports/git/live/port.rs
+# t-914 adopt from another clone
+1611 yard/src/worker/protocol.rs
+# t-914 adopt from another clone
+1922 yard/src/worker/runner.rs
