@@ -240,6 +240,11 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::Reset { worktree, to })
     }
 
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        let to = to.clone();
+        self.in_worktree(worktree, |worktree| GitCall::ResetKeep { worktree, to })
+    }
+
     fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::StrayPaths { worktree })
     }
