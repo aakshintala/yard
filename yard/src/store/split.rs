@@ -19,20 +19,22 @@ pub const SLICES: std::ops::RangeInclusive<usize> = 2..=3;
 /// What is wrong with a questions form's `estimate` and `split`, against the
 /// repo's `split_lines`: a split needs 2 or 3 slices, each a non-blank
 /// `title`, `body` and `leaves`, and only an estimate over `split_lines`
-/// has one; an estimate over it on a ticket no split filed must have one.
+/// has one. Questions asked park first and split once answered; a completed
+/// form (no questions) on a ticket no split filed must carry an `estimate`,
+/// and over `split_lines` it must have a split.
 /// A slice is never split again.
 pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> {
     let estimate = form["estimate"].as_u64();
     let split = &form["split"];
     let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
     let over = estimate.is_some_and(|lines| lines > u64::from(split_lines));
+    let asking = form["questions"]
+        .as_array()
+        .is_some_and(|asked| !asked.is_empty());
     let mut faults = Vec::new();
     if given {
         faults.extend(slice_faults(split));
-        if form["questions"]
-            .as_array()
-            .is_some_and(|asked| !asked.is_empty())
-        {
+        if asking {
             faults.push(
                 "`split`: not with `questions`: ask them, and split once they are answered"
                     .to_string(),
@@ -48,7 +50,12 @@ pub fn split_faults(form: &Value, split_lines: u32, slice: bool) -> Vec<String> 
                 "`split`: only with an `estimate` over split_lines ({split_lines})"
             ));
         }
-    } else if over && !slice {
+    } else if !slice && !asking && estimate.is_none() {
+        faults.push(
+            "`estimate`: required: the lines you expect the change to add plus delete"
+                .to_string(),
+        );
+    } else if over && !slice && !asking {
         faults.push(format!(
             "`split`: required: the estimate of {} lines is over split_lines ({split_lines}); \
              split the ticket into 2 or 3 slices",
@@ -205,7 +212,13 @@ mod tests {
         assert!(split_faults(&over, 800, false)[0].contains("required"));
         assert!(split_faults(&over, 800, true).is_empty());
         assert!(split_faults(&json!({"questions": [], "estimate": 800}), 800, false).is_empty());
-        assert!(split_faults(&json!({"questions": []}), 800, false).is_empty());
+        assert!(split_faults(&json!({"questions": []}), 800, true).is_empty());
+        let missing = split_faults(&json!({"questions": []}), 800, false);
+        assert!(missing[0].contains("`estimate`: required"), "{missing:?}");
+        // Unresolved questions park first, even with an estimate over the limit.
+        let asking = json!({"questions": ["Which API?"], "estimate": 1200});
+        assert!(split_faults(&asking, 800, false).is_empty());
+        assert!(split_faults(&json!({"questions": ["Which?"]}), 800, false).is_empty());
         let split = json!({"estimate": 1200, "split": [slice("a"), slice("b"), slice("c")]});
         assert!(split_faults(&split, 800, false).is_empty());
     }

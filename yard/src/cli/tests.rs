@@ -604,7 +604,7 @@ fn pass(world: &World, jobs: &dyn JobRunner) -> Result<Output, CliError> {
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 prompt=$(head -n 1)
 case "$prompt" in
-*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
+*yard-questions*) text='```yard-questions\n{\"questions\": [], \"estimate\": 100}\n```\nSTATUS: DONE' ;;
 *) echo built > widget.txt; text='Built.\n\nSTATUS: DONE' ;;
 esac
 printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"$text\"}"
