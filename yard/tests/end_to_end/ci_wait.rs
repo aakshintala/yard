@@ -204,7 +204,7 @@ fn each_job_is_named_the_repo_docs_its_step_labels_and_diff_call_for() {
     // A named file main does not have is left out.
     world.git.set_not_on_main(&["docs/gone.md"]);
     let mut conductor = world.conductor("lane-a");
-    conductor.config.docs = toml::from_str(
+    conductor.repo_mut().docs = toml::from_str(
         r#"
         always = ["AGENTS.md", "docs/gone.md"]
         by_step = { build = ["docs/code-quality.md"] }
@@ -461,7 +461,7 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Passed);
     let mut conductor = world.conductor("lane-a");
-    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
+    conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
 
     // `ci` passed and `late` is not listed yet: CI is not green.
     let pending = Outcome::Wait {
@@ -489,8 +489,8 @@ fn a_required_check_github_has_not_created_yet_is_pending_until_it_passes() {
 /// also requires to merge.
 fn draft_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.required_checks = vec!["ci".to_string(), "late".to_string()];
-    conductor.config.pull_requests = yard::config::PullRequests {
+    conductor.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
+    conductor.repo_mut().pull_requests = yard::config::PullRequests {
         draft: true,
         labels: vec!["yard".to_string()],
         draft_checks: vec!["ci".to_string()],
@@ -565,7 +565,7 @@ fn a_pr_that_is_ready_on_github_is_judged_on_the_required_checks_whatever_yards_
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
     let mut conductor = draft_conductor(&world);
-    conductor.config.pull_requests.draft_checks = vec!["ci-draft".to_string()];
+    conductor.repo_mut().pull_requests.draft_checks = vec!["ci-draft".to_string()];
 
     let report = conductor.run(ticket).unwrap();
     assert!(
@@ -1042,7 +1042,7 @@ fn a_stale_head_read_with_no_worktree_and_no_pushed_branch_parks() {
 
 fn hinted_conductor<'a>(world: &'a World, hints: &[(&str, &str)]) -> Conductor<'a> {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.environment_hints = hints
+    conductor.repo_mut().environment_hints = hints
         .iter()
         .map(|(pattern, hint)| yard::config::EnvironmentHint {
             pattern: pattern.to_string(),
@@ -1136,7 +1136,7 @@ fn a_park_whose_text_matches_an_environment_hint_records_the_hint_in_seen() {
             .jobs
             .script(JobKind::Check, JobState::Failed, JobOutput::None);
         let mut conductor = world.conductor("lane-a");
-        conductor.config.environment_hints = hints;
+        conductor.repo_mut().environment_hints = hints;
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
             panic!("expected a park");
         };

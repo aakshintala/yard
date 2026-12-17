@@ -74,7 +74,7 @@ fn a_recovered_build_keeps_the_node_it_was_sent_for_when_the_config_renamed_it()
     world.git.set_head(sha("B"));
     world.git.leave_unchanged();
     let mut conductor = world.conductor("lane-a");
-    conductor.config.pipelines = build_named("forge");
+    use_pipelines(&mut conductor, build_named("forge"));
 
     conductor.run(ticket).unwrap();
 
@@ -127,7 +127,7 @@ fn a_build_reattached_to_after_a_rename_keeps_the_node_it_was_sent_for() {
     world.git.leave_unchanged();
     // The daemon restarts on a config that names the node `forge`.
     let mut conductor = world.conductor("lane-a");
-    conductor.config.pipelines = build_named("forge");
+    use_pipelines(&mut conductor, build_named("forge"));
 
     conductor.run(ticket).unwrap();
 
@@ -171,7 +171,7 @@ pub(super) fn drive_on(
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.pipelines = pipelines;
+    use_pipelines(&mut conductor, pipelines);
     drive_with(world, &conductor, ticket)
 }
 
@@ -647,7 +647,7 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
 /// runs (move.md, "A second review for named paths").
 pub(super) fn second_review_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.second_review = Some(yard::config::SecondReviewGate {
+    conductor.repo_mut().second_review = Some(yard::config::SecondReview {
         paths: vec!["crates/loop/src/reviewer".to_string()],
         check_paths: vec!["scripts/check".to_string()],
         role: "surveyor".to_string(),
@@ -909,7 +909,7 @@ fn an_approval_by_a_role_the_repo_dropped_does_not_stop_the_second_review() {
         vec![entry("b-1", "b"), entry("c-1", "c")],
     );
     let mut flywheel = second_review_conductor(&world);
-    flywheel.config.second_review.as_mut().unwrap().role = "flywheel".to_string();
+    flywheel.repo_mut().second_review.as_mut().unwrap().role = "flywheel".to_string();
     assert_eq!(drive_with(&world, &flywheel, ticket), Outcome::Done);
 
     assert_eq!(review_models(&world, ticket), ["b-1", "c-1"]);

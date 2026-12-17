@@ -174,6 +174,18 @@ pub enum CacheCall {
     /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
     /// asks the runner, which can.
     Guards,
+    /// Expire the build of `job` that held slot `slot` of `repo` past its
+    /// deadline (D-848-1): kill its command's group, `group` when the slot
+    /// holds no group file, and set its directory aside when a process is
+    /// left. `started_ms` is when the command started: a group whose leader
+    /// started later is another command. The reply is an `Expired`.
+    Expire {
+        repo: String,
+        slot: u32,
+        group: Option<u32>,
+        job: String,
+        started_ms: Option<i64>,
+    },
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -256,6 +268,11 @@ pub enum GitCall {
         head: CommitSha,
     },
     Reset {
+        worktree: Worktree,
+        to: CommitSha,
+    },
+    /// [`crate::ports::git::Git::reset_keep`].
+    ResetKeep {
         worktree: Worktree,
         to: CommitSha,
     },
@@ -367,6 +384,15 @@ pub enum GitCall {
         path: String,
         quotes: Vec<String>,
     },
+    MainDir {
+        worktree: Worktree,
+        dir: String,
+    },
+    DirAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        dir: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -451,6 +477,7 @@ impl GitCall {
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::ResetKeep { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
             | GitCall::MoveBranch { worktree, .. }
@@ -475,6 +502,8 @@ impl GitCall {
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::MainDir { worktree, .. }
+            | GitCall::DirAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -1395,6 +1424,19 @@ mod tests {
             Message::Cache {
                 id: 7,
                 call: CacheCall::Guards,
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 8,
+                call: CacheCall::Expire {
+                    repo: "o/r".to_string(),
+                    slot: 2,
+                    group: Some(4242),
+                    job: "t-1-build-1".to_string(),
+                    started_ms: Some(1_000),
+                },
             },
             "cache",
         );

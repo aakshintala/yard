@@ -1,0 +1,449 @@
+//! The `fix_ci` job: a CI failure that stood after `wait_ci`'s rerun goes
+//! to a fix at once, with only the new failures, bounded rounds and one
+//! more rerun for a suspected flake (ci-throughput.md, section 3).
+
+use super::super::position::CiFailure;
+use super::*;
+use crate::store::earlier_handoffs_section;
+
+/// The brief section a `fix_ci` job is added, in the briefs dir:
+/// `{{commit}}`, `{{round}}`, `{{rerun}}`, `{{cause_first}}`, `{{logs}}`
+/// and `{{earlier}}`.
+pub const FIX_CI_BRIEF: &str = "fix-ci.md";
+
+/// The round from which a `fix_ci` job must show the cause before any
+/// change.
+const CAUSE_FIRST_ROUND: u32 = 3;
+
+impl Conductor<'_> {
+    /// [`Self::fix_step`] for a `fix_ci` node: the job is sent `failure`'s
+    /// checks and their logs. A job that ends `blocked` with kind `flake`
+    /// has CI rerun once more on the same commit; a pass records
+    /// `flake.seen`, a failure starts the next round.
+    pub(super) fn fix_ci_step(
+        &self,
+        at: StepRun<'_>,
+        brief: String,
+        failure: &CiFailure,
+    ) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            run,
+            facts,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let commit = failure.commit.clone();
+        // A suspected flake whose rerun GitHub did not take yet: ask again,
+        // with no new job (its round is counted).
+        if facts.flake_owed.as_ref() == Some(&commit) {
+            return self.request_rerun(ticket, facts, &commit, failure.checks.clone());
+        }
+        let round = facts.fix_ci_rounds + 1;
+        let section = self.fix_ci_brief(ticket, failure, round)?;
+        let brief = format!("{brief}\n\n{section}");
+        let spec = self.step_spec(at, JobKind::Fix, worktree, brief, Vec::new())?;
+        let (job, result) = loop {
+            let ran = self.run_job(step, run, &spec, None, true);
+            // A job that ended blocked parks for its taker; the round it
+            // spent counts all the same, and the failure stands for the next.
+            if let Err(Halt::Park(report)) = &ran {
+                self.record_blocked_round(ticket.id, report.reason)?;
+            }
+            let (job, state, result, retried) = ran?;
+            if retried {
+                continue;
+            }
+            match (state, &result.output) {
+                (JobState::Succeeded, _) => break (job, result),
+                (JobState::Failed, JobOutput::Flake { what }) => {
+                    return self.flake_rerun(ticket, facts, job, &commit, what.clone());
+                }
+                _ => return Err(self.job_failed(step, &spec, result)?),
+            }
+        };
+        let head = match self.git.changed(worktree)? {
+            true => {
+                let message = format!("{}: fix CI, round {round}", ticket.id);
+                self.commit_job_work(ticket.id, job, worktree, &message)?
+            }
+            false => self.git.current_head(worktree)?,
+        };
+        self.save_wip(ticket.id, job)?;
+        let event = Event::Fixed {
+            job,
+            commit: head,
+            round,
+            report: Some(result.log),
+            findings: Vec::new(),
+            unclaimed: Vec::new(),
+            evidence_notes: Vec::new(),
+            claims: Vec::new(),
+            node: self.job_node(ticket, facts, Step::Fix, Brief::FixCi),
+        };
+        Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// A `fix_ci` job that ended `blocked` and parked (`environment`,
+    /// `denied`, or `main_red` and `other`, which park as a failed job)
+    /// is a round: `fix_ci.blocked` names the newest job and its kind. A
+    /// park of a job that recorded no `blocked` end records nothing.
+    fn record_blocked_round(&self, ticket: TicketId, reason: ParkReason) -> Result<(), Halt> {
+        if !matches!(
+            reason,
+            ParkReason::Environment | ParkReason::Denied | ParkReason::JobFailed
+        ) {
+            return Ok(());
+        }
+        let Some(job) = self.store.jobs(ticket)?.into_iter().last() else {
+            return Ok(());
+        };
+        let handoff = self.store.handoff(job.id)?;
+        let kind = match (&handoff, reason) {
+            (Some(handoff), _) if handoff.outcome == "blocked" => handoff.form["blocked"]["kind"]
+                .as_str()
+                .unwrap_or("other")
+                .to_string(),
+            (_, ParkReason::Environment) => "environment".to_string(),
+            (_, ParkReason::Denied) => "denied".to_string(),
+            _ => return Ok(()),
+        };
+        let event = Event::FixCiBlocked { job: job.id, kind };
+        self.append_all(ticket, &[event])
+    }
+
+    /// `events` in one write, held by this conductor.
+    fn append_all(&self, ticket: TicketId, events: &[Event]) -> Result<(), Halt> {
+        let rows = events
+            .iter()
+            .map(|event| event.to_record())
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(StoreError::Json)
+            .map_err(ConductorError::from)?;
+        self.store
+            .append_held_all(self.held(ticket), &rows)
+            .map_err(ConductorError::from)?;
+        Ok(())
+    }
+
+    /// A `fix_ci` job's suspected flake: CI's failed jobs run once more on
+    /// `commit`, outside `wait_ci`'s own rerun. The round counts as soon as
+    /// the job ends, before GitHub is asked, so a refusal, a wait or a stop
+    /// leaves it counted and the rerun owed. A commit already rerun for a
+    /// flake is not rerun again: its failure stands and starts the next
+    /// round, told the rerun failed.
+    fn flake_rerun(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        job: JobId,
+        commit: &CommitSha,
+        what: String,
+    ) -> Result<(), Halt> {
+        let suspected = Event::FlakeSuspected {
+            job,
+            commit: commit.clone(),
+            what,
+        };
+        if facts.flake_rerun.as_ref() == Some(commit) {
+            let (checks, new) = facts
+                .ci_failure
+                .as_ref()
+                .map(|failure| (failure.checks.clone(), failure.new.clone()))
+                .unwrap_or_default();
+            let again = Event::CiFailed {
+                commit: commit.clone(),
+                checks,
+                rerun_failed: true,
+                new,
+            };
+            return self.append_all(ticket.id, &[suspected, again]);
+        }
+        self.append_all(ticket.id, &[suspected])?;
+        let checks = facts
+            .ci_failure
+            .as_ref()
+            .map(|failure| failure.checks.clone())
+            .unwrap_or_default();
+        self.request_rerun(ticket, facts, commit, checks)
+    }
+
+    /// Ask GitHub to rerun the failed jobs on `commit` for a suspected
+    /// flake whose round is recorded. Until GitHub takes the request the
+    /// rerun stays owed (`flake_owed`): the next pass asks again and starts
+    /// no fix job.
+    fn request_rerun(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        commit: &CommitSha,
+        checks: Vec<String>,
+    ) -> Result<(), Halt> {
+        let github = self.github.for_ticket(ticket.id);
+        // A request asked before and never answered in the record may have
+        // been taken: it is read, never sent again. A run past its first
+        // attempt is the rerun; none seen parks, and the park lets the
+        // next pass ask afresh.
+        if facts.flake_asked.as_ref() == Some(commit) {
+            let Reruns { runs, tests } = github.past_reruns(&ticket.repo, commit)?;
+            if !runs.is_empty() {
+                let event = Event::RerunRequested {
+                    commit: commit.clone(),
+                    tests,
+                    checks,
+                    runs,
+                };
+                self.append_all(ticket.id, &[event])?;
+                return Err(Halt::Wait(Step::WaitCi, Wait::Rerun));
+            }
+            let lifted = Event::FlakeRerunAsked {
+                commit: commit.clone(),
+                declined: true,
+            };
+            self.append_all(ticket.id, &[lifted])?;
+            return Err(Halt::Park(ParkReport {
+                step: Step::Fix,
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "the flake rerun asked of GitHub on {commit} was never recorded and no \
+                     rerun is to be seen; a ruling asks again"
+                ),
+                logs: Vec::new(),
+            }));
+        }
+        let asked = Event::FlakeRerunAsked {
+            commit: commit.clone(),
+            declined: false,
+        };
+        self.append_all(ticket.id, &[asked])?;
+        // An error says nothing of whether the request was taken: it stays
+        // asked.
+        let answer = github.rerun_failed(&ticket.repo, commit)?;
+        if !matches!(answer, Rerun::Requested { .. }) {
+            let declined = Event::FlakeRerunAsked {
+                commit: commit.clone(),
+                declined: true,
+            };
+            self.append_all(ticket.id, &[declined])?;
+        }
+        match answer {
+            Rerun::Requested { runs, tests } => {
+                let event = Event::RerunRequested {
+                    commit: commit.clone(),
+                    tests,
+                    checks,
+                    runs,
+                };
+                self.append_all(ticket.id, &[event])?;
+                Err(Halt::Wait(Step::WaitCi, Wait::Rerun))
+            }
+            Rerun::NotYet => Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone)),
+            Rerun::Refused(reason) => Err(Halt::Park(ParkReport {
+                step: Step::Fix,
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "the fix_ci job suspects a flake on {commit}; {RERUN_REFUSED}: {reason}"
+                ),
+                logs: Vec::new(),
+            })),
+        }
+    }
+
+    /// The `fix_ci` section of round `round`'s brief: the failed checks'
+    /// logs, whether the flake rerun failed, the earlier rounds' handoffs
+    /// from round 2, and from round 3 the rule to show the cause first.
+    fn fix_ci_brief(
+        &self,
+        ticket: &Ticket,
+        failure: &CiFailure,
+        round: u32,
+    ) -> Result<String, Halt> {
+        let github = self.github.for_ticket(ticket.id);
+        let logs = fix_ci_logs(
+            github.failed_logs(&ticket.repo, &failure.commit)?,
+            &failure.checks,
+        );
+        let rerun = match failure.rerun_failed {
+            true => {
+                "\nAn earlier round suspected a flake and CI was rerun on this commit: the \
+                 rerun failed too, so this is no flake. Find the cause.\n"
+            }
+            false => "",
+        };
+        let cause_first = match round >= CAUSE_FIRST_ROUND {
+            true => format!(
+                "\nThis is round {round}: earlier rounds did not make CI pass. Before any \
+                 change, show the cause: a local run of the failing test that fails the same \
+                 way as CI, and the line that makes it fail, both in `approach`. A change \
+                 without them is not this job's.\n"
+            ),
+            false => String::new(),
+        };
+        let earlier = match round >= 2 {
+            true => {
+                let handoffs = self.fix_ci_handoffs(ticket.id)?;
+                let section = earlier_handoffs_section(
+                    &handoffs,
+                    "earlier fix_ci rounds on this ticket: what they tried, rejected and \
+                     were misled by",
+                );
+                match section.is_empty() {
+                    true => String::new(),
+                    false => format!("\n{section}"),
+                }
+            }
+            false => String::new(),
+        };
+        let mut log_text = String::new();
+        if !failure.new.is_empty() {
+            log_text.push_str(&format!(
+                "### The new failures\n\nThese tests fail here and not on main; they are yours, \
+                 each by full identity:\n\n{}\n\nAny other failing test in the logs below fails \
+                 on main too and is not this job's: leave it.\n\n",
+                failure
+                    .new
+                    .iter()
+                    .map(|test| format!("- `{test}`"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        log_text.push_str(&format!(
+            "### The failed checks\n\n{}\n",
+            failure
+                .checks
+                .iter()
+                .map(|check| format!("- `{check}`"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ));
+        if logs.is_empty() {
+            log_text.push_str("\nGitHub gave no log for these checks.\n");
+        }
+        for FailedLog { job, log } in &logs {
+            let tail = match log.is_empty() {
+                true => "(GitHub no longer has this log)".to_string(),
+                false => last_lines(log, CI_LOG_LINES),
+            };
+            log_text.push_str(&format!("\n### {job}\n\n```text\n{tail}\n```\n"));
+        }
+        let round = round.to_string();
+        let commit = failure.commit.to_string();
+        let rerun = rerun.to_string();
+        let text = self
+            .settings()
+            .briefs()
+            .fill(
+                FIX_CI_BRIEF,
+                &[
+                    ("commit", &commit),
+                    ("round", &round),
+                    ("rerun", &rerun),
+                    ("cause_first", &cause_first),
+                    ("logs", &log_text),
+                    ("earlier", &earlier),
+                ],
+            )
+            .map_err(|message| PortError::Failed {
+                port: "briefs",
+                message,
+            })?;
+        Ok(text.trim_end().to_string())
+    }
+
+    /// The handoffs of this ticket's earlier `fix_ci` rounds, oldest first:
+    /// each `fix.done` its node names `fix_ci`, each suspected flake and
+    /// each blocked job.
+    fn fix_ci_handoffs(&self, ticket: TicketId) -> Result<Vec<crate::store::Handoff>, Halt> {
+        let mut handoffs = Vec::new();
+        for event in self.events(ticket)? {
+            let job = match event {
+                Event::Fixed {
+                    job,
+                    node: Some(node),
+                    ..
+                } if node == FIX_CI_NODE => job,
+                Event::FlakeSuspected { job, .. } | Event::FixCiBlocked { job, .. } => job,
+                _ => continue,
+            };
+            if let Some(handoff) = self.store.handoff(job)? {
+                handoffs.push(handoff);
+            }
+        }
+        Ok(handoffs)
+    }
+}
+
+/// The logs of `checks` among `logs`: a log whose job a check names, whole
+/// or as the last part of a `workflow / job` name (never a prefix or other
+/// substring, so `test` is not `test-linux`). When
+/// none matches (GitHub names a check's job differently), none: a log of
+/// another failure is not this job's.
+fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
+    // A log carries only its job's name, not its workflow's: where two logs
+    // share a name, a `workflow / job` check cannot tell which is its own,
+    // so neither is sent (one may be main's failure).
+    let shared = |log: &FailedLog| logs.iter().filter(|other| other.job == log.job).count() > 1;
+    let named = |log: &FailedLog| {
+        checks.iter().any(|check| {
+            check == &log.job || (check.ends_with(&format!(" / {}", log.job)) && !shared(log))
+        })
+    };
+    match logs.iter().any(named) {
+        true => logs.iter().filter(|log| named(log)).cloned().collect(),
+        false => Vec::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn log(job: &str) -> FailedLog {
+        FailedLog {
+            job: job.to_string(),
+            log: format!("{job} failed"),
+        }
+    }
+
+    /// The job is sent only the logs of the checks it fixes; when GitHub
+    /// names none of them, none.
+    #[test]
+    fn a_fix_ci_job_gets_the_logs_of_its_checks_only() {
+        let jobs = |logs: Vec<FailedLog>| logs.into_iter().map(|l| l.job).collect::<Vec<_>>();
+        let checks = vec!["test".to_string()];
+        assert_eq!(
+            jobs(fix_ci_logs(vec![log("test"), log("lint")], &checks)),
+            ["test"]
+        );
+        assert_eq!(
+            jobs(fix_ci_logs(vec![log("build"), log("lint")], &checks)),
+            Vec::<String>::new()
+        );
+        // A job whose name is only part of a failed check's name is not its log.
+        assert_eq!(
+            jobs(fix_ci_logs(
+                vec![log("test"), log("test-linux")],
+                &["test-linux".to_string()]
+            )),
+            ["test-linux"]
+        );
+        assert_eq!(
+            jobs(fix_ci_logs(
+                vec![log("test"), log("lint")],
+                &["ci / test".to_string()]
+            )),
+            ["test"]
+        );
+        // Two workflows' `test` jobs failed: which is the new failure's
+        // cannot be told from the name, so neither log is sent.
+        assert_eq!(
+            jobs(fix_ci_logs(
+                vec![log("test"), log("test"), log("lint")],
+                &["PR / test".to_string()]
+            )),
+            Vec::<String>::new()
+        );
+    }
+}

@@ -212,7 +212,7 @@ impl Conductor<'_> {
         // pass the check with its sightings lost.
         let flakes = Self::local_flakes(ticket, state, &result);
         // The repo's `flake = fail`: the pass on rerun fails the check.
-        if !flakes.is_empty() && self.config().flake == FlakePolicy::Fail {
+        if !flakes.is_empty() && self.settings().flake() == FlakePolicy::Fail {
             return self.rerun_pass_failed(ticket, facts, job, commit, result);
         }
         let event = Event::Checked {
@@ -255,7 +255,7 @@ impl Conductor<'_> {
         // A repo with `ci_verdict` has no such wait: its verdict already
         // forgave what fails on main, test by test.
         if !ticket.fixes_main
-            && self.config().ci_verdict.is_none()
+            && self.settings().ci_verdict().is_none()
             && let Some(PrRead::Ready(snapshot)) = pr
         {
             let failed: Vec<&str> = snapshot
@@ -301,20 +301,29 @@ impl Conductor<'_> {
         if self.merge_main_before_rerun(ticket.id, step, worktree)? {
             return Ok(());
         }
-        // Main is in the branch: a check no rerun can help goes to yardd's
-        // own CI fix round, or parks (repos.md section 2).
+        // Main is in the branch: a check no rerun can help goes to its
+        // `fix_ci` job, else to yardd's own CI fix round, or parks
+        // (repos.md section 2).
         if let Some(PrRead::Ready(snapshot)) = pr
             && let (Some(seen), _, _) = failed_checks(facts, &snapshot.checks)
         {
+            self.note_cache_suspect(ticket, facts, pr)?;
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         // A repo that turned reruns off sends a failed check to the fix
         // round with no rerun (repos.md section 2).
-        if !self.config().rerun_failed_checks {
+        if !self.settings().rerun_failed_checks() {
             let seen = format!(
                 "failed checks, not rerun (rerun_failed_checks is off): {}",
                 failed_names(pr).join(", ")
             );
+            self.note_cache_suspect(ticket, facts, pr)?;
+            if self.ci_failed(ticket, facts, pr)? {
+                return Ok(());
+            }
             return self.ci_fix_or_park(ticket, facts, pr, seen, None);
         }
         let commit = need(&facts.pushed, "a pushed commit")?.clone();
@@ -341,9 +350,66 @@ impl Conductor<'_> {
                     "CI failed on {}; {RERUN_REFUSED}: {reason}",
                     failed_names(pr).join(", ")
                 );
+                self.note_cache_suspect(ticket, facts, pr)?;
+                if self.ci_failed(ticket, facts, pr)? {
+                    return Ok(());
+                }
                 self.ci_fix_or_park(ticket, facts, pr, seen, Some(reason))
             }
         }
+    }
+
+    /// A CI failure that stood after the rerun, the merge of main and its
+    /// repair: on a pipeline whose `wait_ci` `fail` leads to a `fix_ci`
+    /// job, record `wait_ci.failed` with the failed checks main's own red
+    /// does not name, and say so; the next pass starts the job
+    /// (ci-throughput.md, section 3). `false`: the caller parks as before.
+    fn ci_failed(&self, ticket: &Ticket, facts: &Facts, pr: Option<&PrRead>) -> Result<bool, Halt> {
+        if !self.shape(ticket).pipeline.fixes_ci() {
+            return Ok(false);
+        }
+        let commit = need(&facts.pushed, "a pushed commit")?.clone();
+        let failed = failed_names(pr);
+        // A repo with `ci_verdict` has had each test judged against main's
+        // failures already: its unforgiven tests are the new failures, and
+        // a failed check stays one, whatever main's own red names.
+        let verdict = self.settings().ci_verdict().is_some();
+        let new = match verdict {
+            true => self
+                .last_verdict(ticket.id, &commit)?
+                .map(|posted| posted.new)
+                .unwrap_or_default(),
+            false => Vec::new(),
+        };
+        // The ticket marked to fix main fixes main's failures too.
+        let red = match ticket.fixes_main || verdict {
+            true => None,
+            false => self.main_read(ticket)?.0,
+        };
+        let mut checks: Vec<String> = Vec::new();
+        for name in failed {
+            let mains = red
+                .as_ref()
+                .is_some_and(|red| red.failed.iter().any(|known| known == name));
+            if !mains && !checks.iter().any(|known| known == name) {
+                checks.push(name.to_string());
+            }
+        }
+        // Every failure is main's own: the red main waits, not a fix.
+        if checks.is_empty() {
+            return Ok(false);
+        }
+        let rerun_failed = facts.flake_rerun.as_ref() == Some(&commit);
+        self.append(
+            ticket.id,
+            &Event::CiFailed {
+                commit,
+                checks,
+                rerun_failed,
+                new,
+            },
+        )?;
+        Ok(true)
     }
 
     /// [`Self::step`]'s `MergeMain` arm, in its own frame (t-470).
@@ -647,7 +713,7 @@ impl Conductor<'_> {
         {
             return Ok(0);
         }
-        let max = self.config().title_max;
+        let max = self.settings().title_max();
         let deferred: Vec<(FindingId, NewTicket)> = open
             .iter()
             .filter(|finding| !finding.blocks_main && !finding.unasked)
@@ -726,8 +792,8 @@ impl Conductor<'_> {
             }
         }
         let role = self
-            .config()
-            .second_review
+            .settings()
+            .second_review()
             .as_ref()
             .map_or_else(String::new, |gate| gate.role.clone());
         let none_left = |step| {
@@ -810,6 +876,17 @@ impl Conductor<'_> {
     /// [`Self::step`]'s `Fix` arm, in its own frame (t-470).
     pub(super) fn fix_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
         let StepRun { ticket, facts, .. } = at;
+        // A CI failure the `wait_ci` `fail` edge sent on: the `fix_ci` job.
+        let shape = self.shape(ticket);
+        if facts.fix_owed != Some(ParkReason::WorkflowEdit)
+            && let Some(failure) = &facts.ci_failure
+            && shape
+                .pipeline
+                .job_due(shape, facts, Step::Fix)
+                .is_some_and(|node| node.kind == NodeType::Job(Brief::FixCi))
+        {
+            return self.fix_ci_step(at, brief, failure);
+        }
         let worktree = need(&facts.worktree, "a worktree")?;
         // A red main's fix sends only what leaves main red to a fix: a
         // pass that stopped after a review, or a mark set since, defers the
@@ -1018,7 +1095,7 @@ impl Conductor<'_> {
              Each title in `titles` is at most {} characters.",
             unmatched_notes(&findings, facts),
             unquoted_note(&facts.unquoted, &facts.open_findings, &commit),
-            self.config().title_max,
+            self.settings().title_max(),
         );
         // A verify of a red main's fix may mark a new finding that leaves
         // main red, as a review may (t-683).
@@ -1130,7 +1207,7 @@ impl Conductor<'_> {
         // A title key that names no pre-existing finding and no
         // `elsewhere` string is ignored, and the verify's event
         // records it (descriptions.md, section 7).
-        let max = self.config().title_max;
+        let max = self.settings().title_max();
         let stray: Vec<&str> = titles
             .keys()
             .filter(|key| match title_key(key) {

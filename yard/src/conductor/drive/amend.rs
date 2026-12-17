@@ -31,8 +31,8 @@ pub(super) fn ci_missing_cause(
 }
 
 /// The `ci_missing` park for a PR with no check at `commit`, when the window
-/// since its push, the latest unpark or the PR's opening, whichever is
-/// latest, has run out at `now`. A `pull_request` run cannot start before the
+/// since its push, the latest unpark, the PR's opening or the end of an
+/// overlap wait, whichever is latest, has run out at `now`. A `pull_request` run cannot start before the
 /// PR exists, so time before `open_pr.done` never counts. The window is the
 /// store's clock against the record's stamps.
 pub(super) fn ci_missing_report(
@@ -56,7 +56,17 @@ pub(super) fn ci_missing_report(
         .filter(|row| row.name == "open_pr.done")
         .map(|row| row.at)
         .max();
-    let start = pushed_at.max(unparked_at).max(opened_at)?;
+    // An overlap wait that ended starts the window again: the ticket held
+    // off its merge of main while it waited (t-991).
+    let overlap_done_at = rows
+        .iter()
+        .filter(|row| row.name == "merge.overlap_done")
+        .map(|row| row.at)
+        .max();
+    let start = pushed_at
+        .max(unparked_at)
+        .max(opened_at)
+        .max(overlap_done_at)?;
     let waited = u64::try_from(now.0 - start.0).unwrap_or(0);
     let waited = Duration::from_millis(waited);
     if waited <= window {

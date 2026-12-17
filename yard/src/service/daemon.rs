@@ -245,6 +245,40 @@ pub fn pipeline_parks(config: &Config, store: &Store) -> Result<Vec<String>, Ser
 /// The slot holds kept in the store the config names.
 pub(super) struct StoreHolds {
     config: Config,
+    /// Where a worker host's connection is found, to expire a hold on it.
+    shared: std::sync::Weak<Shared>,
+    /// The keys of the holds a worker is being asked to expire.
+    expiring: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+}
+
+/// Record `hold` as expired, with what expiring it `left`, and drop it;
+/// whether that was kept. The slot and its directory name stay held until its
+/// host confirms the expiry (D-848-5): `None` (the host did not answer or
+/// could not set the directory aside) keeps the hold, and so does a guard
+/// that kept the slot's lock and could not be stopped (`busy`). A hold not
+/// recorded stays kept too, so the next sweep tries again.
+fn record_expired(
+    config: &Config,
+    hold: &crate::store::SlotHold,
+    left: Option<&crate::ports::job_runner::slots::Expired>,
+) -> bool {
+    let Some(left) = left.filter(|left| !left.busy) else {
+        return false;
+    };
+    let aside = left
+        .set_aside
+        .as_ref()
+        .map(|path| path.display().to_string());
+    let recorded = Store::open_configured(config, Arc::new(SystemClock)).and_then(|store| {
+        store.slot_expired(hold, Some(left.survivors.as_slice()), aside.as_deref())
+    });
+    if let Err(error) = &recorded {
+        eprintln!(
+            "yardd: recording the expired slot hold {}: {error}",
+            hold.key
+        );
+    }
+    recorded.is_ok()
 }
 
 impl gate::HoldLedger for StoreHolds {
@@ -287,16 +321,97 @@ impl gate::HoldLedger for StoreHolds {
         }
     }
 
-    fn extended(&self, key: &str, until_ms: i64) {
-        let extended = Store::open_configured(&self.config, Arc::new(SystemClock))
-            .and_then(|store| store.extend_slot_hold(key, until_ms));
-        if let Err(error) = extended {
-            eprintln!("yardd: extending the slot hold {key}: {error}");
-        }
+    fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
+        super::slot::deadline_passed(&self.config, hold, now_ms, now_ms)
     }
 
+    fn runs(&self, hold: &crate::store::SlotHold) -> bool {
+        super::slot::build_runs(&self.config, hold)
+    }
+
+    fn expired(&self, hold: &crate::store::SlotHold) -> bool {
+        if self.runs_here(&hold.host) {
+            let left = super::slot::expire_here(&self.config, hold);
+            return record_expired(&self.config, hold, left.as_ref());
+        }
+        // A worker answers on a connection its own thread reads: ask from
+        // another, and free the slot once the expiry is recorded.
+        let expiring = self.expiring.clone();
+        if !expiring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(hold.key.clone())
+        {
+            return false;
+        }
+        let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
+        std::thread::spawn(move || {
+            let left = shared
+                .upgrade()
+                .and_then(|shared| super::slot::expire_on_worker(&shared, &hold.host, &hold));
+            if record_expired(&config, &hold, left.as_ref())
+                && let Some(shared) = shared.upgrade()
+            {
+                shared.slots(&hold.host).free_key(&hold.key);
+            }
+            expiring
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&hold.key);
+        });
+        false
+    }
+
+    fn check_on_worker(&self, hold: &crate::store::SlotHold) {
+        let key = format!("check {}", hold.key);
+        if !self
+            .expiring
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(key.clone())
+        {
+            return;
+        }
+        let (config, hold, shared) = (self.config.clone(), hold.clone(), self.shared.clone());
+        let expiring = self.expiring.clone();
+        std::thread::spawn(move || {
+            if let Some(shared) = shared.upgrade() {
+                drop_if_unlisted(&config, &shared, &hold);
+            }
+            expiring
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&key);
+        });
+    }
+
+    /// A configured host with no worker: yardd's own processes. The review
+    /// worker is not one.
     fn runs_here(&self, host: &str) -> bool {
-        !self.config.remote(host)
+        let known = host == self.config.service.host || self.config.hosts.contains_key(host);
+        known && !self.config.remote(host)
+    }
+}
+
+/// Ask `hold`'s worker which guards run, and drop the hold when its guard is
+/// not named: the question goes out after the claim, so a running guard is in
+/// the answer. A worker that cannot say (not connected, an error, no
+/// listing) leaves the hold for the next sweep.
+pub(crate) fn drop_if_unlisted(config: &Config, shared: &Shared, hold: &crate::store::SlotHold) {
+    if shared.lock().awaiting.contains(&hold.host) {
+        return;
+    }
+    let Ok(listed) = super::slot::guards_on_worker(shared, &hold.host) else {
+        return;
+    };
+    if listed.contains(&hold.key) {
+        return;
+    }
+    let dropped = Store::open_configured(config, Arc::new(SystemClock))
+        .and_then(|store| store.drop_slot_hold(&hold.key));
+    match dropped {
+        Ok(()) => shared.slots(&hold.host).free_key(&hold.key),
+        Err(error) => eprintln!("yardd: dropping the slot hold {}: {error}", hold.key),
     }
 }
 
@@ -310,6 +425,8 @@ pub fn started(
     let shared = Arc::new(Shared::new(configured_build_cap(config)?));
     shared.keep_holds(Arc::new(StoreHolds {
         config: config.clone(),
+        shared: Arc::downgrade(&shared),
+        expiring: Arc::default(),
     }));
     shared.read_local_gauges();
     shared.lock().keys = keys;
@@ -497,6 +614,8 @@ pub(super) fn start_listeners(
         let addr = console.listen;
         console::relying_party(console).map_err(ServiceError::Passkey)?;
         let tcp = console::bind(addr).map_err(|source| ServiceError::Console { addr, source })?;
+        // The restart suite (t-934) reads this line to know the port is yardd's.
+        eprintln!("yardd: console listening on {addr}");
         let console = console::Console {
             config: current.clone(),
             clock: clock.clone(),
@@ -564,4 +683,58 @@ pub(crate) fn restart_text(restarted: &[String], down: &[String], missed: &[Stri
         text += &format!("{sep}{}", down.join(", "));
     }
     text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ports::job_runner::slots::Expired;
+    use crate::store::SlotHold;
+
+    /// A worker that did not answer at expiry (disconnected), or whose guard
+    /// still held the slot's lock, leaves the hold, so the slot and its
+    /// directory name stay taken until the worker confirms the set-aside
+    /// (D-848-5); an answer records it and frees the hold.
+    #[test]
+    fn an_expired_hold_stays_until_its_host_confirms_the_set_aside() {
+        let root = crate::testing::TempDir::new("daemon", "record-expired");
+        let db = root.join("yard.db");
+        let text = crate::config::testing::text(&db.display().to_string());
+        let config = Config::parse(&text, &root).unwrap();
+        let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let hold = SlotHold {
+            key: format!("t-{}-build-1.slot.x", id.0),
+            host: config.service.host.clone(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: Some(77),
+            started_ms: Some(1),
+        };
+        store.keep_slot_hold(&hold).unwrap();
+        let kept = || store.slot_holds(&hold.host).unwrap().len();
+
+        assert!(!record_expired(&config, &hold, None), "the host was silent");
+        assert_eq!(kept(), 1);
+        let busy = Expired {
+            survivors: Vec::new(),
+            set_aside: None,
+            busy: true,
+        };
+        assert!(!record_expired(&config, &hold, Some(&busy)));
+        assert_eq!(kept(), 1);
+        let aside = Expired {
+            survivors: vec![78],
+            set_aside: Some(root.join("slot-1.expired-x-77")),
+            busy: false,
+        };
+        assert!(record_expired(&config, &hold, Some(&aside)));
+        assert_eq!(kept(), 0);
+    }
 }

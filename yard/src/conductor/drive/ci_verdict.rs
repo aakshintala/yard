@@ -72,7 +72,7 @@ impl Conductor<'_> {
         ticket: &Ticket,
         pr: Option<PrRead>,
     ) -> Result<(Option<PrRead>, ToPost), ConductorError> {
-        let Some(gate) = self.config().ci_verdict.clone() else {
+        let Some(gate) = self.settings().ci_verdict().clone() else {
             return Ok((pr, None));
         };
         let Some(PrRead::Ready(mut snapshot)) = pr else {
@@ -180,7 +180,7 @@ impl Conductor<'_> {
     }
 
     /// The last verdict recorded on `head`.
-    fn last_verdict(
+    pub(super) fn last_verdict(
         &self,
         ticket: TicketId,
         head: &CommitSha,
@@ -254,7 +254,7 @@ impl Conductor<'_> {
             }
         };
         let tests_failed = !failures.tests.is_empty()
-            || (self.config().flake == FlakePolicy::Fail && !failures.flaky.is_empty());
+            || (self.settings().flake() == FlakePolicy::Fail && !failures.flaky.is_empty());
         let mut main = BTreeSet::new();
         // main's list is read for any failed head: a test failure needs it
         // to be forgiven, and a build or lint failure is measured against it
@@ -289,7 +289,13 @@ impl Conductor<'_> {
                 .unwrap_or_default(),
             false => Vec::new(),
         };
-        let verdict = ci::judge(&failures, &main, &targets, gate.mode, self.config().flake);
+        let verdict = ci::judge(
+            &failures,
+            &main,
+            &targets,
+            gate.mode,
+            self.settings().flake(),
+        );
         posted.state = verdict.state().to_string();
         posted.description = verdict.description(posted.main_commit.as_deref());
         let (new, forgiven) = match &verdict {
