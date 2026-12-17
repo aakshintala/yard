@@ -1482,3 +1482,7 @@
 1885 yard/src/service/slot.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
+# t-928: a paused_repos[] row in the doc after a merge of main
+1993 yard/docs/design/console-api.md
+# t-928: the system read gains paused_repos
+1845 yard/src/service/console.rs
