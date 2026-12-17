@@ -384,7 +384,33 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     let mut theirs = paths_of([&fixture("threads.json")]);
     // The fixture's cursor for its own paging; the API does not return it.
     theirs.remove("topics.[].closed_post");
-    assert_eq!(paths_of([&list]), theirs, "the thread list");
+    // `unread` is a channel read's alone (t-937): the all-threads list omits it.
+    let channel_only: Vec<String> = theirs
+        .iter()
+        .filter(|path| *path == "unread" || path.starts_with("unread."))
+        .cloned()
+        .collect();
+    assert_eq!(
+        channel_only,
+        ["unread", "unread.count", "unread.oldest"],
+        "the fixture's channel-only field"
+    );
+    let mut list_paths = theirs.clone();
+    for path in &channel_only {
+        list_paths.remove(path);
+    }
+    assert_eq!(paths_of([&list]), list_paths, "the thread list");
+    let channel = json_of(&world, "/api/topics?work=eval&state=any");
+    // The channel's rows are fewer than the fixture's, so its read is held to
+    // the fixture's top-level fields and the channel-only one.
+    let top = |paths: &BTreeSet<String>| -> BTreeSet<String> {
+        paths
+            .iter()
+            .filter(|path| !path.starts_with("topics."))
+            .cloned()
+            .collect()
+    };
+    assert_eq!(top(&paths_of([&channel])), top(&theirs), "a channel's read");
 
     // A permission request, so a thread with its card is among the reads.
     let activation =

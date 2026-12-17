@@ -622,6 +622,18 @@ impl Console {
             // `by` is there only for a write past the tiers. A reaction is
             // taken back by a `DELETE` of the path that adds it.
             return match (&by, method, write) {
+                (Some(by), "POST", writes::Target::SeenIn(_)) => {
+                    let name = query_of(target)
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix("in=").and_then(files::percent_decode));
+                    match name {
+                        Some(name) if !name.is_empty() => {
+                            let write = writes::Target::SeenIn(name);
+                            self.write(&write, by, content_type, body)
+                        }
+                        _ => writes::Refusal::new(400, "name the channel: in=<channel>").answer(),
+                    }
+                }
                 (Some(by), "POST", write) => self.write(&write, by, content_type, body),
                 (Some(by), "DELETE", writes::Target::React(id)) => {
                     self.write(&writes::Target::Unreact(id), by, content_type, body)
@@ -917,7 +929,9 @@ impl Console {
         let json = content_type
             .and_then(|value| value.split(';').next())
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-        let done = match json {
+        // Mark all read sends no body, so needs no type.
+        let bare = matches!(target, writes::Target::SeenIn(_)) && body.is_empty();
+        let done = match json || bare {
             false => Err(writes::Refusal::new(
                 415,
                 "send the body as Content-Type: application/json",

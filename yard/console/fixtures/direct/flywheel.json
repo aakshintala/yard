@@ -3,5 +3,9 @@
   "standing": null,
   "topics": [],
   "next_before": null,
-  "activity": []
+  "activity": [],
+  "unread": {
+    "count": 0,
+    "oldest": null
+  }
 }
