@@ -196,6 +196,22 @@ fn between_roles(world: &World, work: Option<&str>) -> i64 {
         .id
 }
 
+/// An unread Direct thread between the owner and `role`.
+fn direct_from(world: &World, role: &str, body: &str) -> i64 {
+    world
+        .store
+        .new_post(&NewPost {
+            sender: role.to_string(),
+            addressee: Some("owner".to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: body.to_string(),
+        })
+        .unwrap()
+        .id
+}
+
 /// An unread General thread the owner is subscribed to by a tag: three
 /// subscribers, so it is not Direct.
 fn general_thread(world: &World, body: &str) -> i64 {
@@ -299,6 +315,8 @@ fn mark_all_read_marks_the_named_page_and_no_other() {
     let general: Vec<i64> = (0..2)
         .map(|n| general_thread(&world, &format!("G{n}")))
         .collect();
+    // The owner's Direct thread with another role: not flywheel's page.
+    let surveyors = [direct_from(&world, "surveyor", "S0")];
     // The owner is not subscribed to these: never marked.
     let silent = [
         between_roles(&world, Some("eval")),
@@ -315,18 +333,28 @@ fn mark_all_read_marks_the_named_page_and_no_other() {
     let (_, value) = seen(&world, Some(&phone.session), "general", "");
     assert_eq!(value["marked"], 2, "{value}");
     assert!(general.iter().all(|topic| row(topic).is_some()));
-    assert!(untouched(&eval) && untouched(&other) && untouched(&direct) && untouched(&silent));
+    assert!(
+        untouched(&eval)
+            && untouched(&other)
+            && untouched(&direct)
+            && untouched(&silent)
+            && untouched(&surveyors)
+    );
     let (_, value) = seen(&world, Some(&phone.session), "general", "");
     assert_eq!(value["marked"], 0, "{value}");
 
     let (_, value) = seen(&world, Some(&phone.session), "eval", "");
     assert_eq!(value["marked"], 3, "{value}");
     assert!(eval.iter().all(|topic| row(topic).is_some()));
-    assert!(untouched(&other) && untouched(&direct) && untouched(&silent));
+    assert!(untouched(&other) && untouched(&direct) && untouched(&silent) && untouched(&surveyors));
 
     let (_, value) = seen(&world, Some(&phone.session), "role:flywheel", "");
     assert_eq!(value["marked"], 2, "{value}");
     assert!(direct.iter().all(|topic| row(topic).is_some()));
+    assert!(untouched(&other) && untouched(&silent) && untouched(&surveyors));
+    let (_, value) = seen(&world, Some(&phone.session), "role:surveyor", "");
+    assert_eq!(value["marked"], 1, "{value}");
+    assert!(surveyors.iter().all(|topic| row(topic).is_some()));
     assert!(untouched(&other) && untouched(&silent));
 
     // What is left is the other work's, still unread.
