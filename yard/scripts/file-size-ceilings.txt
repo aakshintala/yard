@@ -75,7 +75,8 @@
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
 2052 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1992 yard/docs/design/console-api.md
+# t-955: grew 1992 -> 1993 lines
+1993 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 # t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
 1828 yard/docs/design/console-api.md
@@ -504,7 +505,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 1405 yard/src/store/parks.rs
 # t-942: parks() and park_at() share one query, so the stale-park pass reads one park under the write lock
-1420 yard/src/store/parks.rs
+# t-955: grew 1497 -> 1508 lines
+1508 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
 859 yard/src/store/posts.rs
@@ -1245,7 +1247,8 @@
 # t-552: the fake reads main's state at a commit and a red run's attempt
 1515 yard/src/ports/github/fake.rs
 # t-816: re-exports the parked_save.failed event name
-1723 yard/src/store/mod.rs
+# t-955: grew 1723 -> 1729 lines
+1729 yard/src/store/mod.rs
 # t-795: the drawing lists the thread rail's keys (its glyph, the ⋯, the sheet's first line, the panel and its body), and the merge of main with the Tickets list's keys left it at 1865 lines
 1865 app/src/ui_tests.rs
 # t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
@@ -1305,7 +1308,8 @@
 # t-834: grew 1860 -> 1872 lines
 1872 app/src/ui_tests.rs
 # t-847: the fix form takes not_this_change, which parks yardd's own CI fix round ci_failed
-1774 yard/src/store/handoffs.rs
+# t-955: grew 1774 -> 1786 lines
+1786 yard/src/store/handoffs.rs
 # t-838: the fake takes main's copy of generated files (once per path, failing on request) and commits a merge whose every conflict it took
 # t-816: grew 1642 -> 1690 lines
 # t-816: grew 1690 -> 1708 lines
@@ -1460,9 +1464,11 @@
 # t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the fake git file at its merged size
 1822 yard/src/ports/git/fake.rs
 # t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the live port at its merged size
-1537 yard/src/ports/git/live/port.rs
+# t-955: grew 1537 -> 1588 lines
+1588 yard/src/ports/git/live/port.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the protocol file at its merged size
-1614 yard/src/worker/protocol.rs
+# t-955: grew 1614 -> 1619 lines
+1619 yard/src/worker/protocol.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the runner at its merged size
 1844 yard/src/worker/runner.rs
 # t-911: compare writes each screen as a PNG when SCREENSHOTS names a directory (D-911-1), one line
@@ -1476,7 +1482,8 @@
 # t-859: the review checkout refuses an unpublished head its wip ref does not hold (D-859-9)
 1892 yard/src/worker/runner.rs
 # t-910: the merge of main (t-859) with t-910's DifferFrom call leaves the runner at its merged size
-1895 yard/src/worker/runner.rs
+# t-955: grew 1895 -> 1898 lines
+1898 yard/src/worker/runner.rs
 # t-859: the review order names whether its head is published (D-859-9)
 1549 yard/src/ports/job_runner/remote.rs
 # t-905: grew 1534 -> 1548 lines: git's helper with neither a URL nor a config drops an inherited YARD_URL (and YARD_CONFIG under test), so no test reaches the live yardd
@@ -1494,6 +1501,12 @@
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
 1583 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
-1836 yard/src/ports/git/fake.rs
+# t-955: grew 1836 -> 1856 lines
+1856 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
-2903 yard/tests/job_end.rs
+# t-955: grew 2903 -> 2904 lines
+2904 yard/tests/job_end.rs
+# t-955: grew 1500 -> 1501 lines
+1501 yard/tests/end_to_end.rs
+# t-955: grew 1500 -> 1501 lines
+1501 yard/tests/end_to_end/merge_conflicts.rs
