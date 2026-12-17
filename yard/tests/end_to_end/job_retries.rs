@@ -1402,3 +1402,36 @@ impl JobRunner for LoseClaimOnResult<'_> {
         self.world.jobs.result(job)
     }
 }
+
+/// A review list no entry of which this host may run parks the ticket once
+/// and writes one job row, however many passes follow (t-933).
+#[test]
+fn an_unusable_review_list_parks_once_and_writes_one_job_row() {
+    let world = World::new();
+    let mut refused_entry = models_and_titles::entry("r-1", "b");
+    refused_entry.harness = Some("fiber".to_string());
+    world
+        .jobs
+        .use_list(JobKind::Review, Tier::Normal, vec![refused_entry]);
+    world.jobs.refuse_harness(&["fiber"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    for _ in 0..3 {
+        let report = world.run(ticket);
+        println!("{report:?}");
+    }
+    let rows = world
+        .store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|job| job.kind == JobKind::Review)
+        .count();
+    let parks = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "parked")
+        .count();
+    assert_eq!((rows, parks), (1, 1));
+}

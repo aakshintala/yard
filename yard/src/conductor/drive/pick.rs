@@ -3,6 +3,99 @@
 use super::*;
 
 impl Conductor<'_> {
+    /// `spec` as a pick reads it: the ticket's `not-harness:` marks as they
+    /// stand now (move.md section 9), every job kind, reviews and verifies
+    /// included; the lane session's model; and the dispatch stops of the
+    /// step where the job runs, read at each pick: a stop another lane
+    /// recorded since the last one bars its entry now. Also the lane
+    /// session, the host the job runs on and the step's node.
+    fn pick_spec(
+        &self,
+        ticket: &Ticket,
+        spec: &JobSpec,
+    ) -> Result<(JobSpec, Option<LaneSession>, String, String), Halt> {
+        // An author's job of a `continue` node runs in the lane's session,
+        // whose model its pick prefers (`docs/design/pipeline.md`, section
+        // 4).
+        let node = lane_node(self.shape(ticket).pipeline, spec);
+        let session = match node {
+            Some(node) if node.session.unwrap_or(Session::Continue) == Session::Continue => {
+                self.store.lane_session(spec.ticket)?
+            }
+            _ => None,
+        };
+        let (host, step_node) = (self.exec_host(spec.kind, None)?, self.stop_node(spec)?);
+        let spec = JobSpec {
+            not_harness: ticket.not_harness.clone(),
+            lane: LaneJob {
+                session_model: session
+                    .as_ref()
+                    .filter(|session| session.job.is_some())
+                    .and_then(|session| session.model.clone()),
+                ..spec.lane.clone()
+            },
+            quota: QuotaView {
+                stopped: self.store.dispatch_stopped(&host, &step_node)?,
+                ..spec.quota.clone()
+            },
+            ..spec.clone()
+        };
+        Ok((spec, session, host, step_node))
+    }
+
+    /// The `host_fit` park of `step` when no entry of its list is usable on
+    /// this host, `why` naming the tier and the entries passed over.
+    fn fit_park(&self, step: Step, why: &str) -> ParkReport {
+        let host = self.config.holder.strip_prefix("run@");
+        let host = host.unwrap_or(&self.config.holder);
+        ParkReport {
+            step,
+            reason: ParkReason::HostFit,
+            seen: format!("host {host} can run no entry of the step: {why}"),
+            logs: Vec::new(),
+        }
+    }
+
+    /// The ticket's open `host_fit` park of `step`, when a pick now would
+    /// park it the same way: no entry of the list usable, for the same
+    /// entries. A pass that meets it reserves no job row and records no
+    /// second park; a change to the config, the host's refusals or the
+    /// ticket's marks changes the pick, and the pass runs the step (t-933).
+    pub(super) fn standing_fit_park(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+    ) -> Result<Option<ParkReport>, Halt> {
+        let rows = self.store.events(spec.ticket)?;
+        let open = rows
+            .iter()
+            .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
+            .map_or(&rows[..], |at| &rows[at + 1..]);
+        let standing = match open.iter().rev().find(|row| row.name == "parked") {
+            Some(row) => match Event::from_row(row) {
+                Ok(Event::Parked(report))
+                    if report.reason == ParkReason::HostFit && report.step == step =>
+                {
+                    report
+                }
+                _ => return Ok(None),
+            },
+            None => return Ok(None),
+        };
+        let ticket = self.store.ticket(spec.ticket)?;
+        let (spec, ..) = self.pick_spec(&ticket, spec)?;
+        let again = match self.jobs.pick(&spec) {
+            Some(crate::ports::job_runner::Pick {
+                chosen: None,
+                skipped,
+                harness_gap: true,
+                ..
+            }) => self.fit_park(step, &no_entry(spec.kind, spec.tier, &skipped)),
+            _ => return Ok(None),
+        };
+        Ok((again.seen == standing.seen).then_some(standing))
+    }
+
     /// [`Conductor::job`] without the park: how the job ended, for a step that
     /// reads a failed job's output.
     ///
@@ -45,38 +138,10 @@ impl Conductor<'_> {
         job: &crate::store::Job,
         spec: &JobSpec,
     ) -> Result<Option<JobSpec>, Halt> {
-        // The ticket's `not-harness:` marks as they stand now (move.md
-        // section 9): every job kind, reviews and verifies included.
         let ticket = self.store.ticket(spec.ticket)?;
-        // An author's job of a `continue` node runs in the lane's session,
-        // whose model its pick prefers (`docs/design/pipeline.md`, section
-        // 4).
         let node = lane_node(self.shape(&ticket).pipeline, spec);
-        let session = match node {
-            Some(node) if node.session.unwrap_or(Session::Continue) == Session::Continue => {
-                self.store.lane_session(spec.ticket)?
-            }
-            _ => None,
-        };
-        // The dispatch stops of this step where the job runs, read at each
-        // pick: a stop another lane recorded since the last one bars its
-        // entry now.
-        let (host, step_node) = (self.exec_host(spec.kind, None)?, self.stop_node(spec)?);
-        let spec = &JobSpec {
-            not_harness: ticket.not_harness.clone(),
-            lane: LaneJob {
-                session_model: session
-                    .as_ref()
-                    .filter(|session| session.job.is_some())
-                    .and_then(|session| session.model.clone()),
-                ..spec.lane.clone()
-            },
-            quota: QuotaView {
-                stopped: self.store.dispatch_stopped(&host, &step_node)?,
-                ..spec.quota.clone()
-            },
-            ..spec.clone()
-        };
+        let (spec, session, host, step_node) = self.pick_spec(&ticket, spec)?;
+        let spec = &spec;
         let picked = self.jobs.pick(spec);
         self.track_harness(&ticket)?;
         // Every entry of the list the ticket's marks pass over now, past the
@@ -98,14 +163,7 @@ impl Conductor<'_> {
                 // the ticket's marks: time does not cure that, so the ticket
                 // parks and its lane frees (`docs/design/models.md`, M6).
                 if harness_gap {
-                    let host = self.config.holder.strip_prefix("run@");
-                    let host = host.unwrap_or(&self.config.holder);
-                    return Err(Halt::Park(ParkReport {
-                        step,
-                        reason: ParkReason::HostFit,
-                        seen: format!("host {host} can run no entry of the step: {why}"),
-                        logs: Vec::new(),
-                    }));
+                    return Err(Halt::Park(self.fit_park(step, &why)));
                 }
                 // An entry quota keeps out, or a review's family rule does,
                 // makes it a wait on quota (`docs/design/models.md`, section

@@ -90,6 +90,11 @@ impl Conductor<'_> {
             ));
         }
         let spec = &filled;
+        // The same `host_fit` park still stands and the list is still
+        // unusable: no row and no second park (t-933).
+        if let Some(report) = self.standing_fit_park(step, spec)? {
+            return Err(Halt::Parked(report));
+        }
         let (job, handle) = loop {
             let (job, left_behind) = loop {
                 let (job, left_behind) =
