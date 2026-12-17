@@ -1534,4 +1534,5 @@
 1501 yard/tests/end_to_end/merge_conflicts.rs
 2903 yard/tests/job_end.rs
 # t-937: the slug general is reserved for General (D-937-2), after merging main
-2001 yard/docs/design/console-api.md
+# t-955 adds the slicing rule
+2002 yard/docs/design/console-api.md
