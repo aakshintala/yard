@@ -153,17 +153,50 @@ fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
     }
 }
 
+/// True when `path`/`text` declares the test `name` (a full libtest name):
+/// `#[test] fn <leaf>(` outside a comment, in a file whose path or `mod`
+/// lines carry every module segment of the name (bar `tests`).
+fn declares_test(path: &Path, text: &str, name: &str) -> bool {
+    let (module, leaf) = name.rsplit_once("::").unwrap_or(("", name));
+    let decl = format!("fn {leaf}(");
+    let lines: Vec<&str> = text.lines().collect();
+    let is_test = lines.iter().enumerate().any(|(i, l)| {
+        let t = l.trim_start();
+        !t.starts_with("//")
+            && t.contains(&decl)
+            && lines[i.saturating_sub(4)..i]
+                .iter()
+                .any(|p| p.trim() == "#[test]")
+    });
+    let parts: Vec<String> = path
+        .with_extension("")
+        .components()
+        .map(|c| {
+            let s = c.as_os_str().to_string_lossy().to_string();
+            s.strip_suffix("_tests").unwrap_or(&s).to_string()
+        })
+        .collect();
+    is_test
+        && module
+            .split("::")
+            .filter(|seg| !seg.is_empty() && *seg != "tests")
+            .all(|seg| {
+                let seg = seg.strip_suffix("_tests").unwrap_or(seg);
+                parts.iter().any(|p| p == seg) || text.contains(&format!("mod {seg}"))
+            })
+}
+
 /// t-981: the skip matches a test by its exact name, so a line naming a
-/// renamed test skips nothing while it reads as quarantined.
+/// renamed or moved test skips nothing while it reads as quarantined.
 #[test]
 fn every_quarantined_line_names_a_test_in_the_repo() {
     let repo = Path::new(CRATE).parent().unwrap();
     let mut files = Vec::new();
     rust_files(&repo.join("yard"), &mut files);
     rust_files(&repo.join("app"), &mut files);
-    let sources: Vec<String> = files
-        .iter()
-        .filter_map(|f| std::fs::read_to_string(f).ok())
+    let sources: Vec<(std::path::PathBuf, String)> = files
+        .into_iter()
+        .filter_map(|f| std::fs::read_to_string(&f).ok().map(|s| (f, s)))
         .collect();
     let list = std::fs::read_to_string(Path::new(CRATE).join("scripts/quarantine.txt")).unwrap();
     let missing: Vec<&str> = list
@@ -171,14 +204,21 @@ fn every_quarantined_line_names_a_test_in_the_repo() {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .filter_map(|l| l.split_whitespace().next())
-        .filter(|name| {
-            let leaf = name.rsplit("::").next().unwrap();
-            let decl = format!("fn {leaf}(");
-            !sources.iter().any(|s| s.contains(&decl))
-        })
+        .filter(|name| !sources.iter().any(|(p, s)| declares_test(p, s, name)))
         .collect();
     assert!(
         missing.is_empty(),
         "quarantine.txt names tests no file declares: {missing:?}"
     );
+}
+
+#[test]
+fn a_quarantine_name_with_the_wrong_module_or_a_non_test_fn_is_refused() {
+    let path = Path::new("app/src/ui/owner_cards_tests.rs");
+    let text = "// fn gone(\nfn helper() {}\n#[test]\nfn here() {}\n";
+    let ok = "ui::owner_cards::tests::here";
+    assert!(declares_test(path, text, ok));
+    assert!(!declares_test(path, text, "ui::elsewhere::tests::here"));
+    assert!(!declares_test(path, text, "ui::owner_cards::tests::helper"));
+    assert!(!declares_test(path, text, "ui::owner_cards::tests::gone"));
 }
