@@ -405,8 +405,14 @@ impl Lanes for LiveLanes {
             }
             None => false,
         };
-        let gone = launched_here && jobs.find(key)?.is_none();
-        jobs.stop(key)?;
+        let gone = launched_here && (jobs.find(key)?.is_none() || jobs.supervisor_gone(key));
+        if let Err(error) = jobs.stop(key) {
+            // Confirmed gone before the stop: a dir that went under it is no
+            // reason to fail (t-888).
+            if !gone {
+                return Err(error.into());
+            }
+        }
         Ok(match gone {
             true => crate::cli::JobStop::Gone(format!("{host} has no such job")),
             false => crate::cli::JobStop::Stopped,
