@@ -582,3 +582,58 @@ fn the_rerun_script_is_the_path_or_the_shells_first_file() {
         );
     }
 }
+
+/// The base checkout's copy of the rerun script is written inside the
+/// checkout: a symlinked directory on its path, pointing outside, is not
+/// written through, and a symlink at the script is replaced, not followed
+/// (t-864; finding 4390).
+#[test]
+fn the_branch_copy_of_the_rerun_script_never_writes_through_a_symlink() {
+    use std::os::unix::fs::symlink;
+    let setup = Setup::new("overlay-symlinks");
+    let lane = setup.root.join("overlay-lane");
+    let outside = setup.root.join("overlay-outside");
+    fs::create_dir_all(lane.join("scripts")).unwrap();
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(lane.join("scripts/rerun.sh"), "branch\n").unwrap();
+    let copy = super::super::runner::overlay_check_files;
+
+    // A directory of the path that is a symlink out of the checkout.
+    let checkout = setup.root.join("overlay-dir-link");
+    fs::create_dir_all(&checkout).unwrap();
+    fs::write(outside.join("rerun.sh"), "untouched\n").unwrap();
+    symlink(&outside, checkout.join("scripts")).unwrap();
+    copy("sh scripts/rerun.sh", &lane, &checkout).unwrap();
+    assert_eq!(
+        fs::read_to_string(outside.join("rerun.sh")).unwrap(),
+        "untouched\n"
+    );
+
+    // The script itself a symlink to a file outside the checkout.
+    let checkout = setup.root.join("overlay-file-link");
+    fs::create_dir_all(checkout.join("scripts")).unwrap();
+    fs::write(outside.join("target.txt"), "untouched\n").unwrap();
+    symlink(
+        outside.join("target.txt"),
+        checkout.join("scripts/rerun.sh"),
+    )
+    .unwrap();
+    copy("sh scripts/rerun.sh", &lane, &checkout).unwrap();
+    assert_eq!(
+        fs::read_to_string(outside.join("target.txt")).unwrap(),
+        "untouched\n"
+    );
+    assert_eq!(
+        fs::read_to_string(checkout.join("scripts/rerun.sh")).unwrap(),
+        "branch\n"
+    );
+
+    // A plain checkout gets the branch's copy, its directory made.
+    let checkout = setup.root.join("overlay-plain");
+    fs::create_dir_all(&checkout).unwrap();
+    copy("sh scripts/rerun.sh", &lane, &checkout).unwrap();
+    assert_eq!(
+        fs::read_to_string(checkout.join("scripts/rerun.sh")).unwrap(),
+        "branch\n"
+    );
+}

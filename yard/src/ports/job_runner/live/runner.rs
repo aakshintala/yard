@@ -1220,7 +1220,11 @@ pub(super) fn rerun_script(tests: &str) -> Option<&str> {
 /// copied: a manifest or a config the branch changed would change which tests
 /// the base run builds and runs. A script that is not a plain relative file in
 /// the lane (an absolute path, a path with `..`) is left alone.
-fn overlay_check_files(tests: &str, lane: &Path, checkout: &Path) -> Result<(), PortError> {
+pub(super) fn overlay_check_files(
+    tests: &str,
+    lane: &Path,
+    checkout: &Path,
+) -> Result<(), PortError> {
     let Some(script) = rerun_script(tests) else {
         return Ok(());
     };
@@ -1233,9 +1237,24 @@ fn overlay_check_files(tests: &str, lane: &Path, checkout: &Path) -> Result<(), 
     if !plain || !is_file {
         return Ok(());
     }
-    let to = checkout.join(path);
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent).map_err(io_failed(parent))?;
+    // Walk the destination one part at a time, so the copy never goes
+    // through a symlink the base checkout holds (a directory of the script's
+    // path that points outside it): such a script is left alone. A symlink at
+    // the script itself is replaced, not written through.
+    let mut to = checkout.to_path_buf();
+    let parts: Vec<_> = path.components().collect();
+    for (at, part) in parts.iter().enumerate() {
+        to.push(part);
+        let last = at + 1 == parts.len();
+        match fs::symlink_metadata(&to) {
+            Ok(meta) if meta.is_symlink() && last => {
+                fs::remove_file(&to).map_err(io_failed(&to))?;
+            }
+            Ok(meta) if meta.is_symlink() => return Ok(()),
+            Ok(_) => {}
+            Err(_) if !last => fs::create_dir(&to).map_err(io_failed(&to))?,
+            Err(_) => {}
+        }
     }
     fs::copy(&from, &to).map_err(io_failed(&to))?;
     Ok(())
