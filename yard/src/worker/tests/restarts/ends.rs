@@ -96,15 +96,20 @@ fn t920_a_build_its_worker_ended_stopped_with_no_files_is_collected() {
     lane.pass();
     lane.pass();
     let stopped = job(&lane, &key);
+    // Each assert but the last has its own message, so only the missing
+    // `build.done` (the build never collected) satisfies `should_panic`.
     assert_eq!(
         stopped.state,
         Some(JobState::Failed),
-        "the build {key} its worker ended stopped with no files was never collected: \
-         {stopped:?}\n{:?}",
-        lane.names()
+        "a stopped build must end failed: {stopped:?}"
     );
     // The stop reason: the exit marker the job ended with, copied beside
     // its log, says `stopped`, not a failure of its own.
     assert_eq!(exit_marker(&stopped).trim(), "stopped", "{stopped:?}");
-    assert_eq!(count(&lane, "build.done"), 1, "{:?}", lane.names());
+    assert_eq!(
+        count(&lane, "build.done"),
+        1,
+        "the build {key} its worker ended stopped with no files was never collected: {:?}",
+        lane.names()
+    );
 }
