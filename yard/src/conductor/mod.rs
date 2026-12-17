@@ -24,7 +24,7 @@ mod verdict;
 mod workflow_edit;
 
 #[cfg(test)]
-mod settings_tests;
+pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
 pub use drive::{

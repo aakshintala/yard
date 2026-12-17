@@ -332,4 +332,23 @@ pub mod testing {
     pub fn unnamed() -> Repo {
         Repo::unnamed()
     }
+
+    #[cfg(test)]
+    thread_local! {
+        static SEEN: std::cell::RefCell<Option<std::sync::Arc<Config>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// A conductor's run saw `config` as the config in force: kept for a test
+    /// to read what a production path handed it.
+    #[cfg(test)]
+    pub(crate) fn saw(config: &std::sync::Arc<Config>) {
+        SEEN.with(|seen| *seen.borrow_mut() = Some(config.clone()));
+    }
+
+    /// The config the last conductor run on this thread saw.
+    #[cfg(test)]
+    pub(crate) fn seen() -> Option<std::sync::Arc<Config>> {
+        SEEN.with(|seen| seen.borrow_mut().take())
+    }
 }

@@ -19,7 +19,7 @@ use crate::subjects::{Subject, Subjects};
 
 /// What the conductor reads for one repo.
 #[derive(Debug, PartialEq, Eq)]
-struct Read {
+pub(crate) struct Read {
     lease: Duration,
     deep_paths: Vec<String>,
     ci_start: Duration,
@@ -40,25 +40,25 @@ struct Read {
     merge_lock_lease: Duration,
     rerun_failed_checks: bool,
     pull_requests: PullRequests,
-    check_timeout: Duration,
+    pub(crate) check_timeout: Duration,
     pipelines: RepoPipelines,
     pr_template: crate::templates::PrTemplate,
     subjects: Subjects,
-    briefs: Briefs,
+    pub(crate) briefs: Briefs,
     title_max: usize,
     dispatch_stop_after: u32,
     failed_test_pattern: Option<TestPatterns>,
     second_review: Option<SecondReviewGate>,
     overlap_wait: Duration,
     close_issue: CloseIssue,
-    limits: crate::config::Limits,
+    pub(crate) limits: crate::config::Limits,
     flake: FlakePolicy,
     file_flake_tickets: bool,
     ci_verdict: Option<CiVerdictGate>,
 }
 
 /// What the conductor reads of `config` for a ticket in `repo`.
-fn read(config: &Config, repo: &str) -> Read {
+pub(crate) fn read(config: &Config, repo: &str) -> Read {
     let read = Settings::new(Arc::new(config.clone()), repo);
     Read {
         lease: read.lease(),
@@ -164,8 +164,47 @@ fn a_repo_with_no_settings_reads_each_fallback() {
     );
 }
 
+/// A pipeline beside the built-in `default`, with no review node.
+const LEAN: &str = r#"
+[pipeline.lean]
+unreviewed = true
+
+[pipeline.lean.questions]
+type = "job"
+brief = "questions"
+session = "fresh"
+done = "build"
+
+[pipeline.lean.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.lean.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.lean.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.lean.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.lean.wait_ci]
+type = "wait_ci"
+pass = "merge"
+
+[pipeline.lean.merge]
+type = "merge"
+"#;
+
 /// The example repo with every key the conductor reads set.
-fn every_key() -> Config {
+pub(crate) fn every_key_text() -> String {
     let text = crate::config::testing::text("yard.db").replacen(
         "main_checks = [\"ci\"]\n",
         "main_checks = [\"ci\"]\n\
@@ -184,7 +223,7 @@ fn every_key() -> Config {
          close_issue = \"merged\"\n\
          receipt_days = 7\n\
          overlap_wait_minutes = 30\n\
-         pipeline = \"default\"\n\
+         pipeline = \"lean\"\n\
          pr_title = \"feat: {title}\"\n\
          commit_message = \"PROJ-{issue}: {title}\"\n\
          briefs = \"own-briefs\"\n\
@@ -192,8 +231,22 @@ fn every_key() -> Config {
          fix_cancel_max_fraction = 0.25\n",
         1,
     );
+    // Distinct from the example's own values, so a read that ignored the
+    // file would show.
+    let text = text
+        .replacen("alert_after_minutes = 30", "alert_after_minutes = 45", 1)
+        .replacen("ci_minutes = 60", "ci_minutes = 90", 1)
+        .replacen(
+            "questions = { model = \"model-a\", family = \"family-a\" }",
+            "questions = { model = \"model-a-small\", effort = \"low\", family = \"family-a\" }",
+            1,
+        );
     let text = format!(
-        "{text}\n\
+        "dispatch_stop_after = 7\n{text}\n{LEAN}\n\
+         [limits]\npass_errors = 4\nno_progress = 6\nmerge_refusals = 9\n\
+         spend_factor = 12\nsaved_work_days = 45\ngit_timeout_secs = 900\n\
+         github_timeout_secs = 50\n\n\
+         [quota]\nbackoff_minutes = 77\nlimit_patterns = [\"usage cap\"]\n\n\
          [[repos.\"example/widgets\".environment_hints]]\n\
          pattern = \"No space left\"\nhint = \"the disk is full\"\n\n\
          [repos.\"example/widgets\".docs]\nalways = [\"README.md\"]\n\n\
@@ -202,7 +255,11 @@ fn every_key() -> Config {
          [repos.\"example/widgets\".second_review]\n\
          paths = [\"src/store\"]\nrole = \"surveyor\"\n"
     );
-    Config::parse(&text, Path::new("/yard")).unwrap()
+    text
+}
+
+pub(crate) fn every_key() -> Config {
+    Config::parse(&every_key_text(), Path::new("/yard")).unwrap()
 }
 
 /// A repo that sets every key reads each as set.
@@ -220,6 +277,36 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
             .check_paths
             .contains(&"scripts/merge-check".to_string())
     );
+    // Each non-default global, asserted as written and not as the fixture
+    // loaded it.
+    assert_eq!(read.waits.alert_after_minutes, 45);
+    assert_eq!(read.waits.ci_minutes, 90);
+    assert_eq!(read.quota.backoff_minutes, 77);
+    assert_eq!(read.quota.limit_patterns, ["usage cap"]);
+    assert_eq!(
+        read.models.questions.get(crate::types::Tier::Normal)[0].model,
+        "model-a-small"
+    );
+    assert_eq!(
+        read.models.questions.get(crate::types::Tier::Normal)[0]
+            .effort
+            .as_deref(),
+        Some("low")
+    );
+    assert_eq!(read.dispatch_stop_after, 7);
+    assert_eq!(
+        read.limits,
+        crate::config::Limits {
+            pass_errors: 4,
+            no_progress: 6,
+            merge_refusals: 9,
+            spend_factor: 12,
+            saved_work_days: 45,
+            git_timeout_secs: 900,
+            github_timeout_secs: 50,
+        }
+    );
+    assert!(read.pipelines.loaded.pipelines.contains_key("lean"));
     assert_eq!(
         read,
         Read {
@@ -276,7 +363,7 @@ fn a_repo_with_every_key_set_reads_each_as_set() {
             check_timeout: Duration::from_secs(900),
             pipelines: RepoPipelines {
                 loaded: config.pipelines.clone(),
-                setting: Some(PipelineSetting::One("default".to_string())),
+                setting: Some(PipelineSetting::One("lean".to_string())),
             },
             pr_template: config.templates.pr.clone(),
             subjects: Subjects {

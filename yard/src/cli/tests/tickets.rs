@@ -2321,3 +2321,66 @@ fn a_yardd_pass_reads_a_set_limit_not_the_files() {
         other => panic!("{other:?}"),
     }
 }
+
+/// `--direct run` and yardd's pass start hand the conductor the same
+/// settings for the same config and store: every key the conductor reads,
+/// on a config that sets each, with a `yard set` limit over it. Each path
+/// is run as production runs it, and the config its conductor holds is read.
+#[test]
+fn both_production_paths_hand_the_conductor_the_same_settings() {
+    use crate::conductor::settings::testing::seen;
+    use crate::conductor::settings_tests::{every_key_text, read};
+    use crate::service::{LiveLanes, Shared};
+
+    let repo = "example/widgets";
+    let started = |name: &str, yardd: bool| {
+        let world = World::on(name, &every_key_text());
+        world.new_ticket("Work", &[]);
+        assert_eq!(world.config.limits.pass_errors, 4);
+        crate::settings::set(
+            &world.config,
+            &world.store,
+            "limits.pass_errors",
+            Some("2"),
+            "flywheel",
+            "fewer failed passes before a park",
+        )
+        .unwrap();
+        let _ = seen();
+        if yardd {
+            let lanes = LiveLanes {
+                config: world.config.clone().into(),
+                yard: std::path::PathBuf::from("yard"),
+                workers: Default::default(),
+                tokens: Default::default(),
+                lane_tokens: Default::default(),
+            };
+            let shared = Shared::new(1);
+            let ports = Some((&world.github as &dyn GitHub, &world.git as &dyn Git));
+            let _ = lanes.pass_through(TicketId(1), &shared, ports, &|jobs| Box::new(jobs));
+        } else {
+            let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+            let _ = world.yard(&args);
+        }
+        let config = seen().expect("the pass ran a conductor");
+        let expected = crate::conductor::settings::in_force(&world.config, &world.store).unwrap();
+        (read(&config, repo), read(&expected, repo))
+    };
+    let (direct, direct_expected) = started("parity-direct", false);
+    let (yardd, yardd_expected) = started("parity-yardd", true);
+    assert_eq!(direct, direct_expected);
+    assert_eq!(yardd, yardd_expected);
+    // The brief folders sit under each world's own directory; every other
+    // value is the same for the same config and store.
+    let (mut direct, mut yardd) = (direct, yardd);
+    let same = crate::briefs::Briefs::new(std::path::Path::new("/same"), None);
+    direct.briefs = same.clone();
+    yardd.briefs = same;
+    assert_eq!(direct, yardd);
+    // Not the fallbacks: the file's values and the stored limit.
+    assert_eq!(
+        direct_expected.check_timeout,
+        std::time::Duration::from_secs(900)
+    );
+    assert_eq!(direct_expected.limits.pass_errors, 2);
+}

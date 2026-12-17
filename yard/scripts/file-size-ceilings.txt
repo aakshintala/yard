@@ -1674,3 +1674,7 @@
 1480 yard/tests/end_to_end.rs
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs
+# t-963: the conductor test probe in run, and the two-path settings test
+1160 yard/src/conductor/drive.rs
+# t-963: the test that runs both production paths on the every-key config
+2386 yard/src/cli/tests/tickets.rs

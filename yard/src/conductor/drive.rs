@@ -537,6 +537,8 @@ impl Conductor<'_> {
     /// nothing recorded: as an error, or as a wait when the ticket is being
     /// closed, so the close runs once the first pass has stopped.
     pub fn run(&self, id: TicketId) -> Result<Report, ConductorError> {
+        #[cfg(test)]
+        crate::conductor::settings::testing::saw(&self.config);
         let ticket = self.store.ticket(id)?;
         let Some(_pass) = lock_pass(&self.passes, id)? else {
             let facts = Facts::fold(&self.events(id)?);
