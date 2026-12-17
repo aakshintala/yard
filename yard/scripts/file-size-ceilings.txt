@@ -1288,8 +1288,8 @@
 # t-785: the header counts of a part-read channel, and the tests that the order is by root id and the counts hold across pages
 # t-844: grew 2181 -> 2245 lines
 # t-844: grew 2245 -> 2267 lines
-# t-786: grew 2267 -> 2290 lines
-2290 app/src/ui/channel.rs
+# t-786: grew 2103 -> 2126 lines
+2126 app/src/ui/channel.rs
 2103 app/src/ui/channel.rs
 # t-785: the merge of main moved the base to 1810 lines, and the drawing lists channel-counts
 # t-763: runtime_flags starts the app as main does, so a test can carry --data-dir to the state, and device_for names a device by size
