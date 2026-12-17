@@ -2333,7 +2333,8 @@ fn answer_works_after_each_triage_operation() {
     world.new_ticket("b", &[]);
     let (store, id) = (&world.store, TicketId(1));
     // `ticket mark` needs yardd, so the marks are written to the store.
-    let operations: Vec<(&str, Box<dyn Fn()>)> = {
+    type Operation<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let operations: Vec<Operation> = {
         let cli = |args: &'static [&'static str]| -> (&'static str, Box<dyn Fn()>) {
             let world = &world;
             (
