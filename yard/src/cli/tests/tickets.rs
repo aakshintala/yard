@@ -2247,3 +2247,77 @@ fn a_direct_run_reads_a_set_limit_not_the_files() {
     assert_eq!(set.code, EXIT_PARK, "{}", set.text);
     assert_eq!(set.value["report"]["reason"], "merge_refused");
 }
+
+/// yardd's pass start reads the same limits: `LiveLanes::pass_through`, the
+/// path `LiveLanes::pass` takes, over fake git and GitHub. A stored
+/// `limits.merge_refusals` of 2 parks the ticket at its merge after two
+/// refusals; the file's own limit still merges it.
+#[test]
+fn a_yardd_pass_reads_a_set_limit_not_the_files() {
+    use crate::conductor::{Event, Outcome, ParkReason};
+    use crate::ports::github::CheckState;
+    use crate::service::{LiveLanes, Shared};
+    use crate::types::{CommitSha, PrNumber};
+
+    let at_merge = |name: &str, set: bool| {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        world.github.open_with(CheckState::Pending);
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        let waiting = world.yard(&args).unwrap();
+        assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
+        let events = world.store.events(TicketId(1)).unwrap();
+        let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+        let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+        for count in 1..=2 {
+            let refused = Event::MergeRefused {
+                commit: commit.clone(),
+                message: "Base branch was modified".to_string(),
+                count,
+            };
+            let (event, payload) = refused.to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &event, &payload)
+                .unwrap();
+        }
+        if set {
+            assert!(world.config.limits.merge_refusals > 2);
+            crate::settings::set(
+                &world.config,
+                &world.store,
+                "limits.merge_refusals",
+                Some("2"),
+                "flywheel",
+                "fewer refused merges before a park",
+            )
+            .unwrap();
+        }
+        let lanes = LiveLanes {
+            config: world.config.clone().into(),
+            yard: std::path::PathBuf::from("yard"),
+            workers: Default::default(),
+            tokens: Default::default(),
+            lane_tokens: Default::default(),
+        };
+        let shared = Shared::new(1);
+        lanes
+            .pass_through(
+                TicketId(1),
+                &shared,
+                Some((&world.github, &world.git)),
+                &|jobs| Box::new(jobs),
+            )
+            .unwrap()
+    };
+
+    let file = at_merge("yardd-limit-file", false);
+    assert_eq!(file.outcome, Outcome::Done, "{file:?}");
+    let set = at_merge("yardd-limit-set", true);
+    match &set.outcome {
+        Outcome::Park(report) => assert_eq!(report.reason, ParkReason::MergeRefused),
+        other => panic!("{other:?}"),
+    }
+}
