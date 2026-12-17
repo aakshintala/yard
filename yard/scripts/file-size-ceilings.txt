@@ -1804,3 +1804,5 @@
 1506 yard/tests/end_to_end.rs
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs
+# t-860: grew 1568 -> 1570 lines: main's two added lines on top of the fix_ci end-to-end world
+1570 yard/tests/end_to_end.rs
