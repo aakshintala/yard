@@ -14,5 +14,5 @@ ui::cards::tests::a_question_to_the_owner_answers_with_the_option_picked_and_the
 ui::cards::tests::a_waiting_permission_card_allows_once_or_denies_with_a_note t-949
 ui::cards::tests::an_answered_question_folds_to_one_row_and_show_unfolds_it t-949
 ui::owner_cards::tests::a_park_card_lets_it_continue_and_hands_to_a_role_through_the_ticket_sheet t-949
-ui::owner_cards::tests::an_alert_card_carries_dismiss_last_and_sends_it_in_one_write t-949
+ui::owner_cards::tests::an_alert_card_carries_dismiss_in_its_header_and_sends_it_in_one_write t-949
 ui::cards::tests::an_answered_form_card_is_read_only_with_the_values_sent_and_the_button_named t-949

@@ -134,3 +134,51 @@ fn on_main_a_brought_back_line_only_warns() {
         "{text}"
     );
 }
+
+/// Every .rs file under `dir`, skipping build output.
+fn rust_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        if path.is_dir() {
+            if name != "target" && !name.to_string_lossy().starts_with('.') {
+                rust_files(&path, out);
+            }
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            out.push(path);
+        }
+    }
+}
+
+/// t-981: the skip matches a test by its exact name, so a line naming a
+/// renamed test skips nothing while it reads as quarantined.
+#[test]
+fn every_quarantined_line_names_a_test_in_the_repo() {
+    let repo = Path::new(CRATE).parent().unwrap();
+    let mut files = Vec::new();
+    rust_files(&repo.join("yard"), &mut files);
+    rust_files(&repo.join("app"), &mut files);
+    let sources: Vec<String> = files
+        .iter()
+        .filter_map(|f| std::fs::read_to_string(f).ok())
+        .collect();
+    let list = std::fs::read_to_string(Path::new(CRATE).join("scripts/quarantine.txt")).unwrap();
+    let missing: Vec<&str> = list
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_whitespace().next())
+        .filter(|name| {
+            let leaf = name.rsplit("::").next().unwrap();
+            let decl = format!("fn {leaf}(");
+            !sources.iter().any(|s| s.contains(&decl))
+        })
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "quarantine.txt names tests no file declares: {missing:?}"
+    );
+}
