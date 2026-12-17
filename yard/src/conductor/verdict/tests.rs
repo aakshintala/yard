@@ -500,6 +500,15 @@ fn the_full_listing_expects_only_binaries_with_a_test_the_filter_matches() {
 }
 
 #[test]
+fn a_missing_or_unknown_filter_status_makes_the_listing_unreadable() {
+    let missing =
+        r#"{"rust-suites": {"a": {"binary-id": "a", "testcases": {"t": {"kind": "test"}}}}}"#;
+    assert!(parse_binaries(missing).is_err());
+    let odd = missing.replace(r#""kind": "test""#, r#""filter-match": {"status": "wat"}"#);
+    assert!(parse_binaries(&odd).is_err());
+}
+
+#[test]
 fn a_test_less_binary_on_the_full_listing_does_not_fail_a_forgiven_head() {
     // The job failed only in a test main fails too: the binary with no
     // tests, which has no testsuite, is not "has no result" (t-950).

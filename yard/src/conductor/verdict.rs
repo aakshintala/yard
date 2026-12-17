@@ -322,11 +322,21 @@ pub fn parse_binaries(text: &str) -> Result<Vec<String>, String> {
             let Some(cases) = suite.get("testcases").and_then(|c| c.as_object()) else {
                 return Err(format!("{BINARIES_FILE}: suite {key} has no testcases"));
             };
-            let runs = cases.values().any(|case| {
-                case.pointer("/filter-match/status")
+            let mut runs = false;
+            for (name, case) in cases {
+                match case
+                    .pointer("/filter-match/status")
                     .and_then(|s| s.as_str())
-                    == Some("matches")
-            });
+                {
+                    Some("matches") => runs = true,
+                    Some("mismatch") => {}
+                    other => {
+                        return Err(format!(
+                            "{BINARIES_FILE}: test {name} in {key} has filter-match status {other:?}"
+                        ));
+                    }
+                }
+            }
             if runs {
                 ids.push(binary_id(key, suite));
             }
