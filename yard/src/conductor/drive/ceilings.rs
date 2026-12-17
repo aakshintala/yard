@@ -87,7 +87,8 @@ const STOP_AT: u64 = 3000;
 /// `file-size.sh`'s summary line. And `file-size.sh` is the failure: in a
 /// log of `local-check.sh`, `file-size` is its only failed part; in any
 /// other log, the summary is its last line, so the script was its last
-/// command. An entry failure, a file over the stop, or anything else
+/// command (and a `local-check.sh` log ends on its total line). An entry
+/// diagnostic or failure, a file over the stop, or anything else
 /// failed takes the normal repair.
 pub fn ceilings_only_log(log: &str) -> bool {
     let lines: Vec<&str> = log
@@ -102,6 +103,9 @@ pub fn ceilings_only_log(log: &str) -> bool {
                 return false;
             }
             fails += 1;
+        } else if line.starts_with("file-size.sh: ") && summary_failed(line).is_none() {
+            // An entry diagnostic: it fails the script with no FAIL line.
+            return false;
         }
     }
     let summaries: Vec<usize> = (0..lines.len())
@@ -116,6 +120,16 @@ pub fn ceilings_only_log(log: &str) -> bool {
     let parts: Vec<(&str, bool)> = lines.iter().filter_map(|line| part_end(line)).collect();
     if parts.is_empty() {
         return last == lines.len() - 1;
+    }
+    // `local-check.sh` ends on its total line: a later line is another
+    // command, which may have failed.
+    if lines
+        .last()
+        .and_then(|line| part_end(line))
+        .map(|(part, _)| part)
+        != Some("total")
+    {
+        return false;
     }
     parts
         .iter()
@@ -445,6 +459,23 @@ mod tests {
             last_command_log(&[FAIL_A])
         );
         assert!(!ratchet_only(&check(&[]), &log), "{log}");
+        // A command ran after local-check.sh and failed.
+        let log = format!(
+            "{}error: could not compile `yard`\n",
+            local_check_log(&[FAIL_A], &["file-size"])
+        );
+        assert!(!ratchet_only(&check(&[]), &log), "{log}");
+        // An entry diagnostic has no FAIL line, beside a ceiling FAIL.
+        let entry =
+            "file-size.sh: yard/scripts/file-size-ceilings.txt:3: not `<ceiling> <path>`: x";
+        for log in [
+            last_command_log(&[FAIL_A])
+                .replace("file-size.sh: 812", &format!("{entry}\nfile-size.sh: 812")),
+            local_check_log(&[FAIL_A], &["file-size"])
+                .replace("file-size.sh: 812", &format!("{entry}\nfile-size.sh: 812")),
+        ] {
+            assert!(!ratchet_only(&check(&[]), &log), "{log}");
+        }
         // No FAIL at all, or no log.
         let log = local_check_log(&[], &["clippy"]);
         assert!(!ratchet_only(&check(&[]), &log), "{log}");
