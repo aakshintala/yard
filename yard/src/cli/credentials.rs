@@ -1,3 +1,9 @@
+//! `yard credential`, git's credential helper: it answers git's request for
+//! `github.com` with a token from `yardd`, read from the caller's token only when
+//! the request uses it.
+//!
+//! Edit it for: A change to how git is given a token.
+
 use super::*;
 
 /// `yard credential`: read git's request from `input` and answer it through
@@ -23,12 +29,12 @@ pub(super) fn credential_helper(
             return Ok(held);
         }
         let request = Request {
-            command: Command::GhToken {
+            command: Command::GhToken(GhTokenArgs {
                 repo: repo.to_string(),
                 workflows: false,
                 read_only: false,
                 job: None,
-            },
+            }),
             stdin: String::new(),
             token: token(config, env_token)?,
         };

@@ -40,10 +40,16 @@ pub(super) fn summary_fault(value: &Value, required: bool) -> Option<String> {
     Some(format!("`summary`: {fault}; it must be {RULE}"))
 }
 
+/// What `stop_basis` works out: the stopping job, the built cause with its
+/// second part, and the Cause.
+type StopBasis = (Option<Handoff>, Option<(String, String)>, String);
+
 impl Store {
-    /// The notice of the stop `row`, a park with `reason`.
-    pub(super) fn stop_notice(&self, row: &EventRow, reason: &str) -> Result<Stop, StoreError> {
-        let title = self.ticket(row.ticket)?.title;
+    /// The job that stopped at `row`, the cause built for `reason` from the
+    /// stop's record, and the Cause (the stopping job's `summary`, else the
+    /// built cause, else the reason's headline). The one place the Cause is
+    /// worked out: the notice and `GET /api/system`'s Parked row both read it.
+    fn stop_basis(&self, row: &EventRow, reason: &str) -> Result<StopBasis, StoreError> {
         let events = self.events(row.ticket)?;
         let before: Vec<&EventRow> = events.iter().filter(|e| e.seq < row.seq).collect();
         let job = self.stopping_handoff(&before)?;
@@ -56,6 +62,18 @@ impl Store {
         let cause = summary
             .or_else(|| built.as_ref().map(|(cause, _)| cause.clone()))
             .unwrap_or_else(|| park_headline(reason).to_string());
+        Ok((job, built, cause))
+    }
+
+    /// The park alert's Cause of the stop `row`, a park with `reason`.
+    pub(super) fn stop_cause(&self, row: &EventRow, reason: &str) -> Result<String, StoreError> {
+        Ok(self.stop_basis(row, reason)?.2)
+    }
+
+    /// The notice of the stop `row`, a park with `reason`.
+    pub(super) fn stop_notice(&self, row: &EventRow, reason: &str) -> Result<Stop, StoreError> {
+        let title = self.ticket(row.ticket)?.title;
+        let (job, built, cause) = self.stop_basis(row, reason)?;
         let happened = match &job {
             Some(job) => {
                 let said = match job.outcome.as_str() {
@@ -177,6 +195,22 @@ fn reason_cause(
                 format!("Merging main conflicts in {}.", files.join(", ")),
             ))
         }
+        // A verify's `environment` finding parks with no stopping job: its
+        // `seen` gives each failed command and last error line (t-819).
+        "environment" => {
+            let failed: Vec<&str> = seen
+                .lines()
+                .filter_map(|line| line.trim().strip_prefix("failed: "))
+                .collect();
+            let first = failed.first()?;
+            Some((
+                format!("the host or a tool failed: {first}"),
+                format!(
+                    "The verify says the host or a tool failed, not the change:\n{}",
+                    failed.join("\n")
+                ),
+            ))
+        }
         "pr_closed" => fixed("its pull request was closed without merging"),
         "nothing_built" => fixed("the builder made no change"),
         "stopped" => {
@@ -229,7 +263,15 @@ fn other_cause(
         ));
     }
     if reason == "round_limit" || reason == "no_progress" {
-        let n = crate::conductor::rounds::STOP_AT;
+        // A no_progress park says how many equal events it stopped at
+        // ("the last <n> events are the same: ..."); the round limit, and a
+        // record that says no count, stop at the round limit.
+        let n = seen
+            .strip_prefix("the last ")
+            .and_then(|rest| rest.split_whitespace().next())
+            .and_then(|n| n.parse::<u32>().ok())
+            .filter(|_| reason == "no_progress")
+            .unwrap_or(crate::conductor::rounds::STOP_AT);
         return Some((format!("{n} rounds without progress"), seen.to_string()));
     }
     if reason == "head_moved" {
@@ -242,6 +284,12 @@ fn other_cause(
     let first = seen.lines().map(str::trim).find(|line| !line.is_empty())?;
     let first = first.trim_end_matches('.');
     let cause = match reason {
+        "ci_failed" if seen.starts_with("shared failure: ") => {
+            // "shared failure: <tests> also on <tickets>" (t-847).
+            let rest = first.strip_prefix("shared failure: ")?;
+            let (tests, tickets) = rest.split_once(" also on ")?;
+            format!("{tests} also fail on {tickets}")
+        }
         "ci_failed" => {
             let names = match seen.strip_prefix("CI failed on ") {
                 Some(rest) => rest.split(';').next(),
@@ -253,8 +301,8 @@ fn other_cause(
             format!("{name} failed after a fix")
         }
         "ci_missing" => {
-            let sha = seen
-                .strip_prefix("no check started on ")?
+            // The record reads "<cause>; no check started on <sha> in <n> minutes".
+            let sha = seen[seen.find("no check started on ")? + "no check started on ".len()..]
                 .split(' ')
                 .next()?;
             match seen.contains("conflicts with main") {
@@ -262,7 +310,15 @@ fn other_cause(
                 false => format!("no check started on {sha}"),
             }
         }
-        "merge_refused" => format!("GitHub refused the merge: {first}"),
+        "merge_refused" => {
+            // The record reads "GitHub refused the merge <n> times; last: <message>".
+            let message = seen.split_once("last: ").map_or(first, |(_, rest)| rest);
+            let message = message.lines().next().unwrap_or_default().trim();
+            format!(
+                "GitHub refused the merge: {}",
+                message.trim_end_matches('.')
+            )
+        }
         "finding_stuck" => format!("still open after two fixes: {first}"),
         "workflow_edit" => {
             let (_, rest) = seen.split_once(" edits ")?;
@@ -308,6 +364,10 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
         "spend.stopped" => format!("Next: unpark if the rest is worth it (yard unpark {id})."),
         "workflow_edit" => "Next: the owner approves the workflow change.".to_string(),
         "pr_closed" => "Next: reopen it and unpark, or close the ticket.".to_string(),
+        "merge_workflow" => format!(
+            "Next: merge the PR by hand with --match-head-commit, as the detail says, then \
+             unpark (yard unpark {id})."
+        ),
         "stopped" => format!("Next: unpark when it should run again (yard unpark {id})."),
         "pass_failed" => format!("Next: fix yard, then unpark (yard unpark {id})."),
         "host_lost" => format!(

@@ -63,6 +63,7 @@ fn host_reports(world: &World) {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     // The worker's end stays open for the test.
     std::mem::forget(peer);
@@ -408,6 +409,7 @@ fn asked(world: &World) {
             questions: vec!["which one".to_string()],
             description: Default::default(),
             warning: None,
+            node: None,
         },
         Event::Parked(ParkReport {
             step: Step::Questions,
@@ -613,14 +615,14 @@ fn the_network_api_answers_each_command_body() {
         row(&["ack", "1"], No, No, Writes("rounds.acknowledged")),
         prep(found, row(&["settle", "t-4", "1", "--text", "R"], No, No, Writes("findings settled"))),
         prep(asked, row(&["answer", "t-1", "--text", "A"], No, No, Writes("recorded"))),
-        row(&["post", "--from", "surveyor", "--to", "lane-a", "--kind", "note", "--text", "N"], No, No, Writes("")),
+        row(&["post", "--from", "surveyor", "--to", "lane-a", "--kind", "post", "--text", "N"], No, No, Writes("")),
         row(&["read", "--for", "lane-a"], Reads("N"), No, Reads("N")),
         row(&["wait", "--for", "lane-a", "--after", "0", "--timeout", "0"], Reads("N"), No, Reads("N")),
         row(&["pause"], No, No, Writes("paused")),
         row(&["resume"], No, No, Writes("launching: on")),
         row(&["gh-token", "--repo", "example/widgets"], Writes("ghs_parity"), Writes("ghs_parity"), Logged),
         row(&["ticket", "close", "t-3", "--note", "done"], No, Writes("close requested"), Skip),
-        row(&["ticket", "close", "t-2", "--note", "done"], No, No, Writes("close requested")),
+        row(&["ticket", "close", "t-2", "--note", "done"], No, No, Writes("t-2 closed")),
         prep(lost, row(&["host", "forget", "lane-host"], No, No, Writes("forgotten"))),
         // No worker is connected in this harness, so there is none to restart.
         row(&["restart", "workers"], No, No, Reads("No worker is connected")),

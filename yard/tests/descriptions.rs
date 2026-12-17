@@ -10,15 +10,16 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use yard::conductor::{Conductor, Config, Report};
+use yard::conductor::{Conductor, Report};
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
 use yard::ports::github::fake::FakeGitHub;
 use yard::ports::github::redact::{Redacting, Redactor};
-use yard::ports::github::{CheckState, GitHub};
+use yard::ports::github::{CheckState, GitHub, MergeMethod};
 use yard::ports::job_runner::fake::FakeJobRunner;
 use yard::ports::job_runner::{JobKind, JobOutput, JobState};
 use yard::store::{Cause, DecisionKind, NewTicket, Store, TicketKind};
+use yard::subjects::{Subject, Subjects};
 use yard::templates::{PrTemplate, SHIPPED_PR};
 use yard::types::{CommitSha, IssueNumber, PrNumber, TicketId, Tier, Timestamp};
 
@@ -35,6 +36,11 @@ struct World {
     git: FakeGit,
     /// The repo's `pr_template`; the shipped `pr.md` unless a test sets it.
     pr_template: PrTemplate,
+    /// The repo's `pr_title` and `commit_message`; the defaults unless a
+    /// test sets them.
+    subjects: Subjects,
+    /// The repo's `merge_method`; `squash` unless a test sets it.
+    merge_method: MergeMethod,
 }
 
 impl Drop for World {
@@ -60,6 +66,8 @@ impl World {
             jobs,
             git: FakeGit::new(),
             pr_template: PrTemplate::default(),
+            subjects: Subjects::default(),
+            merge_method: MergeMethod::default(),
         }
     }
 
@@ -99,38 +107,23 @@ impl World {
             github,
             jobs: &self.jobs,
             git: &self.git,
-            config: Config {
-                merge_check: None,
-                migrations: None,
-                quota: Default::default(),
-                models: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: Duration::from_secs(600),
-                passes: self.passes.clone(),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(900),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                receipt_days: 0,
-                pipelines: Default::default(),
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pr_template: self.pr_template.clone(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                limits: Default::default(),
-            },
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            passes: self.passes.clone(),
+            repo: REPO.to_string(),
+            config: std::sync::Arc::new({
+                let mut config = yard::conductor::settings::testing::config_leased(
+                    REPO,
+                    Duration::from_secs(600),
+                );
+                let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
+                repo.receipt_days = 0;
+                repo.merge_method = self.merge_method;
+                repo.pr_title = Some(self.subjects.pr_title.clone());
+                repo.commit_message = self.subjects.commit_message.clone();
+                config.templates.pr = self.pr_template.clone();
+                config
+            }),
         };
         conductor.run(ticket).unwrap()
     }
@@ -293,6 +286,7 @@ fn the_squash_commit_closes_only_through_the_link_line() {
     let (pr, squash) = &squashes[0];
     assert_eq!(*pr, PR);
     assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(squash.method, MergeMethod::Squash);
     assert_eq!(
         squash.message,
         "Closes #7\n\n\
@@ -308,6 +302,142 @@ fn the_squash_commit_closes_only_through_the_link_line() {
         squash.message
     );
     assert!(!squash.message.contains("Done when"), "{}", squash.message);
+}
+
+#[test]
+fn a_merge_repo_merges_with_a_merge_commit_carrying_the_same_title_and_message() {
+    let mut world = World::new("mergemethod");
+    world.merge_method = MergeMethod::Merge;
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    let squashes = world.github.squashes();
+    assert_eq!(squashes.len(), 1, "{squashes:?}");
+    let (_, merge) = &squashes[0];
+    assert_eq!(merge.method, MergeMethod::Merge);
+    assert_eq!(merge.title, "A full widget refuses a fourth item (#1)");
+    assert_eq!(
+        merge.message,
+        "Closes #7\n\n\
+         ## What changed\n\n\
+         - A full widget refuses a fourth item with an error.\n\n\
+         ## How to check\n\n\
+         - `cargo test widget_full`: 1 test passes"
+    );
+}
+
+#[test]
+fn a_merge_repos_branch_commits_never_close_an_issue_the_ticket_title_names() {
+    let mut world = World::new("mergebranchcommit");
+    world.merge_method = MergeMethod::Merge;
+    let ticket = world.ticket_titled("Fixes #12 in the widget", TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    // The conductor's own commit carries the ticket's title, and under
+    // `merge` it reaches main: no closing keyword stays live in it.
+    let commits = world.git.commit_messages();
+    assert!(!commits.is_empty(), "{commits:?}");
+    for message in &commits {
+        assert!(!message.contains("Fixes #12"), "{commits:?}");
+    }
+    assert!(
+        commits
+            .iter()
+            .any(|message| message.contains("Fixes `#12`")),
+        "{commits:?}"
+    );
+}
+
+#[test]
+fn with_no_subject_keys_the_pr_title_and_squash_subject_are_todays() {
+    let world = World::new("subjectdefault");
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    assert_eq!(
+        world.github.opened()[0].title,
+        "A full widget refuses a fourth item"
+    );
+    let (_, squash) = &world.github.squashes()[0];
+    assert_eq!(squash.title, "A full widget refuses a fourth item (#1)");
+}
+
+#[test]
+fn a_repos_pr_title_and_commit_message_name_the_pr_and_the_squash() {
+    let mut world = World::new("subjectcustom");
+    world.subjects = Subjects {
+        pr_title: Subject::parse("feat: {title} (PROJ-{issue})").unwrap(),
+        commit_message: Some(Subject::parse("feat(#{issue}): {title}\n[{id}]").unwrap()),
+    };
+    let ticket = world.ticket(TICKET, Some(7));
+    world.build_says(ticket, CHANGED, CHECK);
+
+    world.run(ticket);
+
+    assert_eq!(
+        world.github.opened()[0].title,
+        "feat: A full widget refuses a fourth item (PROJ-7)"
+    );
+    let (_, shown) = world.github.titles().pop().unwrap();
+    assert_eq!(shown, "feat: A full widget refuses a fourth item (PROJ-7)");
+    let (_, squash) = &world.github.squashes()[0];
+    assert_eq!(
+        squash.title,
+        format!("feat(#7): A full widget refuses a fourth item [{ticket}]")
+    );
+    // The body stays as the PR template gives it.
+    assert!(squash.message.starts_with("Closes #7\n"), "{squash:?}");
+}
+
+#[test]
+fn a_commit_message_naming_the_issue_parks_at_the_merge_on_a_ticket_with_none() {
+    let mut world = World::new("subjectnoissue");
+    world.subjects = Subjects {
+        pr_title: Subject::default(),
+        commit_message: Some(Subject::parse("PROJ-{issue}: {title}").unwrap()),
+    };
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+
+    let report = world.run(ticket);
+
+    // The PR opened under the default title; the merge parks.
+    assert_eq!(world.github.opened().len(), 1);
+    assert!(world.github.squashes().is_empty());
+    let yard::conductor::Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert_eq!(park.step, yard::conductor::Step::Merge);
+    assert_eq!(park.reason, yard::conductor::ParkReason::NoIssue);
+    assert!(park.seen.contains(&ticket.to_string()), "{}", park.seen);
+    assert!(park.seen.contains("`commit_message`"), "{}", park.seen);
+}
+
+#[test]
+fn a_pr_title_naming_the_issue_parks_at_the_pr_step_on_a_ticket_with_none() {
+    let mut world = World::new("subjectnoissuepr");
+    world.subjects = Subjects {
+        pr_title: Subject::parse("#{issue} {title}").unwrap(),
+        commit_message: None,
+    };
+    let ticket = world.ticket(TICKET, None);
+    world.build_says(ticket, CHANGED, CHECK);
+
+    let report = world.run(ticket);
+
+    assert!(world.github.opened().is_empty());
+    let yard::conductor::Outcome::Park(park) = report.outcome else {
+        panic!("{report:?}")
+    };
+    assert_eq!(park.step, yard::conductor::Step::OpenPr);
+    assert_eq!(park.reason, yard::conductor::ParkReason::NoIssue);
+    assert!(park.seen.contains("`pr_title`"), "{}", park.seen);
 }
 
 #[test]
@@ -338,6 +468,7 @@ fn the_squash_title_is_the_title_the_pr_shows_after_a_ticket_edit() {
     let ticket = world.ticket(TICKET, Some(7));
     world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(ticket, CHANGED, CHECK);
+    world.github.open_with(CheckState::Pending);
 
     // The first pass opens the PR and waits on the fix's head.
     world.run(ticket);
@@ -372,6 +503,7 @@ fn a_ticket_body_edit_while_ci_runs_reaches_the_pr_before_it_merges() {
     let ticket = world.ticket(TICKET, Some(7));
     world.build_says(ticket, CHANGED, CHECK);
     world.fix_says(ticket, CHANGED, CHECK);
+    world.github.open_with(CheckState::Pending);
 
     // The first pass opens the PR and waits on the fix's head.
     world.run(ticket);

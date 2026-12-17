@@ -1,0 +1,1291 @@
+//! The config's load and settings tests.
+
+use super::*;
+
+mod ci_verdict;
+mod generated;
+mod models_and_roles;
+mod sections;
+mod subjects;
+mod unnamed;
+
+/// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
+/// roles' tables; a chair that is not a configured role fails the load
+/// (roles.md section 4).
+#[test]
+fn the_standup_keys_load_and_a_chair_that_is_not_a_configured_role_fails() {
+    let dir = Path::new("/tmp");
+    let with = |roles: &str| format!("{}\n{roles}", testing::text("yard.db"));
+    let config = Config::parse(
+        &with(
+            "[roles]\nstandup_chair = \"surveyor\"\nstandup_wait_minutes = 45\n\n\
+                 [roles.surveyor]\nmax_parallel = 3\n",
+        ),
+        dir,
+    )
+    .unwrap();
+    assert_eq!(
+        config.standup,
+        Standup {
+            chair: "surveyor".to_string(),
+            wait_minutes: 45
+        }
+    );
+    assert_eq!(config.role("surveyor").max_parallel, 3);
+    assert_eq!(config.role_order, ["surveyor"]);
+    assert_eq!(config.park_routing().standup.chair, "surveyor");
+    // Unset: flywheel chairs, 30 minutes.
+    let config = Config::parse(&with("[roles.surveyor]\nmax_parallel = 3\n"), dir).unwrap();
+    assert_eq!(config.standup, Standup::default());
+    assert_eq!(config.standup.wait_minutes, 30);
+    let error = Config::parse(
+        &with("[roles]\nstandup_chair = \"nobody\"\n\n[roles.surveyor]\nmax_parallel = 3\n"),
+        dir,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(
+        error.contains("standup_chair \"nobody\" is not a configured role"),
+        "{error}"
+    );
+    // Two moved roles and a chair that is not one of them: a stand-up
+    // would close with no chair's turn, so the load fails.
+    let charters = crate::testing::TempDir::new("config-chair", "charter");
+    let charter = charters.join("c.md");
+    std::fs::write(&charter, format!("# C\n{}", testing::MAY_DECIDE)).unwrap();
+    let moved = |name: &str| {
+        format!(
+            "[roles.{name}]\ncharter = {:?}\n\
+                 model = {{ model = \"model-a\", effort = \"medium\", family = \"family-a\" }}\n",
+            charter.display().to_string()
+        )
+    };
+    let two = testing::authority(charters.path()) + &moved("surveyor") + &moved("switchyard");
+    let error = Config::parse(&with(&two), dir).unwrap_err().to_string();
+    assert!(error.contains("standup_chair \"flywheel\""), "{error}");
+    let chaired = two.replacen("[roles]\n", "[roles]\nstandup_chair = \"surveyor\"\n", 1);
+    Config::parse(&with(&chaired), dir).unwrap();
+    let error = Config::parse(&with("[roles]\nstandup_wait_minutes = 0\n"), dir)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("standup_wait_minutes"), "{error}");
+}
+
+/// The feed's keys load with their defaults, and a provider's floor
+/// loads; a refresh of 0 seconds fails config load.
+#[test]
+fn the_quota_feed_keys_load() {
+    let dir = Path::new("/tmp");
+    let base = testing::text("yard.db");
+    let config = Config::parse(&base, dir).unwrap();
+    assert_eq!(config.quota.feed, None);
+    assert_eq!(
+        (config.quota.refresh_secs, config.quota.max_age_minutes),
+        (60, 30)
+    );
+    let fed = format!(
+        "{base}\n[quota]\nfeed = \"http://127.0.0.1:9/quota\"\nrefresh_secs = 5\n\
+             max_age_minutes = 10\n[quota.providers.p1]\nmin_left = 25\n"
+    );
+    let config = Config::parse(&fed, dir).unwrap();
+    assert_eq!(
+        config.quota.feed.as_deref(),
+        Some("http://127.0.0.1:9/quota")
+    );
+    assert_eq!(
+        (config.quota.refresh_secs, config.quota.max_age_minutes),
+        (5, 10)
+    );
+    assert_eq!(config.quota.providers["p1"].min_left, Some(25));
+    let zero = format!("{base}\n[quota]\nrefresh_secs = 0\n");
+    let error = Config::parse(&zero, dir).unwrap_err().to_string();
+    assert!(error.contains("refresh_secs"), "{error}");
+}
+
+/// `[owner]`: a permission request waits 600 seconds and five may wait
+/// by default; a wait above a role's activation timeout is refused at
+/// load (harness.md, Amendment 2026-12-05).
+#[test]
+fn owner_permission_settings_default_and_must_fit_the_activation_timeout() {
+    let dir = Path::new("/tmp");
+    let with = |extra: &str| format!("{}\n{extra}", testing::text("yard.db"));
+    let config = Config::parse(&with(""), dir).unwrap();
+    assert_eq!(config.owner, OwnerSettings::default());
+    assert_eq!(
+        (
+            config.owner.permission_wait_secs,
+            config.owner.permission_open
+        ),
+        (600, 5)
+    );
+    let config = Config::parse(
+        &with("[owner]\npermission_wait_secs = 120\npermission_open = 2\n"),
+        dir,
+    )
+    .unwrap();
+    assert_eq!(config.owner.permission_wait_secs, 120);
+    assert_eq!(config.owner.permission_open, 2);
+    let error = Config::parse(
+        &with(
+            "[owner]\npermission_wait_secs = 601\n\n\
+                 [roles.surveyor]\nactivation_max_minutes = 10\n",
+        ),
+        dir,
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("permission_wait_secs 601"), "{error}");
+    assert!(error.contains("surveyor"), "{error}");
+    Config::parse(
+        &with(
+            "[owner]\npermission_wait_secs = 600\n\n\
+                 [roles.surveyor]\nactivation_max_minutes = 10\n",
+        ),
+        dir,
+    )
+    .unwrap();
+}
+
+/// A limit pattern that does not compile fails config load, naming
+/// it; patterns that compile load, with the backoff's default.
+#[test]
+fn a_limit_pattern_that_does_not_compile_fails_config_load() {
+    let dir = Path::new("/tmp");
+    let good = format!(
+        "{}\n[quota]\nlimit_patterns = [\"limit (?P<reset>\\\\d+)\"]\n\
+             [quota.providers.p1]\nlimit_patterns = [\"rate limited\"]\n",
+        testing::text("yard.db")
+    );
+    let config = Config::parse(&good, dir).unwrap();
+    assert_eq!(config.quota.backoff_minutes, 30);
+    assert_eq!(config.quota.limit("p1", "rate limited, sorry"), Some(None));
+    assert_eq!(config.quota.limit("p1", "limit 60"), Some(Some(60_000)));
+    assert_eq!(config.quota.limit("p2", "rate limited"), None);
+    let bad = format!(
+        "{}\n[quota.providers.p1]\nlimit_patterns = [\"limit (\"]\n",
+        testing::text("yard.db")
+    );
+    let error = Config::parse(&bad, dir).unwrap_err().to_string();
+    assert!(
+        error.contains("[quota.providers.p1] limit_patterns"),
+        "{error}"
+    );
+}
+
+/// pipeline.md, P7: `[pipeline.<name>]` loads with the config and a
+/// repo picks it with `pipeline`; a repo naming no configured pipeline,
+/// and a pipeline a load rule refuses, fail the load.
+#[test]
+fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
+    let dir = Path::new("/tmp");
+    let base = testing::text("yard.db");
+    let config = Config::parse(&base, dir).unwrap();
+    assert!(config.pipelines.pipelines.is_empty());
+    let (store, _) = crate::store::testing::store();
+    let made = crate::store::testing::ticket(&store, "Work", &[]);
+    let ticket = |kind| crate::store::Ticket {
+        kind,
+        repo: "example/widgets".to_string(),
+        ..made.clone()
+    };
+    assert_eq!(
+        config
+            .shape(&ticket(crate::store::TicketKind::Task))
+            .pipeline
+            .name,
+        "default"
+    );
+    let nodes = PIPELINE_LINT;
+    let picked = base.replacen(
+        "[repos.\"example/widgets\"]\n",
+        "[repos.\"example/widgets\"]\npipeline = { bug = \"lint\" }\n",
+        1,
+    ) + nodes;
+    let config = Config::parse(&picked, dir).unwrap();
+    assert_eq!(
+        config
+            .shape(&ticket(crate::store::TicketKind::Bug))
+            .pipeline
+            .name,
+        "lint"
+    );
+    assert_eq!(
+        config
+            .shape(&ticket(crate::store::TicketKind::Task))
+            .pipeline
+            .name,
+        "default"
+    );
+    let unknown = picked.replace("bug = \"lint\"", "bug = \"nope\"");
+    let error = Config::parse(&unknown, dir).unwrap_err().to_string();
+    assert!(
+        error.contains("no [pipeline.nope] is configured"),
+        "{error}"
+    );
+    let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
+    let error = Config::parse(&refused, dir).unwrap_err().to_string();
+    assert!(
+        error.contains("only a review's `approved` or a wait_ci's `pass` leads to a merge"),
+        "{error}"
+    );
+}
+
+/// A pipeline `lint`: build, a lint command, the check, one review.
+const PIPELINE_LINT: &str = r#"
+[pipeline.lint.build]
+type = "job"
+brief = "build"
+done = "lint"
+
+[pipeline.lint.lint]
+type = "command"
+run = "cargo clippy -- -D warnings"
+receipt = true
+pass = "check"
+fail = "repair"
+
+[pipeline.lint.check]
+type = "check"
+pass = "review"
+fail = "repair"
+
+[pipeline.lint.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "lint"
+
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "publish"
+findings = "fix"
+
+[pipeline.lint.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.lint.wait_ci]
+type = "wait_ci"
+pass = "merge"
+
+[pipeline.lint.fix]
+type = "job"
+brief = "fix"
+limit = { alert = 4, park = 6, reason = "round_limit" }
+done = "lint"
+
+[pipeline.lint.merge]
+type = "merge"
+"#;
+
+/// `[session_log]` takes its defaults when absent, its keys when set,
+/// and refuses a `remove` pattern that does not compile.
+#[test]
+fn session_log_keys_load_and_a_bad_pattern_fails() {
+    let dir = Path::new("/tmp");
+    let config = Config::parse(&testing::text("yard.db"), dir).unwrap();
+    assert_eq!(config.session_log, SessionLog::default());
+    assert_eq!(config.session_log.keep_days, 90);
+    let set = format!(
+        "{}\n[session_log]\nkeep_days = 7\nremove = [\"corp-[0-9]+\"]\n\
+             tool_input_max_bytes = 100\ntool_result_max_lines = 3\n",
+        testing::text("yard.db")
+    );
+    let config = Config::parse(&set, dir).unwrap();
+    let rules = config.session_log.rules();
+    assert_eq!(config.session_log.keep_days, 7);
+    assert_eq!(rules.remove, ["corp-[0-9]+"]);
+    assert_eq!(
+        (rules.tool_input_max_bytes, rules.tool_result_max_lines),
+        (100, 3)
+    );
+    let bad = format!(
+        "{}\n[session_log]\nremove = [\"(\"]\n",
+        testing::text("yard.db")
+    );
+    let error = Config::parse(&bad, dir).unwrap_err().to_string();
+    assert!(error.contains("[session_log] remove"), "{error}");
+}
+
+/// Every `wake_on` form the example names, its own line included,
+/// parses.
+#[test]
+fn the_example_wake_on_forms_all_parse() {
+    let text = testing::text("yard.db");
+    let start = text.find("# What else wakes the role").unwrap();
+    let end = start + text[start..].find("# wake_on = ").unwrap();
+    let end = end + text[end..].find('\n').unwrap();
+    let mut forms = 0;
+    for word in text[start..end].split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+        let word = word.trim_matches(|c| matches!(c, '"' | '[' | ']' | '.'));
+        if !(word.starts_with("ticket:") || word.starts_with("post:")) {
+            continue;
+        }
+        let word = word
+            .replace("<id>", "1")
+            .replace("<kind>", "question")
+            .replace("<reason>", "ci_failed")
+            .replace("<ticket>", "1");
+        crate::store::WakeOn::parse(&word).unwrap_or_else(|error| panic!("{error}"));
+        forms += 1;
+    }
+    assert!(forms >= 4, "{forms}");
+}
+
+#[test]
+fn host_order_follows_the_file_whatever_a_header_carries_after_it() {
+    let text = testing::text("yard.db").replacen(
+        "\n[github]\n",
+        "\n[hosts.zed] # primary\nlanes = 1\nbuilds = 1\n\n\
+             [hosts.\"far-host\"]   # remote worker\nlanes = 1\nbuilds = 1\n\n[github]\n",
+        1,
+    );
+    let config = Config::parse(&text, Path::new("etc")).unwrap();
+    let order: Vec<&str> = config
+        .host_order()
+        .into_iter()
+        .map(|h| h.as_str())
+        .collect();
+    assert_eq!(order, ["lane-host", "zed", "far-host"]);
+}
+
+#[test]
+fn the_client_url_is_https_or_http_to_loopback() {
+    for good in [
+        "https://box.example.ts.net",
+        "https://box.example.ts.net/",
+        "http://127.0.0.1:7878",
+        "http://localhost:7878",
+        "http://[::1]:7878",
+    ] {
+        assert_eq!(check_url(good), Ok(()), "{good}");
+    }
+    for bad in [
+        "http://box.example.ts.net",
+        "http://192.0.2.1:7878",
+        "http://100.64.0.1",
+        "https://",
+        "https://user@box.example.ts.net",
+        "ftp://box.example.ts.net",
+        "box.example.ts.net",
+    ] {
+        assert!(check_url(bad).is_err(), "{bad}");
+    }
+    let with = |url: &str| {
+        let text = testing::text("yard.db").replacen(
+            "[client]\n",
+            &format!("[client]\nurl = {url:?}\n"),
+            1,
+        );
+        Config::parse(&text, Path::new("etc"))
+    };
+    let config = with("https://box.example.ts.net").unwrap();
+    assert_eq!(
+        config.client.url.as_deref(),
+        Some("https://box.example.ts.net")
+    );
+    let error = with("http://192.0.2.1:7878").unwrap_err().to_string();
+    assert!(error.contains("[client] url"), "{error}");
+    assert_eq!(
+        Config::parse(&testing::text("yard.db"), Path::new("etc"))
+            .unwrap()
+            .client
+            .url,
+        None
+    );
+}
+
+#[test]
+fn a_full_config_parses_and_relative_paths_follow_the_file() {
+    let config = Config::parse(&testing::text("yard.db"), Path::new("etc")).unwrap();
+    assert_eq!(config.database, PathBuf::from("etc/yard.db"));
+    assert_eq!(config.lease(), Duration::from_secs(7_200));
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.base_branch, "main");
+    assert_eq!(repo.check, "cargo test");
+    assert_eq!(repo.check_tests.as_deref(), Some("cargo test -- --exact"));
+    assert_eq!(repo.required_checks, ["ci"]);
+    assert_eq!(config.clones, PathBuf::from("etc/clones"));
+    assert_eq!(config.worktrees, PathBuf::from("etc/worktrees"));
+    assert_eq!(
+        config.hosts["lane-host"],
+        Host {
+            lanes: 2,
+            builds: 1,
+            jobs: None,
+            worker_token: None,
+            disks: Vec::new(),
+            min_avail_mem_pct: 10,
+            max_mem_pressure: None,
+            max_cpu_pressure: None,
+            build_threads: None,
+            clear_below_gb: 30,
+            send_mid_run: true,
+            test_threads: 4,
+        }
+    );
+    assert_eq!(config.github.api, "https://api.github.com");
+    assert_eq!(config.github.reviewer.app_id, 2);
+    assert_eq!(
+        config.github.agents.key_path,
+        Some(PathBuf::from("etc/keys/agents.pem"))
+    );
+    let jobs = &config.jobs;
+    assert_eq!(jobs.state, PathBuf::from("etc/jobs"));
+    assert_eq!(jobs.briefs, PathBuf::from("etc/briefs"));
+    assert_eq!(jobs.check_tmp, PathBuf::from("etc/tmp"));
+    assert_eq!(config.check_timeout(), Duration::from_secs(1_800));
+    assert_eq!(config.job_timeout(), Duration::from_secs(14_400));
+    assert!(jobs.check_env.is_empty());
+    assert_eq!(
+        config.models.diagnose.get(Tier::Normal)[0]
+            .effort
+            .as_deref(),
+        Some("high")
+    );
+    assert_eq!(config.models.review.get(Tier::Normal)[0].model, "model-b");
+    assert_eq!(config.models.review.get(Tier::Deep)[0].family, "family-b");
+    assert_eq!(
+        config.models.behaviour.get(Tier::Small)[0].family,
+        "family-b"
+    );
+    assert_eq!(config.models.verify.get(Tier::Deep)[0].model, "model-b");
+    assert_eq!(
+        repo.deep_paths,
+        [
+            "yard/src/conductor",
+            "yard/src/store",
+            "yard/src/service",
+            "yard/src/ports"
+        ]
+    );
+    assert_eq!(config.models.questions.get(Tier::Small)[0].model, "model-a");
+    assert_eq!(
+        config.models.build.get(Tier::Deep)[0].model,
+        "model-a-large"
+    );
+    let service = &config.service;
+    assert_eq!(service.socket, PathBuf::from("etc/yardd.sock"));
+    assert_eq!(service.host, "lane-host");
+    assert_eq!((service.tick_secs, service.wait_secs), (30, 60));
+    assert_eq!(service.backup_dir, PathBuf::from("etc/backups"));
+    assert_eq!((service.backup_secs, service.backup_keep), (3_600, 6));
+    assert_eq!(
+        (service.worker_lease_secs, service.host_alert_secs),
+        (7_200, 3_600)
+    );
+
+    let absolute = Config::parse(&testing::text("/var/yard.db"), Path::new("etc")).unwrap();
+    assert_eq!(absolute.database, PathBuf::from("/var/yard.db"));
+}
+
+#[test]
+fn milestones_still_load_and_a_name_listed_twice_no_longer_fails() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].milestones.is_empty());
+
+    let line = "ci_start_minutes = 15\n";
+    let listed = text.replacen(
+        line,
+        "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\", \"v1\"]\n",
+        1,
+    );
+    let config = Config::parse(&listed, Path::new("")).unwrap();
+    assert_eq!(config.milestones()["example/widgets"], ["v1", "v2", "v1"]);
+}
+
+/// Order O10: `red_main_holds_merges` loads, default `true`.
+#[test]
+fn red_main_holds_merges_loads_and_defaults_to_true() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].red_main_holds_merges);
+
+    let off = text.replacen(
+        "main_checks = [\"ci\"]\n",
+        "main_checks = [\"ci\"]\nred_main_holds_merges = false\n",
+        1,
+    );
+    assert_ne!(off, text);
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    assert!(!config.repos["example/widgets"].red_main_holds_merges);
+}
+
+/// A repo's flake keys default to today's behaviour, and each loads on its
+/// own; an unknown policy is refused.
+#[test]
+fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
+    assert!(repo.file_flake_tickets);
+
+    let set = |keys: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\n{keys}"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("flake = \"fail\"\n"), Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::Fail);
+    assert!(repo.file_flake_tickets);
+
+    let off = set("file_flake_tickets = false\n");
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.flake, FlakePolicy::PassOnRerun);
+    assert!(!repo.file_flake_tickets);
+
+    let unknown = set("flake = \"retry\"\n");
+    assert!(Config::parse(&unknown, Path::new("")).is_err());
+}
+
+/// `host_for_label` loads a label's host kind (worker.md section 6),
+/// defaults to none, and refuses a kind that is not `mac` or `linux`.
+#[test]
+fn host_for_label_loads_and_refuses_an_unknown_kind() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].host_for_label.is_empty());
+
+    let set = |kind: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\nhost_for_label = {{ \"area:app\" = \"{kind}\" }}\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("mac"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Mac));
+    let config = Config::parse(&set("linux"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Linux));
+
+    for refused in ["windows", "macos", "Mac"] {
+        assert!(
+            Config::parse(&set(refused), Path::new("")).is_err(),
+            "{refused}"
+        );
+    }
+}
+
+/// `rerun_failed_checks` loads, default `true` (repos.md section 2).
+#[test]
+fn rerun_failed_checks_loads_and_defaults_to_true() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].rerun_failed_checks);
+
+    let off = text.replacen(
+        "main_checks = [\"ci\"]\n",
+        "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+        1,
+    );
+    assert_ne!(off, text);
+    let config = Config::parse(&off, Path::new("")).unwrap();
+    assert!(!config.repos["example/widgets"].rerun_failed_checks);
+}
+
+/// F9: `pull_requests` loads with its defaults, a full table loads, and
+/// `draft` with no `draft_checks` is refused naming the table (D-631-1).
+#[test]
+fn pull_requests_load_and_a_draft_with_no_draft_checks_is_refused() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].pull_requests,
+        PullRequests::default()
+    );
+    let with = |table: &str| format!("{text}\n[repos.\"example/widgets\".pull_requests]\n{table}");
+    let config = Config::parse(
+        &with("draft = true\nlabels = [\"mutants\"]\ndraft_checks = [\"CI (draft)\"]\n"),
+        Path::new(""),
+    )
+    .unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].pull_requests,
+        PullRequests {
+            draft: true,
+            labels: vec!["mutants".to_string()],
+            draft_checks: vec!["CI (draft)".to_string()],
+        }
+    );
+    for (table, names) in [
+        ("draft = true\n", "draft_checks"),
+        ("draft = true\ndraft_checks = []\n", "draft_checks"),
+        ("labels = [\"\"]\n", "labels"),
+        ("draft = true\ndraft_checks = [\" \"]\n", "draft_checks"),
+        ("ready = true\n", "ready"),
+    ] {
+        let error = Config::parse(&with(table), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(names), "{table}: {error}");
+    }
+    // Labels and draft checks alone, with no draft, load: nothing reads
+    // the checks, and the labels go on a PR opened ready.
+    let config = Config::parse(&with("labels = [\"mutants\"]\n"), Path::new("")).unwrap();
+    assert!(!config.repos["example/widgets"].pull_requests.draft);
+}
+
+#[test]
+fn a_head_is_judged_against_draft_checks_only_while_an_unmarked_draft() {
+    let required = vec!["CI".to_string()];
+    let draft = PullRequests {
+        draft: true,
+        labels: Vec::new(),
+        draft_checks: vec!["CI (draft)".to_string()],
+    };
+    assert_eq!(draft.expected(&required, true), ["CI (draft)"]);
+    assert_eq!(draft.expected(&required, false), ["CI"]);
+    assert_eq!(PullRequests::default().expected(&required, true), ["CI"]);
+}
+
+/// F5: `second_review` loads with `paths` and `role`; the gate adds the
+/// files the repo's commands name; a bad form names its key.
+#[test]
+fn second_review_loads_and_its_gate_names_the_check_files() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.second_review, None);
+    assert_eq!(repo.second_review_gate(), None);
+
+    let with = |table: &str| format!("{text}\n[repos.\"example/widgets\".second_review]\n{table}");
+    let config = Config::parse(
+        &with("paths = [\"crates/loop/src/reviewer\", \"scripts/release\"]\nrole = \"surveyor\"\n"),
+        Path::new(""),
+    )
+    .unwrap();
+    let mut repo = config.repos["example/widgets"].clone();
+    assert_eq!(
+        repo.second_review,
+        Some(SecondReview {
+            paths: vec![
+                "crates/loop/src/reviewer".to_string(),
+                "scripts/release".to_string()
+            ],
+            role: "surveyor".to_string(),
+            check_paths: Vec::new(),
+        })
+    );
+    // `cargo test` names no file; a script path does, and so does
+    // `check_paths`.
+    assert_eq!(
+        repo.second_review_gate().unwrap().check_paths,
+        [".github/workflows"]
+    );
+    repo.check = "scripts/check --all".to_string();
+    repo.merge_check = Some("./scripts/merge-check".to_string());
+    repo.format = Some("cargo fmt".to_string());
+    repo.second_review.as_mut().unwrap().check_paths = vec![".config/nextest.toml".to_string()];
+    let gate = repo.second_review_gate().unwrap();
+    assert_eq!(
+        gate.check_paths,
+        [
+            ".github/workflows",
+            ".config/nextest.toml",
+            "scripts/check",
+            "scripts/merge-check"
+        ]
+    );
+    // A workflow file is a check change whether or not the config lists it.
+    assert_eq!(
+        paths_under(&gate.check_paths, &[".github/workflows/ci.yml".to_string()]),
+        [".github/workflows/ci.yml"]
+    );
+    assert_eq!(gate.role, "surveyor");
+
+    for (table, key) in [
+        ("paths = [\"a\"]\n", "role"),
+        ("paths = [\"a\"]\nrole = \" \"\n", "role"),
+        ("paths = [\"\"]\nrole = \"surveyor\"\n", "paths"),
+        (
+            "role = \"surveyor\"\ncheck_paths = [\"/\"]\n",
+            "check_paths",
+        ),
+        ("role = \"surveyor\"\nreviewers = 2\n", "reviewers"),
+    ] {
+        let error = Config::parse(&with(table), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(key), "{table}: {error}");
+    }
+}
+
+/// Order O7: `release_hold` loads with its defaults, and each bad form
+/// fails the load naming the key.
+#[test]
+fn release_hold_loads_with_its_defaults_and_a_bad_form_names_its_key() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].release_hold, None);
+
+    let with = |table: &str| format!("{text}\n[repos.\"example/widgets\".release_hold]\n{table}");
+    let config = Config::parse(&with("workflow = \"release.yml\"\n"), Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].release_hold,
+        Some(ReleaseHold {
+            workflow: "release.yml".to_string(),
+            events: vec!["schedule".to_string(), "workflow_dispatch".to_string()],
+            jobs: Vec::new(),
+        })
+    );
+    let config = Config::parse(
+        &with("workflow = \"release.yml\"\nevents = [\"schedule\"]\njobs = [\"preflight\"]\n"),
+        Path::new(""),
+    )
+    .unwrap();
+    let hold = config.repos["example/widgets"]
+        .release_hold
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (hold.events, hold.jobs),
+        (vec!["schedule".to_string()], vec!["preflight".to_string()])
+    );
+
+    for (table, names) in [
+        ("events = [\"schedule\"]\n", "workflow"),
+        ("workflow = \"\"\n", "workflow"),
+        ("workflow = \"release.yml\"\nevents = []\n", "events"),
+        ("workflow = \"release.yml\"\nevents = [\"\"]\n", "events"),
+        (
+            "workflow = \"release.yml\"\njobs = [\"build\", \"\"]\n",
+            "jobs",
+        ),
+    ] {
+        let error = Config::parse(&with(table), Path::new(""))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains(names), "{table}: {error}");
+        assert!(error.contains("release_hold"), "{table}: {error}");
+    }
+    // A key the table does not have is refused by name, with its line.
+    let error = Config::parse(
+        &with("workflow = \"release.yml\"\nbranch = \"main\"\n"),
+        Path::new(""),
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(error.contains("unknown field `branch`"), "{error}");
+}
+
+#[test]
+fn ci_start_minutes_is_read_defaults_to_fifteen_and_rejects_zero() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(repo.ci_start_minutes, 15);
+    assert_eq!(repo.ci_start(), Duration::from_secs(15 * 60));
+
+    let line = "ci_start_minutes = 15\n";
+    let unset = text.replacen(line, "", 1);
+    let config = Config::parse(&unset, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].ci_start(),
+        Repo::default_ci_start()
+    );
+
+    let set = text.replacen(line, "ci_start_minutes = 30\n", 1);
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].ci_start(),
+        Duration::from_secs(30 * 60)
+    );
+
+    let zero = text.replacen(line, "ci_start_minutes = 0\n", 1);
+    let error = Config::parse(&zero, Path::new("")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("ci_start_minutes must be at least 1"),
+        "{error}"
+    );
+}
+
+#[test]
+fn job_timeout_secs_is_read_defaults_to_four_hours_and_rejects_zero() {
+    let text = testing::text("yard.db");
+    let line = "job_timeout_secs = 14400\n";
+    let set = text.replacen(line, "job_timeout_secs = 60\n", 1);
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(config.job_timeout(), Duration::from_secs(60));
+
+    let unset = text.replacen(line, "", 1);
+    let config = Config::parse(&unset, Path::new("")).unwrap();
+    assert_eq!(
+        config.job_timeout(),
+        Duration::from_secs(DEFAULT_JOB_TIMEOUT_SECS)
+    );
+
+    let zero = text.replacen(line, "job_timeout_secs = 0\n", 1);
+    let error = Config::parse(&zero, Path::new("")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("job_timeout_secs must be at least 1"),
+        "{error}"
+    );
+}
+
+#[test]
+fn session_keep_days_defaults_to_sixty_and_rejects_zero() {
+    let text = testing::text("yard.db");
+    let line = "session_keep_days = 60\n";
+    let unset = text.replacen(line, "", 1);
+    let config = Config::parse(&unset, Path::new("")).unwrap();
+    assert_eq!(config.jobs.session_keep_days, 60);
+    let set = text.replacen(line, "session_keep_days = 90\n", 1);
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(config.jobs.session_keep_days, 90);
+    let zero = text.replacen(line, "session_keep_days = 0\n", 1);
+    let error = Config::parse(&zero, Path::new("")).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("session_keep_days must be at least 1"),
+        "{error}"
+    );
+}
+
+#[test]
+fn environment_hints_match_as_case_sensitive_substrings_in_config_order() {
+    let hints = "\n[[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"from_session\"\nhint = \"first\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"disk\"\nhint = \"second\"\n\
+            [[repos.\"example/widgets\".environment_hints]]\n\
+            pattern = \"session\"\nhint = \"third\"\n";
+    let text = testing::text("yard.db") + hints;
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(
+        environment_hints(
+            &repo.environment_hints,
+            "test refuses from_session; disk full"
+        ),
+        ["first", "second", "third"]
+    );
+    assert_eq!(
+        environment_hints(&repo.environment_hints, "a new session"),
+        ["third"]
+    );
+    assert!(environment_hints(&repo.environment_hints, "FROM_SESSION").is_empty());
+
+    let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    assert!(unset.repos["example/widgets"].environment_hints.is_empty());
+
+    for bad in [
+        text.replacen("pattern = \"disk\"", "pattern = \"\"", 1),
+        text.replacen("hint = \"second\"", "hint = \"\"", 1),
+    ] {
+        let error = Config::parse(&bad, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("may not be empty"), "{error}");
+    }
+}
+
+#[test]
+fn repo_docs_load_and_name_files_by_step_label_and_path_each_once() {
+    let docs = "\n[repos.\"example/widgets\".docs]\n\
+            always = [\"AGENTS.md\", \"docs/workflow.md\"]\n\
+            by_step = { build = [\"docs/code-quality.md\", \"AGENTS.md\"], review-behaviour = [\"docs/ux.md\"] }\n\
+            by_label = { \"area:tui\" = [\"docs/tui.md\"], \"area:cli\" = [\"docs/cli.md\"] }\n\
+            by_path = { \"Cargo.toml\" = [\"docs/dependencies.md\"], \"crates/*/tests/\" = [\"docs/testing.md\"] }\n\
+            rule = \"When code and a doc disagree, the doc wins.\"\n";
+    let text = testing::text("yard.db") + docs;
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let docs = &config.repos["example/widgets"].docs;
+    assert_eq!(
+        docs.rule.as_deref(),
+        Some("When code and a doc disagree, the doc wins.")
+    );
+    let labels = ["area:tui".to_string(), "bug".to_string()];
+    let changed = ["crates/app/tests/screens.rs".to_string()];
+    // A build reads no diff: the path lists are not named to it.
+    assert_eq!(
+        docs.named(JobKind::Build, &labels, &changed),
+        [
+            "AGENTS.md",
+            "docs/workflow.md",
+            "docs/code-quality.md",
+            "docs/tui.md"
+        ]
+    );
+    assert_eq!(
+        docs.named(JobKind::Fix, &labels, &changed),
+        [
+            "AGENTS.md",
+            "docs/workflow.md",
+            "docs/tui.md",
+            "docs/testing.md"
+        ]
+    );
+    assert_eq!(
+        docs.named(JobKind::Behaviour, &[], &["Cargo.toml".to_string()]),
+        [
+            "AGENTS.md",
+            "docs/workflow.md",
+            "docs/ux.md",
+            "docs/dependencies.md"
+        ]
+    );
+
+    let unset = Config::parse(&testing::text("yard.db"), Path::new("")).unwrap();
+    let unset = &unset.repos["example/widgets"].docs;
+    assert_eq!(unset, &Docs::default());
+    assert!(unset.named(JobKind::Fix, &labels, &changed).is_empty());
+
+    let bad = text.replacen("review-behaviour = [", "deploy = [", 1);
+    assert!(Config::parse(&bad, Path::new("")).is_err());
+}
+
+#[test]
+fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
+    assert!(under("Cargo.toml", "Cargo.toml"));
+    assert!(!under("Cargo.toml", "crates/app/Cargo.toml"));
+    assert!(under(".github/workflows/", ".github/workflows/ci.yml"));
+    assert!(!under(".github/workflows/", ".github/dependabot.yml"));
+    assert!(under("crates/*/tests/", "crates/app/tests/screens.rs"));
+    assert!(!under("crates/*/tests/", "crates/app/src/tests/x.rs"));
+    assert!(!under("crates/*/tests/", "crates/tests/x.rs"));
+    assert!(under("crates/*", "crates/app/src/lib.rs"));
+    assert!(!under("crates/*", "crates/"));
+    assert!(!under("crates/*", "crates/README.md"));
+}
+
+#[test]
+fn the_merge_measure_is_read_per_repo_with_its_defaults() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let measure = config.repos["example/widgets"].merge_measure();
+    assert_eq!(measure.limit, 30);
+    assert_eq!(measure.uncounted, [Glob::parse("Cargo.lock").unwrap()]);
+    assert!(measure.always_full.is_empty());
+
+    let unset = text
+        .replacen("merge_full_review_lines = 30\n", "", 1)
+        .replacen("merge_uncounted = [\"Cargo.lock\"]\n", "", 1);
+    let config = Config::parse(&unset, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_measure(),
+        MergeMeasure::default()
+    );
+
+    let set = text
+        .replacen(
+            "merge_full_review_lines = 30",
+            "merge_full_review_lines = 12",
+            1,
+        )
+        .replacen(
+            "# merge_always_full = [\"docs/contracts.md\"]",
+            "merge_always_full = [\"docs/**/*.md\"]",
+            1,
+        );
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    let measure = config.repos["example/widgets"].merge_measure();
+    assert_eq!(measure.limit, 12);
+    assert!(measure.always_full[0].matches("docs/design/x.md"));
+
+    let zero = text.replacen(
+        "merge_full_review_lines = 30",
+        "merge_full_review_lines = 0",
+        1,
+    );
+    let error = Config::parse(&zero, Path::new("")).unwrap_err();
+    assert!(error.to_string().contains("at least 1"), "{error}");
+    for bad in [
+        text.replacen("[\"Cargo.lock\"]", "[\"src/[ab\"]", 1),
+        text.replacen(
+            "# merge_always_full = [\"docs/contracts.md\"]",
+            "merge_always_full = [\"docs/[]\"]",
+            1,
+        ),
+    ] {
+        let error = Config::parse(&bad, Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("glob"), "{error}");
+    }
+}
+
+#[test]
+fn a_repos_check_settings_fall_back_to_the_global_ones() {
+    let text = testing::text("yard.db");
+    let with = |keys: &str| {
+        text.replacen(
+            "check = \"cargo test\"\n",
+            &format!("check = \"cargo test\"\n{keys}\n"),
+            1,
+        )
+    };
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(config.repo_check_timeout(repo), config.check_timeout());
+    assert_eq!(config.repo_base_timeout(repo), config.check_timeout());
+    assert_eq!(config.repo_check_env(repo), config.jobs.check_env);
+
+    let config = Config::parse(&with("check_timeout_secs = 5400"), Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(config.repo_check_timeout(repo), Duration::from_secs(5400));
+    assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(5400));
+
+    let both = with("check_timeout_secs = 5400\nbase_timeout_secs = 600");
+    let config = Config::parse(&both, Path::new("")).unwrap();
+    let repo = &config.repos["example/widgets"];
+    assert_eq!(config.repo_base_timeout(repo), Duration::from_secs(600));
+
+    // `merge_check` is unset unless a repo names one.
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].merge_check, None);
+    let set = with("merge_check = \"sh yard/scripts/merge-check.sh\"");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_check.as_deref(),
+        Some("sh yard/scripts/merge-check.sh")
+    );
+
+    // `migrations` is unset unless a repo names its directory and format.
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].migrations, None);
+    let set =
+        with("migrations = { dir = \"yard/src/store/migrations\", version = \"YYYYMMDDHHMM\" }");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].migrations,
+        Some(crate::ports::git::Migrations {
+            dir: "yard/src/store/migrations".to_string(),
+            version: crate::ports::git::VersionFormat::Minute,
+        })
+    );
+    let bad = with("migrations = { dir = \"m\", version = \"YYYY\" }");
+    assert!(Config::parse(&bad, Path::new("")).is_err());
+
+    // `merge_method` is `squash` unless a repo names `merge`; `rebase` and
+    // `queue` are refused (t-653, D-653-1).
+    use crate::ports::github::MergeMethod;
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_method,
+        MergeMethod::Squash
+    );
+    let config = Config::parse(&with("merge_method = \"merge\""), Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].merge_method,
+        MergeMethod::Merge
+    );
+    for refused in ["rebase", "queue"] {
+        let bad = with(&format!("merge_method = \"{refused}\""));
+        let error = Config::parse(&bad, Path::new("")).unwrap_err().to_string();
+        assert!(error.contains("not supported; see t-653"), "{error}");
+    }
+    let error = Config::parse(&with("merge_method = \"fast\""), Path::new(""))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("merge_method"), "{error}");
+
+    // `format` is unset unless a repo names one (t-540).
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].format, None);
+    let set = with("format = \"cargo fmt --manifest-path yard/Cargo.toml\"");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].format.as_deref(),
+        Some("cargo fmt --manifest-path yard/Cargo.toml")
+    );
+
+    for bad in [
+        "failed_test_pattern = '('",
+        "failed_test_pattern = 'FAIL .*'",
+        "failed_test_pattern = ['^FAIL (.+)$', 'FAIL .*']",
+        "failed_test_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("failed_test_pattern"), "{error}");
+    }
+    let list = with("failed_test_pattern = ['^test (\\S+) \\.\\.\\. FAILED$', '^FAIL (.+)$']");
+    let config = Config::parse(&list, Path::new("")).unwrap();
+    let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
+    assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+    // `passed_test_pattern` is read as `failed_test_pattern` is (t-864).
+    for bad in [
+        "passed_test_pattern = '('",
+        "passed_test_pattern = 'PASS .*'",
+        "passed_test_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("passed_test_pattern"), "{error}");
+    }
+    let set = with("passed_test_pattern = ['PASS \\[.*\\] \\S+ (.+)', '^ok (.+)$']");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    let patterns = config.repos["example/widgets"].passed_test_pattern.clone();
+    assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+    for bad in [
+        "running_test_pattern = '('",
+        "running_test_pattern = 'running .*'",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(
+            error.to_string().contains("running_test_pattern"),
+            "{error}"
+        );
+    }
+    // `test_report` is unset unless named, and must stay in the worktree.
+    assert_eq!(config.repos["example/widgets"].test_report, None);
+    let set = with("test_report = 'target/nextest/default/junit.xml'");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(
+        config.repos["example/widgets"].test_report.as_deref(),
+        Some("target/nextest/default/junit.xml")
+    );
+    for bad in [
+        "test_report = ''",
+        "test_report = '/tmp/junit.xml'",
+        "test_report = '../junit.xml'",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("test_report"), "{error}");
+    }
+}
+
+#[test]
+fn a_deep_path_prefix_matches_whole_components_only() {
+    let repo = Repo {
+        merge_check: None,
+        merge_method: Default::default(),
+        migrations: None,
+        generated: Vec::new(),
+        base_branch: "main".to_string(),
+        check: "true".to_string(),
+        check_tests: None,
+        format: None,
+        check_timeout_secs: None,
+        base_timeout_secs: None,
+        check_env: None,
+        failed_test_pattern: None,
+        passed_test_pattern: None,
+        running_test_pattern: None,
+        test_report: None,
+        deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
+        ci_start_minutes: 15,
+        required_checks: Vec::new(),
+        main_checks: Vec::new(),
+        environment_hints: Vec::new(),
+        docs: Default::default(),
+        merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+        merge_uncounted: Vec::new(),
+        merge_always_full: Vec::new(),
+        labels: Vec::new(),
+        ci_labels: Vec::new(),
+        only_label: None,
+        team_logins: Vec::new(),
+        sighting_logins: Vec::new(),
+        quiet_close: None,
+        milestones: Vec::new(),
+        import: Import::default(),
+        export: Export::default(),
+        release_hold: None,
+        red_main_holds_merges: true,
+        flake: FlakePolicy::PassOnRerun,
+        file_flake_tickets: true,
+        ci_verdict: None,
+        ci_test_jobs: Vec::new(),
+        close_issue: Default::default(),
+        rerun_failed_checks: true,
+        pull_requests: PullRequests::default(),
+        second_review: None,
+        lanes: None,
+        builds: None,
+        build_mem_gb: 0,
+        build_free_gb: 0,
+        receipt_days: 3,
+        overlap_wait_minutes: 240,
+        pipeline: None,
+        ticket_template: None,
+        pr_template: None,
+        pr_title: None,
+        commit_message: None,
+        briefs: None,
+        job_build_dir: JobBuildDir::Slot,
+        cache_max_gb: None,
+        park_clean: None,
+        park_clean_after: Default::default(),
+        fix_cancel_after_secs: 60,
+        fix_cancel_max_fraction: crate::config::Fraction(0.5),
+        host_for_label: Default::default(),
+    };
+    let touches = |paths: &[&str]| {
+        let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+        touches_deep(&repo.deep_paths, &paths)
+    };
+    assert!(touches(&["yard/src/store/mod.rs"]));
+    assert!(touches(&["yard/src/ports/github/live.rs"]));
+    assert!(touches(&["README.md", "yard/src/ports"]));
+    assert!(!touches(&["yard/src/storefront.rs"]));
+    assert!(!touches(&["yard/src/cli.rs", "yard/tests/service.rs"]));
+    assert!(!touches(&[]));
+}
+
+/// The `[models]` section with `body` in place of the example's.
+fn with_models(body: &str) -> String {
+    let text = testing::text("yard.db");
+    let start = text.find("[models]").unwrap();
+    let end = text.find("# The role sent the note").unwrap();
+    serve_all(&format!("{}{body}\n{}", &text[..start], &text[end..]))
+}
+
+/// `text` with the example's claude harness serving every model these
+/// tests name.
+fn serve_all(text: &str) -> String {
+    let models = "models = [\"claude-\", \"model-a\", \"model-b\"]";
+    assert!(text.contains(models));
+    text.replacen(
+            models,
+            "models = [\"claude-\", \"model-\", \"a\", \"b\", \"c\", \"d\", \"m1\", \"m2\", \"n\", \"q\", \"s\", \"role-\"]",
+            1,
+        )
+}
+
+const REVIEWS: &str = "review = { model = \"model-b\", family = \"family-b\" }\n\
+        behaviour = { model = \"model-b\", family = \"family-b\" }\n\
+        verify = { model = \"model-b\", family = \"family-b\" }\n";
+
+/// The key the step test's second questions entry ends on.
+const WEEKLY: &str = "quota_key = \"weekly\"";
+
+/// `job_build_dir` takes `slot`, `worktree` and `slot_copy`; any other value
+/// fails the load, naming it (repos.md section 3).
+#[test]
+fn job_build_dir_takes_slot_copy_and_refuses_other_values() {
+    let text = testing::text("yard.db");
+    let with = |value: &str| {
+        let changed = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\njob_build_dir = \"{value}\"\n"),
+            1,
+        );
+        assert_ne!(changed, text);
+        Config::parse(&changed, Path::new(""))
+    };
+    for (value, dir) in [
+        ("slot", JobBuildDir::Slot),
+        ("worktree", JobBuildDir::Worktree),
+        ("slot_copy", JobBuildDir::SlotCopy),
+    ] {
+        let config = with(value).unwrap();
+        assert_eq!(config.repos["example/widgets"].job_build_dir, dir);
+    }
+    for value in ["copy", "slot-copy", "Slot_copy"] {
+        let error = with(value).unwrap_err().to_string();
+        assert!(error.contains(value), "{value}: {error}");
+    }
+}

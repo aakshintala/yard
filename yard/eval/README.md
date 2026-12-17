@@ -72,11 +72,11 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 
 ## The bench's draw
 
-`pool_yard.py` and `draw.py bench` draw a bench `run` suite from yard's own tickets (`docs/design/bench.md`, section 4; D-567-1). `pool_yard.py` reads yard's store through `yard --json query` (tickets, events, decisions) and a clone of the repo; `bench_scan.py` is the suite files' private-string scan, with private names in the file `BENCH_PRIVATE_PATTERNS` names, outside the repo.
+`pool_yard.py` and `draw.py bench` draw a bench `run` suite from yard's own tickets (`docs/design/bench.md`, section 4; D-567-1). `pool_yard.py` reads yard's store through `yard --json query` (tickets, events, decisions), a clone of the repo and the repo's merged PRs through `gh`; `bench_scan.py` is the suite files' private-string scan, with private names in the file `BENCH_PRIVATE_PATTERNS` names, outside the repo.
 
 | Command | Does |
 |---|---|
-| `python3 -I eval/pool_yard.py build --repo <owner/name> --repo-dir <clone> --out <pool.json> [--branch main] [--yard <binary>] [--left-out <file>]` | Writes the pool: each ticket claimed and squash-merged once by a PR no other ticket's merge names, with its pin, kind, tier, title and body at its first `claim.done`, and the rulings posted before then; and `left_out`, each ticket with every rule that left it out (`pool.signals` and `bench.signals` in `config`, and the hand list) |
+| `python3 -I eval/pool_yard.py build --repo <owner/name> --repo-dir <clone> --out <pool.json> [--branch main] [--yard <binary>] [--left-out <file>] [--prs-cache <file>] [--refetch]` | Writes the pool: each ticket claimed and squash-merged once by a PR no other ticket's merge and no other merged PR names (merged PRs and their commits read through `gh`, cached per repo under `~/.cache/yard-bench` unless `--prs-cache` names the file; `--refetch` reads them again), with its pin, kind, tier, title and body at its first `claim.done`, and the rulings posted before then; and `left_out`, each ticket with every rule that left it out (`pool.signals` and `bench.signals` in `config`, and the hand list) |
 | `python3 -I eval/draw.py bench --suite bench/<suite> --pool <pool.json> --repo-dir <clone>` | Reads `kind` (`run` only), `tier` and `seed` from `suite.toml`, walks the seed's order once for 2 bugs, 2 tasks and 4 of any kind, passing over a ticket whose text fails the check or the scan, and writes `tasks/t-<n>.md` (the pin on the first line) and `draw.json`. The same seed writes the same files. A short pool exits 2, a scan match in a written file exits 4; neither writes anything |
 
 ## The bench's run
@@ -87,7 +87,19 @@ Tests: `python3 -m unittest discover -s eval` from `yard/`.
 |---|---|
 | `yard bench run bench/<suite> --commit <sha> [--run <name>] [--base-config <file>] [--repo-template <file>] [--product <owner/name>] [--clone <clone>] [--run-dir <dir>] [--agents-app <id>:<key>] [--reviewer-app <id>:<key>] [--quota-feed <url>] [--rulings-log <file>] [--from <role>]` | The run. Only `--commit` is required. `base_config` has no default: an instance's config without `[hosts]` or `[repos]`, with relative paths and `[service] host` the suite's host; name it in `bench.run` or give the flag. Writes `bench/<suite>/results/<run>/run.json` and `<ticket>.<configuration>.json` per ticket that ended, each through `bench_scan.py`. A run name that exists under `results/`, or has a `bench/<run>` branch in any mirror, is refused |
 | `python3 -I eval/second_yardd.py build --dir <dir> --commit <sha> --clone <clone>` | eval.md section 8.2's binary: the commit checked out in `<dir>/src`, `yardd` and `yard` built into `<dir>/bin` |
-| `python3 -I eval/second_yardd.py start --dir <dir> --config <dir>/yard.toml` / `stop --dir <dir>` | Starts that `yardd` and waits for `yard status`; stops it by the process id `start` wrote, and no other |
+| `python3 -I eval/second_yardd.py start --dir <dir> --config <dir>/yard.toml` / `stop --dir <dir>` | Starts that `yardd` and waits for `yard status`; stops it by the process id `start` wrote, and no other. `start` from the command line leaves it running for the caller to stop; `bench_run.py` starts it tied to its own process, so a watcher stops it when the run ends, even by SIGKILL |
 | `python3 -I eval/mirror.py bench-make --product <owner/name> --suite <s> --ticket t-<n> --configuration <c> --commit <pin> --clone <clone>` / `bench-archive ...` | Makes `<name>-bench-<s>-t-<n>-<c>` holding the pin alone, as `make` does without placeholders, so the ticket is its issue 1; archives it |
 
 `bench.subscriptions` in `config` lists the providers yard has a subscription on; a configuration on any other is refused.
+
+## The bench's report
+
+`bench_report.py` turns a run's measures into its report (`docs/design/bench.md`, section 7; D-570-1). It reads `run.json`, each `<ticket>.<configuration>.json` and, for a `run` suite, the judges' `judges/<ticket>.<configuration>.json`, and names one result per candidate against the first configuration: Not settled first, then Replace, Fallback and Keep.
+
+| Command | Does |
+|---|---|
+| `python3 -I eval/bench_report.py bench/<suite>/results/<run>` | Writes `bench/<suite>/results/<run>.md`: the measures per ticket or diff and configuration, the figures each result used with the pairs or diffs named, every stop and its reason, a review suite's Unknown count, and the small-difference line. Exit 1, writing nothing, when a merged ticket has no judges file, an item split by 2 has no ruling, or a review measure is not scored; 2 for bad input; 4 when the text fails `bench_scan.py` |
+
+## CI verdict measures
+
+`python3 -I eval/verdict_measures.py --db <copy of yard.db> [--repo NAME] [--days 7] [--before-weeks 4]` prints measures 1, 2 and 4 of `docs/design/ci-throughput.md` section 7 for the last week and for the four weeks before it: failed heads while main was red or green, runner-hours and runs per merged ticket, forgiven and masked failures. `eval/test_verdict_measures.py` tests it.

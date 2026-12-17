@@ -299,6 +299,7 @@ fn bad_arguments_are_refused_before_the_store_is_touched() {
             "ticket", "new", "--repo", "r", "--title", "t", "--kind", "epic",
         ],
         &["ticket", "close", "t-1"],
+        &["ticket", "close", "t-1", "--note", "x", "--into", "t-x"],
         &["ticket", "block", "t-1"],
         &["claim", "t-1", "--holder", "lane-a"],
         &["post"],
@@ -316,6 +317,7 @@ fn by_is_optional_and_still_parses() {
         &["answer", "t-1", "--text", "A"],
         &["settle", "t-1", "3", "--text", "R"],
         &["ticket", "close", "t-1", "--note", "x"],
+        &["ticket", "close", "t-1", "--note", "x", "--into", "t-2"],
         &["ticket", "tier", "t-1", "deep"],
     ] {
         let base = ["yard", "--config", "unused.toml"];
@@ -357,7 +359,7 @@ fn the_help_of_every_by_says_it_is_checked_against_the_token() {
             .to_string()
     };
     let mut helps = vec![ticket(&mut root, "close"), ticket(&mut root, "tier")];
-    for name in ["ack", "unpark", "answer", "settle", "close"] {
+    for name in ["ack", "unpark", "answer", "settle", "resolve"] {
         let command = root.find_subcommand_mut(name).unwrap();
         helps.push(command.render_long_help().to_string());
     }
@@ -439,6 +441,7 @@ fn compact_note_prints_the_summary_instruction_and_restore_puts_the_brief_back()
 fn activation_brief_prints_the_brief_and_records_nothing() {
     let mut world = World::new("activation-brief");
     let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
     std::fs::write(&charter, "## Standing rules\n\n- Rule one.\n").unwrap();
     world.config.jobs.briefs = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("briefs");
     let role = crate::config::Role {
@@ -516,6 +519,7 @@ fn activation_brief_prints_the_brief_and_records_nothing() {
 fn activation_and_topic_attach_commands_act_on_the_store() {
     let mut world = World::new("activation-commands");
     let charter = world.dir.join("charter.md");
+    world.config.authority.path = Some(crate::config::testing::authority_file(&world.dir));
     std::fs::write(&charter, "Land tickets.\n").unwrap();
     let role: crate::config::Role = toml::from_str(&format!(
         "charter = {:?}\nmodel = {{ model = \"m\", family = \"f\" }}\n\
@@ -529,7 +533,7 @@ fn activation_and_topic_attach_commands_act_on_the_store() {
         .unwrap()
         .with_routing(world.config.park_routing());
     let note = world.value(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "n",
+        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "n",
     ]);
     let subject = format!("topic:{}", note["id"]);
     let listed = world.value(&["activation", "list", "--role", "flywheel"]);
@@ -626,7 +630,7 @@ fn post_takes_a_decisions_reach_and_a_refused_one_files_nothing() {
     .unwrap();
     assert_eq!(replacing.value["replaces"], posted.value["id"]);
     let note = world.yard(&[
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "n",
+        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "n",
         "--reach", "ticket",
     ]);
     assert!(note.is_err());
@@ -647,9 +651,6 @@ fn a_post_line_has_eight_fields_and_its_body_reverses() {
         topic: Some(3),
         decision: None,
         tags: Vec::new(),
-        cc: Vec::new(),
-        headline: None,
-        quiet: false,
         detail: None,
         card: None,
         card_text: None,
@@ -701,7 +702,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
 
     let post = |from: &str, more: &[&str]| {
         let base = [
-            "post", "--from", from, "--to", "owner", "--kind", "note", "--text", "hi",
+            "post", "--from", from, "--to", "owner", "--kind", "post", "--text", "hi",
         ];
         yard(&[&base[..], more].concat())
     };
@@ -753,7 +754,7 @@ fn works_open_place_and_list_their_open_topics_through_the_cli() {
     assert_eq!(
         open,
         format!(
-            "{keyed}\tnote\t-\tflywheel,owner\t-\thi\n{general}\tnote\t-\towner,switchyard\t-\thi"
+            "{keyed}\tpost\t-\tflywheel,owner\t-\thi\n{general}\tpost\t-\towner,switchyard\t-\thi"
         )
     );
     assert!(yard(&["read", "--open-topics", "--work", "nope"]).is_err());
@@ -816,34 +817,6 @@ fn alert_hand_gives_the_owner_the_card_with_the_roles_words() {
     assert!(again.to_string().contains("already has"), "{again}");
     // `--why` is required by the parser.
     let args = ["yard", "--config", "c", "alert", "hand", "1"];
-    assert!(Cli::try_parse_from(args).is_err());
-}
-
-#[test]
-fn topic_reopen_opens_a_closed_thread_for_a_member_that_says_why() {
-    let world = World::new("topic-reopen");
-    let yard = |args: &[&str]| world.yard(args).map(|out| out.text);
-    let root = yard(&[
-        "post", "--from", "flywheel", "--to", "surveyor", "--kind", "note", "--text", "hi",
-    ])
-    .unwrap();
-    let reopen = |by: &str, why: &str| yard(&["topic", "reopen", &root, "--why", why, "--by", by]);
-    let open = reopen("surveyor", "again").unwrap_err();
-    assert!(open.to_string().contains("is open"), "{open}");
-    yard(&["close", &root, "--by", "flywheel"]).unwrap();
-    assert!(reopen("switchyard", "again").is_err());
-    let blank = reopen("surveyor", " ").unwrap_err();
-    assert!(blank.to_string().contains("--why"), "{blank}");
-    assert_eq!(
-        reopen("surveyor", "the fix did not hold").unwrap(),
-        "Surveyor reopened this thread: the fix did not hold"
-    );
-    let id: i64 = root.parse().unwrap();
-    let topic = world.store.topic(id).unwrap();
-    assert!(topic.open);
-    assert_eq!(topic.owes, None);
-    // `--why` is required by the parser.
-    let args = ["yard", "--config", "c", "topic", "reopen", "1"];
     assert!(Cli::try_parse_from(args).is_err());
 }
 

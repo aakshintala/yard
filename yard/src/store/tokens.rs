@@ -1,5 +1,10 @@
 //! Tokens and the audit record. The store sees a token's hash only: it never
 //! receives, keeps or returns the token itself.
+//!
+//! Holds: Tokens (hash only, never the token), revoke, the conditional rotate,
+//! the append-only `audit` record.
+//!
+//! Edit it for: Token storage.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
@@ -457,7 +462,7 @@ impl Store {
     /// (`docs/design/pipeline.md`, section 2): identity `reviewer:<ticket>`,
     /// bound to the claim as a lane token is, its scope naming the job
     /// started under `job`. It permits `yard job end` on that one job and
-    /// nothing else, and dies when the job ends.
+    /// `yard slot run` for it, and nothing else, and dies when the job ends.
     pub fn issue_reviewer_token(
         &self,
         ticket: TicketId,

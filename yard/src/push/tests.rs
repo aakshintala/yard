@@ -92,9 +92,16 @@ struct Bench {
 const CONTACT: &str = "mailto:ops@example.com";
 
 fn bench(name: &str) -> Bench {
+    bench_with(name, |_| String::new())
+}
+
+/// A bench whose `[console]` table also holds what `more` gives for the
+/// bench's directory.
+fn bench_with(name: &str, more: impl FnOnce(&Path) -> String) -> Bench {
     let dir = crate::testing::TempDir::new("push", name);
     let text = crate::config::testing::text("yard.db")
-        + &format!("\n[console]\nlisten = \"127.0.0.1:7878\"\npush_contact = \"{CONTACT}\"\n");
+        + &format!("\n[console]\nlisten = \"127.0.0.1:7878\"\npush_contact = \"{CONTACT}\"\n")
+        + &more(&dir);
     let config = Config::parse(&text, &dir).unwrap();
     let clock = Arc::new(FakeClock::new(Timestamp(1_000_000)));
     let store = Store::open(&config.database, clock.clone()).unwrap();
@@ -163,7 +170,8 @@ impl Bench {
         self.store
             .new_post(&NewPost {
                 sender: sender.to_string(),
-                addressee: Some(to.to_string()),
+                // A reply goes to everyone subscribed: it names no one.
+                addressee: (kind != PostKind::Post || reply_to.is_none()).then(|| to.to_string()),
                 kind,
                 ticket: None,
                 reply_to,
@@ -179,18 +187,13 @@ impl Bench {
             .new_post_tagged(
                 &NewPost {
                     sender: "surveyor".to_string(),
-                    addressee: Some(if root.is_some() { "all" } else { "flywheel" }.to_string()),
-                    kind: if root.is_some() {
-                        PostKind::Reply
-                    } else {
-                        PostKind::Note
-                    },
+                    addressee: root.is_none().then(|| "flywheel".to_string()),
+                    kind: PostKind::Post,
                     ticket: None,
                     reply_to: root,
                     body: body.to_string(),
                 },
                 &[OWNER.to_string()],
-                &[],
             )
             .unwrap()
             .id
@@ -198,7 +201,7 @@ impl Bench {
 
     /// The owner writes in the thread of `root`, which answers each tag.
     fn owner_writes(&self, root: i64) {
-        self.post(OWNER, "all", PostKind::Reply, Some(root), "Seen");
+        self.post(OWNER, "all", PostKind::Post, Some(root), "Seen");
     }
 
     fn tick(&mut self) -> Vec<Got> {
@@ -297,13 +300,12 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
             &NewPost {
                 sender: "surveyor".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "Which way for the docs?".to_string(),
             },
             &[OWNER.to_string()],
-            &[],
         )
         .unwrap();
     let got = bench.tick();
@@ -343,55 +345,44 @@ fn an_alert_a_tag_and_a_record_to_confirm_each_send() {
 
 /// Nothing is sent for a post the owner wrote, an event line, a reply that
 /// leaves the owner owing nothing (with the fourth switch off), anything in
-/// a muted thread, or a post between roles the owner is not in.
+/// a thread the owner left, or a post between roles the owner is not in.
 #[test]
 fn the_not_sent_cases_send_nothing() {
     let mut bench = bench("not-sent");
     bench.device(1);
-    let root = bench.post(OWNER, "surveyor", PostKind::Note, None, "Look at the docs");
+    let root = bench.post(OWNER, "surveyor", PostKind::Post, None, "Look at the docs");
     assert!(bench.tick().is_empty(), "the owner's own post");
-    bench.post("surveyor", OWNER, PostKind::Reply, Some(root), "On it");
+    bench.post("surveyor", OWNER, PostKind::Post, Some(root), "On it");
     assert!(
         bench.tick().is_empty(),
         "a reply that leaves the owner owing nothing"
     );
-    // The owner brings flywheel in: the owner's post and yardd's event line.
+    // The owner tags flywheel in: the owner's own post.
     bench
         .store
         .new_post_tagged(
             &NewPost {
                 sender: OWNER.to_string(),
-                addressee: Some("all".to_string()),
-                kind: PostKind::Reply,
+                addressee: None,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(root),
                 body: "Flywheel, look too".to_string(),
             },
             &["flywheel".to_string()],
-            &[],
         )
         .unwrap();
-    assert!(bench.tick().is_empty(), "an event line");
-    bench.post(
-        "surveyor",
-        "flywheel",
-        PostKind::Question,
-        None,
-        "Merge it?",
-    );
+    assert!(bench.tick().is_empty(), "the owner's tagging reply");
+    bench.post("surveyor", "flywheel", PostKind::Post, None, "Merge it?");
     assert!(bench.tick().is_empty(), "a thread the owner is not in");
-    let muted = bench.post("surveyor", OWNER, PostKind::Note, None, "Status");
+    let left = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
     bench.tick();
-    bench.store.set_muted(muted, OWNER, true).unwrap();
+    bench.store.unsubscribe_topic(left, OWNER).unwrap();
     bench.pass(ONE_PER_THREAD);
-    bench.post(
-        "surveyor",
-        OWNER,
-        PostKind::Question,
-        Some(muted),
-        "Still ok?",
-    );
-    assert!(bench.tick().is_empty(), "a muted thread");
+    // Not even with every reply switched on.
+    bench.switches(|s| s.replies = true);
+    bench.post("surveyor", OWNER, PostKind::Post, Some(left), "Still ok?");
+    assert!(bench.tick().is_empty(), "a thread the owner left");
 }
 
 /// Each switch holds back its kind, and the fourth sends every reply in a
@@ -406,10 +397,10 @@ fn the_switches_hold_back_their_kind() {
     bench.switches(|s| s.alerts = false);
     bench.post("flywheel", OWNER, PostKind::Alert, None, "Red");
     assert!(bench.tick().is_empty(), "alerts off");
-    let root = bench.post(OWNER, "surveyor", PostKind::Note, None, "Look");
+    let root = bench.post(OWNER, "surveyor", PostKind::Post, None, "Look");
     bench.tick();
     bench.switches(|s| s.replies = true);
-    bench.post("surveyor", OWNER, PostKind::Reply, Some(root), "Done");
+    bench.post("surveyor", OWNER, PostKind::Post, Some(root), "Done");
     assert_eq!(bench.tick().len(), 1, "every reply, when on");
     bench.switches(|s| s.permission = false);
     bench
@@ -506,7 +497,7 @@ fn a_test_reaches_every_device_past_every_rule() {
 fn a_permission_card_is_high_for_the_time_left_and_never_carries_its_command() {
     let mut bench = bench("permission");
     let phone = bench.device(1);
-    let root = bench.post("surveyor", OWNER, PostKind::Note, None, "rm -rf target");
+    let root = bench.post("surveyor", OWNER, PostKind::Post, None, "rm -rf target");
     bench.tick();
     let expires = Timestamp(bench.clock.now().0 + 300_000);
     bench
@@ -826,14 +817,14 @@ fn only_a_post_that_makes_the_owner_owe_enters_needs_you() {
     let root = bench.post("surveyor", OWNER, PostKind::Question, None, "One?");
     assert_eq!(bench.tick().len(), 1);
     bench.pass(Duration::from_secs(120));
-    bench.post("surveyor", OWNER, PostKind::Note, Some(root), "Any news?");
+    bench.post("surveyor", OWNER, PostKind::Post, Some(root), "Any news?");
     assert!(
         bench.tick().is_empty(),
         "the owner already owed: a reply, and replies are off"
     );
     bench.switches(|s| s.replies = true);
     bench.pass(Duration::from_secs(120));
-    bench.post("surveyor", OWNER, PostKind::Note, Some(root), "Still here");
+    bench.post("surveyor", OWNER, PostKind::Post, Some(root), "Still here");
     assert_eq!(bench.tick().len(), 1, "replies on sends it as a reply");
     bench.switches(|s| s.replies = false);
     // A tag, in a thread of its own: the owner writes, and is tagged again.
@@ -875,8 +866,8 @@ fn the_minute_is_spent_only_by_a_send() {
 }
 
 /// A failed send is tried again only if the rules still send it: the kind's
-/// switch, the thread's mute and the device's console in view are asked
-/// again. A permission card is held by neither mute nor the minute.
+/// switch, the owner's subscription and the device's console in view are asked
+/// again. A permission card is held by neither the subscription nor the minute.
 #[test]
 fn a_retry_asks_the_rules_again() {
     let failing = |name: &str| {
@@ -892,10 +883,10 @@ fn a_retry_asks_the_rules_again() {
     bench.switches(|s| s.needs_you = false);
     bench.pass(Duration::from_secs(1));
     assert!(bench.tick().is_empty(), "the switch went off");
-    let (mut bench, _, root) = failing("retry-mute");
-    bench.store.set_muted(root, OWNER, true).unwrap();
+    let (mut bench, _, root) = failing("retry-left");
+    bench.store.unsubscribe_topic(root, OWNER).unwrap();
     bench.pass(Duration::from_secs(1));
-    assert!(bench.tick().is_empty(), "the thread was muted");
+    assert!(bench.tick().is_empty(), "the owner unsubscribed");
     let (mut bench, phone, _) = failing("retry-view");
     bench.hub.seen(phone.id, bench.clock.monotonic());
     bench.pass(Duration::from_secs(1));
@@ -904,12 +895,12 @@ fn a_retry_asks_the_rules_again() {
     let (mut bench, _, _) = failing("retry-same");
     bench.pass(Duration::from_secs(1));
     assert_eq!(bench.tick().len(), 1);
-    // A permission card is retried in a muted thread.
+    // A permission card is retried in a thread the owner left.
     let mut bench = self::bench("retry-permission");
     bench.device(1);
-    let root = bench.post("surveyor", OWNER, PostKind::Note, None, "Status");
+    let root = bench.post("surveyor", OWNER, PostKind::Post, None, "Status");
     bench.tick();
-    bench.store.set_muted(root, OWNER, true).unwrap();
+    bench.store.unsubscribe_topic(root, OWNER).unwrap();
     bench.fake.answer(500, None);
     let expires = Timestamp(bench.clock.now().0 + 600_000);
     bench
@@ -918,7 +909,11 @@ fn a_retry_asks_the_rules_again() {
         .unwrap();
     assert_eq!(bench.fake.take().len(), 1);
     bench.pass(Duration::from_secs(30));
-    assert_eq!(bench.tick().len(), 1, "a permission card passes mute");
+    assert_eq!(
+        bench.tick().len(),
+        1,
+        "a permission card passes an unsubscribe"
+    );
 }
 
 /// A key that cannot be read for a tick loses no queued retry: once it is
@@ -1276,7 +1271,6 @@ fn a_question_in_a_hidden_channel_is_sent() {
                 body: "Ship the docs today?".to_string(),
             },
             &[],
-            &[],
             Some("design"),
             None,
         )
@@ -1293,3 +1287,6 @@ fn a_question_in_a_hidden_channel_is_sent() {
         "the post does not show it"
     );
 }
+
+mod apns;
+mod h2_live;

@@ -1,6 +1,11 @@
 //! The app's screens: the list of them, the stack of open ones, and the choice of which to draw.
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
+//!
+//! The stack is on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back`
+//! returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen
+//! is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`,
+//! `open_thread`).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +23,7 @@ use rune_kit::{Button, Checkbox, Dialog, Kit, NavigationStack, NavigationStackSt
 
 use crate::bundle::{self, Info};
 use crate::client::{Fetch, Http, ReadError};
+use crate::flags::Flags;
 use crate::platform::{self, Passkey};
 use crate::profile::{self, Profile};
 
@@ -50,6 +56,8 @@ screens! {
     Home: home,
     Image: image,
     Needs: needs,
+    NoPost: no_post,
+    Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
     Search: search,
@@ -61,21 +69,36 @@ screens! {
     System: system,
     Thread: thread,
     Ticket: ticket,
+    TextSize: text_size,
     TicketSheet: ticket_sheet,
+    Tickets: tickets,
 }
 
+pub mod answers;
 pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+pub mod enrol;
+mod hide;
+pub mod icons;
+pub mod links;
 pub mod mac;
+mod mac_box;
 pub mod mark;
+mod measure;
+mod owner_cards;
+mod pause;
+mod phone_box;
+pub mod rich;
 pub mod signin;
 pub mod split;
-pub mod ticket_link;
+mod system_page;
 
 #[cfg(test)]
 mod foot_tests;
+#[cfg(test)]
+pub(crate) mod system_tests;
 
 /// The app's identifier: where its settings are kept.
 pub const APP_ID: &str = "dev.yard.app";
@@ -110,6 +133,13 @@ pub struct Device {
     /// The last write to the app's settings failed: what they keep lasts only until the app
     /// quits (D-605-1). Set from the state when drawn.
     pub unsaved: bool,
+    /// iPhone's box: which is focused and whose + menu is open (`phone_box`). Set when drawn.
+    pub boxed: phone_box::Focus,
+    /// The app's own text size, in percent of the device's (`text_size`): the device's first step
+    /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
+    pub text_size: u32,
+    /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
+    pub formatting: bool,
 }
 
 impl Device {
@@ -125,6 +155,9 @@ impl Device {
             controls: 0.0,
             band: 0.0,
             unsaved: false,
+            boxed: phone_box::Focus::default(),
+            text_size: text_size::first(cfg!(target_os = "ios")),
+            formatting: true,
         }
     }
 }
@@ -134,9 +167,16 @@ pub struct State {
     prefs: Prefs,
     /// Lands the answer of a read made off the UI thread. `None` only in a `--snap` run.
     handle: Option<AppHandle<State>>,
-    device: Device,
+    pub(crate) device: Device,
     /// The About sheet is open.
     pub about: bool,
+    /// A channel's More menu is open (`hide.rs`).
+    channel_more: bool,
+    /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
+    rail: thread::rail::Open,
+    /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
+    /// late answer can not undo the owner's last press (`hide.rs`).
+    hiding: Vec<String>,
     /// Bumped by every read; an answer to an older one changes nothing.
     attempt: u64,
     /// Bumped by every read of Settings; only the newest lands.
@@ -154,6 +194,8 @@ pub struct State {
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
+    /// The post whose menu is open, and where it opened.
+    post_menu: Option<(u64, rune::PointerPress)>,
     /// When Home reads again by itself.
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
@@ -180,16 +222,27 @@ pub struct State {
     pub(crate) keychain: Credentials,
     /// The sign-in sheet.
     pub(crate) signin: signin::SignIn,
+    pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
+    /// The swipe Needs you's rows bind to while no Needs you is drawn.
+    spare_swipe: rune_kit::SwipeState<u64>,
+    /// Needs you's Dismiss writes: kept here so a write outlives the screen that sent it.
+    dismissals: needs::Writes,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
-    /// Where the last box mounted put its place for the system's paste control, and which box.
-    paste: Option<(attach::Target, [f32; 4])>,
-    /// Where the platform has the paste control now.
-    pasting: Option<(attach::Target, [f32; 4])>,
+    /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
+    boxed: Option<attach::Target>,
+    /// iPhone's box whose + menu is open.
+    plus: Option<attach::Target>,
+    /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
+    formatting: bool,
+    /// The Mac box's link popover, while open: the box it edits and its fields.
+    link: Option<(attach::Target, rich::LinkForm)>,
+    /// Where the Mac box's caret was last drawn, in window points: the link popover opens there.
+    link_at: Cell<Option<[f32; 4]>>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
@@ -205,6 +258,13 @@ pub struct State {
     placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
+    /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
+    pub(crate) text_size: u32,
+    /// A sign-in keeps its token in the Keychain; not in a `--data-dir` copy, which writes no
+    /// credential.
+    pub(crate) keep_session: bool,
+    /// The state `--measure-state` puts the window in (`measure.rs`).
+    measure: Option<measure::Run>,
 }
 
 /// A stack holding `root` alone. Under test a push and a pop finish at once, so a test sees
@@ -241,27 +301,39 @@ impl State {
             passkey: platform::passkey(handle.as_ref()),
             keychain,
             signin: signin::SignIn::default(),
+            enrol: enrol::Enrol::default(),
             pictures: crate::pictures::dir(prefs.path()),
             attached: attach::dir(prefs.path()),
             notice: None,
-            paste: None,
-            pasting: None,
+            boxed: None,
+            plus: None,
+            formatting: mac_box::kept(&prefs),
+            link: None,
+            link_at: Cell::new(None),
             width: Cell::new(0.0),
             menu: None,
             closed: false,
             badge: None,
             placed: None,
             unsaved: false,
+            keep_session: true,
+            measure: None,
             spare_zoom: StageZoom::default(),
+            spare_swipe: Default::default(),
+            dismissals: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            text_size: text_size::kept(&prefs, device.text_size),
             prefs,
             handle,
             device,
             about: false,
+            channel_more: false,
+            rail: thread::rail::Open::default(),
+            hiding: Vec::new(),
             attempt: 0,
             settings_read: 0,
             #[cfg(test)]
@@ -272,6 +344,7 @@ impl State {
             screens: vec![(0, screen)],
             next: 1,
             clock: 0.0,
+            post_menu: None,
             due: None,
             opened: 0,
             thread_due: None,
@@ -372,6 +445,24 @@ fn rail_covers(st: &State) -> bool {
     thread(st.top()) && !st.widths.beside(st.width.get())
 }
 
+/// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
+const CARD: f32 = 560.0;
+/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`:
+/// from 900 points the card is always beside the list, so in a window too narrow for 560 it
+/// takes what the list leaves (app.md, Tickets in the app).
+const LIST_MIN: f32 = 320.0;
+const CARD_MIN: f32 = 240.0;
+
+/// The second card's width when the left column leaves `room` points for the list and the card.
+fn card_width(room: f32) -> f32 {
+    CARD.min(room - LIST_MIN).max(CARD_MIN)
+}
+
+/// Whether `screen` is a ticket in the second card beside the Tickets list.
+fn ticket_card(screen: &Screen) -> bool {
+    matches!(screen, Screen::Ticket(t) if t.card())
+}
+
 /// Whether `screen` is a thread: on a wide window it opens in the rail.
 fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
@@ -422,10 +513,15 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= thread::fade(st, now);
+    changed |= system::reveal(st, tx);
+    changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= channel::dwell(st, now, tx);
+    changed |= channel::seek(st, tx);
+    changed |= needs::tick(st, now, tx);
+    changed |= measure::step(st, now, tx);
     mac::sync(st);
-    let on_screen = narrow_target(st);
-    attach::sync_paste(st, on_screen);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -437,7 +533,9 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= home::tick(st);
             changed |= channel::tick(st);
             changed |= system::tick(st);
+            changed |= answers::tick(st);
             changed |= ticket::tick(st);
+            changed |= tickets::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
         Some(_) => {}
@@ -487,15 +585,15 @@ pub(crate) fn when(at: i64) -> String {
     crate::time::format_local(local(at))
 }
 
-/// A text that is cut with "…" to one line at the device's own text size, and wraps at a larger
-/// one, so large text loses no words.
+/// A text that is cut with "…" to one line at the device's own text size with the app's first
+/// step, and wraps at a larger one, so large text loses no words.
 pub(crate) trait Fit {
     fn fit(self, k: &Kit) -> Self;
 }
 
 impl Fit for El {
     fn fit(self, k: &Kit) -> Self {
-        if k.text_scale() > 1.0 {
+        if text_size::larger_than_plain(k) {
             self.wrap()
         } else {
             self.truncate()
@@ -642,8 +740,10 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
-    // Text follows the device's text size (app.md, Accessibility).
-    let k = Kit::neutral(cx.system_dark()).with_text_scale(cx.system_text_scale());
+    // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
+    let device_scale = cx.system_text_scale();
+    text_size::set_plain(st.device.text_size as f32 / 100.0);
+    let k = text_size::kit(cx.system_dark(), device_scale, st.text_size);
     let [safe_top, right, bottom, left] = cx.safe_area();
     // An image opened at full size covers the window, on Rune's stack, at any width, with the
     // window's controls over it as in an image viewer (D-430-1); its bar keeps clear of them.
@@ -663,6 +763,13 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         },
         band,
         unsaved: st.unsaved,
+        text_size: st.text_size,
+        formatting: st.formatting,
+        boxed: phone_box::Focus {
+            on: st.boxed,
+            menu: st.plus,
+            tall: cx.window_size().1,
+        },
         ..st.device.clone()
     };
     let (inner, to) = match st.screen(*st.nav.root()) {
@@ -699,7 +806,16 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     }
     about_sheet(st, &k, cx.window_size().0, &mut layer);
     search::picker(st, &k, width, &mut layer);
+    tickets::picker(st, &k, width, &mut layer);
+    phone_box::menu(st, &k, &mut layer);
+    mac_box::layer(st, &k, cx, &mut layer);
+    pause::layer(st, &k, width, &mut layer);
+    hide::layer(st, &k, &mut layer);
+    thread::menu(st, &k, &mut layer);
+    setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
+    thread::rail::layer(st, &k, cx, &mut layer);
+    enrol::sheet(st, &k, cx.window_size().0, &mut layer);
     rune_kit::root(body, layer)
 }
 
@@ -730,7 +846,11 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
         .build(k);
     // The bottom bar is on every screen under 900 points but the address field (Amendment
     // 2026-12-08 (21)); it stays while the screens slide.
-    match bar::view(st, k) {
+    // While iPhone's box is focused, the bar is hidden and the stack takes its room; the tree
+    // keeps its shape so the box keeps its focus (app.md, The box on iPhone).
+    let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
+    let hidden = bar.is_some() && phone_box::hides_bar(st);
+    match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
         // bar's height clear below it, so a thread's reply box and a list's last line are not
         // under the panel.
@@ -742,10 +862,10 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
                     .key("screen-area")
                     .w_full()
                     .h_full()
-                    .pb(bar::CLEAR)
+                    .pb(if hidden { 0.0 } else { bar::CLEAR })
                     .child(stack),
             )
-            .child(bar.pin(Some(0.0), None, Some(0.0), Some(0.0))),
+            .children((!hidden).then(|| bar.pin(Some(0.0), None, Some(0.0), Some(0.0)))),
         None => stack,
     }
 }
@@ -761,10 +881,32 @@ fn wide(
 ) -> (El, Option<attach::Target>) {
     let above: Vec<&Screen> = st.open().skip(1).collect();
     let rail = above.last().copied().filter(|s| thread(s));
-    let at = above.iter().rposition(|s| !thread(s));
+    // A ticket opened from the Tickets list is a second card beside it, until it is opened as a
+    // page; a thread in the rail takes its place.
+    let card = above.last().copied().filter(|s| ticket_card(s));
+    let at = above.iter().rposition(|s| !thread(s) && !ticket_card(s));
     let place = at.map(|i| above[i]);
+    let side = rail.or(card);
+    let left = st.widths.left();
+    let drawn_width = side.map_or(width - left, |s| {
+        if ticket_card(s) {
+            width - left - card_width(width - left)
+        } else if !st.widths.beside(width) {
+            width - left
+        } else {
+            width - left - st.widths.thread(width)
+        }
+    });
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
+        (Some(s @ Screen::Tickets(_)), Some(i)) => {
+            // The list folds by the column it is drawn in, not the window.
+            let own = Device {
+                pane: [drawn_width, device.pane[1]],
+                ..device.clone()
+            };
+            draw(s, k, i > 0, &own)
+        }
         (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
@@ -776,7 +918,6 @@ fn wide(
     };
     // Each pane is the row's height and may shrink to it, so side by side they share the
     // window's top and foot (t-735); a pane scrolls inside, never grows the row.
-    let left = st.widths.left();
     let mut middle = el()
         .key("main")
         .grow(1.0)
@@ -789,16 +930,32 @@ fn wide(
         .h_full()
         .child(home::column(home, k, &st.device).w(left).min_h(0.0));
     let mut beside = None;
-    if let (Some(t), false) = (rail, system) {
+    if let (Some(t), false) = (side, system) {
+        let is_card = ticket_card(t);
+        let w = if is_card {
+            card_width(width - left)
+        } else if !st.widths.beside(width) {
+            0.0
+        } else {
+            st.widths.thread(width)
+        };
+        let inner = if is_card {
+            let own = Device {
+                pane: [w, device.pane[1]],
+                ..device.clone()
+            };
+            draw(t, k, false, &own)
+        } else {
+            draw(t, k, true, device)
+        };
         let drawn = el()
-            .key("rail")
+            .key(if is_card { "card" } else { "rail" })
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
             .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-            .child(draw(t, k, true, device));
-        if st.widths.beside(width) {
-            let w = st.widths.thread(width);
+            .child(inner);
+        if w > 0.0 {
             beside = Some((drawn.w(w), width - w));
         } else {
             middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
@@ -808,7 +965,9 @@ fn wide(
     let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);
-        handles.push(split::thread_handle(k, &st.widths, width, x));
+        if rail.is_some() {
+            handles.push(split::thread_handle(k, &st.widths, width, x));
+        }
     }
     // The handles come last, so they lie over the panes they divide.
     (out.children(handles), to)
@@ -844,7 +1003,7 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
             search::open(st);
             true
         }
-        Key::Escape => search::escape(st),
+        Key::Escape => thread::rail::escape(st) || search::escape(st),
         Key::Up | Key::Down | Key::Enter if !ev.mods.cmd && !ev.mods.alt && !ev.mods.shift => {
             search::key(st, &ev.key, tx)
         }
@@ -854,6 +1013,18 @@ fn keys(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
 
 /// The app on `device`, reading through `fetch` and keeping its origin in `prefs`.
 pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
+    app_with(fetch, prefs, device, Flags::default())
+}
+
+/// The app as `main` starts it: the prefs are the ones `flags` names (`--data-dir`, else the
+/// default), and the flags reach the state.
+pub fn start(fetch: Arc<dyn Fetch>, device: Device, flags: Flags) -> App<State> {
+    let prefs = flags.prefs(APP_ID);
+    app_with(fetch, prefs, device, flags)
+}
+
+/// The app with its own flags and the `prefs` given: a `--data-dir` copy writes no credential.
+pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flags) -> App<State> {
     let spec = AppSpec::<State> {
         min_size: Some((320.0, 480.0)),
         poll: Some(poll),
@@ -880,18 +1051,23 @@ pub fn app(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device) -> App<State> {
     let ready = handle.clone();
     let clock = handle.clone();
     let count = handle.clone();
-    app.init(move || State::new(fetch, prefs, device, Some(handle)))
-        // A kept origin goes straight to Home, which reads once the first frame is up.
-        .on_ready(move |_| {
-            ready.update(|st, _| {
-                signin::restore(st);
-                home::refresh(st);
-            });
-            keep_clock_fresh(clock.clone());
-            if cfg!(target_os = "macos") {
-                mac::keep_count_fresh(count.clone());
-            }
-        })
+    app.init(move || {
+        let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
+        st.keep_session = flags.data_dir.is_none();
+        st.measure = flags.measure.map(|m| measure::Run::new(m, Some(handle)));
+        st
+    })
+    // A kept origin goes straight to Home, which reads once the first frame is up.
+    .on_ready(move |_| {
+        ready.update(|st, _| {
+            signin::restore(st);
+            home::refresh(st);
+        });
+        keep_clock_fresh(clock.clone());
+        if cfg!(target_os = "macos") {
+            mac::keep_count_fresh(count.clone());
+        }
+    })
 }
 
 /// Test only: counts the answers a read has posted to the UI thread, so a test waits for the
@@ -916,8 +1092,11 @@ pub(crate) mod posted {
         BUMPED.notify_all();
     }
 
-    /// Blocks until the count is not `seen`.
-    pub(crate) fn wait_past(seen: u64) {
-        drop(BUMPED.wait_while(COUNT.lock().unwrap(), |n| *n == seen));
+    /// Blocks until the count is not `seen`, or for `timeout` at most. True when it moved.
+    pub(crate) fn wait_past(seen: u64, timeout: std::time::Duration) -> bool {
+        let (count, _) = BUMPED
+            .wait_timeout_while(COUNT.lock().unwrap(), timeout, |n| *n == seen)
+            .unwrap();
+        *count != seen
     }
 }

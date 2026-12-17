@@ -44,6 +44,8 @@ pub struct Home {
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
+    /// Needs you's Dismiss, while the Mac's main column draws it from this read.
+    pub(super) dismiss: needs::Dismissing,
 }
 
 // Home holds one; its size does not matter.
@@ -72,6 +74,7 @@ impl Home {
             armed: true,
             height: 0.0,
             down: false,
+            dismiss: Default::default(),
         }
     }
 
@@ -288,8 +291,17 @@ fn hm(at: i64) -> String {
 }
 
 fn trouble(t: &Trouble) -> String {
-    let who = name(&t.role);
-    if t.kind == "untriaged" {
+    let who = name(t.role.as_deref().unwrap_or_default());
+    if t.kind == "backup_push" {
+        let n = t.count;
+        let places = if n == 1 { "destination" } else { "destinations" };
+        format!(
+            "The nightly backup push has failed at {n} {places} since {}.",
+            hm(t.since)
+        )
+    } else if t.kind == "backup_push_stale" {
+        format!("No nightly backup push has worked since {}.", hm(t.since))
+    } else if t.kind == "untriaged" {
         format!(
             "{who} has not placed a thread you started at {} or brought anyone in.",
             hm(t.since)
@@ -337,16 +349,17 @@ fn header(home: &Home, settings: bool, k: &Kit) -> El {
         .key("home-title");
     let top = match settings {
         true => row().w_full().center_y().child(title.grow(1.0)).child(
-            Button::new("⚙")
-                .variant(ButtonVariant::Ghost)
+            super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
                 .on_press(super::settings::open)
                 .build(k)
-                .label("Settings")
                 .key("home-settings"),
         ),
         false => title,
     };
-    let mut out = col().w_full().px(16.0).pt(12.0).pb(8.0).gap(2.0).child(top);
+    // The gear's 44 point target is taller than the title's line: its padding comes off the top,
+    // so the title stays where it was.
+    let pt = if settings { 2.0 } else { 12.0 };
+    let mut out = col().w_full().px(16.0).pt(pt).pb(8.0).gap(2.0).child(top);
     if let Read::Ready(Lists { system, .. }) = &home.read {
         out = out.child(match system {
             Some(s) => text(status(s))
@@ -394,6 +407,11 @@ fn heading(words: &str, k: &Kit) -> El {
 /// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
 /// thread.
 pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
+    owed_row_with(t, nav, None, k)
+}
+
+/// An owed row with `line` under its title.
+pub(super) fn owed_row_with(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
     let id = t.id;
     let title = t.title.clone();
     let open = move |st: &mut State| {
@@ -404,44 +422,45 @@ pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
     };
     press_row(format!("owed-{id}"), t.title.clone(), open)
         .center_y()
-        .child(mark::view(
+        .children(owed_parts(t, nav, false, line, k))
+}
+
+/// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
+/// and the time. A `dim` row draws its title in the secondary colour.
+pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &Kit) -> [El; 3] {
+    let title = if dim { k.c.text_muted } else { k.c.text_base };
+    [
+        mark::view(
             nav.mark(&t.asked_by),
             nav.picture(&t.asked_by),
             &t.asked_by,
             24.0,
             false,
             k,
-        ))
-        .child(
-            col()
-                .grow(1.0)
-                .min_w(0.0)
-                .gap(2.0)
-                .child(
-                    text(t.title.clone())
-                        .font(k.ty.ui)
-                        .color(k.c.text_base)
-                        .fit(k),
-                )
-                .child(
-                    text(format!(
-                        "{} in {}",
-                        name(&t.asked_by),
-                        channel(nav, t.work.as_deref())
-                    ))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .fit(k),
-                ),
-        )
-        .child(
-            text(super::when(t.last_at))
+        ),
+        col()
+            .grow(1.0)
+            .min_w(0.0)
+            .gap(2.0)
+            .child(text(t.title.clone()).font(k.ty.ui).color(title).fit(k))
+            .child(
+                text(format!(
+                    "{} in {}",
+                    name(&t.asked_by),
+                    channel(nav, t.work.as_deref())
+                ))
                 .font(k.ty.small)
-                .color(k.c.text_faint),
-        )
+                .color(k.c.text_muted)
+                .fit(k),
+            )
+            .children(line),
+        text(super::when(t.last_at))
+            .font(k.ty.small)
+            .color(k.c.text_faint),
+    ]
 }
 
-fn open_needs(st: &mut State) {
+pub(super) fn open_needs(st: &mut State) {
     let Some(Home {
         read: Read::Ready(lists),
         ..
@@ -647,6 +666,12 @@ fn channels(nav: &Nav, k: &Kit) -> El {
         }
         out = out.child(line);
     }
+    if nav.works.iter().any(|w| w.hidden) {
+        out = out.child(
+            press_row("channels-hidden".into(), "Hidden channels".into(), super::hidden::open)
+                .child(text("Hidden channels").font(k.ty.ui).color(k.c.text_muted).grow(1.0).truncate()),
+        );
+    }
     out
 }
 
@@ -699,13 +724,13 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
 }
 
 /// The list under the header, which scrolls; a pull past its top reads again.
-fn list(home: &Home, body: El) -> El {
+fn list(home: &Home, body: El, least: f32) -> El {
     let pull = Rc::clone(&home.pull);
     col()
         .key("home-list")
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
+        .min_h(least)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |at: ScrollPos| pull.set(at.offset[1]))
         .on_layout(|st: &mut State, r: [f32; 4]| {
@@ -782,14 +807,20 @@ fn yard(health: Option<Health>, k: &Kit) -> El {
     col().w_full().child(heading("Yard", k)).child(line)
 }
 
+/// The side of the "+": 52 points, or its line when the text is larger than that.
+fn new_thread_side(k: &Kit) -> f32 {
+    52.0_f32.max(k.ty.body_medium.line_height.ceil())
+}
+
 /// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
 /// home only (console-api.md, "A new thread"). It opens a stub until its screen is built.
 fn new_thread(k: &Kit) -> El {
+    let side = new_thread_side(k);
     col()
         .key("home-new")
-        .w(52.0)
-        .h(52.0)
-        .radius(26.0)
+        .w(side)
+        .h(side)
+        .radius(side / 2.0)
         .items_center()
         .justify_center()
         .fill(k.c.bg_base)
@@ -828,7 +859,7 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let health = health_of(home);
     // The foot keeps the last row clear of the "+" floating over it.
-    let foot = 16.0 + 52.0 + 8.0;
+    let foot = 16.0 + new_thread_side(k) + 8.0;
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => col()
             .w_full()
@@ -850,7 +881,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .h_full()
         .child(header(home, true, k))
         .children(warning(device, k))
-        .child(list(home, body))
+        .child(list(home, body, 0.0))
         .child(new_thread(k))
 }
 
@@ -887,7 +918,7 @@ fn search_capsule(k: &Kit) -> El {
 }
 
 /// Home from 900 points: the left column, with a Needs you row and its count in place of the
-/// card, and System at its foot.
+/// card, and Tickets, System and Settings at its foot.
 pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
     let body = not_ready(home, k).unwrap_or_else(|| match &home.read {
         Read::Ready(lists) => {
@@ -915,18 +946,23 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         }
         _ => unreachable!("not_ready covers the other reads"),
     });
-    col()
-        .key("home")
-        .h_full()
-        .fill(k.c.bg_base)
+    // The column is as tall as the window, and taller when the larger text gives the header, the
+    // warning, a few rows and the foot more than that: it then scrolls as a whole.
+    let column = col()
+        .w_full()
+        .min_h_frac(1.0)
         .child(header(home, false, k))
         .child(search_capsule(k))
         .children(warning(device, k))
-        .child(list(home, body))
+        .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0)))
         .child(
             col()
                 .w_full()
                 .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .child(
+                    press_row("side-tickets".into(), "Tickets".into(), super::tickets::open)
+                        .child(text("Tickets").font(k.ty.ui).color(k.c.text_base)),
+                )
                 .child(
                     press_row("side-system".into(), "System".into(), super::system::open)
                         .child(text("System").font(k.ty.ui).color(k.c.text_base)),
@@ -939,5 +975,11 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
                     )
                     .child(text("Settings").font(k.ty.ui).color(k.c.text_base)),
                 ),
-        )
+        );
+    col()
+        .key("home")
+        .h_full()
+        .fill(k.c.bg_base)
+        .scroll(ScrollSpec::default())
+        .child(column)
 }

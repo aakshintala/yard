@@ -1,0 +1,187 @@
+//! `scripts/quarantine-check.sh` (t-897, t-969, t-983): a branch fails when
+//! it has a quarantine entry file, in either workspace's folder, whose path
+//! main's history deleted.
+
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+
+use std::path::{Path, PathBuf};
+
+const CRATE: &str = env!("CARGO_MANIFEST_DIR");
+const DIR: &str = "yard/scripts/quarantine/yard";
+
+fn git(root: &Path, args: &[&str]) {
+    let output = hermetic::command("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .current_dir(root)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "git {args:?}: {output:?}");
+}
+
+fn head(root: &Path) -> String {
+    let output = hermetic::command("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(root)
+        .output()
+        .unwrap();
+    String::from_utf8(output.stdout).unwrap().trim()[..12].to_string()
+}
+
+fn add(root: &Path, name: &str, ticket: &str) {
+    let dir = root.join(DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), format!("{ticket}\n")).unwrap();
+}
+
+fn remove(root: &Path, name: &str) {
+    std::fs::remove_file(root.join(DIR).join(name)).unwrap();
+}
+
+fn commit(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", message]);
+}
+
+/// A repo whose main has entries `a::b` and `c::d`.
+fn repo(name: &str) -> PathBuf {
+    let root = hermetic::temp_path(name);
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    git(&root, &["init", "-q", "-b", "main"]);
+    add(&root, "a::b", "t-1");
+    add(&root, "c::d", "t-2");
+    std::fs::write(root.join("yard/scripts/quarantine/README"), "the rule\n").unwrap();
+    commit(&root, "base");
+    root
+}
+
+fn check(root: &Path, env: (&str, &str)) -> (bool, String) {
+    let out = hermetic::command("bash")
+        .arg(Path::new(CRATE).join("scripts/quarantine-check.sh"))
+        .arg(root)
+        .env(env.0, env.1)
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[test]
+fn a_branch_that_recreates_an_entry_main_deleted_fails() {
+    let root = repo("quarantine-check-bring-back");
+    git(&root, &["checkout", "-qb", "branch"]);
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    let removed_by = head(&root);
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+    add(&root, "a::b", "t-1");
+    commit(&root, "branch recreates a::b");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains(&format!("{DIR}/a::b")),
+        "names the entry: {text}"
+    );
+    assert!(
+        text.contains(&removed_by),
+        "names the deleting commit {removed_by}: {text}"
+    );
+}
+
+#[test]
+fn a_branch_adding_a_brand_new_entry_passes() {
+    let root = repo("quarantine-check-new-entry");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "e::f", "t-3");
+    commit(&root, "branch adds e::f");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(ok, "should pass: {text}");
+}
+
+#[test]
+fn a_branch_cut_before_a_removal_that_merges_it_passes() {
+    let root = repo("quarantine-check-merges-removal");
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "e::f", "t-3");
+    commit(&root, "branch adds e::f");
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+    assert!(!root.join(DIR).join("a::b").exists());
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(ok, "should pass: {text}");
+}
+
+#[test]
+fn on_main_a_brought_back_entry_only_warns() {
+    let root = repo("quarantine-check-main-warns");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    let removed_by = head(&root);
+    add(&root, "a::b", "t-1");
+    commit(&root, "a squash brings a::b back");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_MODE", "main"));
+    assert!(ok, "should only warn: {text}");
+    assert!(
+        text.contains("warning") && text.contains("a::b") && text.contains(&removed_by),
+        "{text}"
+    );
+}
+
+#[test]
+fn an_app_entry_main_deleted_that_comes_back_fails() {
+    let root = repo("quarantine-check-app-bring-back");
+    let app = root.join("yard/scripts/quarantine/app");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join("ui::x"), "t-4\n").unwrap();
+    commit(&root, "main adds ui::x");
+    std::fs::remove_file(app.join("ui::x")).unwrap();
+    commit(&root, "main removes ui::x");
+    git(&root, &["checkout", "-qb", "branch"]);
+    std::fs::write(app.join("ui::x"), "t-4\n").unwrap();
+    commit(&root, "branch recreates ui::x");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains("yard/scripts/quarantine/app/ui::x"),
+        "names the entry: {text}"
+    );
+}
+
+/// F-4429: main deleted the entry when entries were files straight in
+/// `quarantine/`, before the workspace folders; moving it into a folder does
+/// not hide that.
+#[test]
+fn an_entry_main_deleted_at_its_old_place_and_a_branch_adds_in_a_folder_fails() {
+    let root = repo("quarantine-check-old-place");
+    let old = root.join("yard/scripts/quarantine/old::tests::fixed");
+    std::fs::write(&old, "t-6\n").unwrap();
+    commit(&root, "main has an entry at the old place");
+    std::fs::remove_file(&old).unwrap();
+    commit(&root, "main deletes it");
+    let removed_by = head(&root);
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "old::tests::fixed", "t-6");
+    commit(&root, "branch adds it in the yard folder");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains(&format!("{DIR}/old::tests::fixed")) && text.contains(&removed_by),
+        "{text}"
+    );
+}

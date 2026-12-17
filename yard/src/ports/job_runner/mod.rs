@@ -6,6 +6,7 @@ pub mod compactions;
 pub mod fake;
 pub mod format;
 pub mod live;
+pub mod peak_mem;
 pub mod permission;
 pub mod pin;
 pub mod reading;
@@ -222,6 +223,11 @@ pub struct LaneJob {
     pub restore: Option<String>,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
+    /// For a review or verify job: whether a push already carried its head
+    /// to the branch. A head not yet pushed is only on its wip ref, and the
+    /// review worker refuses it when the ref is missing or at another
+    /// commit; a published head may be fetched by its sha.
+    pub head_published: bool,
 }
 
 /// The quota readings as a pick reads them. A reading is keyed by its
@@ -345,6 +351,22 @@ impl fmt::Debug for LaneToken {
 pub struct MergeConflict {
     pub main: crate::types::CommitSha,
     pub files: Vec<String>,
+    /// The conflicted files the repo's `generated` matches, taken from
+    /// main's copy and not in `files`: the job regenerates them once the
+    /// rest is resolved (repos.md section 2). Empty for most merges.
+    pub generated: Vec<Regenerate>,
+}
+
+/// Generated files a merge of main took from main's copy, and the command
+/// that writes them again from the merged code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Regenerate {
+    /// The `generated` entry's glob, as written in the repo's settings.
+    pub glob: String,
+    /// The conflicted files it matched.
+    pub paths: Vec<String>,
+    /// The entry's `regenerate`, a shell command run in the worktree.
+    pub command: String,
 }
 
 /// A failed local check, as a repair job is told of it.
@@ -361,12 +383,14 @@ pub struct CheckFailure {
 }
 
 /// The entry a job runs on: the model at its effort, written
-/// `<model>:<effort>`, its family and the provider it draws on.
+/// `<model>:<effort>`, its family, the provider it draws on and, when the
+/// runner knows it at the pick, the `[harness.<name>]` that serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
     pub provider: String,
+    pub harness: Option<String>,
 }
 
 impl JobModel {
@@ -376,6 +400,7 @@ impl JobModel {
             model: model.to_string(),
             family: family.to_string(),
             provider: format!("model:{model}"),
+            harness: None,
         }
     }
 }
@@ -525,6 +550,37 @@ pub struct Usage {
     pub compactions: Option<u32>,
     #[serde(default)]
     pub last_context: Option<u64>,
+    /// What a check's build measured as it ran (repos.md section 6).
+    #[serde(default)]
+    pub build: BuildMeasure,
+    /// The build output a model job left in its lane's worktree when it
+    /// ended, in MB (repos.md section 6, `worktree_build_gb`): measured for
+    /// a repo whose `job_build_dir` is not `worktree`. `None` when not
+    /// measured.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_build_mb: Option<u32>,
+}
+
+/// What a build measured as it ran (repos.md section 6); a field it did not
+/// measure is `None`. Small fields, as a [`Usage`] is copied often.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildMeasure {
+    /// The most memory a run's process group held at once, in MB: the summed
+    /// resident memory of the group, sampled every second. `None` for a run
+    /// that ended before its first sample.
+    #[serde(default)]
+    pub peak_mem_mb: Option<u32>,
+    /// The same for a check's rerun and its base run, which are builds of
+    /// their own in the check's slot.
+    #[serde(default)]
+    pub rerun_peak_mem_mb: Option<u32>,
+    #[serde(default)]
+    pub base_peak_mem_mb: Option<u32>,
+    /// A check's own run, and its base run, in ms.
+    #[serde(default)]
+    pub run_ms: Option<u32>,
+    #[serde(default)]
+    pub base_ms: Option<u32>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -613,6 +669,13 @@ pub enum JobOutput {
         /// A title missing, empty or too long falls back when filed.
         #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
         titles: std::collections::BTreeMap<String, String>,
+        /// For each finding the verify gave the cause `environment`, the
+        /// command that failed and its last error line, as
+        /// "`<command>`: <error>" (t-819). A cause `environment` with none is
+        /// refused by the form; one that arrives without it anyway is
+        /// dropped by the conductor.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        failed: Vec<(FindingId, String)>,
     },
     /// A question pass: one entry per question no doc answers, and its
     /// `DESCRIPTION:` line: which of the ticket's two opening parts it found
@@ -681,6 +744,13 @@ pub enum JobOutput {
     /// ended `blocked` with kind `main_red`: the failure is main's, which is
     /// red. `what` is the form's `details`. The job failed.
     MainRed {
+        what: String,
+    },
+    /// A fix job that ended `blocked` with kind `flake`: a failing CI test
+    /// it could not make fail locally, whose log shows no cause in the
+    /// change (ci-throughput.md, section 3). `what` is the form's
+    /// `details`. The job failed; a `fix_ci` job reruns CI once on it.
+    Flake {
         what: String,
     },
     /// A job that ended `blocked` with kind `environment` or `denied`: the
@@ -913,6 +983,14 @@ impl JobRunner for FreshJobs<'_> {
         self.held.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held.recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.held.supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.held.same_harness(job, model)
     }
@@ -1042,6 +1120,23 @@ pub trait JobRunner {
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
+        false
+    }
+
+    /// Whether the job ended `lost`: its supervisor died with no `exit`
+    /// written, so no failure counts for it and its step runs again
+    /// (D-883-1). Read from the job's own `exit`, so it is no part of a
+    /// result, and worker messages stay as they were. Default: no.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Whether the job `key` has a lock naming a supervisor that no longer
+    /// runs and no `exit`: a stop of it ends it lost, not stopped (t-888,
+    /// D-883-1). Default: no.
+    fn supervisor_gone(&self, key: &str) -> bool {
+        let _ = key;
         false
     }
 

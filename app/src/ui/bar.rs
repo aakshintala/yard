@@ -6,7 +6,9 @@
 //! at the top right of home, New thread the round "+" on home, and System a row in home's "Yard"
 //! list.
 
-use rune::{El, col, el, row, text};
+use rune::{El, Icon, col, el, icon, row, text};
+
+use super::icons::{HOME, INBOX, SEARCH, TICKETS};
 use rune_kit::Kit;
 
 use super::{Screen, State, home};
@@ -27,15 +29,92 @@ enum Tab {
 }
 
 /// The tab the screen drawn belongs to: Search, Inbox (Needs you, or its stub until Inbox is
-/// built), the Tickets stub, else Home.
+/// built), Tickets, else Home.
 fn current(st: &State) -> Tab {
     match st.top() {
         Screen::Search(_) => Tab::Search,
         Screen::Needs(_) => Tab::Inbox,
         Screen::Stub(s) if s.name == "Inbox" => Tab::Inbox,
-        Screen::Stub(s) if s.name == "Tickets" => Tab::Tickets,
+        Screen::Tickets(_) => Tab::Tickets,
         _ => Tab::Home,
     }
+}
+
+/// A tab's icon is this many points square, over its 10 point label (phone mock, INVENTORY.md 4).
+const ICON: f32 = 22.0;
+
+/// The current tab's icons (INVENTORY.md 4): the same paths as the outlines with their bodies
+/// filled, the magnifier's handle still a stroke.
+static HOME_ON: Icon = Icon::svg(
+    "tab-home-on",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path fill="currentColor" d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/></svg>"#,
+);
+static INBOX_ON: Icon = Icon::svg(
+    "tab-inbox-on",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path fill="currentColor" d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></svg>"#,
+);
+static TICKETS_ON: Icon = Icon::svg(
+    "tab-tickets-on",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect fill="currentColor" x="4" y="3" width="16" height="18" rx="2"/></svg>"#,
+);
+static SEARCH_ON: Icon = Icon::svg(
+    "tab-search-on",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7" fill="currentColor"/><path d="m20 20-4-4"/></svg>"#,
+);
+
+/// The inner lines a filled icon cuts out, drawn over it in the pill's colour: the inbox's tray,
+/// kept inside the body so the outline's outer edge stays whole, and the ticket's lines. The
+/// house's door is a notch in its own path, and the magnifier has none.
+static INBOX_CUT: Icon = Icon::svg(
+    "tab-inbox-cut",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><clipPath id="b"><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></clipPath><path clip-path="url(#b)" d="M3 13h5l1.5 3h5L16 13h5"/></svg>"#,
+);
+static TICKETS_CUT: Icon = Icon::svg(
+    "tab-tickets-cut",
+    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M8 8h8M8 12h8M8 16h5"/></svg>"#,
+);
+
+/// A tab's two forms: its outline, and the filled form the current tab draws with the lines it
+/// cuts out.
+struct Forms {
+    outline: &'static Icon,
+    filled: &'static Icon,
+    cut: Option<&'static Icon>,
+}
+
+const HOME_FORMS: Forms = Forms {
+    outline: &HOME,
+    filled: &HOME_ON,
+    cut: None,
+};
+const INBOX_FORMS: Forms = Forms {
+    outline: &INBOX,
+    filled: &INBOX_ON,
+    cut: Some(&INBOX_CUT),
+};
+const TICKETS_FORMS: Forms = Forms {
+    outline: &TICKETS,
+    filled: &TICKETS_ON,
+    cut: Some(&TICKETS_CUT),
+};
+const SEARCH_FORMS: Forms = Forms {
+    outline: &SEARCH,
+    filled: &SEARCH_ON,
+    cut: None,
+};
+
+/// The current tab's pill as drawn: its tint over the bar.
+fn pill(k: &Kit) -> rune::Color {
+    rune_kit::over(k.c.bg_accent.alpha(PILL), k.c.bg_base)
+}
+
+/// How strongly the current tab's pill is tinted with the accent.
+const PILL: f32 = 0.18;
+
+/// The colour of a tab's icon and label: the current tab's is the accent (the mock's owner
+/// colour), the others' the muted text.
+fn ink(now: bool, k: &Kit) -> rune::Color {
+    if now { k.c.text_accent } else { k.c.text_muted }
 }
 
 /// A tab: `icon` over `shown`, named `label` for a screen reader.
@@ -59,27 +138,41 @@ fn tab(
         .label(label)
         .on_press(open)
         .child(icon)
-        .child(text(shown.to_owned()).font(k.ty.small).color(if now {
-            k.c.text_base
-        } else {
-            k.c.text_muted
-        }));
+        .child(text(shown.to_owned()).font(k.ty.small).color(ink(now, k)));
     if now {
-        tab = tab.fill(k.c.bg_accent.alpha(0.18));
+        tab = tab.fill(k.c.bg_accent.alpha(PILL));
     }
     tab
 }
 
-fn glyph(icon: &str, k: &Kit) -> El {
-    text(icon.to_owned())
-        .font(k.ty.body_medium)
-        .color(k.c.text_base)
+/// A tab's icon, `ICON` points square, keyed `<tab>-icon`: its outline, or on the current tab
+/// its filled form with its inner lines drawn over it in the pill's colour.
+fn glyph(key: &str, forms: &Forms, now: bool, k: &Kit) -> El {
+    if !now {
+        return icon(forms.outline, ICON)
+            .key(format!("{key}-icon"))
+            .color(ink(now, k))
+            .a11y_hidden();
+    }
+    let mut on = el()
+        .key(format!("{key}-icon"))
+        .w(ICON)
+        .h(ICON)
         .a11y_hidden()
+        .child(icon(forms.filled, ICON).color(ink(now, k)));
+    if let Some(cut) = forms.cut {
+        on = on.child(
+            icon(cut, ICON)
+                .color(pill(k))
+                .pin(Some(0.0), Some(0.0), None, None),
+        );
+    }
+    on
 }
 
 /// Home's icon, with the health dot at its top right while yard is paused or down.
-fn home_icon(health: Option<home::Health>, k: &Kit) -> El {
-    let icon = glyph("⌂", k);
+fn home_icon(health: Option<home::Health>, now: bool, k: &Kit) -> El {
+    let icon = glyph("bar-home", &HOME_FORMS, now, k);
     let Some(h) = health else {
         return icon;
     };
@@ -112,13 +205,13 @@ fn open_search(st: &mut State) {
     super::search::open(st);
 }
 
-/// Inbox and Tickets open as stubs until their screens are built (app/README.md).
+/// Inbox opens as a stub until its screen is built (app/README.md).
 fn open_inbox(st: &mut State) {
     leave(st, |st| home::open_stub("Inbox".into())(st));
 }
 
 fn open_tickets(st: &mut State) {
-    leave(st, |st| home::open_stub("Tickets".into())(st));
+    leave(st, super::tickets::open);
 }
 
 /// The bar for the screen drawn, `None` where it does not belong: the address field.
@@ -150,7 +243,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     .shadow(4.0, 16.0, k.c.text_base.alpha(0.15))
                     .child(tab(
                         "bar-home",
-                        home_icon(health, k),
+                        home_icon(health, now == Tab::Home, k),
                         "Home",
                         home_label,
                         now == Tab::Home,
@@ -159,7 +252,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-inbox",
-                        glyph("✉", k),
+                        glyph("bar-inbox", &INBOX_FORMS, now == Tab::Inbox, k),
                         "Inbox",
                         "Inbox".into(),
                         now == Tab::Inbox,
@@ -168,7 +261,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-tickets",
-                        glyph("◇", k),
+                        glyph("bar-tickets", &TICKETS_FORMS, now == Tab::Tickets, k),
                         "Tickets",
                         "Tickets".into(),
                         now == Tab::Tickets,
@@ -177,7 +270,7 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-search",
-                        glyph("⌕", k),
+                        glyph("bar-search", &SEARCH_FORMS, now == Tab::Search, k),
                         "Search",
                         "Search".into(),
                         now == Tab::Search,
@@ -261,6 +354,291 @@ mod tests {
         check(&rt, "System");
         click(&mut rt, "bar-search");
         check(&rt, "search");
+    }
+
+    #[test]
+    fn the_tabs_draw_icons_not_text_glyphs() {
+        let fake = Arc::new(Fake::console());
+        let rt = home(&fake);
+        // Home's lists mark a work channel with ◇ of their own; only the bar's texts count here.
+        let all = rt.elements();
+        let bar = all
+            .iter()
+            .find(|e| e.key.as_deref() == Some("home-bar"))
+            .expect("the bar")
+            .path
+            .clone();
+        let shown: Vec<String> = all
+            .into_iter()
+            .filter(|e| !e.exiting && e.path.starts_with(&bar))
+            .filter_map(|e| e.text)
+            .collect();
+        assert_eq!(shown, ["Home", "Inbox", "Tickets", "Search"]);
+        for g in ["⌂", "✉", "◇", "⌕"] {
+            assert!(!shown.contains(&g.to_owned()), "{g} is drawn as text");
+        }
+    }
+
+    #[test]
+    fn each_tab_icon_is_22_points_square_above_its_label() {
+        let fake = Arc::new(Fake::console());
+        let rt = home(&fake);
+        for tab in ["bar-home", "bar-inbox", "bar-tickets", "bar-search"] {
+            let icon = rect(&rt, &format!("{tab}-icon"));
+            assert_eq!((icon[2], icon[3]), (22.0, 22.0), "{tab}: {icon:?}");
+            let button = rect(&rt, tab);
+            assert!(
+                icon[1] >= button[1] && icon[1] + icon[3] <= button[1] + button[3],
+                "{tab}: the icon is inside its button: {icon:?} {button:?}"
+            );
+        }
+    }
+
+    /// What each tab's icon draws, from the pixels: how many stroke pixels it has, which of its
+    /// cells hold one (a shape), and its ink as the kept drawings write it.
+    fn drawn(rt: &mut Runtime<State>, key: &str) -> (usize, Vec<bool>, String) {
+        let screen = rect(rt, "kit-root");
+        let (w, h, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders with no window")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let r = rect(rt, key);
+        let (x0, y0) = ((r[0] * scale).round() as u32, (r[1] * scale).round() as u32);
+        let side = (r[2] * scale).round() as u32;
+        let at = |x: u32, y: u32| {
+            let i = (((y0 + y) * w + x0 + x) * 4) as usize;
+            [rgba[i], rgba[i + 1], rgba[i + 2]]
+        };
+        let bg = at(0, 0);
+        let on = |x: u32, y: u32| {
+            let c = at(x, y);
+            (0..3)
+                .map(|i| (c[i] as i32 - bg[i] as i32).abs())
+                .sum::<i32>()
+                > 120
+        };
+        let mut cells = vec![];
+        for gy in 0..11 {
+            for gx in 0..11 {
+                let (cx, cy) = (gx * side / 11, gy * side / 11);
+                let (ex, ey) = (
+                    ((gx + 1) * side / 11).min(side),
+                    ((gy + 1) * side / 11).min(side),
+                );
+                cells.push((cy..ey).any(|y| (cx..ex).any(|x| on(x, y))));
+            }
+        }
+        let count = (0..side)
+            .flat_map(|y| (0..side).map(move |x| (x, y)))
+            .filter(|&(x, y)| on(x, y))
+            .count();
+        let _ = h;
+        (
+            count,
+            cells,
+            crate::ui_tests::colours(w, h, &rgba, scale, r),
+        )
+    }
+
+    #[test]
+    fn each_tab_icon_draws_its_own_stroked_shape_in_its_tab_colour() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        let keys = [
+            "bar-home-icon",
+            "bar-inbox-icon",
+            "bar-tickets-icon",
+            "bar-search-icon",
+        ];
+        let all: Vec<_> = keys.iter().map(|k| drawn(&mut rt, k)).collect();
+        for (i, (k, (count, cells, _))) in keys.iter().zip(&all).enumerate() {
+            // Home is the current tab, drawn filled (`the_current_tab_draws_its_icon_filled`);
+            // the others are outlines drawn at 22 points, not an empty or a filled square.
+            if i > 0 {
+                assert!((100..=1200).contains(count), "{k}: {count} stroke pixels");
+            }
+            assert!(cells.iter().filter(|c| **c).count() >= 12, "{k}: a shape");
+        }
+        for i in 0..4 {
+            for j in i + 1..4 {
+                assert_ne!(
+                    all[i].1, all[j].1,
+                    "{} and {} draw one shape",
+                    keys[i], keys[j]
+                );
+            }
+        }
+        // Home is the current tab: its icon is the accent, the others' the muted text, and each
+        // draws in the colour of its own label.
+        let ink = |s: &str| s.split("ink=").nth(1).unwrap().to_owned();
+        let inks: Vec<String> = all.iter().map(|a| ink(&a.2)).collect();
+        assert_ne!(
+            inks[0], inks[1],
+            "the current tab's icon is not the muted ink"
+        );
+        assert_eq!(inks[1], inks[2]);
+        assert_eq!(inks[1], inks[3]);
+        let title = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("home-title"))
+            .expect("title")
+            .rect;
+        let (_, _, base) = {
+            let screen = rect(&rt, "kit-root");
+            let (w, h, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .unwrap()
+                .to_rgba()
+                .unwrap();
+            (
+                0,
+                0,
+                crate::ui_tests::colours(w, h, &rgba, w as f32 / screen[2], title),
+            )
+        };
+        assert_ne!(
+            inks[0],
+            ink(&base),
+            "the current tab's icon is the accent, not the body text"
+        );
+    }
+
+    /// Whether the icon `key` draws ink at `at`, in the icon's 24 units, against its top-left
+    /// corner (the tab's background).
+    fn inked(rt: &mut Runtime<State>, key: &str, at: [f32; 2]) -> bool {
+        let screen = rect(rt, "kit-root");
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders with no window")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let r = rect(rt, key);
+        let px = |x: f32, y: f32| {
+            let (x, y) = ((x * scale).round() as u32, (y * scale).round() as u32);
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i] as i32, rgba[i + 1] as i32, rgba[i + 2] as i32]
+        };
+        let bg = px(r[0], r[1]);
+        let c = px(r[0] + at[0] / 24.0 * r[2], r[1] + at[1] / 24.0 * r[3]);
+        (0..3).map(|i| (c[i] - bg[i]).abs()).sum::<i32>() > 120
+    }
+
+    /// Whether the icon `key` shows the pill's own colour at `at` (24 units), not the bar's base:
+    /// the icon's corner is on the pill, and a point of the bar clear of the pill is the base.
+    fn pill_coloured(rt: &mut Runtime<State>, key: &str, at: [f32; 2]) -> bool {
+        let screen = rect(rt, "kit-root");
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders with no window")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let px = |x: f32, y: f32| {
+            let (x, y) = ((x * scale).round() as u32, (y * scale).round() as u32);
+            let i = ((y * w + x) * 4) as usize;
+            [rgba[i] as i32, rgba[i + 1] as i32, rgba[i + 2] as i32]
+        };
+        let dist = |a: [i32; 3], b: [i32; 3]| (0..3).map(|i| (a[i] - b[i]).abs()).sum::<i32>();
+        let r = rect(rt, key);
+        let bar = rect(rt, "home-bar");
+        let pill = px(r[0], r[1]);
+        let base = px(bar[0] + 2.0, bar[1] + 2.0);
+        let c = px(r[0] + at[0] / 24.0 * r[2], r[1] + at[1] / 24.0 * r[3]);
+        dist(pill, base) > 6 && dist(c, pill) <= 6
+    }
+
+    /// Clicks `key` and lets the screen it opens finish coming in.
+    fn settle(rt: &mut Runtime<State>, key: &str) {
+        click(rt, key);
+        for _ in 0..60 {
+            rt.frame(1.0 / 60.0);
+        }
+    }
+
+    #[test]
+    fn the_current_tab_draws_its_icon_filled() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        // A point inside each icon's body, which its outline leaves empty.
+        let tabs = [
+            ("bar-home", [7.0, 13.0]),
+            ("bar-inbox", [12.0, 9.0]),
+            ("bar-tickets", [12.0, 10.0]),
+            ("bar-search", [11.0, 11.0]),
+        ];
+        for (t, _) in tabs {
+            settle(&mut rt, t);
+            let colours = |rt: &mut Runtime<State>, key: &str| {
+                let c = drawn(rt, &format!("{key}-icon")).2;
+                c.split("ink=").nth(1).unwrap().to_owned()
+            };
+            let on = colours(&mut rt, t);
+            for (other, inside) in tabs {
+                let key = format!("{other}-icon");
+                if other == t {
+                    assert!(inked(&mut rt, &key, inside), "{t}: its icon is filled");
+                    let (count, _, _) = drawn(&mut rt, &key);
+                    assert!(count < 1800, "{t}: a shape, not a filled square: {count}");
+                } else {
+                    assert!(!inked(&mut rt, &key, inside), "{t}: {other} is an outline");
+                    assert_ne!(on, colours(&mut rt, other), "{t}: drawn in the accent");
+                }
+            }
+        }
+        // The body is filled; the inner lines are cut out in the pill's colour.
+        settle(&mut rt, "bar-home");
+        assert!(
+            inked(&mut rt, "bar-home-icon", [7.0, 13.0]),
+            "the house's body"
+        );
+        assert!(!inked(&mut rt, "bar-home-icon", [12.0, 19.5]), "the door");
+        settle(&mut rt, "bar-inbox");
+        assert!(
+            inked(&mut rt, "bar-inbox-icon", [12.0, 9.0]),
+            "the inbox's body"
+        );
+        assert!(!inked(&mut rt, "bar-inbox-icon", [12.0, 16.0]), "the tray");
+        assert!(
+            pill_coloured(&mut rt, "bar-inbox-icon", [12.0, 16.0]),
+            "the tray is cut in the pill's colour"
+        );
+        assert!(
+            inked(&mut rt, "bar-inbox-icon", [12.0, 18.5]),
+            "under the tray"
+        );
+        assert!(
+            inked(&mut rt, "bar-inbox-icon", [3.0, 13.0]),
+            "the side stays whole"
+        );
+        settle(&mut rt, "bar-tickets");
+        assert!(
+            inked(&mut rt, "bar-tickets-icon", [12.0, 10.0]),
+            "between lines"
+        );
+        for y in [8.0, 12.0, 16.0] {
+            assert!(
+                !inked(&mut rt, "bar-tickets-icon", [10.0, y]),
+                "the line at {y}"
+            );
+            assert!(
+                pill_coloured(&mut rt, "bar-tickets-icon", [10.0, y]),
+                "the line at {y} is cut in the pill's colour"
+            );
+        }
+        settle(&mut rt, "bar-search");
+        assert!(inked(&mut rt, "bar-search-icon", [11.0, 11.0]), "the lens");
+        assert!(
+            inked(&mut rt, "bar-search-icon", [18.0, 18.0]),
+            "the handle"
+        );
+        assert!(
+            !inked(&mut rt, "bar-search-icon", [20.0, 16.0]),
+            "beside the handle"
+        );
     }
 
     #[test]

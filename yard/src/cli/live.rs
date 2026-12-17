@@ -1,3 +1,10 @@
+//! The live adapters a command runs a ticket with outside `yardd`: git, GitHub
+//! and the job runner for a repo, built from the config, and the name a
+//! `--direct` record carries.
+//!
+//! Edit it for: A new port the command line builds, or a change to how one is
+//! built from the config.
+
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
@@ -10,6 +17,17 @@ pub struct LivePorts {
     pub git: LiveGit,
     pub github: LiveGitHub,
     pub jobs: LiveJobRunner,
+}
+
+/// The git adapter as `yardd` wires it, with `base_branch` as main. It opens
+/// no store, so a process beside a running `yardd` may build it.
+pub fn live_git(config: &Config, yard: &Path, base_branch: &str) -> LiveGit {
+    let mut git = LiveGit::new(&config.clones, &config.worktrees);
+    git.main = base_branch.to_string();
+    git.credential_config = config.source.clone();
+    git.credential_socket = true;
+    git.yard = Some(crate::ports::git::live::cli_binary(yard));
+    git
 }
 
 /// Wire the live adapters from the config for a ticket in `repo`, with
@@ -25,58 +43,8 @@ pub fn live_ports(
     // The base branch and check are the ticket's repo's; with no ticket, or
     // one in a repo the config does not name, nothing runs that reads them.
     let repo = repo.and_then(|repo| config.repos.get(repo).cloned());
-    let repo = repo.unwrap_or_else(|| crate::config::Repo {
-        merge_check: None,
-        migrations: None,
-        base_branch: "main".to_string(),
-        check: "false".to_string(),
-        check_tests: None,
-        format: None,
-        check_timeout_secs: None,
-        base_timeout_secs: None,
-        check_env: None,
-        failed_test_pattern: None,
-        running_test_pattern: None,
-        test_report: None,
-        deep_paths: Vec::new(),
-        ci_start_minutes: crate::config::DEFAULT_CI_START_MINUTES,
-        required_checks: Vec::new(),
-        main_checks: Vec::new(),
-        environment_hints: Vec::new(),
-        docs: Default::default(),
-        merge_full_review_lines: crate::config::DEFAULT_MERGE_FULL_REVIEW_LINES,
-        merge_uncounted: Vec::new(),
-        merge_always_full: Vec::new(),
-        labels: Vec::new(),
-        ci_labels: Vec::new(),
-        only_label: None,
-        team_logins: Vec::new(),
-        sighting_logins: Vec::new(),
-        quiet_close: None,
-        milestones: Vec::new(),
-        import: crate::config::Import::default(),
-        export: crate::config::Export::default(),
-        release_hold: None,
-        red_main_holds_merges: true,
-        pull_requests: Default::default(),
-        second_review: None,
-        lanes: None,
-        builds: None,
-        build_mem_gb: 0,
-        build_free_gb: 0,
-        receipt_days: 3,
-        pipeline: None,
-        ticket_template: None,
-        pr_template: None,
-        briefs: None,
-        job_build_dir: crate::config::JobBuildDir::Slot,
-        cache_max_gb: None,
-    });
-    let mut git = LiveGit::new(&config.clones, &config.worktrees);
-    git.main = repo.base_branch.clone();
-    git.credential_config = config.source.clone();
-    git.credential_socket = true;
-    git.yard = Some(crate::ports::git::live::cli_binary(yard));
+    let repo = repo.unwrap_or_else(crate::config::Repo::unnamed);
+    let git = live_git(config, yard, &repo.base_branch);
     let github = live_github(config, &repo.base_branch, tokens)?;
     let jobs = LiveJobRunner::new(live_jobs::LiveConfig {
         builds: None,
@@ -96,7 +64,9 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        passed_test_pattern: repo.passed_test_pattern.clone(),
         cache_max_gb: repo.cache_max_gb,
+        measure_build: repo.job_build_dir != crate::config::JobBuildDir::Worktree,
         running_test_pattern: repo.running_test_pattern.clone(),
         test_report: repo.test_report.clone(),
         job_timeout: Some(config.job_timeout()),

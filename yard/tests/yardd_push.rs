@@ -17,7 +17,6 @@ use std::time::{Duration, Instant};
 
 use rsa::RsaPrivateKey;
 use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
-use yard::ports::github::live::TokenCache;
 
 /// What a ready file another process writes holds, read once it parses: a
 /// reader that goes as soon as the file exists can see part of it (t-421,
@@ -277,13 +276,13 @@ fn yardd_started_with_config_pushes_a_branch_with_the_apps_token() {
         );
 
         // yardd's own git, wired as `yardd` wires it from `--config`.
-        let ports = yard::cli::live_ports(
+        // Its store belongs to the yardd running beside it, so only the git
+        // adapter is built: `live_ports` would open the store.
+        let git = yard::cli::live_git(
             &config,
             Path::new(env!("CARGO_BIN_EXE_yard")),
-            Some("example/widgets"),
-            &TokenCache::default(),
-        )
-        .unwrap();
+            &config.repos["example/widgets"].base_branch,
+        );
         let mut push = hermetic::command("git");
         push.args(["push", "origin", "t-1"])
             .current_dir(&work)
@@ -293,7 +292,7 @@ fn yardd_started_with_config_pushes_a_branch_with_the_apps_token() {
         if yard_url {
             push.env("YARD_URL", "http://127.0.0.1:9");
         }
-        for (name, value) in ports.git.env().unwrap() {
+        for (name, value) in git.env().unwrap() {
             match value {
                 Some(value) => push.env(name, value),
                 None => push.env_remove(name),

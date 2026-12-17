@@ -1,0 +1,323 @@
+//! Briefs and records: the brief files a prompt is filled from, and what a
+//! model job's record says about its text, usage and state.
+
+use super::*;
+
+pub(super) fn check_state(ended: &str) -> JobState {
+    match ended.trim() {
+        "0" => JobState::Succeeded,
+        _ => JobState::Failed,
+    }
+}
+
+/// The section a repair job's prompt gets, in the briefs dir: the failed
+/// tests, the end of the check's output, the path of its log and the
+/// repair's end form. A repair resumes the session that wrote the code, so
+/// its rules are a section and not a brief of their own
+/// (`docs/design/pipeline.md`, section 5).
+pub const REPAIR_BRIEF: &str = "repair.md";
+
+/// The heading a brief's ending lines start under.
+pub(super) const HOW_TO_END: &str = "## How to end";
+
+/// What a resumed session is told in place of the ticket, in the briefs
+/// dir: `{{news}}` is what is new on it since the session's last prompt,
+/// empty when nothing is.
+pub const RESUMED_BRIEF: &str = "resumed.md";
+
+pub(super) fn resumed_brief(
+    briefs: &crate::briefs::Briefs,
+    news: &str,
+) -> Result<String, PortError> {
+    let text = briefs
+        .fill(RESUMED_BRIEF, &[("news", news.trim())])
+        .map_err(failed)?;
+    Ok(format!("{}\n", text.trim_end()))
+}
+
+/// What a session that does not get the job's environment is told so it
+/// can end its job, in the briefs dir: `{{facts}}`, `{{command}}` and
+/// `{{build}}` are filled in by the supervisor (`builtin.rs`).
+pub const ENDING_BRIEF: &str = "ending.md";
+
+/// What every model session's prompt ends with, in the briefs dir, on every
+/// harness: run each command in the foreground and never end a turn waiting
+/// on a background task, which a non-interactive session stops.
+pub const EVERY_JOB_BRIEF: &str = "every-job.md";
+/// The rule against loading the host's CPU on purpose (t-979): read from
+/// `[jobs] briefs` alone, so a repo's own `every-job.md` cannot drop it.
+pub const HOST_CPU_BRIEF: &str = "host-cpu.md";
+
+/// The section a `task` ticket's question brief gets, in the briefs dir.
+pub const TASK_QUESTIONS_BRIEF: &str = "questions-task.md";
+
+/// The brief of a fix job sent a merge of main that conflicts, in the briefs
+/// dir, in place of the fix brief.
+pub const MERGE_BRIEF: &str = "merge.md";
+
+/// The section of the merge brief, in the briefs dir, that names the
+/// generated files a merge took from main's copy and the commands that
+/// write them again; its `{{regenerate}}` lists them. A merge with none
+/// leaves the merge brief's `{{generated}}` empty.
+pub const MERGE_GENERATED_BRIEF: &str = "merge-generated.md";
+
+/// The brief of the review of a merge of main's resolution, in the briefs
+/// dir, in place of the review brief.
+pub const MERGE_REVIEW_BRIEF: &str = "review-merge.md";
+
+/// How many lines from the end of the check's output a repair brief quotes.
+pub(super) const REPAIR_LINES: usize = 200;
+
+/// The repair section: the failed tests, `output` (the end of the check's
+/// output) and the path of the full log.
+/// A check killed at `check_timeout_secs` lists its failed tests, then the
+/// ones still running at the kill.
+pub(super) fn repair_section(template: &str, failure: &CheckFailure, output: &str) -> String {
+    let failed = failure.tests.iter().map(|test| format!("- `{test}`\n"));
+    let tests: String = match &failure.running {
+        None if failure.tests.is_empty() => "- (none named: the check failed before any test, such as a compile, format or lint error)\n".to_string(),
+        None => failed.collect(),
+        Some(running) if failure.tests.is_empty() && running.is_empty() => "- (none named: the check was killed at check_timeout_secs, and its log names no test as failed or still running; read the end of its output below)\n".to_string(),
+        Some(running) => {
+            let note = running.is_empty().then(|| "- the check was killed at check_timeout_secs, and its log names no test as still running\n".to_string());
+            failed
+                .chain(running.iter().map(|test| {
+                    format!("- `{test}`: still running when the check was killed at check_timeout_secs\n")
+                }))
+                .chain(note)
+                .collect()
+        }
+    };
+    template
+        .replace("{{tests}}", &tests)
+        .replace("{{output}}", output)
+        .replace("{{log}}", &failure.log)
+}
+
+/// The merge brief's section on the generated files taken from main:
+/// `template`'s `{{regenerate}}` lists each entry's files and its command.
+/// Empty when the merge took none.
+pub(super) fn generated_section(template: &str, generated: &[Regenerate]) -> String {
+    let list: String = generated
+        .iter()
+        .map(|entry| {
+            let paths: String = entry
+                .paths
+                .iter()
+                .map(|path| format!("  - `{path}`\n"))
+                .collect();
+            format!(
+                "- `{}`, written by `{}`:\n{paths}",
+                entry.glob, entry.command
+            )
+        })
+        .collect();
+    format!(
+        "{}\n\n",
+        template.trim_end().replace("{{regenerate}}", &list)
+    )
+}
+
+/// The last [`REPAIR_LINES`] lines of the check's log at `log`, read only
+/// when the log resolves, symlinks followed, to a file inside `state`, the
+/// job dirs. `yardd` never opens a path a worker could have named: a log
+/// anywhere else, such as a key or the store, is not read.
+pub(super) fn check_output(state: &Path, log: &str) -> String {
+    let resolved = fs::canonicalize(state).and_then(|state| {
+        let log = fs::canonicalize(log)?;
+        match log.starts_with(&state) {
+            true => Ok(log),
+            false => Err(io::Error::other("it is outside yard's job dirs")),
+        }
+    });
+    resolved
+        .and_then(|log| fs::read(&log))
+        .map(|bytes| {
+            let text = String::from_utf8_lossy(&bytes);
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(REPAIR_LINES)..].join("\n")
+        })
+        .unwrap_or_else(|error| format!("(the log cannot be read: {error})"))
+}
+
+/// The prompt for a model job: the kind's template with its placeholders
+/// filled. The brief goes in last, so text in it is never taken for a
+/// placeholder.
+/// `base` is the repo's base branch, the value of `{{base}}`.
+/// `generated` is the value of `{{generated}}`, the filled
+/// [`MERGE_GENERATED_BRIEF`] section or empty.
+pub(super) fn fill(template: &str, spec: &JobSpec, base: &str, generated: &str) -> String {
+    let findings: String = spec
+        .findings
+        .iter()
+        .map(|finding| {
+            let Finding {
+                id, cause, body, ..
+            } = finding;
+            format!("- [{}] ({cause}) {body}\n", id.0)
+        })
+        .collect();
+    let (main, files) = match &spec.conflict {
+        Some(conflict) => (
+            conflict.main.0.clone(),
+            conflict
+                .files
+                .iter()
+                .map(|file| format!("- `{file}`\n"))
+                .collect(),
+        ),
+        None => (String::new(), String::new()),
+    };
+    let ticket = spec.ticket.to_string();
+    let resolution = spec.merge_review.as_deref().unwrap_or_default();
+    // One pass over the template: a value is never searched for placeholders,
+    // so a finding, a diff or a brief that quotes `{{docs}}` reaches the job as
+    // written.
+    let mut filled = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find("{{") {
+        filled.push_str(&rest[..start]);
+        rest = &rest[start..];
+        let value = [
+            ("{{ticket}}", ticket.as_str()),
+            ("{{main}}", main.as_str()),
+            ("{{base}}", base),
+            ("{{files}}", files.as_str()),
+            ("{{generated}}", generated),
+            ("{{findings}}", findings.as_str()),
+            ("{{docs}}", spec.docs.as_str()),
+            ("{{brief}}", spec.brief.as_str()),
+            ("{{resolution}}", resolution),
+        ]
+        .into_iter()
+        .find(|(name, _)| rest.starts_with(name));
+        match value {
+            Some((name, value)) => {
+                filled.push_str(value);
+                rest = &rest[name.len()..];
+            }
+            None => {
+                filled.push_str("{{");
+                rest = &rest[2..];
+            }
+        }
+    }
+    filled.push_str(rest);
+    filled
+}
+
+/// Whether the record says `DONE` or `DONE_WITH_CONCERNS`.
+pub(super) fn done(record: &Value) -> bool {
+    matches!(
+        record.pointer(STATUS).and_then(Value::as_str),
+        Some("DONE" | "DONE_WITH_CONCERNS")
+    )
+}
+
+/// The record's final text, when it has one that is a string.
+pub(super) fn text(record: &Value) -> Option<&str> {
+    record.pointer(TEXT).and_then(Value::as_str)
+}
+
+/// The token count: input plus output. `Ok(None)` when the record does not
+/// give one, `Err` when it gives one that is not a whole number.
+pub(super) fn tokens(record: &Value) -> Result<Option<u64>, ()> {
+    let count = |field| match record.pointer(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or(()),
+    };
+    match (count(INPUT_TOKENS)?, count(OUTPUT_TOKENS)?) {
+        (Some(input), Some(output)) => input.checked_add(output).map(Some).ok_or(()),
+        _ => Ok(None),
+    }
+}
+
+/// Every count and the cost the record gives; what it lacks, or gives in a
+/// form that is not a whole count, a finite non-negative cost or a bool, is
+/// unknown.
+pub(super) fn usage(record: &Value) -> Usage {
+    let count = |field| record.pointer(field).and_then(Value::as_u64);
+    let string = |field| {
+        record
+            .pointer(field)
+            .and_then(Value::as_str)
+            .map(String::from)
+    };
+    Usage {
+        input_tokens: count(INPUT_TOKENS),
+        output_tokens: count(OUTPUT_TOKENS),
+        cache_read_tokens: count(CACHE_READ_TOKENS),
+        cache_write_tokens: count(CACHE_WRITE_TOKENS),
+        cost_usd: record
+            .pointer(COST_USD)
+            .and_then(Value::as_f64)
+            .filter(|cost| cost.is_finite() && *cost >= 0.0),
+        cost_estimated: record.pointer(COST_ESTIMATED).and_then(Value::as_bool),
+        session_id: string("/yard/sessionId"),
+        harness: string("/yard/harness"),
+        harness_version: string("/yard/harnessVersion"),
+        model_reported: string("/yard/modelReported"),
+        retries: record
+            .pointer("/yard/retries")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        sends_refused: record
+            .pointer("/yard/sendsRefused")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        // The harness layer keeps a run's own cost apart from a resumed
+        // session's earlier runs, and times no run: these were `delegate`'s.
+        cost_per_session: None,
+        duration_ms: None,
+        compactions: record
+            .pointer("/yard/compactions")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok()),
+        last_context: count("/yard/lastContext"),
+        // The runner measures it beside the record, not in it.
+        worktree_build_mb: None,
+        build: super::super::BuildMeasure::default(),
+    }
+}
+
+/// The harness entry the order in job dir `dir` picked, when it has one.
+pub(super) fn ordered_harness(dir: &Path) -> Option<HarnessOrder> {
+    let text = fs::read_to_string(dir.join(ORDER)).ok()?;
+    serde_json::from_str::<Order>(&text).ok()?.harness
+}
+
+/// The usage of a job that left no record, from the turns its session log
+/// kept: the cost estimated from them at its model's price, as the harness
+/// does for a run that reports none, and unknown when the model has none.
+pub(super) fn logged_usage(used: &harness::Usage, picked: Option<&HarnessOrder>) -> Usage {
+    let cost_usd = picked.and_then(|picked| harness::pricing::cost(&picked.model, used));
+    Usage {
+        input_tokens: Some(used.input),
+        output_tokens: Some(used.output),
+        cache_read_tokens: Some(used.cache_read),
+        cache_write_tokens: Some(used.cache_write),
+        cost_estimated: cost_usd.map(|_| true),
+        cost_usd,
+        ..Usage::default()
+    }
+}
+
+/// A job succeeded only when its record says `DONE` or
+/// `DONE_WITH_CONCERNS` (what a reviewer with findings ends on: the job did
+/// its work, and the check and the reviews judge the result), its text is a string holding the output its kind must end with, and its
+/// token count, if it has one, is well formed. Anything else failed: never a
+/// guess. An author's job ends through `yard job end`: for it the record
+/// says only whether its turn ended well, and what it recorded decides the
+/// rest. A questions job or a diagnosis that ends `NEEDS_CONTEXT` ended its
+/// turn well, as one that asked a question through the tool does.
+pub(super) fn record_state(kind: JobKind, record: Option<&Value>) -> JobState {
+    let Some(record) = record else {
+        return JobState::Failed;
+    };
+    let asked = matches!(kind, JobKind::Questions | JobKind::Diagnose)
+        && record.pointer(STATUS).and_then(Value::as_str) == Some("NEEDS_CONTEXT");
+    match (done(record) || asked) && text(record).is_some() && tokens(record).is_ok() {
+        true => JobState::Succeeded,
+        false => JobState::Failed,
+    }
+}

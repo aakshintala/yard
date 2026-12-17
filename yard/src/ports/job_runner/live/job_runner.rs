@@ -1,0 +1,362 @@
+//! The [`JobRunner`] port as the live runner serves it.
+
+use super::*;
+
+impl JobRunner for LiveJobRunner {
+    fn pick(&self, spec: &JobSpec) -> Option<Pick> {
+        self.pick_entry(spec)
+    }
+
+    fn check_command(&self) -> Option<Vec<String>> {
+        let check = self.check_order();
+        Some(
+            std::iter::once(check.check)
+                .chain(check.check_env)
+                .collect(),
+        )
+    }
+
+    fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        // Checked on every launch, also when a dir is left from a failed start
+        // with no lock: that dir may be older than the tier now set.
+        let order = self.prepare(spec)?;
+        self.launch(key, &order)
+    }
+
+    /// A job exists once its supervisor, or a stop, has taken the job dir's
+    /// lock.
+    fn ends_through_tool(&self, _kind: JobKind) -> bool {
+        self.through_tool
+    }
+
+    fn reads_result(&self, kind: JobKind) -> bool {
+        self.through_tool || !crate::conductor::ends_only_through_tool(kind)
+    }
+
+    fn can_resume(&self, job: &JobHandle) -> bool {
+        self.resumable_id(&job.0).is_ok()
+    }
+
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        read(&self.dir(&job.0).join("exit"))
+            .ok()
+            .flatten()
+            .is_some_and(|exit| exit.trim() == supervise::LOST)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        let dir = self.dir(key);
+        let Ok(Some(lock)) = read(&dir.join("lock")) else {
+            return false;
+        };
+        let lock = lock.trim();
+        !lock.is_empty()
+            && lock != STOPPED
+            && read(&dir.join("exit"))
+                .ok()
+                .is_some_and(|exit| exit.is_none())
+            && !super::process::alive(lock)
+    }
+
+    fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
+        let Some(was) = ordered_harness(&self.dir(&job.0)) else {
+            return true;
+        };
+        self.config
+            .harness
+            .serving(model)
+            .is_none_or(|now| now.name == was.name)
+    }
+
+    /// A new job under `key` that resumes `from`'s harness session
+    /// with `prompt`. It is a job of `spec`'s kind in every other way: its
+    /// model, findings and timeout come from `spec`.
+    fn resume(
+        &self,
+        key: &str,
+        from: &JobHandle,
+        spec: &JobSpec,
+        prompt: &str,
+    ) -> Result<JobHandle, PortError> {
+        check_key(key)?;
+        if let Some(started) = self.find(key)? {
+            return Ok(started);
+        }
+        let mut order = self.prepare(spec)?;
+        // A lane's resume has its prompt from `prepare`.
+        if spec.lane.news.is_none() {
+            order.prompt = Some(prompt.to_string());
+        }
+        order.resume = Some(from.0.clone());
+        self.launch(key, &order)
+    }
+
+    fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
+        check_key(key)?;
+        let found = self.dir(key).join("lock").exists();
+        Ok(found.then(|| JobHandle(key.to_string())))
+    }
+
+    /// Stops it as a lost job is stopped (see the module docs): a model job
+    /// is asked to stop on its `ctl` first.
+    ///
+    /// A job dir with no lock may have a supervisor on its way that has not
+    /// locked yet. The stop takes the lock first, with [`STOPPED`] in it, so
+    /// that supervisor exits with [`LOCKED`] and never runs the job. A
+    /// supervisor that wins the race is stopped as usual. With no job dir no
+    /// supervisor was started: its inputs are written before.
+    fn stop(&self, key: &str) -> Result<(), PortError> {
+        check_key(key)?;
+        if !self.dir(key).is_dir() {
+            return Ok(());
+        }
+        // The token is forgotten after the base checkout is removed, which
+        // runs git as the lane.
+        let stopped = self.stop_job_and_base(key);
+        self.forget_token(key);
+        stopped
+    }
+
+    fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
+        loop {
+            if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
+                return Ok(state);
+            }
+        }
+    }
+
+    fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let kind = self.kind(key)?;
+        if kind == JobKind::Check {
+            let state = self.wait_check(key, timeout)?;
+            if state.is_some() {
+                self.forget_token(key);
+                // The wait is over: its base run has ended, or none is due.
+                let wait = self.dir(key).join(BASE_WAIT);
+                match fs::remove_file(&wait) {
+                    Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                        return Err(io_failed(&wait)(error));
+                    }
+                    _ => {}
+                }
+            }
+            return Ok(state);
+        }
+        // The supervisor holds the job to its limit. A job it marked timed
+        // out fails; so does one still running past the limit, for a
+        // supervisor that died. One that ended within it keeps its end,
+        // however late it is seen.
+        if self.dir(key).join(TIMED_OUT).exists() {
+            return self.time_out(key).map(Some);
+        }
+        let left = self.time_left(key)?;
+        let timeout = left.map_or(timeout, |left| timeout.min(left));
+        let ended = match self.ended_record(key, timeout)? {
+            None => None,
+            Some(Err(state)) => return Ok(Some(state)),
+            Some(Ok(record)) => Some(record),
+        };
+        let Some(record) = ended else {
+            return match self.time_left(key)? {
+                Some(Duration::ZERO) => self.time_out(key).map(Some),
+                _ => Ok(None),
+            };
+        };
+        if self.dir(key).join(TIMED_OUT).exists() {
+            return self.time_out(key).map(Some);
+        }
+        Ok(Some(record_state(kind, record.as_ref())))
+    }
+
+    /// A model job's supervisor is reached on its `ctl`; a check takes no
+    /// message, and a host with `send_mid_run` false takes none.
+    fn send(&self, job: &JobHandle, text: &str) -> Result<harness::Sent, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if !self.send_mid_run || self.kind(key)? == JobKind::Check {
+            return Ok(harness::Sent::Ended);
+        }
+        builtin::send(&self.dir(key), text).map_err(|e| failed(format!("send to {key}: {e}")))
+    }
+
+    /// A model job's total so far, from what its supervisor has written:
+    /// the record once the job has ended, else the usage of the turns so
+    /// far. `None` for a check and while no turn has reported any.
+    fn reported_tokens(&self, job: &JobHandle) -> Result<Option<u64>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let dir = self.dir(key);
+        Ok(match builtin::read_record(&dir) {
+            Some(record) => tokens(&record).ok().flatten(),
+            None => builtin::tokens_so_far(&dir),
+        })
+    }
+
+    fn compactions_confirmed(
+        &self,
+        job: &JobHandle,
+        ended: bool,
+    ) -> Result<Option<u32>, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        if self.kind(key)? == JobKind::Check {
+            return Ok(None);
+        }
+        let events = read(&self.dir(key).join(builtin::EVENTS))?.unwrap_or_default();
+        Ok(Some(compactions::in_events(&events, ended)))
+    }
+
+    fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
+        let key = job.0.as_str();
+        check_key(key)?;
+        let kind = self.kind(key)?;
+        let dir = self.dir(key);
+        let failed_launch = |log: &str| JobResult {
+            log: dir.join(log).display().to_string(),
+            tokens: None,
+            usage: Usage::default(),
+            output: JobOutput::None,
+            errors: None,
+            cut: false,
+        };
+        if kind == JobKind::Check {
+            let (failed, flaky) = self.after_rerun(key)?;
+            let running = self.check_named(key)?.1;
+            // With no `check_tests` there is no base run, so none fails there.
+            // A base run killed at its timeout fails the tests it names as
+            // still running too.
+            let (on_base, base_timed_out) = match self.config.check_tests {
+                Some(_) => {
+                    let base = base_key(key);
+                    let (mut on_base, running) = self.check_named(&base)?;
+                    on_base.extend(running);
+                    (on_base, self.timed_out_check(&base)?)
+                }
+                None => (Vec::new(), false),
+            };
+            // A base run killed at its timeout: every test it names is
+            // failing on main, whether or not the branch's log named it.
+            let failed_on_base = match base_timed_out {
+                true => on_base,
+                false => failed
+                    .iter()
+                    .chain(&running)
+                    .filter(|test| on_base.contains(test))
+                    .cloned()
+                    .collect(),
+            };
+            return Ok(JobResult {
+                log: dir.join("stdout").display().to_string(),
+                tokens: None,
+                usage: Usage {
+                    build: self.check_measure(key),
+                    ..Usage::default()
+                },
+                errors: None,
+                cut: false,
+                output: JobOutput::Check {
+                    failed,
+                    failed_on_base,
+                    exit: read(&dir.join("exit"))?
+                        .unwrap_or_default()
+                        .trim()
+                        .to_string(),
+                    flaky,
+                    running,
+                    base_timed_out,
+                    token_lost: dir.join(TOKEN_LOST).exists(),
+                    test_report: self.report_problem(key)?,
+                },
+            });
+        }
+        // The runner a job's usage is recorded under: the harness its record
+        // names, else the one its order picked, so a job that left no
+        // record still says which runner wrote it.
+        let picked = ordered_harness(&dir);
+        // Measured once the session is over, whatever its end: a stopped or
+        // timed out job leaves its build output as a finished one does.
+        let worktree_build_mb = super::worktree_build::measured(&dir);
+        let named = |mut usage: Usage| {
+            if usage.harness.is_none() {
+                usage.harness = picked.as_ref().map(|picked| picked.name.clone());
+            }
+            usage.worktree_build_mb = worktree_build_mb;
+            usage
+        };
+        let record = match self.ended_record(key, Duration::ZERO)? {
+            None => return Err(failed(format!("job {key} has not ended"))),
+            Some(Err(_)) => {
+                let mut result = failed_launch("stderr");
+                result.cut =
+                    read(&dir.join("exit"))?.is_some_and(|exit| exit.trim() == supervise::LOST);
+                // A stopped, timed out or lease-lost job still has the turns
+                // it ran: its supervisor kept them in the record. One whose
+                // supervisor died before writing the record has them in its
+                // session log.
+                if let Some(record) = builtin::read_record(&dir) {
+                    result.tokens = tokens(&record).ok().flatten();
+                    result.usage = usage(&record);
+                } else if let Some(used) = builtin::usage_so_far(&dir) {
+                    result.tokens = used.input.checked_add(used.output);
+                    result.usage = logged_usage(&used, picked.as_ref());
+                }
+                result.usage = named(result.usage);
+                return Ok(result);
+            }
+            Some(Ok(record)) => record,
+        };
+        let timed_out = read(&dir.join(TIMED_OUT))?;
+        let record = record.as_ref();
+        let kept = record.and_then(text).unwrap_or_default();
+        let kept = match &timed_out {
+            Some(note) => format!("{kept}\n{note}"),
+            None => kept.to_string(),
+        };
+        // A format run that failed at the job's end says so in its last line.
+        let kept = match super::super::format::read_note(&dir) {
+            Some(note) => format!("{kept}\n{note}"),
+            None => kept,
+        };
+        // Through a temp file renamed into place: a concurrent `result` or a
+        // worker's `fetch` never sees `text` cut short.
+        static COUNT: AtomicUsize = AtomicUsize::new(0);
+        let n = COUNT.fetch_add(1, Ordering::Relaxed);
+        let temp = dir.join(format!(".text.{}.{n}.tmp", std::process::id()));
+        fs::write(&temp, &kept).map_err(io_failed(&temp))?;
+        let log = dir.join("text");
+        fs::rename(&temp, &log).map_err(io_failed(&log))?;
+        let output = match record_state(kind, record) {
+            // Read here, on the host that ran the verify, as for a blocked
+            // job: the `environment` park it leads to shows it. Its findings
+            // are in its form, which yardd holds, so any verify that ended
+            // well takes the reading.
+            JobState::Succeeded if timed_out.is_none() && kind == JobKind::Verify => {
+                Some(JobOutput::Reading {
+                    reading: host_reading(&self.config.worktrees),
+                })
+            }
+            _ => None,
+        };
+        Ok(JobResult {
+            log: log.display().to_string(),
+            tokens: record.and_then(|record| tokens(record).ok().flatten()),
+            usage: named(record.map(usage).unwrap_or_default()),
+            output: output.unwrap_or(JobOutput::None),
+            // The harness's error or limit message is in `stderr` alone; the job's text never holds it.
+            errors: dir
+                .join("stderr")
+                .is_file()
+                .then(|| dir.join("stderr").display().to_string()),
+            cut: record.is_some_and(builtin::cut_in),
+        })
+    }
+}

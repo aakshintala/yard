@@ -1,0 +1,520 @@
+//! `[hosts.<name>]`, `[github]`, `[jobs]`, `[harnesses]` and `[models]`.
+
+use super::*;
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Host {
+    /// How many lanes may run at once.
+    pub lanes: u32,
+    /// How many builds and checks may run at once, apart from lanes.
+    pub builds: u32,
+    /// Optional: how many model jobs may run at once (worker.md section
+    /// 6a). Absent, the lane cap is the job cap.
+    #[serde(default)]
+    pub jobs: Option<u32>,
+    /// Optional: the file holding the token this host's worker registers
+    /// with. Set, the host's jobs run through its worker; absent, in `yardd`.
+    #[serde(default)]
+    pub worker_token: Option<PathBuf>,
+    /// For a host that runs in `yardd`, the guards `worker.toml` sets for a
+    /// worker's host (repos.md section 5): the disks a build writes to,
+    /// besides the lanes disk (`worktrees`, 20 GB unless an entry names it).
+    #[serde(default)]
+    pub disks: Vec<crate::gauges::DiskFloor>,
+    /// The floor on available memory, in percent. Default 10.
+    #[serde(default = "crate::gauges::default_min_avail_mem_pct")]
+    pub min_avail_mem_pct: u32,
+    /// The ceiling on memory pressure, Linux only. Default none.
+    #[serde(default)]
+    pub max_mem_pressure: Option<u32>,
+    /// The ceiling on the 10-second CPU pressure, Linux only: past it the
+    /// host takes no ticket and starts no build, and its builds start 30
+    /// seconds apart (repos.md, Amendment 2026-12-12). Default none.
+    #[serde(default)]
+    pub max_cpu_pressure: Option<u32>,
+    /// The `RUST_TEST_THREADS` and `CARGO_BUILD_JOBS` each check on this
+    /// host gets, unless its `check_env` names them; none divides the
+    /// host's cores by its `builds` cap (repos.md section 5 and Amendment
+    /// 2026-12-12). A worker's host takes `worker.toml`'s. Default none.
+    #[serde(default)]
+    pub build_threads: Option<u32>,
+    /// Free space on the lanes disk, in GB, under which idle worktrees'
+    /// build output is cleared before a launch (repos.md section 5).
+    /// In effect the threshold is the higher of this and the lanes disk's
+    /// `min_free_gb` (D-438-2). Default 30.
+    #[serde(default = "crate::gauges::default_clear_below_gb")]
+    pub clear_below_gb: u64,
+    /// Optional: whether a running job on this host is given messages
+    /// (`docs/design/harness.md` section 2, "The path"). False answers each
+    /// `ended`, so a decision or a note reaches the next brief instead.
+    /// Default true.
+    #[serde(default = "yes")]
+    pub send_mid_run: bool,
+    /// For a host that runs in `yardd`, the `RUST_TEST_THREADS` each model
+    /// job it launches gets (worker.md section 6c); 0 sets nothing. A
+    /// worker's host takes `worker.toml`'s. Default 4.
+    #[serde(default = "default_test_threads")]
+    pub test_threads: u32,
+}
+
+/// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none
+/// (worker.md section 6c).
+pub fn default_test_threads() -> u32 {
+    4
+}
+
+impl Host {
+    /// `host`'s `test_threads`; the default for a host the config does not
+    /// list.
+    pub fn test_threads_of(config: &Config, host: &str) -> u32 {
+        config
+            .hosts
+            .get(host)
+            .map_or_else(default_test_threads, |h| h.test_threads)
+    }
+
+    /// `host`'s `build_threads`; none for a host the config does not list.
+    pub fn build_threads_of(config: &Config, host: &str) -> Option<u32> {
+        config.hosts.get(host).and_then(|h| h.build_threads)
+    }
+
+    /// `host`'s `send_mid_run`; true for a host the config does not list,
+    /// such as the review worker's.
+    pub fn sends_mid_run(config: &Config, host: &str) -> bool {
+        config.hosts.get(host).is_none_or(|h| h.send_mid_run)
+    }
+
+    /// The guards yardd keeps for this host when it runs in process.
+    pub fn guards(&self) -> crate::gauges::Guards {
+        crate::gauges::Guards {
+            disks: self.disks.clone(),
+            min_avail_mem_pct: self.min_avail_mem_pct,
+            max_mem_pressure: self.max_mem_pressure,
+            max_cpu_pressure: self.max_cpu_pressure,
+            clear_below_gb: self.clear_below_gb,
+        }
+    }
+}
+
+/// The GitHub API and the two Apps: agents act through one, the review
+/// status is posted through the other.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GitHub {
+    /// The API root: `https://api.github.com` for github.com.
+    pub api: String,
+    pub agents: App,
+    pub reviewer: App,
+    /// Seconds between two reads of each configured repo's issues (move.md
+    /// section 5); 0 reads them on every tick.
+    #[serde(default = "default_issue_poll_secs")]
+    pub issue_poll_secs: u64,
+}
+
+fn default_issue_poll_secs() -> u64 {
+    300
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct App {
+    pub app_id: u64,
+    /// The App's private key file. Read at use, never copied. For tests and
+    /// the scratch setup; the box uses `key_credential`.
+    #[serde(default)]
+    pub key_path: Option<PathBuf>,
+    /// The name of the App's key in `$CREDENTIALS_DIRECTORY`, where
+    /// systemd's `LoadCredential=` puts it for `yardd` alone. The config
+    /// load does not read it; `yardd` does, at startup.
+    #[serde(default)]
+    pub key_credential: Option<String>,
+}
+
+impl App {
+    /// The key file: `key_path`, or `key_credential` in
+    /// `$CREDENTIALS_DIRECTORY`. An error when that is unset.
+    pub fn key_file(&self) -> Result<PathBuf, String> {
+        let dir = std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from);
+        self.key_file_in(dir.as_deref())
+    }
+
+    /// [`App::key_file`] with `dir` as `$CREDENTIALS_DIRECTORY`.
+    pub fn key_file_in(&self, dir: Option<&Path>) -> Result<PathBuf, String> {
+        match (&self.key_path, &self.key_credential) {
+            (Some(path), _) => Ok(path.clone()),
+            (None, Some(name)) => match dir {
+                Some(dir) if !dir.as_os_str().is_empty() => Ok(dir.join(name)),
+                _ => Err(format!(
+                    "key_credential {name}: $CREDENTIALS_DIRECTORY is unset; systemd sets it \
+                     for yardd from LoadCredential="
+                )),
+            },
+            (None, None) => Err("neither key_path nor key_credential is set".to_string()),
+        }
+    }
+}
+
+/// How jobs run: model jobs in their harness (`[harness.<name>]`), the
+/// repo's check for the check.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Jobs {
+    /// Where the runner keeps one dir per job.
+    pub state: PathBuf,
+    /// The brief templates, one `<kind>.md` per model job kind.
+    pub briefs: PathBuf,
+    /// The directory of `ticket.md` and `pr.md` (descriptions.md, section
+    /// 7). Unset: `templates` beside the config, and the shipped file for
+    /// one not there.
+    #[serde(default)]
+    pub templates: Option<PathBuf>,
+    /// The root of the per-lane temp dirs the check runs with.
+    pub check_tmp: PathBuf,
+    /// How long a check may run before it is killed and fails.
+    pub check_timeout_secs: u64,
+    /// How long a model job may run before it is cancelled and fails. At
+    /// least 1.
+    #[serde(
+        default = "default_job_timeout_secs",
+        deserialize_with = "at_least_one_second"
+    )]
+    pub job_timeout_secs: u64,
+    /// How many days a harness keeps the session file of a lane's author
+    /// session, where the harness has a setting for it
+    /// (`docs/design/pipeline.md`, section 4). At least 1.
+    #[serde(
+        default = "default_session_keep_days",
+        deserialize_with = "keep_days_at_least_one"
+    )]
+    pub session_keep_days: u64,
+    /// Environment names the check inherits besides `PATH`, `HOME`, `USER`,
+    /// `LANG`, `CARGO_HOME` and `RUSTUP_HOME`.
+    #[serde(default)]
+    pub check_env: Vec<String>,
+    /// The `PATH` model jobs and the check run with, and a bare harness
+    /// program is looked up on. Required and not empty: nothing of
+    /// `yardd`'s own `PATH` reaches a job (settings.md, "What a check runs
+    /// with"). Absent, the load fails with [`no_jobs_path`].
+    #[serde(default)]
+    pub path: String,
+    /// How long a harness may give no output before it is
+    /// stopped. At least 1.
+    #[serde(default = "default_idle_secs")]
+    pub idle_secs: u64,
+    /// The same while a tool the model called runs. At least 1.
+    #[serde(default = "default_tool_idle_secs")]
+    pub tool_idle_secs: u64,
+}
+
+fn default_idle_secs() -> u64 {
+    300
+}
+
+fn default_tool_idle_secs() -> u64 {
+    1800
+}
+
+/// `[harness.<name>]`: a program model jobs run in, and the models it
+/// serves. Its name is one yard has a driver for.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Harness {
+    /// A name on the jobs' `PATH`, or a path.
+    pub program: String,
+    /// The model names it serves, or prefixes of them.
+    pub models: Vec<String>,
+    /// Whether its jobs get the caller's environment. A helper job refuses
+    /// a harness that does not (`docs/design/harness.md`, section 1).
+    #[serde(default = "yes")]
+    pub carries_env: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Harness {
+    /// Whether it serves `model`: one of its `models` is the name or a
+    /// prefix of it.
+    pub fn serves(&self, model: &str) -> bool {
+        self.models
+            .iter()
+            .any(|prefix| model.starts_with(prefix.as_str()))
+    }
+}
+
+/// The models each kind of model job runs on (`docs/design/models.md`,
+/// section 1). The check is not a model job. Every step is a list, or a table
+/// of one list per ticket tier.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Models {
+    pub diagnose: Step,
+    pub build: Step,
+    pub review: Step,
+    pub behaviour: Step,
+    pub questions: Step,
+    pub fix: Step,
+    pub verify: Step,
+    /// A thread's summary for the console. Absent, the `fix` list
+    /// (`docs/design/models.md`, section 1).
+    #[serde(default)]
+    pub summarise: Option<Step>,
+    /// `[[models.pool]]`: model entries a set list may name, each taken
+    /// whole by its name (`docs/design/settings.md`, "The pool"). Kept:
+    /// only the file adds one.
+    #[serde(default)]
+    pub pool: Vec<Model>,
+}
+
+impl Models {
+    /// The `summarise` step, or the `fix` step when none is set.
+    pub fn summarise(&self) -> &Step {
+        self.summarise.as_ref().unwrap_or(&self.fix)
+    }
+
+    /// The `display` of the entry a `kind` job's recorded `model` came from:
+    /// the entry on that step's list for the `tier` the job ran under whose
+    /// recorded identity is `model` (`<model>:<effort>` for an entry with an
+    /// effort, the model alone for one without). No other step's or tier's
+    /// entry is read; `None` when that entry names no display, and for a
+    /// kind the console does not name.
+    pub fn display(&self, kind: JobKind, tier: Tier, model: &str) -> Option<&str> {
+        let step = match kind {
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            _ => return None,
+        };
+        step.get(tier)
+            .iter()
+            .find(|entry| entry.recorded() == model)?
+            .display
+            .as_deref()
+    }
+
+    /// The list of a `kind` job, by tier; `None` for a kind with none.
+    pub fn of(&self, kind: JobKind) -> Option<&Step> {
+        Some(match kind {
+            JobKind::Diagnose => &self.diagnose,
+            JobKind::Build => &self.build,
+            JobKind::Review => &self.review,
+            JobKind::Behaviour => &self.behaviour,
+            JobKind::Questions => &self.questions,
+            JobKind::Fix => &self.fix,
+            JobKind::Verify => &self.verify,
+            _ => return None,
+        })
+    }
+
+    /// Whether an entry of any step's list, at any tier, carries `harness`:
+    /// a `not-harness:` mark naming no such entry is refused (move.md
+    /// section 9).
+    pub fn carries_harness(&self, harness: &str) -> bool {
+        self.steps().iter().any(|(_, step)| {
+            Tier::ALL
+                .iter()
+                .flat_map(|tier| step.get(*tier))
+                .any(|entry| entry.harness.as_deref() == Some(harness))
+        })
+    }
+
+    /// Every step, by its key.
+    pub(super) fn steps(&self) -> [(&'static str, &Step); 8] {
+        [
+            ("diagnose", &self.diagnose),
+            ("build", &self.build),
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("questions", &self.questions),
+            ("fix", &self.fix),
+            ("verify", &self.verify),
+            ("summarise", self.summarise()),
+        ]
+    }
+
+    /// The steps whose families wrote the change, and those that must run on
+    /// another family.
+    fn authors(&self) -> [&Step; 2] {
+        [&self.build, &self.fix]
+    }
+
+    /// A review, behaviour or verify list with no entry of a family outside
+    /// every build and fix list could reach a review nobody may run.
+    pub(super) fn check_families(&self) -> Result<(), String> {
+        let authors: Vec<&str> = self
+            .authors()
+            .iter()
+            .flat_map(|step| Tier::ALL.map(|tier| step.get(tier)))
+            .flatten()
+            .map(|entry| entry.family.as_str())
+            .collect();
+        for (name, step) in [
+            ("review", &self.review),
+            ("behaviour", &self.behaviour),
+            ("verify", &self.verify),
+        ] {
+            for tier in Tier::ALL {
+                let list = step.get(tier);
+                if list
+                    .iter()
+                    .all(|entry| authors.contains(&entry.family.as_str()))
+                {
+                    return Err(format!(
+                        "[models] {name} at tier {tier} has no entry of a family outside \
+                         the build and fix lists ({}): no {name} job could run",
+                        authors.join(", ")
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One step's models: an ordered list per ticket tier. Written as one table
+/// (a list of one), a list for every tier, or a table of `small`, `normal`
+/// and `deep`, each a list or one table.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Step(pub Tiers<Vec<Model>>);
+
+impl Step {
+    /// The list a job of the ticket's `tier` walks, in preference order.
+    pub fn get(&self, tier: Tier) -> &[Model] {
+        self.0.get(tier)
+    }
+}
+
+/// A list, or one table as a list of one. Never empty.
+fn list<E: serde::de::Error>(value: toml::Value) -> Result<Vec<Model>, E> {
+    let list = match value {
+        toml::Value::Array(_) => value.try_into::<Vec<Model>>(),
+        value => value.try_into::<Model>().map(|model| vec![model]),
+    }
+    .map_err(E::custom)?;
+    match list.is_empty() {
+        true => Err(E::custom("a model list with no entry")),
+        false => Ok(list),
+    }
+}
+
+impl<'de> Deserialize<'de> for Step {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Step, D::Error> {
+        use serde::de::Error;
+        let value = toml::Value::deserialize(deserializer)?;
+        let tiered = value
+            .as_table()
+            .is_some_and(|table| !table.contains_key("model"));
+        if !tiered {
+            let list = list(value)?;
+            return Ok(Step(Tiers {
+                small: list.clone(),
+                normal: list.clone(),
+                deep: list,
+            }));
+        }
+        let tiers: Tiers<toml::Value> = value.try_into().map_err(D::Error::custom)?;
+        Ok(Step(Tiers {
+            small: list(tiers.small)?,
+            normal: list(tiers.normal)?,
+            deep: list(tiers.deep)?,
+        }))
+    }
+}
+
+/// One value per review tier. All three are required.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Tiers<T> {
+    pub small: T,
+    pub normal: T,
+    pub deep: T,
+}
+
+impl<T> Tiers<T> {
+    pub fn get(&self, tier: Tier) -> &T {
+        match tier {
+            Tier::Small => &self.small,
+            Tier::Normal => &self.normal,
+            Tier::Deep => &self.deep,
+        }
+    }
+}
+
+/// One entry of a step's list: a model at an effort.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Model {
+    pub model: String,
+    pub effort: Option<String>,
+    /// The model's family. A review or verify job never runs on the family
+    /// of the build or fix model.
+    pub family: String,
+    /// The subscription the model draws on. Absent, `model:<model>`.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// A limit inside the provider that applies to this model alone.
+    #[serde(default)]
+    pub quota_key: Option<String>,
+    /// The model's name as a reader should see it. Used by the console only.
+    #[serde(default)]
+    pub display: Option<String>,
+    /// The program the job's model runs in, `[a-z][a-z0-9-]*`. Read by the
+    /// `not-harness:<name>` mark only (move.md section 9).
+    #[serde(default, deserialize_with = "harness_name")]
+    pub harness: Option<String>,
+}
+
+impl Model {
+    /// The provider the entry draws on: its own, or `model:<model>`.
+    pub fn provider(&self) -> String {
+        match &self.provider {
+            Some(provider) => provider.clone(),
+            None => format!("model:{}", self.model),
+        }
+    }
+
+    /// The entry as a job records its model: `<model>:<effort>`, or the
+    /// model alone when the entry has no effort.
+    pub fn recorded(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{}:{effort}", self.model),
+            None => self.model.clone(),
+        }
+    }
+}
+
+fn harness_name<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    use serde::de::Error;
+    let name = String::deserialize(deserializer)?;
+    let mut bytes = name.bytes();
+    let valid = bytes.next().is_some_and(|b| b.is_ascii_lowercase())
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    match valid {
+        true => Ok(Some(name)),
+        false => Err(D::Error::custom(format!(
+            "harness {name:?}: a harness name is [a-z][a-z0-9-]*"
+        ))),
+    }
+}
+
+pub(super) fn default_lease_secs() -> u64 {
+    2 * 60 * 60
+}
+
+/// The shortest merge lock lease. The keeper renews at a third of it, and
+/// can fail for up to its 5 second busy wait after that tick, so a request
+/// sent just before it reports failure has two thirds of the lease less 5
+/// seconds left: more than the merge request's 30 second timeout only from
+/// 60 seconds.
+pub const MIN_MERGE_LOCK_LEASE_SECS: u64 = 60;
+
+pub(super) fn default_merge_lock_lease_secs() -> u64 {
+    60
+}
+
+pub(super) fn default_dispatch_stop_after() -> u32 {
+    5
+}

@@ -3,7 +3,7 @@
 
 use super::tickets::{LEASE, append, json_of, sha};
 use super::*;
-use crate::conductor::Event;
+use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
 use crate::store::ReviewKind;
@@ -34,10 +34,12 @@ fn pushed(world: &World, id: TicketId) {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             },
             Event::Built {
                 job: JobId(2),
                 commit: sha("a"),
+                node: None,
             },
             Event::Checked {
                 job: JobId(3),
@@ -162,20 +164,24 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         value["waiting"],
         json!([
             {"ticket": on_owner.to_string(), "title": "On the owner", "kind": "owner",
-             "on": "owner", "since": owner_since, "why": null},
+             "on": "owner", "since": owner_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": on_role.to_string(), "title": "On a role", "kind": "role",
-             "on": "surveyor", "since": role_since, "why": null},
+             "on": "surveyor", "since": role_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": both.to_string(), "title": "Parked and blocked", "kind": "role",
-             "on": "flywheel", "since": both_since, "why": null},
+             "on": "flywheel", "since": both_since, "why": null,
+             "park": {"reason": "CI failed", "cause": "The checks failed and the fix did not hold"}},
             {"ticket": blocked.to_string(), "title": "Blocked", "kind": "blocker",
-             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null},
+             "on": format!("{blocker}, {other}"), "since": blocked_since, "why": null,
+             "park": null},
             // The blockers are ready, with no lane, and not looked at yet.
             {"ticket": blocker.to_string(), "title": "Blocker", "kind": "ready",
              "on": null, "since": world.store.ticket(blocker).unwrap().created_at.0,
-             "why": null},
+             "why": null, "park": null},
             {"ticket": other.to_string(), "title": "Other blocker", "kind": "ready",
              "on": null, "since": world.store.ticket(other).unwrap().created_at.0,
-             "why": null},
+             "why": null, "park": null},
         ])
     );
 
@@ -194,6 +200,153 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
         ["owner", "role", "role", "ready"],
         "the blocked one is ready now"
     );
+}
+
+/// A ticket stopped the way the conductor stops it: its `parked` row is a
+/// `ParkReport`, which has no summary, and the owner is the taker.
+fn stopped(world: &World, title: &str, reason: ParkReason, seen: &str) -> TicketId {
+    let id = ticket(world, title, &[]);
+    stop_at(world, id, reason, seen)
+}
+
+/// `stopped`, after a job that ended `blocked` with `summary` (see `handoff`).
+fn stopped_by_job(
+    world: &World,
+    title: &str,
+    reason: ParkReason,
+    seen: &str,
+    summary: &str,
+) -> TicketId {
+    let id = ticket(world, title, &[]);
+    handoff(world, id, summary);
+    stop_at(world, id, reason, seen)
+}
+
+fn stop_at(world: &World, id: TicketId, reason: ParkReason, seen: &str) -> TicketId {
+    let report = ParkReport {
+        step: Step::Build,
+        reason,
+        seen: seen.to_string(),
+        logs: Vec::new(),
+    };
+    append(world, id, &[Event::Parked(report)]);
+    world
+        .store
+        .move_park(id, "owner", "flywheel", "yours", || Ok(()))
+        .unwrap();
+    id
+}
+
+/// The job that stopped `ticket`: it ended `blocked` with `summary`, as `yard job
+/// end` records it, before the conductor parked the ticket.
+fn handoff(world: &World, ticket: TicketId, summary: &str) {
+    let run = world.store.start_run(ticket, "lane-host").unwrap();
+    let job = world.store.new_job(run, ticket, JobKind::Build).unwrap();
+    let form = json!({"blocked": {"kind": "environment", "details": "cargo was killed."},
+        "summary": summary});
+    world
+        .store
+        .end_job_with_form(
+            ticket,
+            Some(&job.key),
+            &job.key,
+            "blocked",
+            &form.to_string(),
+        )
+        .unwrap();
+}
+
+/// D-304-5: a parked row's `park` gives the reason in words and the cause the
+/// park alert names, for stops the conductor really writes: the summary of the
+/// stopping job's stored handoff, else the per-reason cause its `seen` gives,
+/// else the reason's headline.
+#[test]
+fn api_system_waiting_park_carries_the_reason_and_the_cause() {
+    let world = world("system-park-cause", Duration::from_secs(5));
+    let said = stopped_by_job(
+        &world,
+        "Said why",
+        ParkReason::Environment,
+        "no space left",
+        "the box was overloaded",
+    );
+    // An earlier job's summary is not the cause of a later job's stop: the later job
+    // started and wrote no form.
+    let silent = ticket(&world, "Said nothing", &[]);
+    handoff(&world, silent, "an old cause");
+    world
+        .store
+        .append_event(silent, "job.started", &json!({"job": 99, "revision": 1}))
+        .unwrap();
+    stop_at(&world, silent, ParkReason::Environment, "x");
+    let missing = stopped(
+        &world,
+        "No check",
+        ParkReason::CiMissing,
+        "no check started on c1c1c1c in 30 minutes",
+    );
+    let edit = stopped(
+        &world,
+        "Edits a workflow",
+        ParkReason::WorkflowEdit,
+        "The push of abc edits .github/workflows/ci.yml. Get it with `yard park bundle <ticket> --out <file>`, push abc to the branch with `yard gh-token --workflows`, then `yard unpark`.",
+    );
+    let failed = stopped(&world, "CI red", ParkReason::CiFailed, "red");
+
+    let value = json_of(&world, "/api/system");
+    let park = |id: TicketId| {
+        value["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["ticket"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} in {value}"))["park"]["cause"]
+            .clone()
+    };
+    assert_eq!(park(said), "the box was overloaded");
+    assert_eq!(park(silent), "The machine or a tool failed, not the change");
+    assert_eq!(park(missing), "no check started on c1c1c1c");
+    assert_eq!(park(edit), "it edits .github/workflows/ci.yml");
+    assert_eq!(park(failed), "The checks failed and the fix did not hold");
+    assert_eq!(
+        value["waiting"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["ticket"] == said.to_string())
+            .unwrap()["park"]["reason"],
+        "The machine or a tool failed"
+    );
+}
+
+/// A ticket holding a lane has `stuck` set when one of its jobs, not ended, started
+/// over an hour ago, and not before.
+#[test]
+fn api_system_running_marks_each_stuck_ticket() {
+    let world = world("system-running-stuck", Duration::from_secs(5));
+    let old = ticket(&world, "Old job", &[]);
+    pushed(&world, old);
+    let new = ticket(&world, "New job", &[]);
+    pushed(&world, new);
+    let run = world.store.start_run(old, "lane-host").unwrap();
+    world.store.new_job(run, old, JobKind::Build).unwrap();
+    world.clock.advance(Duration::from_secs(61 * 60));
+    let run = world.store.start_run(new, "lane-host").unwrap();
+    world.store.new_job(run, new, JobKind::Build).unwrap();
+
+    let value = json_of(&world, "/api/system");
+    let stuck = |id: TicketId| {
+        value["running"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["ticket"] == id.to_string())
+            .unwrap_or_else(|| panic!("{id} in {}", value["running"]))["stuck"]
+            .clone()
+    };
+    assert_eq!(stuck(old), true);
+    assert_eq!(stuck(new), false);
+    assert_eq!(value["stuck"], 1);
 }
 
 /// What the socket answers `argv` from yardd's own uid.
@@ -246,6 +399,104 @@ fn launching_since_is_set_by_yard_pause_kept_by_a_second_and_cleared_by_a_resume
     assert_eq!(
         json_of(&world, "/api/system")["launching"]["since"],
         Value::Null
+    );
+}
+
+/// `yard pause --repo` holds one configured repo apart from the global
+/// pause (settings.md, "A pause for one repo"): stored, listed by `yard
+/// status` and `/api/system`, posted naming the repo, and each resume lifts
+/// only its own pause.
+#[test]
+fn a_repo_pause_is_stored_shown_and_lifted_apart_from_the_global_one() {
+    use crate::service::server::Response;
+    let world = world("system-repo-pause", Duration::from_secs(5));
+    let repo = "example/widgets";
+    let ok = |answer: Response| match answer {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{error}"),
+    };
+    // Only a configured repo, and the error names them.
+    match yard(
+        &world,
+        &["pause", "--repo", "example/nope", "--reason", "x"],
+    ) {
+        Response::Error(error) => assert!(error.contains(repo), "{error}"),
+        other => panic!("{other:?}"),
+    }
+    let since = world.store.now().0;
+    ok(yard(
+        &world,
+        &["pause", "--repo", repo, "--reason", "backing out"],
+    ));
+    world.clock.advance(Duration::from_secs(60));
+    // Again: the reason and who are replaced; the time kept.
+    let status = ok(yard(
+        &world,
+        &[
+            "pause",
+            "--repo",
+            repo,
+            "--reason",
+            "still out",
+            "--by",
+            "flywheel",
+        ],
+    ));
+    let held = json!([{"repo": repo, "by": "flywheel", "since": since, "reason": "still out"}]);
+    assert_eq!(status.value["paused_repos"], held);
+    assert_eq!(status.value["paused"], false, "the global pause is apart");
+    assert!(
+        status.text.contains(&format!(
+            "launching for {repo}: paused by flywheel 1m ago: still out"
+        )),
+        "{}",
+        status.text
+    );
+    let system = json_of(&world, "/api/system");
+    assert_eq!(system["paused_repos"], held);
+    assert_eq!(system["launching"]["on"], true);
+    assert_eq!(
+        world.store.repo_pauses().unwrap()[repo].reason.as_deref(),
+        Some("still out"),
+        "stored, so a restart keeps it"
+    );
+
+    // The global pause and the repo's are lifted apart.
+    ok(yard(&world, &["pause"]));
+    let status = ok(yard(&world, &["resume"]));
+    assert_eq!(status.value["paused"], false);
+    assert_eq!(status.value["paused_repos"], held, "a bare resume keeps it");
+    ok(yard(&world, &["pause"]));
+    let status = ok(yard(
+        &world,
+        &["resume", "--repo", repo, "--why", "back in"],
+    ));
+    assert_eq!(status.value["paused"], true, "the global pause still holds");
+    assert_eq!(status.value["paused_repos"], json!([]));
+    assert!(world.store.repo_pauses().unwrap().is_empty());
+    // A resume of a repo not paused changes nothing and posts nothing.
+    ok(yard(&world, &["resume", "--repo", repo]));
+
+    let posts = world
+        .store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "all",
+            after: 0,
+            kind: Some(crate::store::PostKind::Post),
+            open_questions: false,
+        })
+        .unwrap();
+    let bodies: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
+    assert_eq!(
+        bodies,
+        [
+            "Paused launching for example/widgets: backing out",
+            "Paused launching for example/widgets: still out",
+            "Paused launching",
+            "Resumed launching",
+            "Paused launching",
+            "Resumed launching for example/widgets: back in",
+        ]
     );
 }
 
@@ -442,7 +693,7 @@ fn ticket_file_and_edit_take_work_and_refuse_an_unknown_slug() {
 
 /// The System fixtures hold the states the page draws: quiet, paused, every
 /// trouble with a host not connected and a silent role, a host with tickets
-/// waiting for a lane, and a subscription under the warn value; each has the
+/// waiting for a lane, and a subscription that runs out before its reset; each has the
 /// served read's fields, and none `merged_today` or `quota_warn_pct`.
 #[test]
 fn the_system_fixtures_hold_each_state() {
@@ -471,12 +722,13 @@ fn the_system_fixtures_hold_each_state() {
     ] {
         same_fields(&served, fixture, name);
     }
-    let warn =
-        |d: &Value| {
-            d["quota"].as_array().unwrap().iter().any(|q| {
-                q["left"].as_u64().unwrap() < u64::from(crate::config::DEFAULT_QUOTA_WARN_PCT)
-            })
-        };
+    let warn = |d: &Value| {
+        d["quota"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|q| !q["runs_out_at"].is_null())
+    };
     let hosts = |d: &Value| d["hosts"].as_array().unwrap().clone();
     for (name, fixture) in [
         ("system", &busy),
@@ -599,7 +851,7 @@ fn the_system_fixtures_hold_each_state() {
         .map(|t| &t["kind"])
         .collect();
     assert!(kinds.contains(&&json!("unstarted")) && kinds.contains(&&json!("untriaged")));
-    // A subscription under the warn value, nothing else wrong.
+    // A subscription that runs out before its reset, nothing else wrong.
     assert!(warn(&quota) && !wrong(&quota));
 }
 
@@ -720,7 +972,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
         .new_post(&crate::store::NewPost {
             sender: "owner".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: crate::store::PostKind::Note,
+            kind: crate::store::PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "look at the lanes".to_string(),
@@ -758,7 +1010,12 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     );
     assert_eq!(
         lane_host["worker"],
-        json!({"version": crate::worker::protocol::VERSION, "threads": 4})
+        json!({
+            "version": crate::worker::protocol::VERSION,
+            "build": crate::worker::protocol::BUILD,
+            "refused": null,
+            "threads": 4,
+        })
     );
     // A worker that never connected: not connected, no time, nothing sent.
     let mac = host(&value, "mac");
@@ -811,9 +1068,21 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
         fake.load(std::sync::atomic::Ordering::SeqCst)
     }));
     assert!(workers.insert(connection.clone()));
-    workers.note_version("mac", crate::worker::protocol::VERSION);
-    workers.note_threads("mac", Some(3));
-    let sent = json!({"version": crate::worker::protocol::VERSION, "threads": 3});
+    workers.note_sent(
+        "mac",
+        crate::ports::job_runner::remote::WorkerSent {
+            version: crate::worker::protocol::VERSION.to_string(),
+            build: Some("170a8577".to_string()),
+            ..Default::default()
+        },
+    );
+    workers.note_capacity("mac", Some(3), true);
+    let sent = json!({
+        "version": crate::worker::protocol::VERSION,
+        "build": "170a8577",
+        "refused": null,
+        "threads": 3,
+    });
     let mac = host(&read(&config), "mac");
     assert_eq!(mac["connected"], true);
     assert_eq!(mac["since"], 1_700_000_000_000_i64);
@@ -829,7 +1098,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
     workers.note_version("mac", "9.9.9");
     assert_eq!(
         host(&read(&config), "mac")["worker"],
-        json!({"version": "9.9.9", "threads": null}),
+        json!({"version": "9.9.9", "build": null, "refused": null, "threads": null}),
     );
 }
 
@@ -861,7 +1130,12 @@ fn api_system_keeps_the_last_worker_and_when_it_went_across_a_restart() {
         .unwrap();
     assert_eq!(mac["connected"], false);
     assert_eq!(mac["since"], 12_345);
-    assert_eq!(mac["worker"], json!({"version": "9.9.9", "threads": 3}));
+    // The store keeps the version alone: build and refusal are
+    // known again at the worker's next register.
+    assert_eq!(
+        mac["worker"],
+        json!({"version": "9.9.9", "build": null, "refused": null, "threads": 3})
+    );
 }
 
 #[test]
@@ -929,6 +1203,113 @@ fn system_gives_each_hosts_cpu_pressure_median_and_p90() {
     );
 }
 
+/// repos.md section 6: `repo_hosts` gives each repo and host with a build
+/// in the last 7 days its figures, in minutes, GB and percent, with null for
+/// one nothing measured; no build gives an empty list.
+#[test]
+fn api_system_gives_each_repo_and_hosts_build_measures() {
+    let world = world("system-builds", Duration::from_secs(5));
+    assert_eq!(json_of(&world, "/api/system")["repo_hosts"], json!([]));
+    let hold = |key: &str, until_ms| crate::store::SlotHold {
+        key: key.to_string(),
+        host: "lane-host".to_string(),
+        ticket: None,
+        repo: "example/widgets".to_string(),
+        slot: 1,
+        builds: None,
+        mem_mb: 0,
+        disk_gb: 0,
+        until_ms,
+        claim_by_ms: None,
+        guard_pid: None,
+        started_ms: None,
+    };
+    let store = &world.store;
+    store.keep_slot_hold(&hold("check", None)).unwrap();
+    store.note_build_wait("check", 90_000).unwrap();
+    world.clock.advance(Duration::from_secs(600));
+    let measure = crate::ports::job_runner::BuildMeasure {
+        peak_mem_mb: Some(3072),
+        run_ms: Some(360_000),
+        ..Default::default()
+    };
+    store.note_build_measure("check", &measure).unwrap();
+    store.drop_slot_hold("check").unwrap();
+    let mut job = hold("job", Some(i64::MAX));
+    job.claim_by_ms = Some(i64::MAX);
+    store.keep_slot_hold(&job).unwrap();
+    store.claim_slot_hold("job", Some(1)).unwrap();
+    world.clock.advance(Duration::from_secs(300));
+    store.drop_slot_hold("job").unwrap();
+
+    let value = json_of(&world, "/api/system");
+    let builds = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == "lane-host")
+        .unwrap()["builds"]
+        .as_f64()
+        .unwrap();
+    let busy = (15.0 * 100.0 / (builds * 7.0 * 24.0 * 60.0) * 10.0).round() / 10.0;
+    assert_eq!(
+        value["repo_hosts"],
+        json!([{
+            "repo": "example/widgets",
+            "host": "lane-host",
+            "checks_per_ticket": null,
+            "check_minutes": {"median": 6.0, "p90": 6.0, "base_median": null, "base_p90": null},
+            "slot_busy_pct": busy,
+            "slot_wait_minutes": {"median": 1.5, "p90": 1.5},
+            "build_peak_mem_gb": {"median": 3.0, "max": 3.0},
+            "slot_dir_gb": [],
+            "job_builds": {"count": 1, "slot_minutes": 5.0},
+            "cache_suspect": 0,
+            "worktree_build_gb": null,
+        }])
+    );
+}
+
+/// A job that ended with a measured worktree build directory, and a
+/// recorded cache suspect, reach `repo_hosts` as `worktree_build_gb` and
+/// `cache_suspect` (repos.md section 6, t-728).
+#[test]
+fn api_system_shows_the_worktree_build_output_and_cache_suspects_that_were_stored() {
+    let world = world("system-worktree-build", Duration::from_secs(5));
+    let id = ticket(&world, "Built", &[]);
+    let run = world.store.start_run(id, "lane-host").unwrap();
+    let job = world.store.new_job(run, id, JobKind::Build).unwrap().id;
+    let usage = crate::ports::job_runner::Usage {
+        worktree_build_mb: Some(2048),
+        ..Default::default()
+    };
+    world
+        .store
+        .finish_job_using(
+            job,
+            crate::ports::job_runner::JobState::Succeeded,
+            "log",
+            None,
+            &usage,
+        )
+        .unwrap();
+    world
+        .store
+        .append_event(
+            id,
+            "cache.suspect",
+            &json!({"commit": "c1", "job": job.0, "host": "lane-host", "tests": ["a::b"]}),
+        )
+        .unwrap();
+    let rows = json_of(&world, "/api/system")["repo_hosts"].clone();
+    assert_eq!(rows[0]["host"], "lane-host");
+    assert_eq!(rows[0]["cache_suspect"], 1);
+    assert_eq!(
+        rows[0]["worktree_build_gb"],
+        json!({"median": 2.0, "max": 2.0})
+    );
+}
+
 /// `models` (models.md section 5, t-184): per provider the picks,
 /// fallbacks, tokens and limit failures of the last 7 days, the model
 /// moves, and the minutes each `quota:<step>` wait was open.
@@ -942,6 +1323,7 @@ fn api_system_gives_the_model_measures_of_the_last_7_days() {
         model: "b".to_string(),
         family: "f".to_string(),
         provider: "p2".to_string(),
+        harness: None,
     };
     world
         .store
@@ -1041,4 +1423,56 @@ fn api_system_errors_when_the_stored_settings_cannot_be_read() {
         .execute_batch("ALTER TABLE settings RENAME TO settings_gone")
         .unwrap();
     assert_eq!(status(&get(world.addr, "/api/system")), "500");
+}
+
+/// A review worker yardd refused is listed in System as not connected, with
+/// why, and in `yard status` too (t-719); one never refused is listed in
+/// neither while it is away.
+#[test]
+fn api_system_and_status_show_a_refused_review_worker() {
+    let world = world("system-review-refused", Duration::from_secs(5));
+    let review = crate::store::REVIEW_WORKER;
+    let console = Console {
+        config: world.config.clone().into(),
+        clock: world.clock.clone(),
+        shared: world.shared.clone(),
+        lanes: world.lanes.clone(),
+        timeout: Duration::from_secs(5),
+    };
+    let listed = |value: &Value| {
+        value["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|h| h["name"] == review)
+            .cloned()
+    };
+    assert!(listed(&console.system().unwrap()).is_none());
+    let why = "worker build 170a8577 (0.1.0+170a8577aaaa) is not yardd's 1232c6ff (0.1.0+1232c6ffbbbb): upgrade the worker";
+    world.shared.workers.note_sent(
+        review,
+        crate::ports::job_runner::remote::WorkerSent {
+            version: crate::worker::protocol::VERSION.to_string(),
+            refused: Some(why.to_string()),
+            ..Default::default()
+        },
+    );
+    let entry = listed(&console.system().unwrap()).expect("the refused review worker");
+    assert_eq!(entry["connected"], false);
+    assert_eq!(entry["worker"]["refused"], why);
+    let clock: Arc<dyn crate::ports::clock::Clock> = world.clock.clone();
+    let (value, text) =
+        crate::service::server::status(&world.config, &clock, &world.shared).unwrap();
+    let entry = value["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["name"] == review)
+        .expect("in yard status");
+    assert_eq!(entry["connected"], false);
+    assert!(
+        text.contains(&format!("host {review}: not connected")),
+        "{text}"
+    );
+    assert!(text.contains(&format!("refused: {why}")), "{text}");
 }

@@ -1,0 +1,630 @@
+//! Hosts' caps, connections and marks, tickets in flight, and placement.
+
+use super::*;
+
+/// The caps of `host`: the store's, else the config's, each lowered to
+/// the host's own ceiling: its worker's `capacity`, or for a host that runs
+/// inside yardd its configured `lanes` and `builds`. A connected worker
+/// that has not sent its first `capacity` has no caps: zero lanes and builds.
+pub fn caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Caps, StoreError> {
+    let configured = config.hosts.get(host).map(|host| Caps {
+        lanes: host.lanes,
+        builds: host.builds,
+    });
+    let mut caps = store.caps(host)?.or(configured).unwrap_or(Caps {
+        lanes: 0,
+        builds: 0,
+    });
+    // An in-process host's ceiling is its config: a raised cap never runs
+    // more lanes or builds inside yardd than `[hosts.<name>]` allows.
+    if let Some(configured) = configured.filter(|_| !config.remote(host)) {
+        caps.lanes = caps.lanes.min(configured.lanes);
+        caps.builds = caps.builds.min(configured.builds);
+    }
+    if let Some(connection) = shared.workers.get(host) {
+        match connection.capacity() {
+            Some(capacity) => {
+                caps.lanes = capacity
+                    .lanes
+                    .map_or(caps.lanes, |lanes| caps.lanes.min(lanes));
+                caps.builds = capacity
+                    .builds
+                    .map_or(caps.builds, |builds| caps.builds.min(builds));
+            }
+            // Connected, ceiling not heard yet: nothing starts or builds
+            // on the configured limits, which the worker may be below.
+            None => {
+                caps.lanes = 0;
+                caps.builds = 0;
+            }
+        }
+    }
+    Ok(caps)
+}
+
+/// A host's job caps (worker.md section 6a). `None` is no cap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct JobCaps {
+    /// The cap a role asked for: the one set with `yard caps`, else
+    /// `[hosts.<name>] jobs`, else the host's lane cap in effect.
+    pub asked: Option<u32>,
+    /// The host's own ceiling: its worker's `capacity.jobs`, else its
+    /// `capacity.lanes` (for a host in this process, `[hosts.<name>] jobs`,
+    /// else its `lanes`). A connected worker that has sent no `capacity`
+    /// has a ceiling of zero, as for lanes.
+    pub ceiling: Option<u32>,
+    /// The cap in effect: the lower of the two.
+    pub cap: Option<u32>,
+}
+
+/// The job caps of `host`, whose lane cap in effect is `lanes`. The review
+/// worker has no lanes and no config entry: its cap is its own
+/// `capacity.jobs`, and with none it has no job cap.
+pub fn job_caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    lanes: u32,
+) -> Result<JobCaps, StoreError> {
+    let heard = shared
+        .workers
+        .get(host)
+        .map(|connection| connection.capacity());
+    let Some(configured) = config.hosts.get(host) else {
+        // Connected and silent so far: its cap is not known, and holds at
+        // zero until its `capacity` says (as apply_review_job_cap).
+        let ceiling = match heard {
+            Some(None) => Some(0),
+            Some(Some(capacity)) => capacity.jobs,
+            None => None,
+        };
+        return Ok(JobCaps {
+            asked: None,
+            ceiling,
+            cap: ceiling,
+        });
+    };
+    let in_process = configured.jobs.unwrap_or(configured.lanes);
+    let ceiling = match (config.remote(host), heard) {
+        (true, Some(Some(capacity))) => capacity.jobs.or(capacity.lanes),
+        (true, Some(None)) => Some(0),
+        _ => Some(in_process),
+    };
+    let asked = store.job_cap(host)?.or(configured.jobs).unwrap_or(lanes);
+    let cap = ceiling.map_or(asked, |ceiling| asked.min(ceiling));
+    Ok(JobCaps {
+        asked: Some(asked),
+        ceiling,
+        cap: Some(cap),
+    })
+}
+
+/// Set `host`'s build slots to its [`caps`] and its job slots to its
+/// [`job_caps`] now. The read and the set run under one lock, so a tick, a
+/// pass and a worker's new ceiling cannot leave the older read as the cap.
+pub fn apply_caps(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+) -> Result<Caps, StoreError> {
+    let _one_at_a_time = shared.caps_guard();
+    let caps = caps(store, config, shared, host)?;
+    let jobs = job_caps(store, config, shared, host, caps.lanes)?;
+    store.note_build_cap(host, caps.builds)?; // slot use is measured against it
+    shared.slots(host).set_cap(caps.builds);
+    shared.slots(host).set_job_caps(jobs.cap, jobs.ceiling);
+    Ok(caps)
+}
+
+/// Set the review worker's job slots to its `capacity.jobs`: no cap when it
+/// gave none, or is not connected. A worker connected that has sent no
+/// `capacity` yet has a cap of zero, as a lane host has no lanes then: its
+/// job cap is not known, and the jobs it holds from before a restart count
+/// against it, so none is admitted until the ceiling is (worker.md section
+/// 6a).
+pub fn apply_review_job_cap(shared: &Shared) {
+    let host = crate::store::REVIEW_WORKER;
+    // The read and the set run under one lock, as in `apply_caps`, so an
+    // older reading cannot overwrite a newer applied cap.
+    let _one_at_a_time = shared.caps_guard();
+    let cap = match shared.workers.get(host) {
+        None => None,
+        Some(connection) => match connection.capacity() {
+            Some(capacity) => capacity.jobs,
+            None => Some(0),
+        },
+    };
+    shared.slots(host).set_job_caps(cap, cap);
+}
+
+/// Whether `host` can take calls now: a host with no `worker_token` runs in
+/// this process and always can; any other needs its worker connected. A
+/// host not in `[hosts]` never can.
+pub fn connected(config: &Config, shared: &Shared, host: &str) -> bool {
+    config.hosts.contains_key(host) && (!config.remote(host) || shared.workers.get(host).is_some())
+}
+
+/// The tickets with a model job holding a job slot on any host, the review
+/// worker's included.
+pub fn running_jobs(config: &Config, shared: &Shared) -> BTreeSet<TicketId> {
+    config
+        .hosts
+        .keys()
+        .map(String::as_str)
+        .chain([crate::store::REVIEW_WORKER])
+        .flat_map(|host| shared.slots(host).job_tickets())
+        .collect()
+}
+
+/// Whether `host` serves `repo`: a host in this process serves every repo
+/// in the config; a worker's host the ones its `capacity` lists.
+pub fn serves(config: &Config, shared: &Shared, host: &str, repo: &str) -> bool {
+    match config.remote(host) {
+        false => config.hosts.contains_key(host) && config.repos.contains_key(repo),
+        true => shared
+            .workers
+            .get(host)
+            .and_then(|c| c.capacity())
+            .is_some_and(|capacity| capacity.repos.iter().any(|r| r == repo)),
+    }
+}
+
+/// Whether `host` takes only tickets marked for it: its worker's
+/// `only_marked`. A host that runs in this process never does; a worker not
+/// connected, or connected with no `capacity` heard yet, is taken to.
+pub fn only_marked(config: &Config, shared: &Shared, host: &str) -> bool {
+    config.remote(host)
+        && shared
+            .workers
+            .get(host)
+            .and_then(|connection| connection.capacity())
+            .is_none_or(|capacity| capacity.only_marked)
+}
+
+/// Why `ticket` may not be claimed on `host` under the host marks
+/// (identities.md section 3), or `None` when it may: a ticket marked for a
+/// host runs on no other, and a host that takes only marked tickets takes
+/// only those marked for it whose text came from inside the team. A ticket
+/// already admitted on the host (`draining`) is not turned off by the host
+/// turning `only_marked` (D-162-2).
+pub fn mark_bars(
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    host: &str,
+    draining: bool,
+) -> Option<String> {
+    crate::store::mark_bar(ticket, host, only_marked(config, shared, host), draining)
+}
+
+/// The hosts that take only marked tickets ([`only_marked`]), for a store
+/// that claims for them ([`Store::with_only_marked`]).
+pub fn only_marked_hosts(config: &Config, shared: &Shared) -> BTreeSet<String> {
+    config
+        .hosts
+        .keys()
+        .filter(|host| only_marked(config, shared, host))
+        .cloned()
+        .collect()
+}
+
+/// Why a ticket marked for `marked` is not placed there, as `yard status`
+/// and `yard ticket show` print it: "held for host <name>: <reason>".
+fn held_for(
+    config: &Config,
+    shared: &Shared,
+    awaiting: &BTreeSet<String>,
+    ticket: &Ticket,
+    marked: &str,
+) -> Unplaced {
+    let why = if !config.hosts.contains_key(marked) {
+        HeldFor::NotInHosts
+    } else if !connected(config, shared, marked) || awaiting.contains(marked) {
+        HeldFor::Down
+    } else if !serves(config, shared, marked, &ticket.repo) {
+        HeldFor::NotListed(ticket.repo.clone())
+    } else {
+        mark_bars(config, shared, ticket, marked, false).map_or(HeldFor::NoLane, HeldFor::Bar)
+    };
+    Unplaced::HeldFor {
+        marked: marked.to_string(),
+        why,
+    }
+}
+
+/// The host a ticket is pinned to: the one its `placed` names, else
+/// `[service] host` once it has a worktree (it started before placement
+/// was recorded). `None` while it can still go anywhere.
+pub fn pinned(events: &[EventRow], config: &Config) -> Option<String> {
+    if let Some(host) = placed(events) {
+        return Some(host.to_string());
+    }
+    events
+        .iter()
+        .any(|event| event.name == "claim.done")
+        .then(|| config.service.host.clone())
+}
+
+/// Let `id` go of the harness wait `name` and mark it `harness_resumed`: it
+/// takes no lane until `admit` lets it in. The mark goes on before the
+/// release, so a lane count under the state lock ([`host_lanes`]) that sees
+/// the condition gone always finds the ticket there, or running once
+/// admitted (t-336). A release that fails takes the mark off.
+pub(super) fn resume_harness_wait(
+    store: &Store,
+    shared: &Shared,
+    name: &str,
+    id: TicketId,
+) -> Result<(), StoreError> {
+    resume_with(shared, id, || store.condition_release(name, id))
+}
+
+/// [`resume_harness_wait`] with `release` letting the wait go, so a test can
+/// count lanes at each step of the transition.
+pub(super) fn resume_with(
+    shared: &Shared,
+    id: TicketId,
+    release: impl FnOnce() -> Result<bool, StoreError>,
+) -> Result<(), StoreError> {
+    let marked = shared.lock().harness_resumed.insert(id);
+    let released = release();
+    if released.is_err() && marked {
+        shared.lock().harness_resumed.remove(&id);
+    }
+    released.map(|_| ())
+}
+
+/// The tickets taking a lane now, each with its host: held ones that are
+/// not stopped or waiting on an unpark, and every running pass.
+pub fn in_flight(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    except: Option<TicketId>,
+) -> Result<Vec<(String, Ticket)>, StoreError> {
+    let (running, on_host) = {
+        let state = shared.lock();
+        (state.running.clone(), state.on_host.clone())
+    };
+    let mut held = Vec::new();
+    for host in config.hosts.keys() {
+        for id in store.held_by(&holder(host))? {
+            held.push((host.clone(), id));
+        }
+    }
+    // A running pass counts on the host it runs on, whichever host holds the
+    // claim; one with no recorded host counts where it is held, else on
+    // `[service] host`.
+    let running = running.iter().map(|id| {
+        let host = on_host.get(id).cloned().unwrap_or_else(|| {
+            held.iter()
+                .find(|(_, claimed)| claimed == id)
+                .map_or_else(|| config.service.host.clone(), |(host, _)| host.clone())
+        });
+        (host, *id)
+    });
+    let running: Vec<(String, TicketId)> = running.collect();
+    let mut in_flight: Vec<(String, Ticket)> = Vec::new();
+    for (host, other) in running.into_iter().chain(held) {
+        if Some(other) == except || in_flight.iter().any(|(_, known)| known.id == other) {
+            continue;
+        }
+        // Only a ticket that takes a lane counts against the cap and shares
+        // its repo with a sweep: a parked ticket gave its lane up, and an
+        // unparked one has not taken one again.
+        // A ticket let go of a harness wait has not started: it takes no
+        // lane until `admit` lets it in, so two such tickets do not each
+        // count the other against a one-lane host.
+        let started = shared.lock().running.contains(&other);
+        if !started
+            && (shared.lock().harness_resumed.contains(&other)
+                || standing(store, other)? != Standing::Taking)
+        {
+            continue;
+        }
+        in_flight.push((host, store.ticket(other)?));
+    }
+    Ok(in_flight)
+}
+
+/// The host a ready `ticket` goes to: of the connected hosts that serve its
+/// repo, the one with the most free lanes, ties in config order. A host with
+/// none free where the ticket, the fix for a red main, may start over the cap
+/// ([`may_pass_cap`]) ranks above one where it may not. A host the host
+/// marks bar ([`mark_bars`]) is never chosen. `Err` says why none does: for
+/// a marked ticket, why its host does not take it.
+pub fn place_ready(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+) -> Result<Result<String, String>, StoreError> {
+    Ok(
+        placement(store, config, shared, ticket, &mut |_| Fit::Fits)?
+            .map_err(|why| why.to_string()),
+    )
+}
+
+/// [`place_ready`], with why no host takes the ticket typed.
+///
+/// `unfit` says whether a host can run an entry of every step of the
+/// ticket's pipeline (models.md M6): a host that cannot, or whose fit cannot
+/// be read, is offered nothing.
+pub fn placement(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    ticket: &Ticket,
+    unfit: &mut dyn FnMut(&str) -> Fit,
+) -> Result<Result<String, Unplaced>, StoreError> {
+    let repo = ticket.repo.as_str();
+    let in_flight = in_flight(store, config, shared, Some(ticket.id))?;
+    let awaiting = shared.lock().awaiting.clone();
+    // Where the ticket is placed already: a guard that holds it there holds
+    // this ticket, which the condition counts.
+    let events = store.events(ticket.id)?;
+    let placed_on = pinned(&events, config);
+    let released = released_workflow_edit(store, ticket.id, &events)?;
+    // The repo's `host_for_label` (worker.md section 6): a labelled ticket
+    // only on a host of its kind, an unlabelled one on a named kind only when
+    // no other host has a lane free.
+    let rule = kinds::kind_rule(config, ticket);
+    if let KindRule::Both(kinds) = &rule {
+        return Ok(Err(Unplaced::KindHeld {
+            kinds: kinds.clone(),
+        }));
+    }
+    let mut best: Option<(i64, String)> = None;
+    // The best of the hosts of a kind the rule spares for labelled tickets.
+    let mut spared: Option<(i64, String)> = None;
+    let mut barred = false;
+    // The best of the hosts past a guard, which are offered no ticket.
+    let mut guarded: Option<(i64, String, Limit, String)> = None;
+    // A connected worker that has sent no reading of its host yet.
+    let mut unread: Option<&String> = None;
+    // The hosts that would take the ticket but cannot run a step of it, each
+    // with the first step it cannot.
+    let mut unfits: Vec<(String, JobKind)> = Vec::new();
+    // A connected host whose fit could not be read.
+    let mut fit_unread: Option<&String> = None;
+    // The hosts that would take the ticket but where a dispatch stop keeps
+    // every entry of a step out, each with that step.
+    let mut stops: Vec<(String, JobKind)> = Vec::new();
+    for host in config.host_order() {
+        if !connected(config, shared, host)
+            || awaiting.contains(host)
+            || !serves(config, shared, host, repo)
+        {
+            continue;
+        }
+        let kind = kinds::host_kind(config, shared, host);
+        if !rule.admits(kind) {
+            continue;
+        }
+        if mark_bars(config, shared, ticket, host, false).is_some() {
+            barred = true;
+            continue;
+        }
+        match unfit(host) {
+            Fit::Fits => {}
+            Fit::Gap(step) => {
+                unfits.push((host.clone(), step));
+                continue;
+            }
+            Fit::Unread => {
+                fit_unread.get_or_insert(host);
+                continue;
+            }
+            Fit::Stopped(step) => {
+                stops.push((host.clone(), step));
+                continue;
+            }
+        }
+        if shared.slots(host).unread() {
+            unread.get_or_insert(host);
+            continue;
+        }
+        let used = in_flight.iter().filter(|(on, _)| on == host).count();
+        let lanes = caps(store, config, shared, host)?.lanes;
+        let mut free = i64::from(lanes) - used as i64;
+        // The repo's own ceiling on the host, under the host's cap: not one
+        // the marked fix passes.
+        let mut repo_full = false;
+        if let Some(most) = config.repos.get(repo).and_then(|settings| settings.lanes) {
+            let room = i64::from(most) - repo_lanes(&in_flight, host, repo) as i64;
+            repo_full = room <= 0;
+            free = free.min(room);
+        }
+        // A host the marked fix may start on over its cap beats one at its
+        // cap that it may not, but not one with a lane free.
+        let score = match free <= 0
+            && !repo_full
+            && may_pass_cap(
+                config, shared, ticket, released, &in_flight, host, used, lanes,
+            ) {
+            true => 1,
+            false => free * 2,
+        };
+        if let Some((limit, why)) = shared.slots(host).past_a_limit() {
+            if guarded.as_ref().is_none_or(|(most, ..)| score > *most) {
+                guarded = Some((score, host.clone(), limit, why));
+            }
+            continue;
+        }
+        let pick = match rule.spares(kind) {
+            true => &mut spared,
+            false => &mut best,
+        };
+        if pick.as_ref().is_none_or(|(most, _)| score > *most) {
+            *pick = Some((score, host.clone()));
+        }
+    }
+    // A spared host takes the ticket when no other host that would has a
+    // lane free (a score under 2): none past a guard counts.
+    if let Some((score, _)) = &spared
+        && best
+            .as_ref()
+            .is_none_or(|(most, _)| *most < 2 && *score > *most)
+    {
+        best = spared;
+    }
+    let guarded_any = guarded.is_some();
+    // A host past a guard that would have taken the ticket, where no other
+    // host can, holds it: the guard's wait condition opens. A ticket not yet
+    // placed there is not one of the condition's tickets.
+    if let Some((score, host, limit, why)) = guarded
+        && score > 0
+        && best.as_ref().is_none_or(|(most, _)| *most <= 0)
+    {
+        shared.slots(&host).note_guarded(
+            limit,
+            (placed_on.as_deref() == Some(host.as_str())).then_some(ticket.id),
+        );
+        if best.is_none() {
+            return Ok(Err(Unplaced::Guard { host, limit, why }));
+        }
+    }
+    // No host fits: the ticket stays ready. Not while a host that fits is
+    // only kept from it by an unread gauge or fit, or a guard: that is the
+    // wait to name.
+    // A host a dispatch stop keeps the ticket from would fit once resumed:
+    // the ticket waits on the stop, and opens no `fit:` alert of its own.
+    if best.is_none()
+        && !stops.is_empty()
+        && unread.is_none()
+        && fit_unread.is_none()
+        && !guarded_any
+    {
+        return Ok(Err(Unplaced::Stopped { hosts: stops }));
+    }
+    if best.is_none()
+        && !unfits.is_empty()
+        && unread.is_none()
+        && fit_unread.is_none()
+        && !guarded_any
+    {
+        return Ok(Err(Unplaced::NoFit { hosts: unfits }));
+    }
+    Ok(best
+        .map(|(_, host)| host)
+        .ok_or_else(|| match &ticket.host_mark {
+            Some(marked) => held_for(config, shared, &awaiting, ticket, marked),
+            None if barred => Unplaced::OnlyMarked {
+                repo: repo.to_string(),
+            },
+            None => match (unread, fit_unread) {
+                (Some(host), _) => Unplaced::Unread(host.clone()),
+                (None, Some(host)) => Unplaced::FitUnread(host.clone()),
+                (None, None) => match rule {
+                    KindRule::Needs { kind, label } => Unplaced::KindWait {
+                        kind,
+                        label,
+                        repo: repo.to_string(),
+                    },
+                    _ => Unplaced::NoHost {
+                        repo: repo.to_string(),
+                    },
+                },
+            },
+        }))
+}
+
+/// The model steps a ticket's pipeline can reach, in pipeline order.
+pub(super) const PIPELINE: [JobKind; 7] = [
+    JobKind::Questions,
+    JobKind::Diagnose,
+    JobKind::Build,
+    JobKind::Review,
+    JobKind::Behaviour,
+    JobKind::Fix,
+    JobKind::Verify,
+];
+
+pub(super) fn pipeline_rank(kind: JobKind) -> usize {
+    PIPELINE
+        .iter()
+        .position(|step| *step == kind)
+        .unwrap_or(PIPELINE.len())
+}
+
+/// The tiers a ticket's steps read: the ticket's, and the diagnosis's,
+/// which is `deep` when a role ran it again.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Tiers {
+    pub(super) tier: crate::types::Tier,
+    pub(super) diagnose: crate::types::Tier,
+}
+
+impl Tiers {
+    pub(super) fn of(self, kind: JobKind) -> crate::types::Tier {
+        match kind {
+            JobKind::Diagnose => self.diagnose,
+            _ => self.tier,
+        }
+    }
+}
+
+/// Whether a host can run an entry of every step of a ticket's pipeline
+/// (models.md M6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fit {
+    Fits,
+    /// It can run no entry of this step, the first it cannot.
+    Gap(JobKind),
+    /// The job runner could not say.
+    Unread,
+    /// Dispatch stops on the host keep every entry of this step out
+    /// (models.md, amendment 2026-12-11).
+    Stopped(JobKind),
+}
+
+/// How many of `in_flight` on `host` are of `repo`.
+pub(super) fn repo_lanes(in_flight: &[(String, Ticket)], host: &str, repo: &str) -> usize {
+    in_flight
+        .iter()
+        .filter(|(on, other)| on == host && other.repo == repo)
+        .count()
+}
+
+/// A repo's open ticket pull requests and its limit, the lane count: the
+/// sum of the lane caps of the connected hosts that serve it, read now, so
+/// a host gone lowers it at once (order.md section 3, Open pull requests
+/// limit new starts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenPrs {
+    pub open: usize,
+    pub limit: u32,
+}
+
+impl OpenPrs {
+    /// Whether no unstarted ticket of the repo may start.
+    pub fn full(self) -> bool {
+        self.open >= self.limit as usize
+    }
+}
+
+/// [`OpenPrs`] of `repo` now.
+pub fn open_prs(
+    store: &Store,
+    config: &Config,
+    shared: &Shared,
+    repo: &str,
+) -> Result<OpenPrs, StoreError> {
+    let mut limit = 0;
+    for host in config.hosts.keys() {
+        if connected(config, shared, host) && serves(config, shared, host, repo) {
+            limit += caps(store, config, shared, host)?.lanes;
+        }
+    }
+    Ok(OpenPrs {
+        open: store.open_ticket_prs(repo)?,
+        limit,
+    })
+}

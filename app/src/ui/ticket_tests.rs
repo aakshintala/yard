@@ -104,13 +104,14 @@ fn facts_order(rt: &Runtime<State>) -> Vec<String> {
         .collect()
 }
 
-/// A fixture's flat steps as the one phase console ticket 73's read would give them.
+/// A fixture's steps, every phase's, folded into one phase named Work.
 fn phased(fake: &Fake, id: &str) -> usize {
     let mut d: Value = serde_json::from_str(DETAILS.iter().find(|(t, _, _)| *t == id).unwrap().1).unwrap();
-    let steps: Vec<Value> = d["steps"]
+    let steps: Vec<Value> = d["phases"]
         .as_array()
         .unwrap()
         .iter()
+        .flat_map(|p| p["steps"].as_array().unwrap().iter())
         .map(|s| json!({"at": s["at"], "source": "yard", "kind": "step", "text": s["text"], "stands_out": false}))
         .collect();
     let n = steps.len();
@@ -251,6 +252,7 @@ fn a_parked_ticket_has_unpark_and_answer_and_move_to_a_role_in_more() {
     let mut rt = opened(&fake, PHONE, "t-38");
     assert!(shows(&rt, "Parked for Flywheel: merge conflict in 2 files."), "{:?}", texts(&rt));
     assert!(has(&rt, "ticket-unpark") && has(&rt, "ticket-answer") && !has(&rt, "ticket-move"));
+    crate::ui::icons::assert_glyph(&rt, "ticket-more", "More");
     click(&mut rt, "ticket-more");
     assert!(has(&rt, "ticket-move"));
     // A ticket in flight has no buttons.
@@ -517,17 +519,46 @@ fn answer_keeps_a_saved_draft_and_puts_the_tickets_reference_at_its_head() {
     assert_eq!(answered("@flywheel"), "@flywheel t-38: ");
 }
 
+/// The list on top: its tab, label and milestone, and whether the rest start empty.
+fn listed(rt: &mut Runtime<State>) -> Option<tickets::Filters> {
+    read(rt, |st| match st.top() {
+        Screen::Tickets(t) => Some(tickets::filters(t)),
+        _ => None,
+    })
+}
+
 #[test]
-fn the_milestone_and_each_label_are_plain_text() {
-    let fake = Arc::new(Fake::console());
-    served(&fake, "t-44", |d| d["milestone"] = json!("App"));
-    let mut rt = opened(&fake, MAC, "t-44");
-    assert!(shows(&rt, "App") && shows(&rt, "improve"));
-    let before = read(&mut rt, |st| st.screens.len());
-    click(&mut rt, "ticket-milestone");
-    click(&mut rt, "ticket-label-improve");
-    assert_eq!(read(&mut rt, |st| st.screens.len()), before);
-    assert!(stub_named(&mut rt).is_none());
+fn the_milestone_and_each_label_open_tickets_filtered_and_back_returns() {
+    for size in [PHONE, MAC] {
+        let fake = Arc::new(Fake::console());
+        served(&fake, "t-44", |d| d["milestone"] = json!("App"));
+        let mut rt = opened(&fake, size, "t-44");
+        assert!(shows(&rt, "App") && shows(&rt, "improve"));
+        let before = read(&mut rt, |st| st.screens.len());
+        // t-44 is running: the list opens on Running.
+        click(&mut rt, "ticket-milestone");
+        until(&mut rt, tickets::settled);
+        assert_eq!(listed(&mut rt), Some((tickets::Tab::Running, None, Some(Some("App".into())), true)));
+        assert_eq!(read(&mut rt, |st| st.screens.len()), before + 1);
+        click(&mut rt, "back");
+        assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-44"));
+        click(&mut rt, "ticket-label-improve");
+        until(&mut rt, tickets::settled);
+        assert_eq!(listed(&mut rt), Some((tickets::Tab::Running, Some("improve".into()), None, true)));
+        assert!(has(&rt, "tickets-row-t-44"));
+        click(&mut rt, "back");
+        assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-44"));
+        assert!(stub_named(&mut rt).is_none());
+    }
+    // A done ticket's label opens on Done; a ready one's on Open.
+    for (id, label, tab) in [("t-40", "area:panes", tickets::Tab::Done), ("t-58", "area:status", tickets::Tab::Open)] {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, id);
+        click(&mut rt, &format!("ticket-label-{label}"));
+        until(&mut rt, tickets::settled);
+        assert_eq!(listed(&mut rt), Some((tab, Some(label.into()), None, true)));
+        assert!(has(&rt, &format!("tickets-row-{id}")));
+    }
 }
 
 /// t-38 with one step of each kind that stands out.

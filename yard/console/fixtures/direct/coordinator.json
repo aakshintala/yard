@@ -19,10 +19,9 @@
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
-      "members": [
+      "subscribers": [
         "owner",
         "coordinator"
       ],
@@ -33,6 +32,18 @@
       "last_from": "coordinator",
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_files": [
+        {
+          "id": 5,
+          "name": "touch-id-prompt.png",
+          "kind": "png",
+          "size": 3059,
+          "width": 600,
+          "height": 800,
+          "removed": false,
+          "missing": false
+        }
+      ],
       "repliers": [
         "coordinator"
       ],
@@ -61,5 +72,9 @@
       "state": "working",
       "since": 1796214240000
     }
-  ]
+  ],
+  "unread": {
+    "count": 1,
+    "oldest": 90
+  }
 }

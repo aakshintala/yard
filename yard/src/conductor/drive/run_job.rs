@@ -1,0 +1,1077 @@
+//! Running one job, its retries and handoffs.
+
+use super::*;
+
+impl Conductor<'_> {
+    /// Lays a save a reroot kept aside over the worktree of an author job.
+    /// Apart from `run_job`, whose frame it would grow past the stack limit.
+    #[inline(never)]
+    fn restore_kept_save(&self, spec: &JobSpec) -> Result<(), ConductorError> {
+        if author_node(spec).is_some()
+            && let Some(worktree) = self.worktree_of(spec.ticket)?
+        {
+            self.git.restore_saved(&worktree)?;
+        }
+        Ok(())
+    }
+
+    /// The ticket's facts, boxed and folded apart from `run_job`, whose
+    /// frame they would grow past the stack limit.
+    #[inline(never)]
+    fn folded(&self, ticket: TicketId) -> Result<Box<Facts>, ConductorError> {
+        Ok(Box::new(Facts::fold(&self.events(ticket)?)))
+    }
+
+    pub(super) fn run_job(
+        &self,
+        step: Step,
+        run: RunId,
+        spec: &JobSpec,
+        on: Option<&CommitSha>,
+        retry: bool,
+    ) -> Result<(JobId, JobState, JobResult, bool), Halt> {
+        let kind = spec.kind;
+        // A job whose result this runner cannot give is not started: the
+        // ticket stays at this step for `yardd` (D-474-1).
+        if !self.jobs.reads_result(kind) {
+            Err(ConductorError::NeedsYardd {
+                ticket: spec.ticket,
+                step,
+            })?;
+        }
+        // Saved work a reroot kept aside is laid over the worktree now, at a
+        // job's start, and never before a step of yardd's (parks.md section
+        // 3, t-747).
+        self.restore_kept_save(spec)?;
+        let mut filled = spec.clone();
+        self.fill_pick(&mut filled, step, run)?;
+        // The head the job judges: a review runner fetches it by itself.
+        filled.head = on.cloned();
+        // A `command` node runs in the lane's worktree, the tree whose
+        // change the conductor reads: with no head, the runner does not
+        // move it to a build slot's checkout.
+        if spec.command.is_some() {
+            filled.head = None;
+        }
+        if is_reviewer(kind)
+            && let Some(head) = &filled.head
+        {
+            filled.lane.head_published = self.folded(spec.ticket)?.pushed_all.contains(head);
+        }
+        // The turn after one that recorded no result: a fresh job given
+        // the brief, what the first left uncommitted, and the way to end.
+        let unfinished_before = self.last_retried_for(spec, NO_RESULT, None)?
+            || self.last_retried_for(spec, CUT, None)?;
+        if is_reviewer(kind) && self.ends_through_tool(spec) && unfinished_before {
+            filled.brief.push_str(
+                "\n\n## The last turn recorded no result\n\nThe last job sent this review \
+                 ended its turn without `yard job end`. Do the review, and end with `yard job \
+                 end approved` or `yard job end findings` and its form.\n",
+            );
+        } else if author_node(spec).is_some() && unfinished_before {
+            let worktree = self.worktree_of(spec.ticket)?;
+            let left = worktree.and_then(|worktree| self.git.uncommitted(&worktree).ok());
+            let left = match left {
+                Some(left) if left.is_empty() => "Nothing.".to_string(),
+                Some(left) => format!("```\n{left}\n```"),
+                None => "Run `git status` and `git diff HEAD` to see it.".to_string(),
+            };
+            // A runner whose jobs do not end through the tool is told no
+            // way to end: it ends as it always does.
+            // A turn that ends while its tests still run in the background
+            // records nothing: the retry is told to wait for them (sy#2471).
+            let (why, ending) = match self.ends_through_tool(spec) {
+                true => ("ended its turn without `yard job end`", NO_RESULT_ENDING),
+                false => ("did not finish: it was cut short", ""),
+            };
+            filled.brief.push_str(&format!(
+                "\n\n## The last turn recorded no result\n\nThe last job on this ticket \
+                 {why}. What it left uncommitted:\n\n{left}\n\nCarry on from there{ending}.\n"
+            ));
+        }
+        let spec = &filled;
+        let (job, handle) = loop {
+            let (job, left_behind) = loop {
+                let (job, left_behind) =
+                    self.store.reserve_job(self.held(spec.ticket), run, kind)?;
+                // A job left behind from before trust ran where a lane could
+                // shape its result, which would not count: it is stopped where
+                // it runs and another is sent to the review worker.
+                if left_behind
+                    && self.jobs.recorded_by(kind).is_some()
+                    && !self.store.job_to_review_worker(job.id)?
+                {
+                    self.jobs.stop(&job.key)?;
+                    let log =
+                        "discarded: it started before review trust, so its result would not count";
+                    self.finish_stopped(job.id, &job.key, log)?;
+                    continue;
+                }
+                match on {
+                    Some(commit) if left_behind && job.commit.as_ref() != Some(commit) => {
+                        self.jobs.stop(&job.key)?;
+                        let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
+                        let log = format!("discarded: started on {started}, not {commit}");
+                        self.finish_stopped(job.id, &job.key, &log)?;
+                    }
+                    Some(commit) if !left_behind => {
+                        self.store.set_job_commit(job.id, commit)?;
+                        break (job, left_behind);
+                    }
+                    _ => break (job, left_behind),
+                }
+            };
+            // A check or merge repair runs as a build or fix job: its node
+            // tells `yard job end` which form it ends with. A job node that
+            // names a form: a shipped form's node, or a `[forms.<name>]`,
+            // which `yard job end` checks against. The check repair's is
+            // its own node's, found by brief: it runs inside the check step.
+            if let Some(author) = author_node(spec) {
+                use crate::conductor::pipeline::{Brief, NodeType};
+                let ticket = self.store.ticket(spec.ticket)?;
+                let facts = self.folded(spec.ticket)?;
+                // A build's result is of the node it was sent for, which a
+                // restart on a changed config must still read back.
+                if author == "build"
+                    && let Some(node) = self.job_node(&ticket, &facts, step, Brief::Build)
+                {
+                    self.store.set_job_producer(job.id, &node)?;
+                }
+                let shape = self.shape(&ticket);
+                let named = match author {
+                    "merge" => None,
+                    "repair" => shape
+                        .pipeline
+                        .nodes
+                        .iter()
+                        .find(|node| node.kind == NodeType::Job(Brief::Repair))
+                        .and_then(|node| node.form.clone()),
+                    _ => shape
+                        .pipeline
+                        .job_due(shape, &facts, step)
+                        .and_then(|node| node.form.clone()),
+                };
+                match named {
+                    Some(form) if self.started().pipelines().loaded.forms.contains_key(&form) => {
+                        let node = format!("{}{form}", crate::store::CONFIGURED_FORM);
+                        self.store.set_job_node(job.id, &node)?;
+                    }
+                    Some(form) if crate::store::form(&form).is_some() => {
+                        self.store.set_job_node(job.id, &form)?;
+                    }
+                    _ if matches!(author, "repair" | "merge") => {
+                        self.store.set_job_node(job.id, author)?;
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(handle) = job.handle.clone() {
+                // A pass that died after the handle was recorded and before
+                // the tools were: its job still runs with some.
+                let handle = JobHandle(handle);
+                self.record_tools(job.id, &handle)?;
+                break (job, handle);
+            }
+            let started = match left_behind {
+                true => self.jobs.find(&job.key)?,
+                false => None,
+            };
+            let handle = match started {
+                Some(handle) => handle,
+                None => {
+                    let Some(started) = self.pick(step, &job, spec)? else {
+                        // Its inputs, written before the pass died, hold
+                        // an older brief than the one the start would
+                        // record, or an entry the marks bar: no supervisor
+                        // ever took them, so the
+                        // job is stopped and another is started in its
+                        // place.
+                        self.jobs.stop(&job.key)?;
+                        let log = "discarded: its inputs were written for another revision of the ticket, \
+                             or for an entry its not-harness marks or a dispatch stop pass over";
+                        self.finish_stopped(job.id, &job.key, log)?;
+                        continue;
+                    };
+                    // The runner marks a job it sends to the review worker, as
+                    // the launch goes out, and clears it if none does.
+                    let (handle, fresh) = self.start_or_resume(step, &started, &job)?;
+                    // The notes the brief carries are read once the job is
+                    // launched on it; a lane's resume carries them in what
+                    // is new. Another resume carries only its short ask, so
+                    // they stay waiting and are sent to the session.
+                    let given = match (fresh, &started.lane.news) {
+                        (true, _) => Some(&started.brief),
+                        (false, news) => news.as_ref(),
+                    };
+                    if let Some(given) = given
+                        && crate::store::author_side(started.kind)
+                    {
+                        self.store
+                            .brief_lane_notes(started.ticket, &job.key, given)?;
+                    }
+                    // A check names the build slot it holds (repos.md
+                    // section 3), so a restart keeps it on that slot.
+                    if let Some(slot) = self.jobs.slot(&job.key) {
+                        let (name, payload) = Event::CheckStarted { job: job.id, slot }
+                            .to_row()
+                            .map_err(StoreError::Json)?;
+                        self.store
+                            .append_held(self.held(spec.ticket), &name, &payload)?;
+                    }
+                    handle
+                }
+            };
+            self.store.set_job_handle(job.id, &handle.0)?;
+            self.record_tools(job.id, &handle)?;
+            break (job, handle);
+        };
+        // A job runs, started now or found running after a restart: the
+        // ticket waits on nothing (worker.md section 6b).
+        if let Err(error) = self.store.wait_end(spec.ticket) {
+            eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
+        }
+        let key = job.key.clone();
+        let job = job.id;
+        // Wait in slices of half the lease, renewing the claim between them.
+        // The merge lock is kept by its own keeper, not renewed here.
+        let state = loop {
+            let (holder, lease) = (&self.holder, self.settings().lease());
+            let waited = match self.jobs.wait_for(&handle, lease / 2) {
+                Ok(waited) => waited,
+                // The host registered again without the job and yardd ended
+                // it as lost: the host's doing, not the ticket's, so no
+                // failure counts and the next pass starts a new job
+                // (D-857-1).
+                Err(error) => return Err(self.wait_failed(step, spec, job, &key, error)),
+            };
+            match waited {
+                Some(state) => break state,
+                // The host marks are read at every renewal, so a mark set,
+                // changed or cleared while the job runs ends the pass at the
+                // next one (identities.md section 3). A close job renews as
+                // `hold_claim` does, past them.
+                None if match step == Step::AfterMerge {
+                    true => self.store.renew_claim(spec.ticket, holder, lease)?,
+                    false => match self.store.renew_claim_for_work(spec.ticket, holder, lease) {
+                        Ok(renewed) => renewed,
+                        // The rule now bars this work on this host: the
+                        // job stops with the pass, and is not left running
+                        // for a later pass to adopt.
+                        Err(StoreError::Refused { ticket, reason }) => {
+                            self.jobs.stop(&key)?;
+                            if is_reviewer(kind) {
+                                self.reset_strays(spec.ticket, job, on)?;
+                            }
+                            let log = format!("stopped: {reason}");
+                            self.finish_stopped(job, &key, &log)?;
+                            return Err(StoreError::Refused { ticket, reason }.into());
+                        }
+                        Err(other) => return Err(other.into()),
+                    },
+                } => {}
+                None => Err(StoreError::ClaimLost {
+                    ticket: spec.ticket,
+                    holder: holder.clone(),
+                })?,
+            }
+        };
+        let result =
+            (self.jobs.result(&handle)).map_err(|e| self.lost_or(step, spec, job, &key, e))?;
+        // An author's job that recorded its result with `yard job end` ends
+        // by that result: nothing is read from its text.
+        let (state, mut result, handoff_park) = self.by_handoff(step, spec, job, state, result)?;
+        // A question pass on a runner whose jobs cannot run `yard job end`
+        // (a `--direct` run) has no way to give its questions: it reads as
+        // none, with a warning, so such a run can still build.
+        if kind == JobKind::Questions
+            && !self.jobs.ends_through_tool(kind)
+            && state == JobState::Succeeded
+            && result.output == JobOutput::None
+        {
+            result.output = JobOutput::Questions {
+                questions: Vec::new(),
+                description: Description::Ok,
+                warning: Some(
+                    "this runner's jobs cannot run `yard job end`: no questions read".to_string(),
+                ),
+            };
+        }
+        // An author's job whose turn the harness ended well, with no result
+        // recorded through the tool, whatever its text says: it did not
+        // finish. A final `STATUS: DONE` does not make it done: such a job
+        // is given no status instruction, and its harness reads no line, so
+        // a clean end with no form is `no_result` (D-642-1).
+        let no_result = self.ends_through_tool(spec)
+            && state == JobState::Succeeded
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none();
+        let state = match no_result {
+            true => JobState::Failed,
+            false => state,
+        };
+        // A model job cut short, its process or host gone with no end
+        // recorded (a restart, a kill, a lost worker), that recorded no
+        // result either. A check, a timeout or a harness that failed is no
+        // cut: each keeps its own rule.
+        let cut = result.cut
+            && kind != JobKind::Check
+            && state == JobState::Failed
+            && handoff_park.is_none()
+            && self.store.handoff(job)?.is_none();
+        // A job whose supervisor died with no `exit` written, so its runner
+        // recorded it `lost`, is lost as a job whose dir or `exit` is missing
+        // is, a check as much as a model job: it counts toward no failure
+        // limit and the step runs again with a new job (D-883-1).
+        let unfinished = state == JobState::Failed && handoff_park.is_none();
+        self.lost_if_recorded(step, spec, job, &handle, unfinished, &result)?;
+        // A job `yard job stop` stopped parks, with no retry or check repair,
+        // also when it ended well before the stop reached it.
+        let stopped = self.stopped_jobs(spec.ticket)?;
+        let stopped = stopped.into_iter().find(|(stopped, _)| *stopped == job);
+        // A build or fix that succeeded is saved once the conductor has
+        // committed what it left, so the saved head is the one `build.done`
+        // or `fix.done` records. A job that did not succeed, or was stopped
+        // or blocked, never reaches that commit: its dirty files are saved
+        // now. A review or verify saves nothing: what it left is discarded
+        // and named (pipeline.md, D-640-1).
+        let commits_after = state == JobState::Succeeded
+            && stopped.is_none()
+            && handoff_park.is_none()
+            && !matches!(result.output, JobOutput::Blocked(_))
+            && spec.conflict.is_none()
+            && matches!(kind, JobKind::Build | JobKind::Fix);
+        if is_reviewer(kind) {
+            self.reset_strays(spec.ticket, job, on)?;
+        } else if !commits_after {
+            self.save_wip(spec.ticket, job)?;
+        }
+        if let Some((_, by)) = stopped {
+            let went_on = reached_model(&result);
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            // A job stopped after a model turn ends the run of instant
+            // failures; one stopped before it neither counts nor resets.
+            if went_on {
+                self.dispatch_went_on(spec, job, true)?;
+            }
+            return Err(Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::Stopped,
+                seen: format!("the {kind} job was stopped by {by}"),
+                logs: vec![result.log],
+            }));
+        }
+        // A job that recorded a result went past a model turn: the run of
+        // instant failures ends, however it ended.
+        if handoff_park.is_some() || matches!(result.output, JobOutput::Blocked(_)) {
+            self.dispatch_went_on(spec, job, true)?;
+        }
+        if let Some(report) = handoff_park {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            return Err(Halt::Park(report));
+        }
+        // A job that says the host, a tool or a guard stopped it parks for
+        // switchyard: no retry, no fix round and no check.
+        if let JobOutput::Blocked(blocked) = &result.output {
+            let spent = (result.tokens, result.usage);
+            self.store
+                .end_job_with_next_write(spec.ticket, job, state, &result.log, spent);
+            let reason = match blocked.kind {
+                BlockedKind::Environment => ParkReason::Environment,
+                BlockedKind::Denied => ParkReason::Denied,
+            };
+            // What yard recorded of the job, for the taker to find it by.
+            let row = self
+                .store
+                .jobs(spec.ticket)?
+                .into_iter()
+                .find(|row| row.id == job);
+            let model = job_model(row.as_ref());
+            let head = self
+                .worktree_of(spec.ticket)?
+                .and_then(|worktree| self.git.current_head(&worktree).ok())
+                .map_or_else(|| "unknown".to_string(), |head| head.0);
+            let about = Evidence {
+                host: &self.host,
+                job: Some(job),
+                model,
+                head,
+            };
+            let seen = blocked_seen(&about, kind, spec, blocked, &result.log);
+            return Err(Halt::Park(ParkReport {
+                step,
+                reason,
+                seen,
+                logs: vec![result.log],
+            }));
+        }
+        // A job that failed before any model turn counts toward a dispatch
+        // stop of its step where it ran; one cut before a turn leaves the count,
+        // any other end resets it.
+        match self.instant_error(state, no_result, &result) {
+            Some(error) => {
+                if let Counted::Stopped(halt) =
+                    self.dispatch_failed(step, spec, job, true, &error)?
+                {
+                    // Ended here, in its own write: a halt discards what a
+                    // pass buffers, and the job must not be taken up again.
+                    self.store.finish_job_using(
+                        job,
+                        state,
+                        &result.log,
+                        result.tokens,
+                        &result.usage,
+                    )?;
+                    return Err(halt);
+                }
+            }
+            // Cut before any model turn: neither a success nor a different
+            // error, so the run of failures stands.
+            None if result.cut && !reached_model(&result) => {}
+            None => self.dispatch_went_on(spec, job, true)?,
+        }
+        let ended = (state, result.log.as_str(), result.tokens, &result.usage);
+        let retried = match retry {
+            true => self.retried(spec, job, state, &result, no_result, cut)?,
+            false => None,
+        };
+        match &retried {
+            Some(event) => {
+                let (name, payload) = event.to_row().map_err(StoreError::Json)?;
+                // The session is given up first, so the retry starts a new
+                // one from the handoffs; a pass that dies after this finds
+                // the job unfinished and decides again.
+                if matches!(event, Event::JobRetried { rule, .. } if rule == SESSION_REFUSED) {
+                    self.store.lane_session_refused(spec.ticket)?;
+                }
+                let held = self.held(spec.ticket);
+                self.store
+                    .finish_job_held(held, job, ended, (&name, &payload))?;
+            }
+            None => {
+                let (state, log, tokens, usage) = ended;
+                self.store.end_job_with_next_write(
+                    spec.ticket,
+                    job,
+                    state,
+                    log,
+                    (tokens, usage.clone()),
+                );
+            }
+        }
+        Ok((job, state, result, retried.is_some()))
+    }
+
+    /// What the retries before this job give it, when it is one: the job
+    /// the pass started last of `kind` that ended with a `job.retried` has a
+    /// retry in this job, and so has the one before it, while each did. The
+    /// entries of those retried under rule `quota` are `tried`, which no
+    /// retry of the chain takes again (`docs/design/models.md`, section 3), so
+    /// the retries end after the list's length. The entry of the last, when
+    /// its rule is any other, is `same`: that retry starts on it again. A job
+    /// that ended with no retry breaks the chain, so the next one of the pass
+    /// starts over, and the next pass begins with none. Read from the
+    /// record, so a pass that died and came back keeps it.
+    pub(super) fn retry_chain(
+        &self,
+        ticket: TicketId,
+        run: RunId,
+        kind: JobKind,
+    ) -> Result<(std::collections::BTreeSet<String>, Option<String>), Halt> {
+        let retried: std::collections::BTreeMap<JobId, String> = self
+            .events(ticket)?
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::JobRetried { job, rule, .. } => Some((job, rule)),
+                _ => None,
+            })
+            .collect();
+        Ok(retry_chain_of(
+            self.store.jobs(ticket)?,
+            &retried,
+            run,
+            kind,
+        ))
+    }
+
+    /// The `quota_key` of the list entry job `row` ran on: the entry of the
+    /// list its pick walked (the one its pipeline node's `models` names, else
+    /// its kind's) at its tier, with its model and `provider`.
+    pub(super) fn entry_quota_key(
+        &self,
+        spec: &JobSpec,
+        row: &crate::store::Job,
+        provider: &str,
+    ) -> Option<String> {
+        let model = row.model.as_deref()?;
+        self.started()
+            .models()
+            .of(spec.models.unwrap_or(row.kind))?
+            .get(row.tier?)
+            .iter()
+            .find(|entry| entry.recorded() == model && entry.provider() == provider)?
+            .quota_key
+            .clone()
+    }
+
+    /// Whether the failed `job` hit its provider's limit: its output matches
+    /// one of `[quota] limit_patterns` or its provider's. When it did, the
+    /// provider is marked `depleted` until the reset the message gives, or
+    /// `[quota] backoff_minutes` from now when it gives none or one already
+    /// past (`docs/design/models.md`, section 2). A job that ran on no
+    /// model hit no limit.
+    pub(super) fn hit_limit(
+        &self,
+        spec: &JobSpec,
+        job: JobId,
+        result: &JobResult,
+    ) -> Result<bool, Halt> {
+        let row = self.store.jobs(spec.ticket)?;
+        let Some(row) = row.into_iter().find(|row| row.id == job) else {
+            return Ok(false);
+        };
+        let Some(provider) = row.provider.clone() else {
+            return Ok(false);
+        };
+        let quota = &self.settings().quota();
+        // The job's text, and the harness's own error output: a builtin
+        // harness writes its limit message to the second alone. A file never
+        // written is no output; one that cannot be read is an error, not a
+        // job that hit no limit.
+        let mut reset = None;
+        for path in std::iter::once(&result.log).chain(&result.errors) {
+            let bytes = match std::fs::read(path) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(source) => {
+                    let path = path.clone();
+                    return Err(ConductorError::JobOutput { path, source }.into());
+                }
+            };
+            reset = quota.limit(&provider, &String::from_utf8_lossy(&bytes));
+            if reset.is_some() {
+                break;
+            }
+        }
+        let Some(reset) = reset else {
+            return Ok(false);
+        };
+        let now = self.store.now();
+        let backoff = Duration::from_secs(u64::from(quota.backoff_minutes) * 60);
+        // A message that gives no reset takes the feed's, for the entry's
+        // own limit when it names one (models.md section 2).
+        let feed = || -> Result<Option<Timestamp>, Halt> {
+            let quota_key = self.entry_quota_key(spec, &row, &provider);
+            Ok(self
+                .store
+                .feed_reset(&provider, quota_key.as_deref(), quota)?)
+        };
+        let until = match reset.map(Timestamp) {
+            Some(reset) if reset > now => reset,
+            _ => feed()?.unwrap_or_else(|| now.plus(backoff)),
+        };
+        self.store.quota_depleted(&provider, until)?;
+        Ok(true)
+    }
+
+    /// Whether `job` ended with a question: it parked for an answer and did
+    /// no work to adopt, whatever state the runner read. An answer runs the
+    /// node again, so recovery never takes such a job as the node's result.
+    pub(super) fn asked_question(&self, job: JobId) -> bool {
+        matches!(self.store.handoff(job), Ok(Some(handoff)) if handoff.outcome == "question")
+    }
+
+    /// How an author's job ends by the result it recorded with `yard job
+    /// end` (`docs/design/pipeline.md`, sections 2 and 3). `done`
+    /// succeeds, whatever the runner read, so a job killed after it
+    /// recorded `done` (idle watchdog, timeout) is not a failure; a
+    /// diagnosis or a question pass gets its output from the form.
+    /// `question` parks with reason `question` for the role its kind
+    /// names. `blocked` raises today's parks: `environment` and `denied`
+    /// are a blocked job, `main_red` is a check repair's red main, `flake`
+    /// is a fix's suspected flake (a `fix_ci` job reruns CI on it; any
+    /// other fix parks as a failed job), and any other parks as a failed
+    /// job. A job with no recorded result ends as
+    /// the runner read it.
+    pub(super) fn by_handoff(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        mut result: JobResult,
+    ) -> Result<(JobState, JobResult, Option<ParkReport>), Halt> {
+        let kind = spec.kind;
+        // A review's or a verify's findings are in its form, never in its
+        // text: a form the job sent is its output (`docs/design/pipeline.md`,
+        // section 2). The reading the host that ran a verify took is kept.
+        if is_reviewer(kind) {
+            let Some(handoff) = self.store.handoff(job)? else {
+                return Ok((state, result, None));
+            };
+            let reading = match &result.output {
+                JobOutput::Reading { reading } => Some(reading.clone()),
+                _ => None,
+            };
+            let sent: Vec<FindingId> = spec.findings.iter().map(|finding| finding.id).collect();
+            let output = match kind {
+                JobKind::Verify => reviewer_forms::verify_verdict(&handoff.form, &sent),
+                _ => reviewer_forms::review_output(&handoff.form),
+            };
+            // The form decides, as an author's `done` does: a reviewer killed
+            // after recording it, while it wrote its closing text, ended its
+            // work, so the runner's failed state gives way to it.
+            let state = if output.is_ok() {
+                JobState::Succeeded
+            } else {
+                state
+            };
+            result.output = match output {
+                Ok(JobOutput::Verify {
+                    open,
+                    new,
+                    blocks_main,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                    titles,
+                    failed,
+                    ..
+                }) => JobOutput::Verify {
+                    reading: reading.filter(|_| !open.is_empty()),
+                    open,
+                    new,
+                    blocks_main,
+                    surveyor,
+                    preexisting,
+                    causes,
+                    elsewhere,
+                    quotes,
+                    titles,
+                    failed,
+                },
+                Ok(output) => output,
+                // Checked when the job ended: a form that no longer reads,
+                // such as one sent findings closed since, is no output.
+                Err(_) => JobOutput::None,
+            };
+            return Ok((state, result, None));
+        }
+        if author_node(spec).is_none() {
+            return Ok((state, result, None));
+        }
+        let Some(handoff) = self.store.handoff(job)? else {
+            return Ok((state, result, None));
+        };
+        let park = |reason, seen: String, result: JobResult| {
+            let report = ParkReport {
+                step,
+                reason,
+                seen,
+                logs: vec![result.log.clone()],
+            };
+            Ok((state, result, Some(report)))
+        };
+        match handoff.outcome.as_str() {
+            // The handoff decides: a job that recorded `done` and was then
+            // killed, by the idle watchdog or at its timeout, while it wrote
+            // its closing text, ended its work. The kill ended the process,
+            // not the job, so the runner's failed state and whatever it read
+            // from the cut-off text give way to the handoff.
+            "done" => {
+                match kind {
+                    JobKind::Diagnose => match diagnosis_of(&handoff.form) {
+                        Some(verdict) => result.output = JobOutput::Diagnosis(verdict),
+                        None => result.output = JobOutput::None,
+                    },
+                    JobKind::Questions => {
+                        result.output = JobOutput::Questions {
+                            questions: strings(&handoff.form["questions"]),
+                            description: Description::parse(handoff.text("description"))
+                                .unwrap_or_default(),
+                            warning: None,
+                        }
+                    }
+                    _ => result.output = JobOutput::None,
+                }
+                Ok((JobState::Succeeded, result, None))
+            }
+            "question" => {
+                let seen = format!(
+                    "the {kind} job asks ({}): {} It checked: {}",
+                    handoff.text("kind"),
+                    handoff.text("question"),
+                    handoff.text("checked"),
+                );
+                park(ParkReason::Question, seen, result)
+            }
+            "blocked" => {
+                let blocked = &handoff.form["blocked"];
+                let field = |name: &str| blocked[name].as_str().map(str::to_string);
+                let details = field("details").unwrap_or_default();
+                let blocked_kind = field("kind").unwrap_or_default();
+                let as_blocked = |kind| {
+                    JobOutput::Blocked(Blocked {
+                        kind,
+                        text: details.clone(),
+                        command: field("command"),
+                        cwd: field("cwd"),
+                        refused: field("refused"),
+                        reading: None,
+                    })
+                };
+                result.output = match blocked_kind.as_str() {
+                    "environment" => as_blocked(BlockedKind::Environment),
+                    "denied" => as_blocked(BlockedKind::Denied),
+                    "main_red" if spec.repair.is_some() => JobOutput::MainRed {
+                        what: details.clone(),
+                    },
+                    "flake" if kind == JobKind::Fix => JobOutput::Flake {
+                        what: details.clone(),
+                    },
+                    _ => {
+                        let seen =
+                            format!("the {kind} job ended blocked ({blocked_kind}): {details}");
+                        return park(ParkReason::JobFailed, seen, result);
+                    }
+                };
+                Ok((JobState::Failed, result, None))
+            }
+            _ => Ok((state, result, None)),
+        }
+    }
+
+    /// The `job.retried` event for a job that ended in `state` with `result`:
+    /// `None` unless it failed without reaching a model, or ended its turn
+    /// with no result recorded (`no_result`), or was cut
+    /// short with no end recorded (`cut`), and its kind has had no retry
+    /// under that rule on this head. Each rule counts its own retry, but
+    /// `no_result` and `cut` share one: either spends it.
+    pub(super) fn retried(
+        &self,
+        spec: &JobSpec,
+        job: JobId,
+        state: JobState,
+        result: &JobResult,
+        no_result: bool,
+        cut: bool,
+    ) -> Result<Option<Event>, Halt> {
+        if state != JobState::Failed {
+            return Ok(None);
+        }
+        let facts = Facts::fold(&self.events(spec.ticket)?);
+        if self.hit_limit(spec, job, result)? {
+            return Ok(Some(Event::JobRetried {
+                job,
+                kind: spec.kind,
+                rule: QUOTA.to_string(),
+                commit: facts.head,
+            }));
+        }
+        let rule = match (no_result, cut) {
+            // A build whose turn ended well with no result recorded gets one
+            // more turn (`docs/design/pipeline.md`). A harness failure or a
+            // timeout is no ended turn: it follows the rules below.
+            (true, _) => NO_RESULT,
+            // A job cut short gets one more turn with the same input
+            // (`docs/design/parks.md`, section 1).
+            (false, true) => CUT,
+            (false, false) => {
+                let text = std::fs::read_to_string(&result.log).unwrap_or_default();
+                // Claude prints its refusal to resume on stderr, with an
+                // empty final text: the harness's error output counts too.
+                // Read lossily, as `hit_limit` does: a stray invalid byte
+                // beside the refusal must not hide it.
+                let errors = result
+                    .errors
+                    .as_ref()
+                    .and_then(|path| std::fs::read(path).ok())
+                    .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+                    .unwrap_or_default();
+                let refused = session_refused(&text) || session_refused(&errors);
+                if refused && self.resumed_lane_job(spec.ticket, job)? {
+                    SESSION_REFUSED
+                } else {
+                    match never_reached_model(state, &text) {
+                        Some(rule) => rule,
+                        None => return Ok(None),
+                    }
+                }
+            }
+        };
+        let kind = spec.kind;
+        let spent_by = |r: &str| r == rule || (unfinished(rule) && unfinished(r));
+        if facts
+            .retried
+            .iter()
+            .any(|(k, c, r)| *k == kind && *c == facts.head && spent_by(r))
+        {
+            // The retry is spent, but the session is still dead: give it up
+            // so the next author job starts new and does not resume it again.
+            if rule == SESSION_REFUSED {
+                self.store.lane_session_refused(spec.ticket)?;
+            }
+            return Ok(None);
+        }
+        Ok(Some(Event::JobRetried {
+            job,
+            kind,
+            rule: rule.to_string(),
+            commit: facts.head,
+        }))
+    }
+
+    /// Whether `job` ran in the lane's session resumed: its pick recorded
+    /// `session` `resumed`.
+    pub(super) fn resumed_lane_job(&self, ticket: TicketId, job: JobId) -> Result<bool, Halt> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .rev()
+            .find_map(|event| match event {
+                Event::JobModelPicked {
+                    job: id, session, ..
+                } if *id == job => Some(session.as_deref() == Some("resumed")),
+                _ => None,
+            })
+            == Some(true))
+    }
+
+    /// What a failed wait on, or read of, the job under `key` halts with.
+    /// A job its runner no longer finds, its dir or `exit` file gone with no
+    /// supervisor running it, is lost: it ends so in the store, counts toward
+    /// no failure limit, and the pass ends uncounted, so the next one starts
+    /// the step again with a new job (D-883-1, as D-857-1 for a host's
+    /// reboot). While the runner finds it, or cannot say, the error stands.
+    fn lost_or(&self, step: Step, spec: &JobSpec, job: JobId, key: &str, error: PortError) -> Halt {
+        if matches!(
+            error,
+            PortError::HostDown { .. } | PortError::RateLimited { .. }
+        ) {
+            return error.into();
+        }
+        // Only a read that found its job dir or `exit` file missing says the
+        // job is gone; any other failure keeps its own error.
+        let text = error.to_string().to_lowercase();
+        let missing = text.contains("no such file or directory") || text.contains("no job under");
+        if !missing || !matches!(self.jobs.find(key), Ok(None)) {
+            return error.into();
+        }
+        eprintln!("yardd: {key}: {error}");
+        self.end_lost(step, spec, job, key, None, &Usage::default())
+    }
+
+    /// What a failed wait on `job` halts with: a wait for a host that
+    /// registered again without the job (D-857-1), else [`Self::lost_or`].
+    #[inline(never)]
+    fn wait_failed(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        error: PortError,
+    ) -> Halt {
+        let rows = match self.store.jobs(spec.ticket) {
+            Ok(rows) => rows,
+            Err(error) => return error.into(),
+        };
+        let lost = rows
+            .iter()
+            .any(|row| row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER));
+        match lost {
+            true => Halt::Wait(step, Wait::HostDown(self.host.clone())),
+            false => self.lost_or(step, spec, job, key, error),
+        }
+    }
+
+    /// Ends the pass for a job its runner recorded `lost` (its supervisor
+    /// died with no `exit`), when it recorded no result either.
+    #[inline(never)]
+    fn lost_if_recorded(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        handle: &JobHandle,
+        unfinished: bool,
+        result: &JobResult,
+    ) -> Result<(), Halt> {
+        if !unfinished || !self.jobs.recorded_lost(handle) || self.store.handoff(job)?.is_some() {
+            return Ok(());
+        }
+        Err(self.end_lost(step, spec, job, &handle.0, result.tokens, &result.usage))
+    }
+
+    /// End `job` as lost: no failure counts, what it left in the lane is
+    /// saved as for any job that did not succeed, the job is stopped to free
+    /// its slot, and the pass ends so the next starts a new job.
+    #[inline(never)]
+    fn end_lost(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: JobId,
+        key: &str,
+        tokens: Option<u64>,
+        usage: &Usage,
+    ) -> Halt {
+        let log = crate::store::LOST_UNREAD;
+        if !is_reviewer(spec.kind)
+            && let Err(saved) = self.save_wip_now(spec.ticket, job)
+        {
+            eprintln!("yardd: saving what lost job {key} left: {saved}");
+        }
+        if let Err(ended) = self
+            .store
+            .finish_job_using(job, JobState::Failed, log, tokens, usage)
+        {
+            return ended.into();
+        }
+        eprintln!("yardd: {key}: {log}");
+        // Stopping it frees the job slot it held and what is left of its
+        // checkout; a stop that fails leaves the slot to the host's next
+        // registration.
+        if let Err(stop) = self.jobs.stop(key) {
+            eprintln!("yardd: stopping lost job {key}: {stop}");
+        }
+        Halt::Wait(step, Wait::HostDown(self.host.clone()))
+    }
+
+    /// Record that `job`, whose job `key` was just stopped, failed with `log`,
+    /// with the tokens and cost its runner kept: a stopped job still ran its
+    /// turns, and its row names its runner.
+    pub(super) fn finish_stopped(
+        &self,
+        job: JobId,
+        key: &str,
+        log: &str,
+    ) -> Result<(), StoreError> {
+        let kept = match self.jobs.find(key) {
+            Ok(Some(handle)) => self.jobs.result(&handle).ok(),
+            _ => None,
+        };
+        let (tokens, usage) = kept.map_or((None, Usage::default()), |r| (r.tokens, r.usage));
+        self.store
+            .finish_job_using(job, JobState::Failed, log, tokens, &usage)
+    }
+
+    /// Start `job`, or resume the lane's session for an author's job of a
+    /// `continue` node. The gate mints each start's lane token once the
+    /// start is let through, so a start it queues or refuses leaves no token
+    /// behind.
+    pub(super) fn start_or_resume(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<(JobHandle, bool), Halt> {
+        // An author's job of a `continue` node resumes the lane's session
+        // when its pick said it can, and starts a new one in its place when
+        // the harness refuses: the brief already carries the handoffs.
+        if let Some(from) = &spec.lane.resume {
+            let news = spec.lane.news.clone().unwrap_or_default();
+            match self
+                .jobs
+                .resume(&job.key, &JobHandle(from.clone()), spec, &news)
+            {
+                Ok(handle) => {
+                    self.lane_prompted(spec, &job.key, &handle, false)?;
+                    return Ok((handle, false));
+                }
+                Err(error) if tools_lost(&error) => return Err(tools_halt(step, error)),
+                Err(PortError::Failed { message, .. }) => {
+                    eprintln!(
+                        "yardd: {}: the lane's session {from} cannot be resumed, a new one \
+                         starts: {message}",
+                        spec.ticket
+                    );
+                }
+                Err(PortError::NotImplemented { .. }) => {}
+                Err(error) => return Err(error.into()),
+            }
+            let spec = &JobSpec {
+                lane: LaneJob {
+                    resume: None,
+                    news: None,
+                    ..spec.lane.clone()
+                },
+                ..spec.clone()
+            };
+            let handle = self.start_fresh(step, spec, job)?;
+            self.lane_restarted(spec.ticket, job.id)?;
+            self.lane_prompted(spec, &job.key, &handle, true)?;
+            return Ok((handle, true));
+        }
+        let handle = self.start_fresh(step, spec, job)?;
+        // The first job of a lane's session, or one that replaces it.
+        if spec.lane.restore.is_some() {
+            self.lane_prompted(spec, &job.key, &handle, true)?;
+        }
+        Ok((handle, true))
+    }
+
+    /// Start `job` fresh. A start whose version is gone for good fails the
+    /// job the same way: `job_failed`, naming it, never an anonymous
+    /// `pass_failed`. The runner refusing it, or its harness not starting, is
+    /// an instant failure, which counts toward a dispatch stop; a refusal of
+    /// yardd's own (the gate) is no failure of the step.
+    pub(super) fn start_fresh(
+        &self,
+        step: Step,
+        spec: &JobSpec,
+        job: &Job,
+    ) -> Result<JobHandle, Halt> {
+        match self.jobs.start(&job.key, spec) {
+            Err(error) if tools_lost(&error) => Err(tools_halt(step, error)),
+            Err(PortError::Failed { port, message }) if port != "yardd" => {
+                // The job stays reserved and the next pass takes it up again:
+                // the store counts it once, however often it is refused.
+                if let Counted::Stopped(halt) =
+                    self.dispatch_failed(step, spec, job.id, false, &message)?
+                {
+                    // The job that made the stop is ended, so it is not
+                    // taken up again after a resume.
+                    self.store.finish_job_using(
+                        job.id,
+                        JobState::Failed,
+                        &message,
+                        None,
+                        &Usage::default(),
+                    )?;
+                    return Err(halt);
+                }
+                Err(PortError::Failed { port, message }.into())
+            }
+            started => Ok(started?),
+        }
+    }
+
+    /// Whether the newest job of `spec`'s kind ended with a `job.retried`
+    /// under `rule`; with `before`, the newest one older than that job, so a
+    /// job already reserved for the retry is not the one asked about.
+    pub(super) fn last_retried_for(
+        &self,
+        spec: &JobSpec,
+        rule: &str,
+        before: Option<JobId>,
+    ) -> Result<bool, Halt> {
+        let last = self
+            .store
+            .jobs(spec.ticket)?
+            .into_iter()
+            .rev()
+            .find(|job| job.kind == spec.kind && before.is_none_or(|before| job.id < before));
+        let Some(last) = last else {
+            return Ok(false);
+        };
+        Ok(self.events(spec.ticket)?.iter().any(|event| {
+            matches!(event, Event::JobRetried { job, rule: r, .. } if *job == last.id && r == rule)
+        }))
+    }
+}

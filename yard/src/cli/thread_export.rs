@@ -1,6 +1,12 @@
 //! `yard export --topic <id>` (contracts.md, Board): a thread as Markdown.
 //! A read: yardd renders it from the store, moving no pickup and writing
 //! nothing; the client prints it or writes it to `--out`.
+//!
+//! Holds: `yard export --topic`: a thread rendered as Markdown from the store,
+//! and the client's write of it to `--out`.
+//!
+//! Edit it for: The export's format and its `--out` refusals (see the Board
+//! section of `docs/contracts.md`).
 
 use std::io::Write as _;
 use std::path::Path;
@@ -54,16 +60,6 @@ pub(super) fn markdown(topic: &Topic, place: &str, replaced: &[Option<i64>]) -> 
             out.push_str(&format!(" (replaced by #{by})"));
         }
         out.push_str("\n\n");
-        // A headline stored apart from the body (a yardd card's, or a
-        // role's `--headline`) is printed; one that is the body's own
-        // first line, or a question's title, is not printed twice.
-        if post.kind != PostKind::Question
-            && let Some(headline) = post.headline.as_deref().filter(|line| {
-                !line.is_empty() && post.body.lines().next().map(str::trim) != Some(*line)
-            })
-        {
-            out.push_str(&format!("**{headline}**\n\n"));
-        }
         match question(post, &posts) {
             Some(text) => out.push_str(&text),
             None => out.push_str(&post.body),

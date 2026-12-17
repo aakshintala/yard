@@ -4,6 +4,7 @@
 //! A drawing holds each text's place and size, so it measures text with nothing taken from the
 //! host (see [`headless`]): it is the same file on the Mac and on Linux.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -15,10 +16,11 @@ use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
+use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::thread::Read as ThreadRead;
+use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -38,6 +40,7 @@ fn utc(ms: i64) -> rune::LocalTime {
 pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
+        formatting: true,
         profile,
         info: Info {
             version: "7.8.9".into(),
@@ -49,6 +52,10 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         controls: 0.0,
         band: 0.0,
         unsaved: false,
+        boxed: Default::default(),
+        // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
+        // the access check (`access_tests::check`).
+        text_size: 100,
     }
 }
 
@@ -68,6 +75,10 @@ pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
     rt.set_font_families("Inter", mono);
     rt.set_languages(["en-US"]);
     rt
+}
+
+pub(crate) fn device_for(size: (f32, f32)) -> Device {
+    device(size, Profile::None)
 }
 
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
@@ -97,6 +108,19 @@ fn runtime_with(
     rt
 }
 
+/// The app started as `main` starts it: its arguments through `Flags::parse` and `ui::start`.
+pub(crate) fn runtime_args(
+    fake: &Arc<Fake>,
+    args: &[&str],
+    device: Device,
+    size: (f32, f32),
+) -> Runtime<State> {
+    let flags = Flags::parse(args.iter().map(std::ffi::OsString::from)).unwrap();
+    let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
+    rt.frame(0.0);
+    rt
+}
+
 pub(crate) fn kept(origin: &str) -> Prefs {
     let mut prefs = Prefs::memory();
     prefs.set("origin", origin).unwrap();
@@ -112,6 +136,15 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    until_within(rt, Duration::from_secs(10), done);
+}
+
+/// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+pub(crate) fn until_within(
+    rt: &mut Runtime<State>,
+    limit: Duration,
+    done: impl Fn(&State) -> bool,
+) {
     let start = Instant::now();
     loop {
         rt.frame(1.0 / 60.0);
@@ -119,10 +152,7 @@ pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the read never landed"
-        );
+        assert!(start.elapsed() < limit, "the read never landed");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -199,7 +229,7 @@ pub(crate) fn has(rt: &Runtime<State>, key: &str) -> bool {
 /// it, each as `#rrggbb` rounded to steps of 0x20 so that the edge of a glyph, which differs by
 /// a shade between rasterisers, does not show. Text drawn in the colour of what is behind it has
 /// the same colour for both.
-fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
+pub(crate) fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     let [x, y, rw, rh] = rect.map(|v| v * scale);
     let (x0, y0) = (x.floor().max(0.0) as u32, y.floor().max(0.0) as u32);
     let (x1, y1) = (
@@ -225,9 +255,17 @@ fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -> String {
     format!("bg={} ink={}", hex(bg), hex(ink))
 }
 
+/// The part of `rect` at or below `top`, or none when it is all above: a text scrolled up under
+/// the header is checked on what shows of it, and is passed over only when nothing does.
+fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
+    let [x, y, w, h] = rect;
+    let cut = (top - y).max(0.0);
+    (cut < h).then_some([x, y + cut, w, h - cut])
+}
+
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
-fn drawing(rt: &mut Runtime<State>) -> String {
+pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -271,9 +309,21 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-version",
         "settings-yardd",
         "settings-address",
+        "text-size",
+        "text-size-sample",
+        "text-size-steps",
+        "text-size-actual",
+        "notifications",
+        "notifications-off",
         "section",
         "setting",
         "setting-value",
+        "setting-unit",
+        "setting-less",
+        "setting-more",
+        "setting-choice",
+        "setting-add",
+        "setting-models",
         "setting-bound",
         "setting-refused",
         "setting-why",
@@ -296,6 +346,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-bar",
         "thread-heading",
         "thread-place",
+        "thread-rail",
+        "thread-actions",
+        "thread-details",
+        "rail-panel",
+        "rail-body",
         "thread-top",
         "thread-about",
         "thread-continues",
@@ -310,11 +365,14 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "new-messages",
         "channel",
         "channel-list",
+        "channel-counts",
         "compose",
         "compose-text",
         "compose-send",
         "compose-panel",
         "compose-line",
+        "phone-shell",
+        "attach-plus",
         "new-replies",
         "bar-search",
         "side-search",
@@ -344,9 +402,49 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "question-34",
         "form-18",
         "permission-19",
+        "owner-card-60",
+        "continue-60",
+        "hand-60",
+        "dismiss-60",
+        "owner-line-60",
+        "needs-select",
+        "needs-done",
+        "swipe-215-content",
+        "row-line-215",
+        "select-215",
+        "select-217",
+        "dismissed-215",
+        "dismissed-217",
+        "select-bar",
+        "select-line",
+        "dismiss-chosen",
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
+        "side-tickets",
+        "tickets",
+        "tickets-title",
+        "tickets-tab",
+        "tickets-tab-open",
+        "tickets-tab-running",
+        "tickets-tab-parked",
+        "tickets-tab-done",
+        "tickets-filter-capsule",
+        "tickets-find",
+        "tickets-state",
+        "tickets-filters",
+        "tickets-labels",
+        "tickets-milestone",
+        "tickets-kind",
+        "tickets-repo",
+        "tickets-sort",
+        "tickets-list",
+        "tickets-row-t-55",
+        "tickets-row-t-41",
+        "tickets-loading",
+        "tickets-error",
+        "tickets-none",
+        "pick-sort-0",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -363,28 +461,32 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     let scale = w as f32 / screen[2];
     let mut out = String::new();
     let all = rt.elements();
-    // Under 1100 points the rail covers the main column: what is drawn before it and inside it
-    // is hidden, and the pixels at its places are the thread's, which differ with the host's
-    // text measure. Its words are left out; its keyed elements stay.
-    let covered = all
+    // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
+    // dialog, sheet or popover (role "dialog") covers the screen behind it. What is drawn before
+    // the panel and inside it is not seen; the pixels at its places are the panel's, which differ
+    // with the host's rasteriser and the toolkit's layout. Its words are left out; keys stay.
+    let rail_or_dialog = |k: &str| k == "rail" || k.ends_with("-dialog");
+    let covers: Vec<(usize, [f32; 4])> = all
         .iter()
-        .find(|e| e.key.as_deref() == Some("rail"))
-        .map(|rail| {
-            let [rx, ry, rw, rh] = rail.rect;
-            let at = all
-                .iter()
-                .position(|e| e.key.as_deref() == Some("rail"))
-                .unwrap();
+        .enumerate()
+        .filter(|(_, e)| e.role == "dialog" || e.key.as_deref().is_some_and(rail_or_dialog))
+        .map(|(at, e)| {
+            let [rx, ry, rw, rh] = e.rect;
             (at, [rx, ry, rx + rw, ry + rh])
-        });
+        })
+        .collect();
     // The bar floats over the page: an element drawn before it and reaching into it has the
     // bar's pixels at that place, the bar's glyphs, which differ with the host's fonts.
     let bar = all
         .iter()
         .position(|e| e.key.as_deref() == Some("home-bar"))
         .map(|at| (at, all[at].rect));
+    let list = all
+        .iter()
+        .position(|e| e.key.as_deref() == Some("system-list"))
+        .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k));
+        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
@@ -394,13 +496,37 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             i < at && x < bx + bw && x + w > bx && y < by + bh && y + h > by
         });
         if key.is_none()
-            && covered.is_some_and(|(at, [x0, y0, x1, y1])| {
+            && covers.iter().any(|&(at, [x0, y0, x1, y1])| {
                 let [x, y, w, h] = e.rect;
                 i < at && x >= x0 && y >= y0 && x + w <= x1 && y + h <= y1
             })
         {
             continue;
         }
+        // A text that begins above the screen, or above System's list after it, has scrolled up
+        // under the header: the pixels there are the header's glyph tips, which differ with the
+        // host's rasteriser. A text of System's list is checked on the part below the list's
+        // top, and passed over only when nothing of it shows; any other, on or off the screen.
+        let end = e.rect[1] + e.rect[3];
+        let seen = match list {
+            _ if text.is_none() || end <= screen[1] => Some(e.rect),
+            Some((at, ly)) if i > at => below(e.rect, ly),
+            _ => (e.rect[1] >= screen[1]).then_some(e.rect),
+        };
+        // A text that reaches past the window's foot is checked on the part inside it. A sliver of
+        // under half its height shows only glyph tips, whose inks differ with the host's
+        // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
+        // text is set in, not sampled.
+        let foot = screen[1] + screen[3];
+        let sliver = text.is_some()
+            && seen.is_some_and(|[_, y, _, h]| y < foot && (foot - y) < h * 0.5 - 0.5);
+        let seen = seen.map(|[x, y, w, h]| {
+            if text.is_some() && y + h > foot + 0.5 {
+                [x, y, w, (foot - y).max(0.0)]
+            } else {
+                [x, y, w, h]
+            }
+        });
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -408,8 +534,16 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if sliver {
+                // The text's own colour stands for the ink the sliver cannot show.
+                format!(
+                    "cut by the foot ink={}",
+                    e.text_color.map_or("none".to_owned(), |c| c.hex())
+                )
+            } else if let Some(seen) = seen {
+                colours(w, h, &rgba, scale, seen)
             } else {
-                colours(w, h, &rgba, scale, e.rect)
+                "cut by the top".to_owned()
             }
         );
         if let Some(label) = &e.label {
@@ -451,6 +585,11 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
 }
 
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
+    compare_with(rt, name, crate::shots::dir());
+}
+
+/// [`compare`] with the screenshot directory given, which `compare` takes from `SCREENSHOTS`.
+pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<PathBuf>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
@@ -463,6 +602,9 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     clear_of_the_window_buttons(rt, name);
     crate::ui::split::level(rt, name);
     let now = drawing(rt);
+    if let Some(dir) = shots {
+        crate::shots::write(rt, &dir, name);
+    }
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &now).unwrap();
@@ -715,8 +857,19 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
         PHONE,
     );
     rt.frame(0.0);
-    // The first read is held at the gate; the second is answered at once.
+    // The first read is held at the gate; the second is answered at once. Each read runs on its
+    // own thread and the gate holds whichever reaches it first, so the second read starts only
+    // once the first is at the gate.
     rt.update(|st, _| ui::home::refresh(st));
+    let start = Instant::now();
+    while gate.reads() == 0 {
+        rt.frame(1.0 / 60.0);
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "the first read never reached the gate"
+        );
+        std::thread::sleep(Duration::from_millis(1));
+    }
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, |st| st.landed == 1);
     assert!(has(&rt, "needs-you"), "the newer read is shown");
@@ -926,15 +1079,9 @@ static CLOCK: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(N
 fn an_open_home_follows_the_clock_when_it_is_drawn_again() {
     let fake = Arc::new(Fake::console());
     let device = Device {
-        phone: true,
-        profile: Profile::Ends(NOW + 15 * DAY),
         info: Info::unbundled(),
         now: || CLOCK.load(std::sync::atomic::Ordering::SeqCst),
-        zone: utc,
-        pane: [PHONE.0, PHONE.1],
-        controls: 0.0,
-        band: 0.0,
-        unsaved: false,
+        ..device(PHONE, Profile::Ends(NOW + 15 * DAY))
     };
     let mut rt = runtime_with(&fake, kept(KEPT), device, PHONE);
     rt.update(|st, _| ui::home::refresh(st));
@@ -1322,7 +1469,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     compare(&mut rt, "home-1000-rail");
     // The drawing leaves out the words under the rail, so the settled ink is checked on text it
     // keeps: a channel row of the left column, still unread, and two lines of the thread's card
-    // in the rail. The thread opens at its newest end, so its day line is above the view.
+    // in the rail. The thread opens at its newest end, so its first option is above the view.
     let left = (0.0, x);
     let rail = (x, x + w);
     assert_eq!(
@@ -1330,8 +1477,8 @@ fn under_1100_the_rail_covers_the_main_column() {
             &mut rt,
             &[
                 ("General", left),
-                ("Coordinator recommends this.", rail),
-                ("Create them now", rail)
+                ("Create each repo when its task first runs", rail),
+                ("Create the first 5 now and the rest later", rail)
             ]
         ),
         [
@@ -1745,4 +1892,37 @@ fn mac_home_title_sits_below_the_window_controls_at_600_and_1200() {
             "home-title top {y} is under the controls at {size:?}"
         );
     }
+}
+
+#[test]
+fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
+    // Only the part below the top is sampled; a text wholly above it has none.
+    assert_eq!(
+        below([4.0, 46.0, 30.0, 20.0], 48.0),
+        Some([4.0, 48.0, 30.0, 18.0])
+    );
+    assert_eq!(
+        below([4.0, 50.0, 30.0, 20.0], 48.0),
+        Some([4.0, 50.0, 30.0, 20.0])
+    );
+    assert_eq!(below([4.0, 20.0, 30.0, 20.0], 48.0), None);
+    // A 20x20 white screen with a black stroke at row 6, at scale 1, under a text whose
+    // box is rows 0 to 10 and whose top is row 4.
+    let paint = |rows: std::ops::Range<usize>| {
+        let mut rgba = vec![255u8; 20 * 20 * 4];
+        for row in rows {
+            for px in 0..20 {
+                let i = (row * 20 + px) * 4;
+                rgba[i..i + 3].fill(0);
+            }
+        }
+        rgba
+    };
+    let box_ = [0.0, 0.0, 20.0, 10.0];
+    let seen = |rgba: &[u8]| colours(20, 20, rgba, 1.0, below(box_, 4.0).unwrap());
+    // Ink that shows is in the line; the same ink above the top, under the header, is not, and
+    // ink that disappears from what shows changes the line.
+    assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
+    assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
+    assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
 }

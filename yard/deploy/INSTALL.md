@@ -291,7 +291,7 @@ On this host there is no `yard` user, no `yard.toml` and no socket. `worker.toml
    worker_token = "/etc/yard/<host>-worker.token"
    ```
 
-2. On the lane host, install `yard` from the commit `yardd` runs (section 1; a worker whose version differs is refused). It needs no `yardd`, no briefs and no App keys.
+2. On the lane host, install `yard` from the commit `yardd` runs (section 1; a worker whose version or protocol differs is refused). It needs no `yardd`, no briefs and no App keys.
 
 3. Users. Make the `yard-clients` group and leave it empty: both units name it in `SupplementaryGroups=`, and systemd fails to start a unit whose group is missing. Make no `yard` user. The lane user gets `/bin/bash` with a locked password, not `/usr/sbin/nologin`: a harness that runs jobs through a per-user daemon builds each job's environment from the user's login shell, which fails with `nologin`.
 
@@ -478,7 +478,7 @@ worker_token = "/etc/yard/mac-worker.token"
 
 On the Mac, as the owner:
 
-1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version differs from `yardd`'s is refused. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
+1. Build `yard` from the commit the box runs, and install it where the config below names it. A worker whose version or protocol differs from `yardd`'s is refused, with a reason naming both builds. `/usr/local/bin` must be on the `PATH` of the shell that runs the steps below. Install each harness's program and log each harness in.
 
 ```sh
 cargo build --release
@@ -642,15 +642,16 @@ The rehearsal reads the real repo and writes nothing to it. It makes no other ca
 4. Post the output on the ticket's topic:
 
    ```sh
-   yard post --from <role> --to all --kind note --ticket <ticket> --headline "Dry run of <owner>/<name>: read it, reply with each difference" --text-file "$scratch/dry-run.txt"
+   (echo "Dry run of <owner>/<name>: read it, reply with each difference"; echo; cat "$scratch/dry-run.txt") > "$scratch/post.md"
+   yard post --from <role> --to all --kind post --ticket <ticket> --text-file "$scratch/post.md"
    ```
 
-   A `note` opens the topic; a `report` opens none, so the others could not reply to it. The report is many lines, so the post needs `--headline`. `yard post` prints the post's line; its first field is the post id the replies name.
+   A post's first line is its headline, so the output goes under one. `yard post` prints the post's line; its first field is the post id the replies name.
 
-5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number:
+5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number, `read.md` starting with a line such as `<role>'s read: <n> differences`:
 
    ```sh
-   yard post --from <role> --kind reply --reply-to <post id> --headline "<role>'s read: <n> differences" --text-file read.md
+   yard post --from <role> --kind post --reply-to <post id> --text-file read.md
    ```
 
 6. Fix each difference in the import tables of `deploy/rehearsal.toml`, by a PR, before the move's PR merges, then run steps 2 and 3 again until every role's read finds none. A dry run writes no ticket, so a second one starts from the same empty store.

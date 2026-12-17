@@ -3,6 +3,7 @@
 pub mod address;
 pub mod bundle;
 pub mod client;
+pub mod flags;
 pub mod pictures;
 pub mod platform;
 pub mod profile;
@@ -15,5 +16,9 @@ mod access_tests;
 mod access_walk;
 #[cfg(test)]
 mod fixtures;
+#[cfg(test)]
+mod live_tests;
+#[cfg(test)]
+mod shots;
 #[cfg(test)]
 pub(crate) mod ui_tests;

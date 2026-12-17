@@ -90,7 +90,7 @@ fn a_time_trigger_fires_once_on_the_first_tick_at_or_after_its_time() {
     assert_eq!(
         posts[0].body,
         format!(
-            "C-{}: check the build\ntrigger: at:2026-12-03T02:00Z\ntime: 2026-12-03T02:00Z",
+            "surveyor has owed a reply here for 2 hours\n\nC-{}: check the build\ntrigger: at:2026-12-03T02:00Z\ntime: 2026-12-03T02:00Z",
             added.id
         )
     );

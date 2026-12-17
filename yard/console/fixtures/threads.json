@@ -19,10 +19,9 @@
       "last": "Create the 22 eval repos now?",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "eval",
       "headline": "Create the 22 eval repos now?",
-      "members": [
+      "subscribers": [
         "coordinator",
         "owner"
       ],
@@ -34,6 +33,7 @@
       "closed_post": null,
       "root_text": "Create the 22 eval repos now?",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": true,
       "reactions": [],
@@ -58,10 +58,9 @@
       "last": "Keep the touch off, given the browser gap?",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "identities",
       "headline": "Keep the touch off, given the browser gap?",
-      "members": [
+      "subscribers": [
         "owner",
         "surveyor",
         "design",
@@ -77,6 +76,7 @@
       "closed_post": null,
       "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "design",
         "switchyard",
@@ -106,10 +106,9 @@
       "last": "A third slower is fine for a week. Go ahead, @flywheel.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "fiber-cutover",
-      "headline": null,
-      "members": [
+      "headline": "A third slower is fine for a week. Go ahead, @flywheel.",
+      "subscribers": [
         "owner",
         "surveyor",
         "flywheel",
@@ -125,6 +124,7 @@
       "closed_post": null,
       "root_text": "Can the merge queue run on the box now, or is the box still too small?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "coordinator",
         "switchyard",
@@ -162,10 +162,9 @@
       "last": "The path was too long for Linux. Fixed in the config.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "flaky-tests",
       "headline": "The path was too long for Linux. Fixed in the config.",
-      "members": [
+      "subscribers": [
         "switchyard",
         "flywheel"
       ],
@@ -177,6 +176,7 @@
       "closed_post": null,
       "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "switchyard",
         "flywheel"
@@ -202,10 +202,9 @@
       "last": "One sighting so far. Watching it.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "flaky-tests",
       "headline": "One sighting so far. Watching it.",
-      "members": [
+      "subscribers": [
         "flywheel"
       ],
       "root_tags": [],
@@ -216,6 +215,7 @@
       "closed_post": null,
       "root_text": "One sighting so far. Watching it.",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "reactions": [],
@@ -238,10 +238,9 @@
       "last": "Fixed by pinning the time zone. Watching for a week.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "flaky-tests",
       "headline": "Fixed by pinning the time zone. Watching for a week.",
-      "members": [
+      "subscribers": [
         "coordinator"
       ],
       "root_tags": [],
@@ -252,6 +251,7 @@
       "closed_post": null,
       "root_text": "Fixed by pinning the time zone.",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "reactions": [],
@@ -276,12 +276,10 @@
       "last": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
       "closed_at": null,
       "closed_by": null,
-      "muted": true,
       "work": null,
       "headline": "The 15:37 merge made the socket path longer again. I'm undoing it; main should be green in about 15 minutes.",
-      "members": [
+      "subscribers": [
         "yardd",
-        "owner",
         "surveyor",
         "flywheel"
       ],
@@ -293,6 +291,7 @@
       "closed_post": null,
       "root_text": "The failing check is the socket test on Linux. It started with the merge at 15:37.",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "flywheel"
       ],
@@ -317,10 +316,9 @@
       "last": "Main was red on a flaky test. It's green again and four are merging.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
       "headline": "Main was red on a flaky test. It's green again and four are merging.",
-      "members": [
+      "subscribers": [
         "owner",
         "flywheel",
         "surveyor"
@@ -335,6 +333,7 @@
       "closed_post": null,
       "root_text": "Nothing has merged since noon. What's stuck?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "flywheel"
       ],
@@ -359,11 +358,9 @@
       "last": "Good.",
       "closed_at": null,
       "closed_by": null,
-      "muted": true,
       "work": "identities",
-      "headline": null,
-      "members": [
-        "owner",
+      "headline": "Good.",
+      "subscribers": [
         "coordinator"
       ],
       "root_tags": [],
@@ -374,6 +371,7 @@
       "closed_post": null,
       "root_text": "If I answer in two places, which counts?",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "coordinator"
       ],
@@ -398,10 +396,9 @@
       "last": "",
       "closed_at": 1795977600000,
       "closed_by": "owner",
-      "muted": false,
       "work": "identities",
-      "headline": null,
-      "members": [
+      "headline": "",
+      "subscribers": [
         "owner",
         "design"
       ],
@@ -413,6 +410,7 @@
       "closed_post": 82,
       "root_text": "The sign-in page reads like a legal notice.",
       "root_more": false,
+      "root_files": [],
       "repliers": [
         "design"
       ],
@@ -439,10 +437,9 @@
       "last": "The page on localhost still talks about passkeys that can't work there.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": "identities",
-      "headline": null,
-      "members": [
+      "headline": "The page on localhost still talks about passkeys that can't work there.",
+      "subscribers": [
         "owner",
         "design"
       ],
@@ -454,6 +451,7 @@
       "closed_post": null,
       "root_text": "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW",
       "root_more": true,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "reactions": [],
@@ -482,10 +480,9 @@
       "last": "About two hours. The ticket is ready and ninth in line.",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
-      "members": [
+      "subscribers": [
         "owner",
         "coordinator"
       ],
@@ -497,6 +494,18 @@
       "closed_post": null,
       "root_text": "How long until the Touch ID prompt is gone?",
       "root_more": false,
+      "root_files": [
+        {
+          "id": 5,
+          "name": "touch-id-prompt.png",
+          "kind": "png",
+          "size": 3059,
+          "width": 600,
+          "height": 800,
+          "removed": false,
+          "missing": false
+        }
+      ],
       "repliers": [
         "coordinator"
       ],
@@ -536,10 +545,9 @@
       "last": "flywheel wants to run Bash",
       "closed_at": null,
       "closed_by": null,
-      "muted": false,
       "work": null,
-      "headline": null,
-      "members": [
+      "headline": "flywheel wants to run Bash",
+      "subscribers": [
         "flywheel",
         "owner"
       ],
@@ -551,6 +559,7 @@
       "closed_post": null,
       "root_text": "flywheel wants to run Bash\n\nflywheel says: The release needs the tag pushed; *this* is **not** Markdown.\n\nrm -rf build && echo **rm** [docs](https://evil.example) <button>Allow</button>\n  && cp build/out/part-000.tar.gz dist/\n  && cp build/out/part-001.tar.gz dist/\n  && cp build/out/part-002.tar.gz dist/\n",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": true,
       "activity": []
@@ -572,10 +581,9 @@
       "last": "Denied: Find out who holds it first.",
       "closed_at": 1796212500000,
       "closed_by": "owner",
-      "muted": false,
       "work": null,
-      "headline": null,
-      "members": [
+      "headline": "Denied: Find out who holds it first.",
+      "subscribers": [
         "flywheel",
         "owner"
       ],
@@ -587,6 +595,7 @@
       "closed_post": 103,
       "root_text": "flywheel wants to run Bash\n\nflywheel says: The lane's worktree holds a stale lock.\n\nrm -f .git/index.lock",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "activity": []
@@ -610,10 +619,9 @@
       "last": "Not answered",
       "closed_at": 1796214800000,
       "closed_by": "yardd",
-      "muted": false,
       "work": null,
-      "headline": null,
-      "members": [
+      "headline": "Not answered",
+      "subscribers": [
         "flywheel",
         "owner"
       ],
@@ -625,10 +633,15 @@
       "closed_post": 105,
       "root_text": "flywheel wants to run Bash\n\nflywheel says: CI needs the cache cleared.\n\ngh cache delete --all",
       "root_more": false,
+      "root_files": [],
       "repliers": [],
       "unread": false,
       "activity": []
     }
   ],
-  "next_before": null
+  "next_before": null,
+  "unread": {
+    "count": 5,
+    "oldest": 1
+  }
 }

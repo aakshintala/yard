@@ -117,6 +117,65 @@ fn a_worker_removes_a_closed_tickets_job_dirs_once_their_logs_are_stored() {
     yardd.drop_connection();
 }
 
+/// The review worker gets no git calls, so never a `closed/<ticket>`
+/// tombstone; its review and verify job dirs still go once the ticket closes
+/// and yardd holds their logs, as yardd's `log.next` says closed (t-811).
+#[test]
+fn the_review_worker_removes_a_closed_tickets_review_and_verify_job_dirs() {
+    let dir = temp_dir("job-dirs-review");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let store = Store::open(&dir.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let ticket = new_ticket(&store, "reviewed and closed");
+    store.close_ticket(ticket).unwrap();
+
+    let mut config = worker_config(&dir, &addr, RIGHT);
+    config.review = true;
+    let mut worker = Worker::new(config).unwrap();
+    worker.log_every = Duration::from_millis(20);
+    let worker = Arc::new(worker);
+    let serving = worker.clone();
+    let _thread = std::thread::spawn(move || {
+        let _ = serving.connect_once();
+    });
+    let mut yardd = FakeYardd::accept(&listener);
+
+    let state = worker.config.state.clone();
+    let review = format!("t-{}-review-1000-1", ticket.0);
+    let verify = format!("t-{}-verify-1000-2", ticket.0);
+    let gone = [
+        ended_job(&state, &review, "review", true),
+        ended_job(&state, &verify, "verify", true),
+    ];
+
+    // Once yardd has answered each log whole and closed, the worker sends
+    // nothing more until its next heartbeat: watch the dirs, not the link.
+    let mut answered = std::collections::HashSet::new();
+    let deadline = wait::Deadline::new("yardd to store both logs");
+    while answered.len() < 2 {
+        deadline.left();
+        if let Message::LogAppend { job, from, events } = yardd.recv("a log.append") {
+            let next = match events.is_empty() {
+                true => store.log_next(&job).unwrap(),
+                false => store.log_append(&job, from, &events).unwrap(),
+            };
+            let closed = store.job_ticket_closed(&job).unwrap();
+            if next == 2 && closed {
+                answered.insert(job.clone());
+            }
+            yardd.send(&Message::LogNext { job, next, closed });
+        }
+    }
+    wait::wait_until("the review worker's job dirs to go", || {
+        gone.iter().all(|dir| !dir.exists())
+    });
+    for key in [&review, &verify] {
+        let run = store.session_run(key).unwrap().unwrap();
+        assert_eq!(store.session_events(run.id).unwrap().len(), 2, "{key}");
+    }
+    yardd.drop_connection();
+}
+
 /// The runner refuses to remove a job that has not ended, and removes
 /// nothing of a check whose base run is still going.
 #[test]

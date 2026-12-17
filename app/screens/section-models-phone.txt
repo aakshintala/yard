@@ -1,25 +1,28 @@
 section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Models" 79 14 295 21 bg=#e0e0e0 ink=#202020
-- "models.fix" 16 66 211 20 bg=#e0e0e0 ink=#202020
-- "[\"fiber/codex/gpt-6.1-t…" 235 70 126 12 bg=#e0e0e0 ink=#606060
-- "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Models" 68 14 306 21 bg=#e0e0e0 ink=#202020
+- "models.fix" 16 66 196 20 bg=#e0e0e0 ink=#202020
+- "[\"fiber/codex/gpt-6.1-t…" 220 70 126 12 bg=#e0e0e0 ink=#606060
 - "Default [\"claude-sonnet-5-5\"]. Set by flywheel: claude weekly at 9%, resets Thursday" 0 96 390 32 bg=#e0e0e0 ink=#606060
-- "roles.surveyor.model" 16 138 230 20 bg=#e0e0e0 ink=#202020
-- "[\"claude-opus-5-5\"]" 254 142 107 12 bg=#e0e0e0 ink=#606060
-- "›" 369 138 5 20 bg=#e0e0e0 ink=#808080
-- "Default [\"claude-opus-5-5\"]. The file's value" 0 168 390 20 bg=#e0e0e0 ink=#606060
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#202020
-bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#202020 label="Home"
-- "⌂" 56 792 9 21 bg=#e0e0e0 ink=#202020
-- "Home" 45 813 31 12 bg=#e0e0e0 ink=#202020
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#202020 label="Inbox"
-- "✉" 146 792 9 21 bg=#e0e0e0 ink=#202020
+- "models.review" 0 128 390 28 bg=#e0e0e0 ink=#202020
+- "small" 16 166 235 20 bg=#e0e0e0 ink=#202020
+- "[\"gemini-4-pro\"]" 259 170 87 12 bg=#e0e0e0 ink=#606060
+- "Default [\"gemini-4-pro\"]. The file's value" 0 196 390 20 bg=#e0e0e0 ink=#606060
+- "normal" 16 226 235 20 bg=#e0e0e0 ink=#202020
+- "[\"gemini-4-pro\"]" 259 230 87 12 bg=#e0e0e0 ink=#606060
+- "Default [\"gemini-4-pro\"]. The file's value" 0 256 390 20 bg=#e0e0e0 ink=#606060
+- "deep" 16 286 196 20 bg=#e0e0e0 ink=#202020
+- "[\"fiber/codex/gpt-6.1-t…" 220 290 126 12 bg=#e0e0e0 ink=#606060
+- "Default [\"fiber/codex/gpt-6.1-terra\",\"gemini-4-pro\"]. The file's value" 0 316 390 20 bg=#e0e0e0 ink=#606060
+- "roles.surveyor.model" 16 346 215 20 bg=#e0e0e0 ink=#202020
+- "[\"claude-opus-5-5\"]" 239 350 107 12 bg=#e0e0e0 ink=#606060
+- "Default [\"claude-opus-5-5\"]. The file's value" 0 376 390 20 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
-bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "◇" 232 792 15 21 bg=#e0e0e0 ink=#202020
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
-bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#202020 label="Search"
-- "⌕" 325 792 9 21 bg=#e0e0e0 ink=#202020
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

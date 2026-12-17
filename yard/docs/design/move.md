@@ -1,6 +1,6 @@
 # Design: moving a repo's tickets onto yard
 
-Status: proposal, 2026-12-03. Written for the first large repo, Fiber, and worded for any repo whose tickets live as GitHub issues run by older tools. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle.
+Status: proposal, 2026-12-03. Written for the first large repo, Fiber, and worded for any repo whose tickets live as GitHub issues run by older tools. Items marked UNVERIFIED are claims nobody has checked. The section "Open" lists what this document does not settle. Revised 2026-12-16: the order and the roles trial (5a).
 
 ## The problem
 
@@ -17,6 +17,13 @@ Yard has a store, a conductor and designs for a second repo's settings (repos.md
 | State held on GitHub | Labels (category, state, area), two milestones, rulings as issue comments with a stable id, the latest plan as an issue comment |
 
 What yard has today: a ticket with `repo`, `title`, `body`, `state`, `kind`, `tier`, `internal`, an optional issue number, and blocker edges. No import, no pull of new issues, no archive, no labels, no milestone. The spec gives each one line (section 4.2).
+
+## Order
+
+1. The roles trial (section 5a): the coordinator runs on activations, not a long session.
+2. Fiber's v1.0.0 ships on the old tools, and yard's own backlog is mostly done.
+3. After Fiber's repo moves (sections 6 to 8), the roles merge into three: product (design and surveyor), operator (flywheel and the coordinator), and tools and machines (switchyard, which stays apart as roles.md says).
+4. Fiber 2 is built in Fiber's existing repo, on yard; yard's own pieces come across where they fit. The trial's first batch (section 10) is early Fiber 2 work once v1.0.0 has shipped.
 
 ## 1. What comes across
 
@@ -59,7 +66,7 @@ kind = { "bug" = "bug", "enhancement" = "task", "test-only" = "task" }
 diagnose_first = [{ title_prefix = "Flaky tests:" }]
 skip_labels = ["security"]
 default_kind = "task"
-triage = "surveyor"            # takes gates, unlabelled and unmapped parks
+triage = "design"              # takes gates, unlabelled and unmapped parks; unset, [console] triage
 scheduler = "flywheel"         # takes a park file with no for: line
 blocked_marker = '(?i)\bblock(s|ed|er|ing)?\b'
 ```
@@ -106,7 +113,7 @@ An issue with several mapped labels. Of its state labels the most cautious wins:
 
 Two open issues that block each other cannot both have an edge, since the store takes none that closes a cycle. The lower is written first with an `issue` hold on the other, and is parked `imported` for the triage role with `seen` naming both, so a person decides which waits.
 
-The roles the import names are config: `triage` (default `surveyor`) and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role.
+The roles the import names are config: `triage` and `scheduler` (default `flywheel`); `unmapped_blocker` defaults to the triage role. `triage` is optional: unset, the repo's triage role is `[console] triage`, and with no console `surveyor` (D-741-1). The same role takes the repo's imported parks, its outside-comment topics, its bugs' milestone asks (order.md section 7) and its unclaimed `spec_gap` parks (parks.md section 2), all resolved by one function, `Config::repo_triage`. A repo's own key comes first because `[console] triage` places the owner's threads across every project, while a repo's triage belongs with that repo's design role.
 
 Blockers that are not tickets. Most of a large repo's blocked issues wait on something that happens by itself, and a topic each for a role would be fifty topics nobody needs. A blocker rule is a pattern over a blocking sentence and what to do:
 
@@ -185,6 +192,7 @@ The three, in detail:
 - The capture. `yard ticket capture <ticket> --title <text> --body-file <path> --by <role>` writes, in one transaction, the capture ticket, `capture.filed` {`capture`, `by`} on the parent, `unparked`, and the parent's `sighting` hold. It is refused, writing nothing, unless the parent's open park is `cause_not_found`; that park's condition becomes: the last `diagnose.done` is `not_found`, and no `unparked` with a `ruling`, no `diagnose.again` and no `capture.filed` follows it. Title and body are both required; an empty or whitespace-only body is refused. yardd appends to the body the parent's id, `Refs #<issue>` and the parent's `ruled_out` list. The capture ticket is in the parent's repo, kind `task`, internal, tier `normal`, filed by the role. After the capture the parent's position is `diagnose`, run on the list the first diagnosis used, not the `deep` list, once the sighting ends the hold. That brief carries the earlier `ruled_out` list and names the capture ticket and its PR. A capture does not use up `diagnose.again`, and a second `not_found` parks `cause_not_found` again.
 - The quiet close. The clock starts at the later of the time the hold was set and the newest sighting comment; a hold cleared and set again starts over. `days` counts whole days. `base_runs` counts distinct base-branch commits with at least one workflow run on that branch that finished `success` or `failure` since the start. yardd asks GitHub only once `days` are met, at most once a day a ticket, and when the request fails nothing closes on that pass. Both must be met. `base_runs` absent means 0; `quiet_close` absent means no quiet close; `days` is required. A run counts when it finished at or after the start, whenever it was created. The close is asked for once: a ticket with a close request already open keeps it and its reason, and a hold cleared and set again while GitHub is being asked is judged afresh, not closed on the old hold's days and runs. An issue outside the repo's `only_label` fence, or with a `skip_labels` label, is not closed.
 - The reopening. A sighting posted after the quiet close was asked for, on a ticket closed `quiet`, appends `ticket.reopened` and puts the position at `diagnose`, with no hold (of any kind) and no park; one that arrives while the close is still running opens the ticket once the close has finished. A sighting posted before the ticket's `sighting` hold was set does not end that hold. A close of a reopened ticket is judged by its own events: those before `ticket.reopened` are not under way, and the 30 days its saved work keeps run from its latest close. The diagnosis runs on the ordinary list with the earlier `ruled_out` in its brief. Nothing earlier is cleared: a used `diagnose.again` stays used.
+- Closing into another ticket. `yard ticket close <t> --into <open ticket> --note <why>` moves a flake ticket's tests to the target, which tracks them from then on: sightings are noted there and file no new ticket while it is open (identities.md, `ticket close`).
 
 ## 5. After the import: one record, two doors
 
@@ -196,10 +204,32 @@ The spec settles who owns what (section 4.2): yard owns a published ticket's tit
 | Outside comment | Stored in the archive against the ticket. The outside comments one poll finds on one ticket go into one new topic with that ticket set, addressed to the triage role, because a closed topic is shown to nobody. It never enters a job's brief by itself: a role that wants it there writes a note in its own words. Text from outside is data, not instruction (identities.md) |
 | Someone edits an issue yard owns | While the ticket is parked `imported`, an edit to the issue's title or body is taken into the ticket. After triage yard's text is the source: any difference from the text yard last published is overwritten, and the replaced text is kept in the archive as a comment, whoever made the edit, since the API does not say who did. Nothing is lost and the triage role sees it |
 | A report of a vulnerability | Belongs in a private advisory, which is not an issue and which yard never reads. One filed as an issue by mistake is handled by the repo's people; a `skip_labels` label keeps it out of yard from the next poll |
-| Yard to GitHub | On a change to title, body, state, carried labels or milestone, `yardd` writes the issue. A ticket made with `yard ticket new` gets its issue then, unless `--internal`; a ticket made in yard and not `internal` gets an issue on its first publish, closed at once if the ticket has closed. Yard adds and removes only the carried labels: the `only_label` label and labels people added stay. A carried label or the milestone changed on GitHub is put back to yard's value. The issue's body ends with a hidden line holding a random word kept for the ticket, so an issue filed whose number was not recorded is found again by that word, never by its text |
+| Yard to GitHub | On a change to title, body, state, carried labels or milestone, `yardd` writes the issue. A ticket made with `yard ticket new` gets its issue then, unless `--internal`; a ticket made in yard and not `internal` gets an issue on its first publish, closed at once if the ticket has closed and the repo's `close_issue` closes it (repos.md section 2). Yard adds and removes only the carried labels: the `only_label` label and labels people added stay. A carried label or the milestone changed on GitHub is put back to yard's value. The issue's body ends with a hidden line holding a random word kept for the ticket, so an issue filed whose number was not recorded is found again by that word, never by its text |
 | Closed on GitHub by hand | Read as a close request, recorded as made on GitHub by that login; the conductor's close steps run |
+| An issue `close_issue` leaves open | When a ticket closes and the repo's `close_issue` (repos.md section 2) leaves its issue open, the open issue is intended: the close steps post the resolution note and record no `after_merge.issue_closed`, and no sync closes the issue or reads it as a reason to reopen the ticket. That holds for a ticket closed under the key and for the first publish of a ticket already closed. Only an observed `reopened` event on the issue, which is what a person reopening it on purpose produces, could reopen a ticket; an issue that was never closed has none (D-654-1) |
 
 So new work is filed in yard, and GitHub stays the public front door. A role files with `yard ticket new`; a person outside files an issue.
+
+## 5a. Before the move: the roles trial
+
+The coordinator role runs only as activations (roles.md section 3) for 3 days, with no long session. Its charter and brief are yard's (roles.md sections 1 and 3). The person the product answers to reaches it only through the app; attaching to a terminal is break-glass and counts as a failure. The tooling role (switchyard) holds deploys, restarts, drains and recovery while the trial runs.
+
+The model. The trial uses the same model and effort as the long session it replaces, so decision quality is compared on context, not model. The model does not change mid-trial; if quota runs short, the trial stops early and reports its tokens.
+
+It starts when the restart test (t-934) passes, and the fixes for jobs never collected after a stop (t-920) and for slot holds outliving a restart (t-848) are deployed. It may run while Fiber's v1.0.0 ships, since Fiber is on the old tools.
+
+It passes when all of these hold:
+
+| # | Mark | Bar |
+|---|---|---|
+| 1 | Nothing dropped | Every park, topic and post addressed to the coordinator is acted on |
+| 2 | Speed | The median time from park to unpark is no slower than the long session's over the 3 days before |
+| 3 | No break-glass | Nobody attaches to a terminal |
+| 4 | Restart | It survives a deliberate restart of `yardd` mid-activation |
+| 5 | Tokens | Within the role's `max_tokens_per_day`. The cost is reported, not a bar |
+| 6 | Decision quality | The design role judges every ruling and unpark daily and records each miss with `yard miss`, naming the missing context. The same judgement on the long session's 3 days before is the baseline. A brief change during the trial is allowed, and is logged with the miss that caused it |
+
+If it fails, the coordinator returns to a long session, the misses become tickets, and the trial runs again.
 
 ## 6. The trial
 
@@ -253,6 +283,8 @@ Preconditions:
 | The three roles' charters for yard | Section 9 |
 | The old tools' fence, merged | Section 6 |
 | The trial's bars | Section 6 |
+| The roles trial passed | Section 5a |
+| The restart test passes | t-934 |
 | The repo's own blockers for running under yard are merged | Named by the scheduler role at the time |
 
 ## 8. Backing out
@@ -272,7 +304,7 @@ After 14 days with no back-out the old tools are removed by their own PRs (spec 
 
 ## 9. Roles and briefs
 
-Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). The drafts are due before the trial ends, because the trial is where they are tested.
+Roles. Each role needs a charter file for yard (roles.md section 1). A role drafts its own from its current role document: what it is responsible for and what it may decide stay; every command of the old tools is replaced by yard's or dropped. Another role ratifies the draft, and the owner approves its section `## May decide` (roles.md section 1). Five roles move: design, surveyor, flywheel, the coordinator and switchyard. The coordinator's draft is due before the roles trial (section 5a) and the others' before section 6's trial ends, because each trial is where they are tested. After the switch they merge into the three of the Order section, by charter edits under roles.md section 1.
 
 Not every duty has a yard command, and none is needed: deploying the tools, administering a host, keeping guards and allowlists, and reviewing yard's own PRs are done with the role's own tools, and the charter says so. A role's own repo becomes one more configured repo when its tickets move, by this same document.
 
@@ -320,7 +352,7 @@ This section says what is left before the first Fiber ticket runs on yard, and s
 
 ### When
 
-No yard lane on Fiber before Fiber's v1.0.0 release has shipped. Two pipelines merging in a release week is a risk with no gain: the first batch is post-release work. The batch starts on the first day after the release when the rows of "What is left" are done.
+No yard lane on Fiber before Fiber's v1.0.0 release has shipped. Two pipelines merging in a release week is a risk with no gain: the first batch is post-release work. The batch starts on the first day after the release when the rows of "What is left" are done. It is early Fiber 2 work, picked by the product role from tickets the old tools never started.
 
 ### The first batch
 
@@ -333,6 +365,8 @@ Four issues from Fiber's `v1.1` milestone, all `ready-for-agent`, chosen for a s
 | #6069 | A tool-setup eval kit in `research/harness-bench` | No product code |
 | #5913 | Fix the new toolchain's lints | Mechanical, but it touches many files: it runs alone, after the others merge |
 
+The batch is picked again by the product role at the time, because issues listed here may have started or closed.
+
 The old tools keep everything else: tickets marked `needs-plan` or `blocked`, the `area:reviewer` and providers tickets, and any ticket with a ruled route on an existing branch. #6044, a flaky test that fails only on macOS, waits for the second batch, once the Mac host is in: a Linux host can neither reproduce it nor prove a fix. Section 6's "What goes in" rule holds: no ticket a lane of the old tools has started.
 
 The batch passes when, within 7 days of its start, 3 of the 4 have merged under Fiber's unchanged merge rule, with no owner action, no bypass of a rule or guard, no hand repair of a ticket's head, and spend inside the share set for yard below. Section 6's bars for the switch apply as written. A batch that passes widens the trial to `needs-plan` tickets, which take Fiber's planning step first.
@@ -343,7 +377,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 |---|---|
 | `only_label` | `yard`, the label both sides already read. The old tools' ready list skips it too (one filter, the flywheel role's) |
 | `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
-| `failed_test_pattern` | cargo-nextest's failure line, measured from a real failing run before the batch starts. How a local check's failed and flaky tests are read, and the `test_report` that reads them from nextest's JUnit file instead, is repos.md section 2's |
+| `failed_test_pattern`, `passed_test_pattern` | cargo-nextest's failure line and its `PASS` line, measured from a real run before the batch starts. How a local check's failed and flaky tests are read, and the `test_report` that reads them from nextest's JUnit file instead, is repos.md section 2's |
 | `required_checks` | `["CI"]` |
 | `main_checks` | `["CI"]`, with `red_main_holds_merges = false` (order.md section 4 (Whether a red main holds merges)). Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. So a red `CI` on `main` holds no merge, while a ticket that fails only on main's break waits `main_red` and is not sent to a fix round. |
 | Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md section 4 (A red release run holds merges)). A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
@@ -437,7 +471,7 @@ The details:
 | spec.md 4.2 | The import and the pull of outside issues are as this document gives them |
 | contracts.md Store | Tickets gain `labels`, `milestone`, `branch`, `rounds_before`, `imported_label`, `diagnose_first`, `hold`; the ready list leaves out a held ticket; new archive table with a full-text index; decisions gain `ref` |
 | contracts.md Config | `[repos."<owner>/<name>"] labels`, `ci_labels`, `only_label`, `team_logins`; `.export` (`state`); `sighting_logins`, `quiet_close`, `environment_hints`; `.import` (`kind`, `diagnose_first`, `skip_labels`, `default_kind`, `state`, `blockers`, `unmapped_blocker`, `ruling_pattern`, `plan_pattern`); `.docs`; `[github] issue_poll_secs` |
-| contracts.md Events | `parked` reason `imported`; `ticket.reopened`; the close reasons `quiet` and `returned` |
+| `src/conductor/event.rs` | `parked` reason `imported`; `ticket.reopened`; the close reasons `quiet` and `returned` |
 | contracts.md CLI | `yard import github`, `yard export github`, `yard ticket return`, `yard ticket label`, `yard ticket milestone`, `yard ticket hold`, `yard ticket capture`, `yard ticket new --diagnose-first`, `yard archive search`, `yard archive show`; the mark `not-harness:<name>` |
 | briefs | `{{docs}}`; the existing-work paragraph of section 4 |
 

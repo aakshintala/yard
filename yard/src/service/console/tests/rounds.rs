@@ -31,6 +31,7 @@ fn passed(world: &World, id: TicketId, description: Description) {
         questions: Vec::new(),
         description,
         warning: None,
+        node: None,
     };
     append(world, id, &[asked]);
 }
@@ -60,7 +61,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
     // one round of two, 50%, not 100%.
     for (name, payload) in [
         ("fix.done", json!({"findings": [901, 902]})),
-        ("fix.done", json!({})),
+        ("fix.done", json!({"node": "fix_ci"})),
         ("merge.done", json!({})),
     ] {
         world.store.append_event(merged, name, &payload).unwrap();
@@ -82,6 +83,8 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             ],
             "park_moves": [],
             "parks": [],
+            // The CI fix ran at the `fix_ci` node: one round of it.
+            "fix_ci_rounds": 1,
             "waits": [],
             "waits_from": 1_000_000 + DAY,
             "unassisted": {"count": 1, "total": 1},
@@ -112,6 +115,7 @@ fn the_rounds_report_counts_missing_part_notes_per_filer_over_its_window() {
             ],
             "park_moves": [],
             "parks": [],
+            "fix_ci_rounds": 1,
             "waits": [],
             // The window starts before the store did: the wait record
             // starts when the store was made.
@@ -357,8 +361,8 @@ fn the_rounds_report_buckets_tickets_and_splits_a_round_by_its_findings_causes()
     assert_eq!(
         report["parks"],
         json!([
-            {"reason": "ci_failed", "count": 1, "median_secs": 1200, "p90_secs": 1200, "repeat_share": 0},
-            {"reason": "questions", "count": 1, "median_secs": 1800, "p90_secs": 1800, "repeat_share": 0},
+            {"reason": "ci_failed", "count": 1, "median_secs": 1200, "p90_secs": 1200, "repeat_share": 0, "total_secs": 1200},
+            {"reason": "questions", "count": 1, "median_secs": 1800, "p90_secs": 1800, "repeat_share": 0, "total_secs": 1800},
         ])
     );
     assert_eq!(
@@ -407,6 +411,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
             unclaimed: Vec::new(),
             claims: Vec::new(),
             evidence_notes: Vec::new(),
+            node: None,
         };
         append(&world, id, &[fixed]);
     };
@@ -450,6 +455,8 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
                 unquoted: Vec::new(),
                 node: None,
                 warning: None,
+                failed: Vec::new(),
+                refused: Vec::new(),
             }
             .to_row()
         })
@@ -512,6 +519,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
         unclaimed: Vec::new(),
         claims: Vec::new(),
         evidence_notes: Vec::new(),
+        node: None,
     };
     append(&world, id, &[fixed]);
     let holder = holder("box");
@@ -553,6 +561,8 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
                         unquoted: Vec::new(),
                         node: None,
                         warning: None,
+                        failed: Vec::new(),
+                        refused: Vec::new(),
                     }
                     .to_row()
                 })

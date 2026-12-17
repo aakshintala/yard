@@ -1,0 +1,615 @@
+//! Building the adapter, and the reads its port methods share.
+
+use super::*;
+
+impl LiveGitHub {
+    pub fn new(config: LiveConfig, clock: Arc<dyn Clock>, log: CallLog) -> LiveGitHub {
+        let http = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(REQUEST_TIMEOUT))
+            .user_agent("yard")
+            .build()
+            .into();
+        let gated_http = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(GATED_REQUEST_TIMEOUT))
+            .user_agent("yard")
+            .build()
+            .into();
+        LiveGitHub {
+            config,
+            http,
+            gated_http,
+            gated: Cell::new(None),
+            within: Cell::new(None),
+            clock,
+            log,
+            log_failed: Cell::new(false),
+            log_error: RefCell::new(None),
+            warn: Box::new(|message| eprintln!("{message}")),
+            sleep: Box::new(std::thread::sleep),
+            ticket: Cell::new(None),
+            watch: RefCell::new(None),
+            actor: None,
+            cache: TokenCache::default(),
+            patterns: HashMap::new(),
+        }
+    }
+
+    /// Read the failed jobs' logs of each repo of `patterns` with its
+    /// `failed_test_pattern`, as its local check is read.
+    pub fn with_failed_test_patterns(
+        mut self,
+        patterns: HashMap<String, FailedTestPattern>,
+    ) -> LiveGitHub {
+        self.patterns = patterns;
+        self
+    }
+
+    /// Keep installations and tokens in `cache`, which other instances share.
+    pub fn with_cache(mut self, cache: TokenCache) -> LiveGitHub {
+        self.cache = cache;
+        self
+    }
+
+    /// The caches, for one lookup or update: never held across a request.
+    pub(super) fn caches(&self) -> MutexGuard<'_, Caches> {
+        self.cache
+            .0
+            .caches
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Replace how a rate-limit wait is slept, so a test need not wait.
+    pub fn with_sleep(mut self, sleep: Box<dyn Fn(Duration)>) -> LiveGitHub {
+        self.sleep = sleep;
+        self
+    }
+
+    /// Log every call as made for `actor`: the caller of `yard gh-token`.
+    pub fn with_actor(mut self, actor: String) -> LiveGitHub {
+        self.actor = Some(actor);
+        self
+    }
+
+    /// Replace where the call-log warning goes, so a test can read it.
+    pub fn with_warn(mut self, warn: Box<dyn Fn(&str)>) -> LiveGitHub {
+        self.warn = warn;
+        self
+    }
+
+    /// The check runs and the commit statuses on `reference`, a commit or a
+    /// branch: two calls, plus one for each further page of 100, plus one for
+    /// each failed Actions check, to learn its run, attempt and platform.
+    pub(super) fn checks(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
+        self.read_checks(repo, reference, false)
+    }
+
+    /// [`Self::checks`], and with `pending` also one call for each
+    /// unfinished Actions check, for the run and platform an alert names.
+    pub(super) fn read_checks(
+        &self,
+        repo: &str,
+        reference: &str,
+        pending: bool,
+    ) -> Result<Vec<Check>, PortError> {
+        let what = format!("read the checks on {reference}");
+        let mut runs = Vec::new();
+        for page in 1.. {
+            let read: CheckRuns = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/check-runs",
+                    &format!(
+                        "/repos/{repo}/commits/{reference}/check-runs?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.check_runs.len() < PAGE;
+            runs.extend(read.check_runs);
+            if last {
+                break;
+            }
+        }
+        let what = format!("read the statuses on {reference}");
+        let mut statuses = Vec::new();
+        for page in 1.. {
+            let read: CombinedStatus = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    "/repos/{owner}/{repo}/commits/{ref}/status",
+                    &format!(
+                        "/repos/{repo}/commits/{reference}/status?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            let last = read.statuses.len() < PAGE;
+            statuses.extend(read.statuses);
+            if last {
+                break;
+            }
+        }
+        let mut checks = Vec::new();
+        let mut finished_runs: HashMap<i64, Option<String>> = HashMap::new();
+        for run in &runs {
+            let mut state = run.state();
+            let mut conclusion = run.conclusion.clone();
+            let actions = run.app.as_ref().is_some_and(|app| app.slug == ACTIONS);
+            let (run_attempt, platform) = match state {
+                CheckState::Failed if actions => self.job_run(repo, run.id)?,
+                CheckState::Pending if actions => self.job_run(repo, run.id)?,
+                _ => (None, None),
+            };
+            // A job of a finished run has finished, whatever its own status
+            // says: it fails unless its run's conclusion passed it.
+            if state == CheckState::Pending
+                && let Some(attempt) = &run_attempt
+            {
+                let conclusion_of_run = match finished_runs.get(&attempt.run) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let read = self.run_conclusion(repo, attempt.run)?;
+                        finished_runs.insert(attempt.run, read.clone());
+                        read
+                    }
+                };
+                if let Some(ended) = conclusion_of_run {
+                    state = if matches!(ended.as_str(), "success" | "neutral" | "skipped") {
+                        CheckState::Passed
+                    } else {
+                        CheckState::Failed
+                    };
+                    // The verdict came from the run: carry how it ended.
+                    conclusion = Some(ended);
+                }
+            }
+            let (run_attempt, platform) = if state == CheckState::Pending && !pending {
+                (None, None)
+            } else {
+                (run_attempt, platform)
+            };
+            checks.push(Check {
+                name: run.name.clone(),
+                state,
+                run: run_attempt,
+                queued: run.queued(),
+                platform,
+                conclusion,
+            });
+        }
+        let statuses = statuses.iter().map(|status| Check {
+            name: status.context.clone(),
+            state: status.state(),
+            run: None,
+            queued: false,
+            platform: None,
+            // A status is no check run: it never proves a fix.
+            conclusion: None,
+        });
+        Ok(checks.into_iter().chain(statuses).collect())
+    }
+
+    /// The conclusion of Actions run `id`, or `None` while the run has not
+    /// finished. A finished run with no conclusion reads `cancelled`.
+    fn run_conclusion(&self, repo: &str, id: i64) -> Result<Option<String>, PortError> {
+        let what = format!("read Actions run {id}");
+        let run: CiRun = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/runs/{run_id}",
+                &format!("/repos/{repo}/actions/runs/{id}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(finished(&run.status, run.conclusion.as_deref())
+            .then(|| run.conclusion.unwrap_or_else(|| "cancelled".to_string())))
+    }
+
+    /// The run and attempt of the Actions job behind check run `id`, and the
+    /// platform its runner labels name: an Actions check run's id is its
+    /// job's id. `None` when GitHub has no such job.
+    pub(super) fn job_run(
+        &self,
+        repo: &str,
+        id: i64,
+    ) -> Result<(Option<RunAttempt>, Option<String>), PortError> {
+        #[derive(Deserialize)]
+        struct JobRun {
+            run_id: i64,
+            run_attempt: u32,
+            #[serde(default)]
+            labels: Vec<String>,
+        }
+        let what = format!("read Actions job {id}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/actions/jobs/{job_id}",
+            &format!("/repos/{repo}/actions/jobs/{id}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok((None, None));
+        }
+        let job: JobRun = answer.expect_ok(&what)?.json(&what)?;
+        let platform = (!job.labels.is_empty()).then(|| job.labels.join("/"));
+        Ok((
+            Some(RunAttempt {
+                run: job.run_id,
+                attempt: job.run_attempt,
+            }),
+            platform,
+        ))
+    }
+
+    /// Every page of the repo's issues in `state` (`open` or `closed`),
+    /// oldest first; GitHub lists pull requests as issues too, and those are
+    /// left out.
+    pub(super) fn issues(&self, repo: &str, state: &str) -> Result<Vec<Issue>, PortError> {
+        let pairs = [("state", state), ("sort", "created"), ("direction", "asc")];
+        let mut issues: Vec<Issue> = self
+            .list_issues(repo, &pairs, &format!("list the {state} issues"))?
+            .into_iter()
+            .map(|polled| polled.issue)
+            .collect();
+        issues.sort_by_key(|issue| issue.number);
+        Ok(issues)
+    }
+
+    /// Every page of the repo's issues the query `pairs` lists, in the order
+    /// GitHub gives them, pull requests left out.
+    pub(super) fn list_issues(
+        &self,
+        repo: &str,
+        pairs: &[(&str, &str)],
+        what: &str,
+    ) -> Result<Vec<PolledIssue>, PortError> {
+        let listed: Vec<ListedIssue> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/issues",
+            &format!("/repos/{repo}/issues?{}", query(pairs)),
+            what,
+            |page: Vec<ListedIssue>| page,
+        )?;
+        Ok(listed
+            .into_iter()
+            .filter(|issue| issue.pull_request.is_none())
+            .map(ListedIssue::polled)
+            .collect())
+    }
+
+    /// The number of the repo's milestone titled `title`, open or closed;
+    /// made when there is none.
+    pub(super) fn milestone_number(&self, repo: &str, title: &str) -> Result<i64, PortError> {
+        #[derive(Deserialize)]
+        struct Listed {
+            number: i64,
+            title: String,
+        }
+        let listed: Vec<Listed> = self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/milestones",
+            &format!("/repos/{repo}/milestones?{}", query(&[("state", "all")])),
+            "list the milestones",
+            |page: Vec<Listed>| page,
+        )?;
+        if let Some(found) = listed.into_iter().find(|listed| listed.title == title) {
+            return Ok(found.number);
+        }
+        let what = format!("make the milestone {title:?}");
+        let made: Listed = self
+            .call(
+                App::Agents,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/milestones",
+                &format!("/repos/{repo}/milestones"),
+                Some(&json!({ "title": title })),
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(made.number)
+    }
+
+    /// The head of `branch` on the remote, read with the agents App's own
+    /// token: `None` when the branch is not there.
+    pub fn branch_head(&self, repo: &str, branch: &str) -> Result<Option<CommitSha>, PortError> {
+        #[derive(Deserialize)]
+        struct Object {
+            sha: String,
+        }
+        #[derive(Deserialize)]
+        struct Ref {
+            object: Object,
+        }
+        let what = format!("read the head of {branch}");
+        let answer = self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/git/ref/{ref}",
+            &format!("/repos/{repo}/git/ref/heads/{branch}"),
+            None,
+        )?;
+        if answer.status == 404 {
+            return Ok(None);
+        }
+        let found: Ref = answer.expect_ok(&what)?.json(&what)?;
+        Ok(Some(CommitSha(found.object.sha)))
+    }
+
+    /// Every item of a listing, a page of 100 at a time until a short page.
+    /// `path` carries the listing's own query, if any.
+    pub(super) fn every_page<P: DeserializeOwned, T>(
+        &self,
+        repo: &str,
+        route: &'static str,
+        path: &str,
+        what: &str,
+        items: impl Fn(P) -> Vec<T>,
+    ) -> Result<Vec<T>, PortError> {
+        let join = if path.contains('?') { '&' } else { '?' };
+        let mut all = Vec::new();
+        for page in 1.. {
+            let paging = query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())]);
+            let read: P = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    route,
+                    &format!("{path}{join}{paging}"),
+                    None,
+                )?
+                .expect_ok(what)?
+                .json(what)?;
+            let read = items(read);
+            let last = read.len() < PAGE;
+            all.extend(read);
+            if last {
+                break;
+            }
+        }
+        Ok(all)
+    }
+
+    /// The Actions runs on `commit`, every page.
+    pub(super) fn ci_runs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<CiRun>, PortError> {
+        #[derive(Deserialize)]
+        struct Runs {
+            workflow_runs: Vec<CiRun>,
+        }
+        self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/actions/runs",
+            &format!(
+                "/repos/{repo}/actions/runs?{}",
+                query(&[("head_sha", &commit.0)])
+            ),
+            &format!("list the CI runs on {commit}"),
+            |runs: Runs| runs.workflow_runs,
+        )
+    }
+
+    /// Add to `tests` each test the logs of run `run`'s first attempt's
+    /// failed jobs name, read with the repo's `failed_test_pattern`. A job
+    /// whose log names no test, or cannot be had, is named itself, as
+    /// `job:<workflow>/<job>`, so a rerun it passes still sights a flake.
+    pub(super) fn first_attempt_tests(
+        &self,
+        repo: &str,
+        run: &CiRun,
+        tests: &mut Vec<String>,
+    ) -> Result<(), PortError> {
+        for job in self
+            .jobs(repo, run.id, 1)?
+            .iter()
+            // The first attempt has finished: the run is past it or failed.
+            .filter(|job| job.failed(true))
+        {
+            let log = self.call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/jobs/{job_id}/logs",
+                &format!("/repos/{repo}/actions/jobs/{}/logs", job.id),
+                None,
+            )?;
+            let mut names = if log.ok() {
+                self.log_tests(repo, &log.body)
+            } else {
+                Vec::new()
+            };
+            if names.is_empty() && !job.name.is_empty() {
+                names.push(format!("job:{}/{}", run.name, job.name));
+            }
+            for name in names {
+                if !tests.contains(&name) {
+                    tests.push(name);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The tests a CI job log names as failed: with `repo`'s
+    /// `failed_test_pattern`, else the libtest line. GitHub puts a timestamp
+    /// before each line; a pattern is matched against the line without it.
+    pub(super) fn log_tests(&self, repo: &str, log: &str) -> Vec<String> {
+        super::super::log_failed_tests(self.patterns.get(repo), log)
+    }
+
+    /// The jobs of one attempt of an Actions run.
+    pub(super) fn jobs(&self, repo: &str, run: i64, attempt: u32) -> Result<Vec<Job>, PortError> {
+        #[derive(Deserialize)]
+        struct Jobs {
+            jobs: Vec<Job>,
+        }
+        self.every_page(
+            repo,
+            "/repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt_number}/jobs",
+            &format!("/repos/{repo}/actions/runs/{run}/attempts/{attempt}/jobs"),
+            &format!("list the jobs of CI run {run}"),
+            |jobs: Jobs| jobs.jobs,
+        )
+    }
+
+    /// The open PR from the request's branch, if there is one.
+    /// The agents App's own comment on issue or PR `number` whose first line
+    /// is `marker`: its id and text. Reads the comments a page of 100 at a
+    /// time. Only the App's own comment counts: anyone can write a marker, so
+    /// a forged or quoted one is not it.
+    pub(super) fn marked_comment(
+        &self,
+        repo: &str,
+        number: impl Display,
+        marker: &str,
+    ) -> Result<Option<(i64, String)>, PortError> {
+        #[derive(Deserialize)]
+        struct Author {
+            login: String,
+        }
+        #[derive(Deserialize)]
+        struct Comment {
+            #[serde(default)]
+            id: i64,
+            body: Option<String>,
+            user: Option<Author>,
+        }
+        let route = "/repos/{owner}/{repo}/issues/{issue_number}/comments";
+        let path = format!("/repos/{repo}/issues/{number}/comments");
+        let what = format!("read the comments on #{number}");
+        for page in 1.. {
+            let comments: Vec<Comment> = self
+                .call(
+                    App::Agents,
+                    repo,
+                    "GET",
+                    route,
+                    &format!(
+                        "{path}?{}",
+                        query(&[("per_page", &PAGE.to_string()), ("page", &page.to_string())])
+                    ),
+                    None,
+                )?
+                .expect_ok(&what)?
+                .json(&what)?;
+            // The calls above have found the installation, so its login is known.
+            let me = self.login(App::Agents, repo)?;
+            let found = comments.iter().find(|comment| {
+                let mine = comment.user.as_ref().is_some_and(|user| user.login == me);
+                let marked = comment
+                    .body
+                    .as_deref()
+                    .and_then(|text| text.lines().next())
+                    .is_some_and(|line| line == marker);
+                mine && marked
+            });
+            if let Some(comment) = found {
+                return Ok(Some((comment.id, comment.body.clone().unwrap_or_default())));
+            }
+            if comments.len() < PAGE {
+                break;
+            }
+        }
+        Ok(None)
+    }
+
+    /// Comment `body` on issue or PR `number` after `marker`, unless the agents
+    /// App has already commented with `marker` as its first line.
+    pub(super) fn post_once(
+        &self,
+        repo: &str,
+        number: impl Display,
+        marker: &str,
+        body: &str,
+    ) -> Result<(), PortError> {
+        if self.marked_comment(repo, &number, marker)?.is_some() {
+            return Ok(());
+        }
+        self.post_comment(repo, number, &format!("{marker}\n\n{body}"))
+    }
+
+    pub(super) fn post_comment(
+        &self,
+        repo: &str,
+        number: impl Display,
+        text: &str,
+    ) -> Result<(), PortError> {
+        self.call(
+            App::Agents,
+            repo,
+            "POST",
+            "/repos/{owner}/{repo}/issues/{issue_number}/comments",
+            &format!("/repos/{repo}/issues/{number}/comments"),
+            Some(&json!({ "body": text })),
+        )?
+        .expect_ok(&format!("comment on #{number}"))?;
+        Ok(())
+    }
+
+    pub(super) fn find_open_pr(&self, request: &OpenPr) -> Result<Option<PrNumber>, PortError> {
+        let open = self.pulls(&request.repo, &request.branch, "open")?;
+        Ok(open.first().map(|pull| PrNumber(pull.number)))
+    }
+
+    /// The PRs whose head is `branch` in `state`, newest first.
+    pub(super) fn pulls(
+        &self,
+        repo: &str,
+        branch: &str,
+        state: &str,
+    ) -> Result<Vec<Pull>, PortError> {
+        let owner = repo.split('/').next().unwrap_or(repo);
+        let what = format!("look for the {state} PRs from {branch}");
+        let head = format!("{owner}:{branch}");
+        self.call(
+            App::Agents,
+            repo,
+            "GET",
+            "/repos/{owner}/{repo}/pulls",
+            &format!(
+                "/repos/{repo}/pulls?{}",
+                query(&[("state", state), ("head", &head)])
+            ),
+            None,
+        )?
+        .expect_ok(&what)?
+        .json(&what)
+    }
+
+    /// The login `app`'s own comments carry on `repo`. Known once a call as
+    /// `app` on `repo` has made its token.
+    pub(super) fn login(&self, app: App, repo: &str) -> Result<String, PortError> {
+        if let (App::Agents, TokenSource::GhToken { login, .. }) = (app, &self.config.agents) {
+            return Ok(login.clone());
+        }
+        let found = self
+            .caches()
+            .installations
+            .get(&(app, repo.to_string()))
+            .cloned();
+        match found {
+            Some(installation) => Ok(installation.login),
+            None => {
+                self.token(app, repo)?;
+                self.login(app, repo)
+            }
+        }
+    }
+}

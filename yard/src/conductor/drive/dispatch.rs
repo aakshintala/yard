@@ -1,0 +1,722 @@
+//! Running the step a position names.
+
+use super::*;
+
+impl Conductor<'_> {
+    pub(super) fn step(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        pr: Option<&PrRead>,
+    ) -> Result<(), Halt> {
+        // An approved unpark records `push.done` itself, so the push step
+        // that drops the kept head never runs: the next step drops it.
+        if step != Step::Push
+            && let (Some(pushed), Some(worktree)) = (&facts.pushed, &facts.worktree)
+        {
+            self.drop_parked(ticket, worktree, pushed)?;
+        }
+        // The families that wrote the change: a review or verify may not run
+        // on one of them.
+        let authors = self.store.author_families(ticket.id)?;
+        // Each job reads the tier when it launches: a role may have changed it
+        // since this pass started, and a step may launch more than one job.
+        let at = StepRun {
+            step,
+            ticket,
+            run,
+            facts,
+            pr,
+            authors: &authors,
+        };
+        let job_on = |kind, worktree: &Worktree, brief, findings, on: Option<&CommitSha>| {
+            self.step_job(at, kind, worktree, brief, findings, on)
+        };
+        let job = |kind, worktree: &Worktree, brief, findings| {
+            job_on(kind, worktree, brief, findings, None)
+        };
+        // Only the jobs that write to the branch are told of the work on it:
+        // build, diagnose and fix, the repairs of a failed check and of a
+        // conflicting merge of main included, which run as a build or fix job.
+        // They are also the jobs that run the tests, and are told main's
+        // known failing tests (order.md section 4).
+        let writes = match step {
+            Step::Diagnose | Step::Build | Step::Fix => true,
+            Step::Check => facts.check_failed.is_some(),
+            Step::MergeMain => facts.merge_repair.is_some(),
+            _ => false,
+        };
+        let existing = match writes {
+            true => self.existing_work(ticket)?,
+            false => None,
+        };
+        let mut brief = self.brief(ticket, existing.as_deref())?;
+        if writes {
+            brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
+        }
+        let event = match step {
+            Step::Claim => {
+                // The host goes in the record before anything touches its
+                // disk, so a pass that dies here runs again on this host
+                // and finds the worktree it made.
+                let host = &self.host;
+                let events = self.store.events(ticket.id)?;
+                match placed(&events) {
+                    Some(placed) if placed != host => {
+                        return Err(Halt::Error(ConductorError::PlacedElsewhere {
+                            ticket: ticket.id,
+                            placed: placed.to_string(),
+                            host: host.clone(),
+                        }));
+                    }
+                    Some(_) => {}
+                    None => {
+                        let payload = serde_json::json!({ "host": host });
+                        self.store
+                            .append_held(self.held(ticket.id), PLACED, &payload)?;
+                    }
+                }
+                let worktree = match &ticket.branch {
+                    None => self.git.worktree(&ticket.repo, ticket.id)?,
+                    Some(branch) => match self.git.worktree_on(&ticket.repo, ticket.id, branch)? {
+                        Some(worktree) => worktree,
+                        None => return Err(branch_missing(step, branch)),
+                    },
+                };
+                if let MergeMain::Conflict { paths, .. } = self.git.merge_main(&worktree)? {
+                    self.git.abort_merge(&worktree)?;
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::MergeConflict,
+                        seen: format!("merging main conflicts in {}", paths.join(", ")),
+                        logs: Vec::new(),
+                    }));
+                }
+                Event::Claimed {
+                    holder: self.holder.clone(),
+                    worktree,
+                }
+            }
+            Step::Questions => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                let (job, result) = job(JobKind::Questions, worktree, brief, Vec::new())?;
+                let JobOutput::Questions {
+                    questions,
+                    description,
+                    warning,
+                } = result.output
+                else {
+                    return Err(unusable(step, JobKind::Questions, result));
+                };
+                let note = missing_parts_note(ticket, description, self.settings().title_max());
+                let asked = Event::QuestionsAsked {
+                    job,
+                    questions,
+                    description,
+                    warning,
+                    node: self.job_node(ticket, facts, step, Brief::Questions),
+                };
+                // Questions park the ticket. `questions.done` and the park go
+                // in together, so an answer cannot land between them and be
+                // parked over. A missing part of the body parks nothing: the
+                // filer's note goes in with them.
+                let mut events = self.events(ticket.id)?;
+                events.push(asked.clone());
+                let mut rows = vec![asked.to_record().map_err(StoreError::Json)?];
+                let parked = match self.placed_park(ticket, &events) {
+                    Some(mut report) => {
+                        rows.push(self.parked_row(&mut report)?);
+                        Some(report)
+                    }
+                    None => None,
+                };
+                self.store
+                    .append_held_noting(self.held(ticket.id), &rows, note.as_deref())?;
+                return match parked {
+                    Some(report) => Err(Halt::Parked(report)),
+                    None => Ok(()),
+                };
+            }
+            Step::Diagnose => return self.diagnose_step(at, brief),
+            Step::Build => return self.build_step(at, brief),
+            Step::Check => return self.check_step(at, brief),
+            Step::Command => return self.command(ticket, run, facts, brief),
+            // The position parks at a `park` node before any pass runs it.
+            Step::Park => {
+                return Err(Halt::Error(ConductorError::Missing("a park node's reason")));
+            }
+            Step::Push => {
+                let worktree = need(&facts.worktree, "a worktree")?;
+                let head = need(&facts.head, "a commit")?;
+                let read = self.git.workflow_files(worktree)?;
+                let remote = read.remote.as_ref();
+                if self.unrecorded_rebuild(
+                    ticket.id,
+                    worktree,
+                    head,
+                    facts.pushed.as_ref(),
+                    remote,
+                )? {
+                    return Ok(());
+                }
+                if self.worktree_moved(ticket.id, worktree, head)? {
+                    return Ok(());
+                }
+                // No lane or conductor token may push a workflow edit: the
+                // push is held for a role with the `workflows` grant, and a
+                // `permissions:` change asks the owner too.
+                let edits = super::super::workflow_edits(&read.files);
+                if !edits.paths.is_empty() {
+                    let branch = pr_branch(ticket, worktree);
+                    let question = self.store.hold_push(
+                        self.held(ticket.id),
+                        head,
+                        &branch,
+                        remote,
+                        &edits,
+                    )?;
+                    return Err(self.park_held(step, ticket, head, &edits, question, &branch));
+                }
+                // An open PR's body is written again at every push: the
+                // latest fix's blocks and the role decisions recorded since
+                // it was last set. It is set before the push: a body that
+                // fails to set then leaves nothing pushed, so the PR read
+                // does not find a head the record lacks. Idempotent, so a
+                // pass that dies before the event sets it again.
+                // A remote head the head does not hold is rebuilt on by the
+                // push only when it is this ticket's own last push, or merged
+                // with the head when the two have the same first parent;
+                // anyone else's parks (parks.md, "A rewritten pushed head").
+                if let Some(remote) = remote
+                    && facts.pushed.as_ref() != Some(remote)
+                    && !self.git.is_ancestor(worktree, remote, head)?
+                    && !self.siblings(worktree, remote, head)
+                {
+                    return Err(Halt::Park(ParkReport {
+                        step,
+                        reason: ParkReason::HeadMoved,
+                        seen: format!(
+                            "the remote branch is at {}, which this ticket did not push last \
+                             and the head {} does not hold: someone pushed to the branch",
+                            remote.0, head.0
+                        ),
+                        logs: Vec::new(),
+                    }));
+                }
+                self.set_pr_body(ticket, facts)?;
+                // The branch was on the remote when the worktree was made. The
+                // push itself refuses to make it again if it was deleted since.
+                let pushed = self.git.push(worktree, facts.pushed.as_ref());
+                // A branch that put a workflow back to the base branch's
+                // content passes the blob compare and may still be refused
+                // for want of `workflows`: it parks all the same, with no
+                // question, since the content is the base branch's.
+                if let Err(PortError::Failed { message, .. }) = &pushed
+                    && let Some(paths) = super::super::refused_for_workflows(message)
+                {
+                    let edits = super::super::WorkflowEdits {
+                        paths,
+                        ..Default::default()
+                    };
+                    let branch = pr_branch(ticket, worktree);
+                    self.store
+                        .hold_push(self.held(ticket.id), head, &branch, remote, &edits)?;
+                    return Err(self.park_held(step, ticket, head, &edits, None, &branch));
+                }
+                let commit = match (pushed, &ticket.branch) {
+                    (Err(PortError::BranchMissing { .. }), Some(branch)) => {
+                        return Err(branch_missing(step, branch));
+                    }
+                    (pushed, _) => pushed?,
+                };
+                // The push holds no workflow change, so none of
+                // `permissions:`: a question a held push asked the owner is
+                // closed as withdrawn (parks.md section 3b).
+                self.store.withdraw_permissions(ticket.id)?;
+                // A head that rewrote the pushed one went as a rebuilt commit
+                // with its tree. It is recorded first, then the branch moves
+                // to it: a stop between leaves a state the next pass finishes
+                // (`unrecorded_rebuild`).
+                if &commit != head
+                    && let Some(remote) = remote
+                {
+                    let rebuilt = Event::PushRebuilt {
+                        replaced: head.clone(),
+                        remote: remote.clone(),
+                        commit: commit.clone(),
+                    };
+                    self.append(ticket.id, &rebuilt)?;
+                    self.git.move_branch(worktree, head, &commit)?;
+                }
+                // The branch is at the head a held push kept, if any.
+                self.drop_parked(ticket, worktree, &commit)?;
+                Event::Pushed { commit }
+            }
+            Step::OpenPr => {
+                let github = self.github.for_ticket(ticket.id);
+                // The ticket as it is now: the pass's copy may be an edit
+                // behind.
+                let current = self.store.ticket(ticket.id)?;
+                let pr = github.open_pr(&OpenPr {
+                    repo: ticket.repo.clone(),
+                    branch: pr_branch(ticket, need(&facts.worktree, "a worktree")?),
+                    head: need(&facts.pushed, "a pushed commit")?.clone(),
+                    title: self.pr_title(&current, step)?,
+                    body: self.pr_body(&current, None)?,
+                    draft: self.settings().pull_requests().draft,
+                    labels: self.settings().pull_requests().labels.clone(),
+                })?;
+                // `open_pr` sets the body on a PR already open for the branch,
+                // opened before `pr.opened` was recorded or by hand. A role
+                // decision recorded while it ran is not in that body, so the
+                // body is built again and set. Idempotent.
+                // An edit made while it ran is in neither the title nor the
+                // body.
+                let edited = self.store.ticket(ticket.id)?;
+                if edited.revision != current.revision {
+                    github.set_pr_title(&ticket.repo, pr, &self.pr_title(&edited, step)?)?;
+                }
+                if self.has_role_decisions(ticket.id)? || edited.revision != current.revision {
+                    let body = self.pr_body(ticket, None)?;
+                    github.set_pr_body(&ticket.repo, pr, &body)?;
+                }
+                // Reviews before the first push had no PR for their notes.
+                self.post_earlier_notes(ticket, pr)?;
+                Event::PrOpened { pr }
+            }
+            // The position is "run wait-CI" only once the PR read shows every
+            // check green on the pushed commit, so all that is left is to say so.
+            Step::WaitCi => {
+                // A merge of main that a pass made and died before recording
+                // is not in the commit CI ran on: it is recorded first, and
+                // the check, push and CI wait run on it.
+                let worktree = need(&facts.worktree, "a worktree")?;
+                if self.unrecorded_head(ticket.id, worktree, need(&facts.head, "a commit")?)? {
+                    return Ok(());
+                }
+                let commit = need(&facts.pushed, "a pushed commit")?.clone();
+                // A pass that died after GitHub accepted a rerun and before
+                // `wait_ci.rerun` left green checks and no rerun in the
+                // record. `GitHub::past_reruns` only reads: any run already past
+                // its first attempt is the rerun of a pass that died, so it
+                // is recorded now and the pass after it takes the
+                // passed-on-rerun path. A failed run nobody reran is not one.
+                if facts.rerun.as_ref() != Some(&commit) {
+                    let github = self.github.for_ticket(ticket.id);
+                    let Reruns { runs, tests } = github.past_reruns(&ticket.repo, &commit)?;
+                    if !runs.is_empty() {
+                        let event = Event::RerunRequested {
+                            commit,
+                            tests,
+                            checks: Vec::new(),
+                            runs,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Ok(());
+                    }
+                }
+                // The repo's `flake = fail`: CI green only after its rerun
+                // is a failed CI, which parks as a failure after a rerun
+                // does. Its tests are still sighted, once per commit.
+                if facts.rerun.as_ref() == Some(&commit)
+                    && self.settings().flake() == FlakePolicy::Fail
+                {
+                    return self.rerun_pass_parks(ticket, facts, commit);
+                }
+                if facts.rerun.as_ref() == Some(&commit) && !facts.rerun_tests.is_empty() {
+                    let passed = Event::CiPassed {
+                        commit: commit.clone(),
+                    };
+                    let tests = &facts.rerun_tests;
+                    self.flakes_seen(ticket, &commit, tests, Seen::Ci, Some(passed))?;
+                    return Ok(());
+                }
+                Event::CiPassed { commit }
+            }
+            // CI builds the merge with main. When main moved, a rerun cannot
+            // help: merge main and let the check, push and CI wait run on the
+            // merged head, with its own check repair. Only a branch that has
+            // main's head already asks for a rerun.
+            Step::RerunCi => return self.rerun_ci_step(at),
+            // The check, push and CI wait then run on the new head as after
+            // a fix; a clean merge of main asks for no new review or verify,
+            // so a ticket at the merge step goes back to it. A conflict is
+            // left in progress and sent to a fix job, every time. Neither is
+            // counted: a failed repair parks, and `no_progress` and the
+            // spend brake stop a loop.
+            Step::MergeMain => return self.merge_main_step(at, brief),
+            Step::Review => return self.review_step(at, brief),
+            Step::Fix => return self.fix_step(at, brief),
+            Step::Verify => return self.verify_step(at, brief),
+            Step::Merge => {
+                // A merge hold wins over every other rule at merge, the
+                // `fixes_main` pass through a red main included (move.md,
+                // section 3): the ticket keeps its place and waits.
+                self.check_merge_hold(ticket.id)?;
+                // A head that touches the second review's paths waits for
+                // that review or the role's approval; its first sight is
+                // recorded, and the walk then runs the review.
+                if self.check_second_review(ticket.id, facts)? {
+                    return Ok(());
+                }
+                let pr = *need(&facts.pr, "a pull request")?;
+                let head = need(&facts.pushed, "a pushed commit")?;
+                let github = self.github.for_ticket(ticket.id);
+                // A draft PR reaches merge once its last review round ends
+                // with no open finding, its head green on `draft_checks`.
+                // Yard marks it ready with its own credentials; the next pass
+                // expects `required_checks`, so the merge waits on them
+                // (move.md, "Draft pull requests").
+                if self.settings().pull_requests().draft && !facts.marked_ready {
+                    return self.mark_ready(ticket.id, &ticket.repo, pr, facts);
+                }
+                // One merge at a time per repo that sets `merge_check`: the
+                // check and the merge call run under the repo's merge lock,
+                // so no other yard merge lands between them (t-473). A
+                // ticket that finds it held waits, and its next pass reads
+                // main and checks again.
+                let lock = match &self.settings().merge_check() {
+                    Some(_) => Some(self.merge_lock(ticket)?),
+                    None => None,
+                };
+                // The PR's title and body are written, and the commit read,
+                // before the base is read for the check: the two writes can
+                // wait on GitHub, and the base must not move after the read
+                // that the check and the merge are guarded by. Read before
+                // the merge record is begun, so a failed read leaves no
+                // record open.
+                let squash = self.squash(ticket, pr, facts, step)?;
+                let mut checked_base = None;
+                if let Some(command) = &self.settings().merge_check() {
+                    // The merge call guards the PR head only, not the base the
+                    // check read. The base is read before the check and again
+                    // right before the merge call (below); a move in between
+                    // is a wait, and the next pass checks the merge with the
+                    // new base. The sliver after the second read is GitHub's.
+                    let before = github.base_head(&ticket.repo)?;
+                    if !self.merge_check(ticket, run, facts, head, command, step)? {
+                        return Ok(());
+                    }
+                    checked_base = Some(before);
+                }
+                let gate = ReviewGate::of(self.store);
+                {
+                    let Some(_act) = self.gated(&gate, Act::Post, ticket.id, facts)? else {
+                        return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                    };
+                    if self.asked_again(ticket.id, head, facts, false)? {
+                        return Ok(());
+                    }
+                    self.store.record_review_post(
+                        ticket.id,
+                        &ticket.repo,
+                        head,
+                        facts.review_epoch,
+                    )?;
+                    github.post_status(&ticket.repo, head, ReviewStatus::Approved)?;
+                }
+                // A 405 clears on its own often enough (a check still due, main
+                // merged at the same moment, a branch behind under a strict
+                // ruleset) that it is a wait, not a pass error (#172).
+                if let Some(before) = checked_base {
+                    let after = github.base_head(&ticket.repo)?;
+                    if before != after {
+                        let message = "the base branch moved after the merge check; \
+                                       the merge is checked again against it"
+                            .to_string();
+                        let event = Event::MergeRefused {
+                            commit: head.clone(),
+                            message: message.clone(),
+                            count: facts.merge_refusals + 1,
+                        };
+                        self.append(ticket.id, &event)?;
+                        return Err(Halt::Wait(Step::Merge, Wait::MergeRefused(message)));
+                    }
+                }
+                let Some(_act) = self.gated(&gate, Act::Merge, ticket.id, facts)? else {
+                    return Err(Halt::Wait(Step::Merge, Wait::Fenced));
+                };
+                // The status on the head must be the one posted under this
+                // counter; one posted under a lower one, or with none recorded,
+                // is not merged on.
+                if self.asked_again(ticket.id, head, facts, true)? {
+                    return Ok(());
+                }
+                // A lock whose lease ran out may be another's by now: this
+                // pass does not merge, and takes its turn again.
+                if let Some(lock) = &lock
+                    && !lock.renew()?
+                {
+                    let lease = self.settings().merge_lock_lease();
+                    // Nobody else took it: the wait names this ticket, and
+                    // the next pass takes it again.
+                    let holder = self.store.merge_lock_holder(&ticket.repo)?;
+                    return Err(merge_lock_wait(
+                        &ticket.repo,
+                        holder.unwrap_or(ticket.id),
+                        lease,
+                    ));
+                }
+                // The merge check can run for minutes: a hold set while it
+                // ran is read again here. The read and a record that the call
+                // is under way are one transaction, and a hold set after it
+                // is refused until the call ends (however long it takes), so
+                // no hold that was set is passed by the merge.
+                if let Some(hold) = self.store.begin_merge(self.held(ticket.id))? {
+                    return Err(Halt::Wait(Step::Merge, merge_held(&hold)));
+                }
+                // The keeper marks the lock lost when it cannot keep it, and
+                // the call, which can sleep and retry, does not send then,
+                // nor with no more than a request's timeout left on the lease:
+                // the lock is dropped while it is still this ticket's, and
+                // the pass takes its turn again (D-473-3).
+                let merged = match &lock {
+                    Some(lock) => {
+                        github.merge_unless_lost(&ticket.repo, pr, head, &squash, &lock.watch())
+                    }
+                    None => github.merge(&ticket.repo, pr, head, &squash),
+                };
+                if let Err(error) = self.store.end_merge(ticket.id) {
+                    // The record is cleared by the ticket's next claim.
+                    eprintln!("yardd: ending {}'s merge record: {error}", ticket.id);
+                }
+                let commit = self.merge_result(ticket, pr, head, facts, lock.as_ref(), merged)?;
+                // Recorded before the lock goes (t-565).
+                self.append(ticket.id, &Event::Merged { pr, commit })?;
+                drop(lock);
+                return Ok(());
+            }
+            Step::AfterMerge => return self.after_merge(ticket, facts),
+        };
+        Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// [`Self::step`]'s `Diagnose` arm, in its own frame (t-470).
+    fn diagnose_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            ..
+        } = at;
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let brief = self.with_earlier(brief, facts)?;
+        let (job, result) =
+            self.step_job(at, JobKind::Diagnose, worktree, brief, Vec::new(), None)?;
+        let JobOutput::Diagnosis(mut verdict) = result.output else {
+            return Err(unusable(step, JobKind::Diagnose, result));
+        };
+        // A test the diagnosis wrote is read from the worktree, so a
+        // build on another host has it (review-rounds.md, 2e).
+        if let Diagnosis::Confirmed {
+            written: true,
+            test_patch,
+            ..
+        } = &mut verdict
+        {
+            let diff = self.git.worktree_diff(worktree)?;
+            let lines = diff.lines().count();
+            let fault = match lines {
+                0 => Some("said it wrote a test, and the worktree's diff is empty".to_string()),
+                n if n > TEST_PATCH_LINES => Some(format!(
+                    "said it wrote one test, and the worktree's diff is {n} lines, \
+                     more than {TEST_PATCH_LINES}"
+                )),
+                _ => None,
+            };
+            if let Some(fault) = fault {
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!("the diagnose job {fault}"),
+                    logs: vec![result.log],
+                }));
+            }
+            // The test must reach the wip ref, or a build on another
+            // host starts without it.
+            if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
+                let error = failed["error"].as_str().unwrap_or_default();
+                return Err(Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::JobFailed,
+                    seen: format!(
+                        "the diagnose job wrote a test, and saving the worktree failed: {error}"
+                    ),
+                    logs: vec![result.log],
+                }));
+            }
+            *test_patch = Some(diff);
+        }
+        let event = Event::Diagnosed {
+            job,
+            report: result.log,
+            verdict: Some(verdict),
+            node: self.job_node(ticket, facts, step, Brief::Diagnose),
+        };
+        Ok(self.append(ticket.id, &event)?)
+    }
+
+    /// The park `events` place the ticket at, if any. Its own frame, so the
+    /// folded `Facts` is not on [`Self::step`]'s stack.
+    #[inline(never)]
+    fn placed_park(&self, ticket: &Ticket, events: &[Event]) -> Option<ParkReport> {
+        match place(self.shape(ticket), &Facts::fold(events), None).position {
+            Position::Park(report) => Some(report),
+            _ => None,
+        }
+    }
+
+    /// Launch a job of `kind` for [`Self::step`] and wait for it: each job
+    /// reads the tier when it launches, since a role may have changed it
+    /// since this pass started and a step may launch more than one job.
+    /// The name of the `job` node of brief `brief` a result of `step`
+    /// is of: the one the walk stops at, else the pipeline's first of that
+    /// brief (a fix or a repair the merge guard or a failed check sent).
+    pub(super) fn job_node(
+        &self,
+        ticket: &Ticket,
+        facts: &Facts,
+        step: Step,
+        brief: Brief,
+    ) -> Option<String> {
+        let shape = self.shape(ticket);
+        let pipeline = shape.pipeline;
+        pipeline
+            .job_due(shape, facts, step)
+            .filter(|node| node.kind == NodeType::Job(brief))
+            .or_else(|| {
+                pipeline
+                    .nodes
+                    .iter()
+                    .find(|node| node.kind == NodeType::Job(brief))
+            })
+            .map(|node| node.name.clone())
+    }
+
+    pub(super) fn step_job(
+        &self,
+        at: StepRun<'_>,
+        kind: JobKind,
+        worktree: &Worktree,
+        brief: String,
+        findings: Vec<Finding>,
+        on: Option<&CommitSha>,
+    ) -> Result<(JobId, JobResult), Halt> {
+        let spec = self.step_spec(at, kind, worktree, brief, findings)?;
+        self.job(at.step, at.run, &spec, on)
+    }
+
+    /// The spec of the `kind` job [`Self::step_job`] runs.
+    pub(super) fn step_spec(
+        &self,
+        at: StepRun<'_>,
+        kind: JobKind,
+        worktree: &Worktree,
+        brief: String,
+        findings: Vec<Finding>,
+    ) -> Result<JobSpec, Halt> {
+        let StepRun {
+            step,
+            ticket,
+            facts,
+            authors,
+            ..
+        } = at;
+        Ok(JobSpec {
+            models: None,
+            command: None,
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            builds: None,
+            token: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind,
+            worktree: worktree.path.clone(),
+            brief,
+            revision: ticket.revision,
+            findings,
+            authors: authors.to_vec(),
+            builder: None,
+            // A diagnosis a role ran again walks the `deep` list
+            // (review-rounds.md, section 2b; D-155-1); one after a
+            // capture or a reopen walks the ordinary one (move.md, 4a).
+            tier: match (kind, facts.diagnose_deep) {
+                (JobKind::Diagnose, true) => Tier::Deep,
+                _ => self.tier(ticket.id, step)?,
+            },
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            lane: Default::default(),
+            token_limit: None,
+            slot: None,
+        })
+    }
+
+    /// The `workflow_edit` park of a held push, after keeping its `head` in
+    /// yardd's own clone as the parked ref of `branch` (parks.md section 3b,
+    /// D-816-1). A head the clone could not keep is recorded as
+    /// `parked_save.failed` and the park stands; only the store failing
+    /// halts the pass otherwise. Out of `step`, whose frame is at its limit.
+    fn park_held(
+        &self,
+        step: Step,
+        ticket: &Ticket,
+        head: &CommitSha,
+        edits: &super::super::WorkflowEdits,
+        question: Option<i64>,
+        branch: &str,
+    ) -> Halt {
+        let kept = match self.keep_head(ticket, head, branch) {
+            Ok(kept) => kept,
+            Err(halt) => return halt,
+        };
+        Halt::Park(workflow_edit(step, head, edits, question, branch, kept))
+    }
+
+    /// Keep `head` in yardd's clone under the parked ref of `branch`: the
+    /// clone's path, or the error that kept it out, recorded as
+    /// `parked_save.failed` (the park stands either way). Only the store
+    /// failing is a `Halt`.
+    pub(super) fn keep_head(
+        &self,
+        ticket: &Ticket,
+        head: &CommitSha,
+        branch: &str,
+    ) -> Result<Result<PathBuf, String>, Halt> {
+        match self.git.save_parked(&ticket.repo, ticket.id, head, branch) {
+            Ok(clone) => Ok(Ok(clone)),
+            Err(error) => {
+                let error = error.to_string();
+                let payload =
+                    serde_json::json!({ "commit": head.0, "branch": branch, "error": error });
+                self.store.append_held(
+                    self.held(ticket.id),
+                    crate::store::PARKED_SAVE_FAILED,
+                    &payload,
+                )?;
+                Ok(Err(error))
+            }
+        }
+    }
+
+    /// Drop the head a held push kept for the lane's branch once the branch
+    /// is at `commit` (D-816-1).
+    fn drop_parked(
+        &self,
+        ticket: &Ticket,
+        lane: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<(), Halt> {
+        let branch = pr_branch(ticket, lane);
+        Ok(self
+            .git
+            .delete_parked(&ticket.repo, &branch, Some(commit))?)
+    }
+}

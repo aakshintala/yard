@@ -1,3 +1,9 @@
+//! The `yard ticket` and `yard commitment` commands: create, show, mark, hold,
+//! set and list tickets, their waits and holds, `ready`, `flake list`, and the
+//! lines they print.
+//!
+//! Edit it for: A change to what a ticket command does or prints.
+
 use super::*;
 
 pub(super) fn commitment_command(
@@ -117,6 +123,11 @@ pub(super) fn ticket_command(
                 let names: Vec<&str> = config.repos.keys().map(String::as_str).collect();
                 return Err(CliError::NewTicketRepo(new.repo.clone(), names.join(", ")));
             }
+            // The host mark's refusals read the workers yardd hears
+            // (identities.md section 3): yardd files it and sets the mark.
+            if new.host.is_some() {
+                return Err(CliError::NeedsService("ticket new --host"));
+            }
             no_blank_label(&new.labels)?;
             title_fits(&new.title, config)?;
             let body = read_body(new.body_file.as_deref(), stdin)?.unwrap_or_default();
@@ -134,7 +145,7 @@ pub(super) fn ticket_command(
                 diagnose_first: new.diagnose_first,
                 ..Moved::default()
             };
-            let ticket = store.atomically(|| {
+            let ticket = store.joined(|| {
                 let ticket = store.new_ticket_moved_by(new.by.as_deref(), &fields, &moved)?;
                 let by = new.by.as_deref().unwrap_or(UNKNOWN_FILER);
                 if let Some(level) = new.priority {
@@ -154,8 +165,8 @@ pub(super) fn ticket_command(
             let text = ticket_line(&ticket);
             Output::new(ticket, text)
         }
-        TicketCommand::Show { ticket } => show(store, *ticket),
-        TicketCommand::Template { repo } => {
+        TicketCommand::Show(TicketShowArgs { ticket }) => show(store, *ticket),
+        TicketCommand::Template(TicketTemplateArgs { repo }) => {
             if let Some(repo) = repo
                 .as_ref()
                 .filter(|repo| !config.repos.contains_key(*repo))
@@ -169,23 +180,23 @@ pub(super) fn ticket_command(
                 text.trim_end().to_string(),
             )
         }
-        TicketCommand::List { label, milestone } => {
+        TicketCommand::List(TicketListArgs { label, milestone }) => {
             tickets(store.list_tickets_where(label, milestone.as_deref())?)
         }
-        TicketCommand::Label {
+        TicketCommand::Label(TicketLabelArgs {
             ticket,
             label,
             remove,
-        } => {
+        }) => {
             if label.trim().is_empty() {
                 return Err(CliError::Usage("the label is blank".to_string()));
             }
             store.label(*ticket, label, *remove)?;
             show(store, *ticket)
         }
-        TicketCommand::Milestone {
+        TicketCommand::Milestone(TicketMilestoneArgs {
             ticket, milestone, ..
-        } => {
+        }) => {
             store.set_milestone(*ticket, milestone.as_deref())?;
             show(store, *ticket)
         }
@@ -211,12 +222,12 @@ pub(super) fn ticket_command(
             hold(store, *ticket, until.as_deref(), *sighting, issue, *clear)?;
             show(store, *ticket)
         }
-        TicketCommand::Capture {
+        TicketCommand::Capture(TicketCaptureArgs {
             ticket,
             title,
             body_file,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             if title.trim().is_empty() {
                 return Err(CliError::Usage("the title is blank".to_string()));
@@ -255,12 +266,12 @@ pub(super) fn ticket_command(
             );
             Output::new(capture, text)
         }
-        TicketCommand::Place {
+        TicketCommand::Place(TicketPlaceArgs {
             ticket,
             node,
             decision,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             let read = store.ticket(*ticket)?;
             if read.state == crate::store::TicketState::Closed {
@@ -298,18 +309,32 @@ pub(super) fn ticket_command(
             &store.started()?,
             &store.milestone_order()?,
         ),
-        TicketCommand::Return { .. } => Err(CliError::NeedsService("ticket return")),
-        TicketCommand::Close { ticket, note, by } => {
+        TicketCommand::Return(_) => Err(CliError::NeedsService("ticket return")),
+        TicketCommand::Close(TicketCloseArgs {
+            ticket,
+            note,
+            into,
+            by,
+        }) => {
             let event = Event::CloseRequested {
                 reason: note.clone(),
                 by: named(by)?.to_string(),
             };
             let (name, payload) = event.to_row()?;
-            let row = store.request_close_checked(*ticket, &name, &payload, guard)?;
-            let text = format!("{ticket} close requested; the next `yard run {ticket}` closes it");
-            Output::new(row, text)
+            // With nothing on a host or GitHub to save or close, the close is
+            // done here; otherwise yardd's next pass does it, lane or no lane
+            // (D-830-1).
+            match store.close_or_request(*ticket, *into, &name, &payload, guard)? {
+                crate::store::CloseDone::Closed { row, .. } => {
+                    Output::new(row, format!("{ticket} closed"))
+                }
+                crate::store::CloseDone::Requested(row) => {
+                    let text = format!("{ticket} close requested; yardd's next pass closes it");
+                    Output::new(row, text)
+                }
+            }
         }
-        TicketCommand::Tier { ticket, tier, by } => {
+        TicketCommand::Tier(TicketTierArgs { ticket, tier, by }) => {
             let by = named(by)?;
             let row = store.set_tier(*ticket, *tier, by)?;
             let text = format!("{ticket} tier set to {tier} by {by}");
@@ -379,23 +404,23 @@ pub(super) fn ticket_command(
             );
             Output::new(row, text)
         }
-        TicketCommand::Priority {
+        TicketCommand::Priority(TicketPriorityArgs {
             ticket,
             level,
             why,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             let row = store.set_priority(*ticket, *level, by, why.as_deref())?;
             let text = format!("{ticket} priority set to {level} by {by}");
             Output::new(row, text)
         }
-        TicketCommand::FixesMain {
+        TicketCommand::FixesMain(TicketFixesMainArgs {
             ticket,
             clear,
             why,
             by,
-        } => {
+        }) => {
             let by = named(by)?;
             let row = store.set_fixes_main(*ticket, !*clear, by, why.as_deref())?;
             let text = match clear {
@@ -407,11 +432,11 @@ pub(super) fn ticket_command(
         // Whether the host lists the repo and takes outside text is known
         // to yardd only.
         TicketCommand::Mark(MarkArgs { .. }) => Err(CliError::NeedsService("ticket mark")),
-        TicketCommand::Block { ticket, by } => {
+        TicketCommand::Block(TicketBlockArgs { ticket, by }) => {
             store.block(*ticket, *by)?;
             show(store, *ticket)
         }
-        TicketCommand::Unblock { ticket, by } => {
+        TicketCommand::Unblock(TicketUnblockArgs { ticket, by }) => {
             store.unblock(*ticket, *by)?;
             show(store, *ticket)
         }
@@ -478,31 +503,6 @@ pub(super) fn run_pass(
             unread.join(", ")
         );
     }
-    let main_checks = env
-        .config
-        .repos
-        .get(&repo)
-        .map(|repo| repo.main_checks.clone())
-        .unwrap_or_default();
-    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
-        match env.config.repos.get(&repo) {
-            Some(repo) => (
-                repo.deep_paths.clone(),
-                repo.ci_start(),
-                repo.required_checks.clone(),
-                repo.environment_hints.clone(),
-                repo.docs.clone(),
-                repo.merge_measure(),
-            ),
-            None => (
-                Vec::new(),
-                crate::config::Repo::default_ci_start(),
-                Vec::new(),
-                Vec::new(),
-                crate::config::Docs::default(),
-                crate::config::MergeMeasure::default(),
-            ),
-        };
     let store = env.store;
     let issued = move |word: &str| {
         !matches!(
@@ -521,65 +521,11 @@ pub(super) fn run_pass(
         github: &github,
         jobs: env.jobs,
         git: env.git,
-        config: conductor::Config {
-            holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
-            host: host.to_string(),
-            lease: env.config.lease(),
-            passes: env.config.jobs.state.join("passes"),
-            deep_paths,
-            ci_start,
-            required_checks,
-            main_checks,
-            waits: env.config.waits,
-            quota: env.config.quota.clone(),
-            models: env.config.models.clone(),
-            environment_hints,
-            docs,
-            merge,
-            receipt_days: env
-                .config
-                .repos
-                .get(&repo)
-                .map_or(0, |repo| repo.receipt_days),
-            pipelines: env.config.repo_pipelines(&repo),
-            merge_check: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.merge_check.clone()),
-            migrations: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.migrations.clone()),
-            merge_lock_lease: env.config.merge_lock_lease(),
-            pull_requests: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.pull_requests.clone())
-                .unwrap_or_default(),
-            check_timeout: env.config.repos.get(&repo).map_or_else(
-                || env.config.check_timeout(),
-                |repo| env.config.repo_check_timeout(repo),
-            ),
-            pr_template: env.config.templates.pr(&repo).clone(),
-            briefs: env.config.briefs_for(&repo),
-            title_max: env.config.tickets.title_max,
-            dispatch_stop_after: env.config.dispatch_stop_after,
-            failed_test_pattern: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.failed_test_pattern.clone()),
-            second_review: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.second_review_gate()),
-            limits: crate::settings::in_force(env.config, env.store)
-                .map_or(env.config.limits, |now| now.limits),
-        },
+        holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
+        host: host.to_string(),
+        passes: env.config.jobs.state.join("passes"),
+        repo,
+        config: crate::conductor::settings::in_force(env.config, env.store)?,
     };
     outcome(&conductor.run(ticket)?)
 }
@@ -625,6 +571,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
         Wait::MergeRefused(message) => format!("GitHub refused the merge: {message}"),
         Wait::MergeHeld(held) => format!("a merge hold, {held}"),
         Wait::SecondReview(why) => format!("a second review, {why}"),
+        Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
@@ -1087,7 +1034,7 @@ pub(super) fn tickets(tickets: Vec<Ticket>) -> Result<Output, CliError> {
     Output::new(tickets, text)
 }
 
-pub(super) fn ticket_line(ticket: &Ticket) -> String {
+pub(crate) fn ticket_line(ticket: &Ticket) -> String {
     let state = word(&ticket.state).unwrap_or_default();
     let kind = word(&ticket.kind).unwrap_or_default();
     let (id, repo, title) = (ticket.id, &ticket.repo, &ticket.title);

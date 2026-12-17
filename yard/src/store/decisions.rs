@@ -1,4 +1,9 @@
 //! Decisions on a ticket: what its resolution note states.
+//!
+//! Holds: Decisions on a ticket (`D-<ticket>-<n>`), owner answer or team
+//! decision.
+//!
+//! Edit it for: What the resolution note states.
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -45,7 +50,7 @@ pub fn round_limit_acknowledgement(
 
 /// The reason of the park an unpark would release: the last `parked` after
 /// the last release.
-fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
+pub(super) fn open_park(rows: &[EventRow]) -> Option<ParkReason> {
     open_park_report(rows).map(|report| report.reason)
 }
 
@@ -102,6 +107,22 @@ fn ruling_needed(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> 
             reason: format!(
                 "{ticket} is parked {}: a role rules to release it, with `yard unpark --ruling`",
                 text(&reason)?
+            ),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse an unpark of a `questions` park: `yard answer` releases it
+/// (parks.md), and an unpark leaves the questions unanswered, so the ticket
+/// parks again on them at once.
+fn refuse_questions_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), StoreError> {
+    match open_park(rows) {
+        Some(ParkReason::Questions) => Err(StoreError::Refused {
+            ticket,
+            reason: format!(
+                "{ticket} is parked questions: an unpark leaves them unanswered and it parks \
+                 again at once; answer them with `yard answer {ticket} --text-file <file>`"
             ),
         }),
         _ => Ok(()),
@@ -339,6 +360,7 @@ impl Store {
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
         refuse_spent_retry(ticket, by, &rows)?;
+        refuse_questions_park(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -481,6 +503,7 @@ impl Store {
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
+        refuse_questions_park(ticket, &rows)?;
         if recheck {
             recheck_refusal(ticket, &rows)?;
         }
@@ -1032,6 +1055,7 @@ mod tests {
                 questions: Vec::new(),
                 description: Default::default(),
                 warning: None,
+                node: None,
             };
             let (name, payload) = asked.to_row().unwrap();
             store.append_event(id, &name, &payload).unwrap();
@@ -1243,6 +1267,8 @@ mod tests {
             open: findings.clone(),
             surveyor: findings.clone(),
             causes: [(findings[1], Cause::Implementation)].into_iter().collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1308,6 +1334,8 @@ mod tests {
                 .iter()
                 .map(|id| (*id, Cause::Implementation))
                 .collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = verified.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();
@@ -1353,6 +1381,8 @@ mod tests {
                 .iter()
                 .map(|id| (*id, crate::store::Cause::Implementation))
                 .collect(),
+            failed: Vec::new(),
+            refused: Vec::new(),
         };
         let (name, payload) = causes.to_row().unwrap();
         store.append_event(id, &name, &payload).unwrap();

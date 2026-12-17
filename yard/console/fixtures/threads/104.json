@@ -16,11 +16,10 @@
   "last_at": 1796214800000,
   "last_from": "yardd",
   "last_id": 105,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [
     "owner"
   ],
@@ -33,10 +32,9 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "flywheel wants to run Bash",
       "id": 104,
       "kind": "permission",
       "permission": {
@@ -58,6 +56,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "flywheel wants to run Bash\n\nflywheel says: CI needs the cache cleared.\n\ngh cache delete --all",
@@ -70,10 +69,9 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Not answered",
       "id": 105,
       "kind": "closed",
       "picked_up": [],
@@ -81,6 +79,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "yardd",
       "tags": [],
       "text": "Not answered",
@@ -88,10 +87,12 @@
     }
   ],
   "question": null,
+  "refs": [],
   "reading": [],
   "repliers": [],
   "replies": 1,
   "root_more": false,
+  "root_files": [],
   "root_tags": [],
   "root_text": "flywheel wants to run Bash\n\nflywheel says: CI needs the cache cleared.\n\ngh cache delete --all",
   "sightings_7d": null,
@@ -104,6 +105,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "flywheel wants to run Bash",
   "to": "owner",
   "triage_note": false,

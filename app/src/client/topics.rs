@@ -1,5 +1,7 @@
 //! `GET /api/topics` in started order: a channel's threads, open and done (console-api.md,
 //! Amendment 2026-12-05 (5) and 2026-12-06 (10)); and `POST /api/topics`, which starts a thread.
+//!
+//! [`start`] sends its JSON body as `Method::Json`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -58,6 +60,21 @@ pub struct Page {
     /// Pass as `before` for the page of older threads; none on the last.
     #[serde(default)]
     pub next_before: Option<i64>,
+    /// On a role's Direct page, the standing topic with the owner (console-api.md, `GET
+    /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
+    #[serde(default)]
+    pub standing: Option<u64>,
+    /// A channel's unread threads over every page (console-api.md, `GET /api/topics`); none
+    /// from a console that does not say, and on a read that is not a channel's.
+    #[serde(default)]
+    pub unread: Option<Unread>,
+}
+
+/// The unread threads of a whole channel: how many, and the root of the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Unread {
+    pub count: u32,
+    pub oldest: Option<u64>,
 }
 
 /// One thread as an entry draws it.
@@ -65,7 +82,7 @@ pub struct Page {
 pub struct Row {
     pub id: u64,
     pub title: String,
-    /// `open` or `closed`: a closed thread is drawn as Done.
+    /// `open` or `closed`. The app draws both alike: threads never close in it (app.md).
     pub state: String,
     /// When it started, in milliseconds since 1970 UTC.
     pub at: i64,
@@ -81,6 +98,9 @@ pub struct Row {
     pub root_text: String,
     #[serde(default)]
     pub root_more: bool,
+    /// The root's files, in the shape of a post's (console-api.md, `topics[].root_files`).
+    #[serde(default)]
+    pub root_files: Vec<super::files::File>,
     /// Up to three roles that replied, the latest first.
     #[serde(default)]
     pub repliers: Vec<String>,
@@ -89,19 +109,22 @@ pub struct Row {
 }
 
 impl Row {
-    pub fn done(&self) -> bool {
-        self.state == "closed"
-    }
-
-    /// The owner owes in it: never once it is done.
+    /// The owner owes in it.
     pub fn needs_you(&self) -> bool {
-        !self.done() && self.owes.iter().any(|o| o == "owner")
+        self.owes.iter().any(|o| o == "owner")
     }
 
-    /// It holds posts the owner has not seen: never once it is done.
+    /// It holds posts the owner has not seen.
     pub fn new_replies(&self) -> bool {
-        !self.done() && self.unread
+        self.unread
     }
+}
+
+/// `POST <origin>/api/seen?in=<within>`: marks every thread in a channel or role's page read.
+/// `within` is a work's slug, `general`, or `role:<name>`.
+pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in={}", escape(within));
+    picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
 }
 
 /// `to` of a new thread: one role, or several.
@@ -136,7 +159,6 @@ impl NewThread {
             "work": self.work,
             "to": to,
             "tags": self.tags,
-            "cc": self.cc,
             "files": self.files,
         })
     }
@@ -173,7 +195,7 @@ mod tests {
         );
         let ids: Vec<u64> = page.topics.iter().map(|t| t.id).collect();
         assert_eq!(ids, [10, 75, 80, 85]);
-        assert!(page.topics[2].done());
+        assert_eq!(page.topics[2].state, "closed");
         assert_eq!(page.next_before, None);
     }
 
@@ -197,13 +219,13 @@ mod tests {
     }
 
     #[test]
-    fn a_done_thread_is_never_unread_and_never_needs_you() {
+    fn a_closed_thread_still_needs_you_and_holds_unread_posts() {
         let mut row: Row = serde_json::from_value(json!({
             "id": 1, "title": "t", "state": "closed", "at": 0, "last_at": 0,
             "owes": ["owner"], "unread": true
         }))
         .unwrap();
-        assert!(!row.needs_you() && !row.new_replies());
+        assert!(row.needs_you() && row.new_replies());
         row.state = "open".into();
         assert!(row.needs_you() && row.new_replies());
     }
@@ -223,7 +245,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&written[0].2).unwrap();
         assert_eq!(
             body,
-            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": [], "files": []})
+            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "files": []})
         );
         fake.answer_writes(
             400,

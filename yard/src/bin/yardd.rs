@@ -1,4 +1,8 @@
 //! `yardd`: the yard service. See `yard::service`.
+//!
+//! Holds: The `yardd` binary's entry.
+//!
+//! Edit it for: What `yardd` starts.
 
 #![deny(
     clippy::unwrap_used,
@@ -24,7 +28,12 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "yardd: {error}");
-            ExitCode::FAILURE
+            match error {
+                yard::service::ServiceError::QuickCheck(_) => {
+                    ExitCode::from(yard::service::quick_check::EXIT)
+                }
+                _ => ExitCode::FAILURE,
+            }
         }
     }
 }

@@ -1,0 +1,1164 @@
+//! Reading main's CI: a red main, its alerts and checks, and the tickets it
+//! holds.
+
+use super::*;
+
+/// Main reads as `ci` says; no pass is ever launched.
+struct Main {
+    ci: Mutex<BaseCi>,
+    /// Reading main's failed checks fails while this is set.
+    down: Mutex<bool>,
+}
+
+impl Lanes for Main {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(*self.ci.lock().unwrap())
+    }
+
+    fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
+        if *self.down.lock().unwrap() {
+            return Err(ConductorError::Port(crate::ports::PortError::Failed {
+                port: "github",
+                message: "502".to_string(),
+            }));
+        }
+        Ok(vec![crate::ports::github::Check {
+            name: "test".to_string(),
+            state: crate::ports::github::CheckState::Failed,
+            run: Some(crate::ports::github::RunAttempt { run: 7, attempt: 1 }),
+            queued: false,
+            platform: Some("macos-14".to_string()),
+            conclusion: crate::ports::github::CheckState::Failed.conclusion(),
+        }])
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// Records each repo's `sync_issues` call and whether it polled.
+struct Syncing {
+    calls: Mutex<Vec<(String, bool)>>,
+}
+
+impl Syncing {
+    fn polls(&self) -> Vec<bool> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, poll)| *poll)
+            .collect()
+    }
+}
+
+impl Lanes for Syncing {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        self.calls.lock().unwrap().push((repo.to_string(), poll));
+        Ok(())
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// The switch pauses launching and restarts `yardd` with the fence off
+/// before its import (INSTALL.md, "The switch"): a tick while paused
+/// must not poll, or the poll makes the tickets the import then skips.
+#[test]
+fn no_issue_is_polled_while_launching_is_paused() {
+    let (config, _dir) = config("paused-poll");
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Syncing {
+        calls: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().paused = true;
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
+    dispatcher.tick().unwrap();
+    assert_eq!(lanes.polls(), [false, false]);
+    // A resume lets the first tick poll, as the first tick of a start does.
+    shared.lock().paused = false;
+    dispatcher.tick().unwrap();
+    assert_eq!(lanes.polls().last(), Some(&true));
+}
+
+/// A repo paused on its own (settings.md, "A pause for one repo") imports
+/// no issue while another repo's are polled; its resume polls it.
+#[test]
+fn a_paused_repo_imports_no_issue_while_another_repo_does() {
+    let (mut config, _dir) = config("paused-repo-poll");
+    let other = config.repos.values().next().unwrap().clone();
+    config.repos.insert("example/other".to_string(), other);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Syncing {
+        calls: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().paused_repos.insert(
+        "example/other".to_string(),
+        crate::store::Pause {
+            by: "owner".to_string(),
+            reason: None,
+            since: Timestamp(1_000),
+        },
+    );
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    let polled = |repo: &str| -> Vec<bool> {
+        let calls = lanes.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(on, _)| on == repo)
+            .map(|(_, poll)| *poll)
+            .collect()
+    };
+    let own = config
+        .repos
+        .keys()
+        .find(|repo| *repo != "example/other")
+        .unwrap();
+    assert_eq!(polled(own), [true]);
+    assert_eq!(polled("example/other"), [false]);
+    shared.lock().paused_repos.clear();
+    dispatcher.tick().unwrap();
+    assert_eq!(polled("example/other"), [false, true]);
+}
+
+/// Pauses `victim` as it syncs the first repo, as an operator's `yard
+/// pause --repo` landing while an earlier repo's sync is slow.
+struct PausesLater {
+    inner: Syncing,
+    shared: Arc<Shared>,
+    victim: String,
+}
+
+impl Lanes for PausesLater {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        self.inner.pass(id, shared)
+    }
+
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+        self.inner.main_ci(repo)
+    }
+
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        if repo != self.victim {
+            self.shared.lock().paused_repos.insert(
+                self.victim.clone(),
+                crate::store::Pause {
+                    by: "owner".to_string(),
+                    reason: None,
+                    since: Timestamp(1_000),
+                },
+            );
+        }
+        self.inner.sync_issues(repo, poll)
+    }
+
+    fn adopt(
+        &self,
+        id: TicketId,
+        a: &str,
+        b: &str,
+        c: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        self.inner.adopt(id, a, b, c)
+    }
+}
+
+/// A repo paused while an earlier repo is syncing is not polled in the same
+/// tick: the pause is read at each repo, not once before the loop.
+#[test]
+fn a_repo_paused_during_an_earlier_repos_sync_is_not_polled() {
+    let (mut config, _dir) = config("paused-mid-sync");
+    let other = config.repos.values().next().unwrap().clone();
+    config.repos.insert("zzz/later".to_string(), other);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let shared = Arc::new(Shared::new(1));
+    let lanes = Arc::new(PausesLater {
+        inner: Syncing {
+            calls: Mutex::new(Vec::new()),
+        },
+        shared: shared.clone(),
+        victim: "zzz/later".to_string(),
+    });
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    let calls = lanes.inner.calls.lock().unwrap();
+    let later = calls.iter().find(|(repo, _)| repo == "zzz/later").unwrap();
+    assert!(!later.1, "the later repo was polled after its pause landed");
+}
+
+/// A dispatcher over `config` whose main reads as `main` says, and the
+/// state it marks red.
+fn on_main(config: &Config, clock: &Arc<dyn Clock>, main: &Arc<Main>) -> (Dispatcher, Arc<Shared>) {
+    let shared = Arc::new(Shared::new(1));
+    let dispatcher = Dispatcher::new(config.clone(), clock.clone(), main.clone(), shared.clone());
+    (dispatcher.unwrap(), shared)
+}
+
+/// Every change of a main in `store`: whether red, and when.
+fn changes(store: &Store) -> Vec<(bool, i64)> {
+    let all = store.main_changes_since(Timestamp(0)).unwrap();
+    all.iter().map(|change| (change.red, change.at.0)).collect()
+}
+
+#[test]
+fn a_red_main_is_recorded_once_and_its_record_survives_a_restart() {
+    let (config, _dir) = config("red-main");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    dispatcher.tick().unwrap();
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    assert!(shared.lock().red.contains(&repo));
+    drop(dispatcher);
+
+    // A restart forgets the red state in memory, not the record.
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    assert!(shared.lock().red.is_empty());
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    assert_eq!(changes(&store), [(true, 1_000)]);
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    assert_eq!(changes(&store), [(true, 1_000)], "red read again");
+    *main.ci.lock().unwrap() = BaseCi::Green;
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    assert!(shared.lock().red.is_empty());
+    assert_eq!(changes(&store), [(true, 1_000), (false, 4_000)]);
+}
+
+/// parks.md P2: a red main with a ticket waiting opens `main:<repo>`,
+/// naming main's failed checks; flywheel gets one alert after
+/// `alert_after_minutes` and one note when main is green.
+#[test]
+fn a_red_main_alerts_flywheel_once_naming_its_failed_checks_and_a_note_clears_it() {
+    use crate::store::{PostFilter, PostKind};
+
+    let (config, _dir) = config("red-main-wait");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("t", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    // Main is red and the ticket waits on it, as a held merge does,
+    // which opens the condition; the next tick names the failed checks.
+    shared.lock().paused = true;
+    dispatcher.tick().unwrap();
+    store.condition_hold(&format!("main:{repo}"), id).unwrap();
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].name, format!("main:{repo}"));
+    assert_eq!(open[0].role, "flywheel");
+    assert_eq!(open[0].tickets, [id]);
+    let lines = store.factory_lines(None).unwrap();
+    let failed = "Failed: test (run 7 on macos-14).";
+    assert!(
+        lines.contains(&format!("main {repo}: red; {failed}")),
+        "{lines:?}"
+    );
+    assert!(
+        lines.contains(&format!(
+            "wait main:{repo} for flywheel: 1 tickets, 0 min; {failed}"
+        )),
+        "{lines:?}"
+    );
+
+    let posts = |kind| {
+        store
+            .read_posts(&PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(kind),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .map(|post| post.body)
+            .collect::<Vec<_>>()
+    };
+    fake.advance(Duration::from_secs(29 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(posts(PostKind::Alert), Vec::<String>::new());
+    fake.advance(Duration::from_secs(2 * 60));
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    let alerts = posts(PostKind::Alert);
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains(failed), "{alerts:?}");
+    assert!(alerts[0].contains("1 tickets"), "{alerts:?}");
+
+    // The alert is a topic root flywheel can reply on, resolved when main
+    // goes green (console-api.md Amendment 15).
+    let alert = store
+        .read_posts(&PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap()[0]
+        .id;
+    *main.ci.lock().unwrap() = BaseCi::Green;
+    dispatcher.tick().unwrap();
+    assert!(!store.topic(alert).unwrap().open);
+    assert!(store.open_conditions().unwrap().is_empty());
+}
+
+/// A main that reads as `ci` says, whose failed checks are `failed`,
+/// each in run 9.
+pub(super) struct MainFailing {
+    ci: Mutex<BaseCi>,
+    failed: Mutex<Vec<&'static str>>,
+}
+
+impl MainFailing {
+    pub(super) fn red(failed: Vec<&'static str>) -> MainFailing {
+        MainFailing {
+            ci: Mutex::new(BaseCi::Red),
+            failed: Mutex::new(failed),
+        }
+    }
+}
+
+impl Lanes for MainFailing {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(*self.ci.lock().unwrap())
+    }
+
+    fn main_failed(&self, _: &str) -> Result<Vec<crate::ports::github::Check>, ConductorError> {
+        Ok(self
+            .failed
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|name| crate::ports::github::Check {
+                name: name.to_string(),
+                state: crate::ports::github::CheckState::Failed,
+                run: Some(crate::ports::github::RunAttempt { run: 9, attempt: 1 }),
+                queued: false,
+                platform: None,
+                conclusion: Some("failure".to_string()),
+            })
+            .collect())
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// Tick a dispatcher over `config` with main's `failed` checks twice, a
+/// minute apart, then a day later: whether main is red after each tick,
+/// and the alerts flywheel got.
+fn main_failing(config: &Config, failed: Vec<&'static str>) -> (Vec<bool>, Vec<String>) {
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let shared = Arc::new(Shared::new(1));
+    let lanes = Arc::new(MainFailing::red(failed));
+    main_reading(config, &fake, lanes, shared, &repo, |_, _| {})
+}
+
+/// Tick a dispatcher over `config` and `lanes` three times, a minute and
+/// then a day apart, calling `between` with the lanes and the tick's
+/// number before each: whether main is red after each tick, and the
+/// alerts flywheel got.
+fn main_reading(
+    config: &Config,
+    fake: &Arc<crate::ports::clock::fake::FakeClock>,
+    lanes: Arc<MainFailing>,
+    shared: Arc<Shared>,
+    repo: &str,
+    between: impl Fn(&MainFailing, usize),
+) -> (Vec<bool>, Vec<String>) {
+    let clock: Arc<dyn Clock> = fake.clone();
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock.clone(), lanes.clone(), shared.clone()).unwrap();
+    let mut red = Vec::new();
+    for (index, wait) in [0, 60, 24 * 60 * 60].into_iter().enumerate() {
+        fake.advance(Duration::from_secs(wait));
+        between(&lanes, index);
+        dispatcher.tick().unwrap();
+        red.push(shared.lock().red.contains(repo));
+    }
+    let store = Store::open(&config.database, clock).unwrap();
+    let alerts = store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "flywheel",
+            after: 0,
+            kind: Some(crate::store::PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    (red, alerts.into_iter().map(|post| post.body).collect())
+}
+
+/// `config` with its repo's `main_checks` set to `names`.
+fn with_main_checks(mut config: Config, names: &[&str]) -> Config {
+    for repo in config.repos.values_mut() {
+        repo.main_checks = names.iter().map(|name| name.to_string()).collect();
+    }
+    config
+}
+
+/// repos.md section 4: a failed check outside `main_checks` does not
+/// make main red; it alerts flywheel once per check name a day, naming
+/// its run.
+#[test]
+fn a_failed_check_outside_main_checks_is_not_red_and_alerts_once_a_day() {
+    let (config, _dir) = config("main-outside");
+    let config = with_main_checks(config, &["test"]);
+    let (red, alerts) = main_failing(&config, vec!["nightly", "nightly"]);
+    assert_eq!(red, [false, false, false]);
+    assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
+    assert_eq!(
+        alerts[0].lines().next(),
+        Some(
+            "The check `nightly` failed on main of example/widgets on 1970-01-01 (UTC), \
+             but it does not make main red"
+        ),
+        "the news first: {alerts:?}"
+    );
+    assert!(alerts[0].contains("run 9"), "{alerts:?}");
+    assert!(alerts[1].contains("1970-01-02"), "{alerts:?}");
+}
+
+/// console-api.md, "First line": the alert's first line is at most 140
+/// bytes whatever the check's name, and the body holds the name whole.
+#[test]
+fn the_main_check_alert_first_line_is_bounded_for_a_long_name() {
+    let (config, _dir) = config("main-outside");
+    let config = with_main_checks(config, &["test"]);
+    let long: &'static str = Box::leak("n".repeat(300).into_boxed_str());
+    let (_, alerts) = main_failing(&config, vec![long]);
+    let first = alerts[0].lines().next().unwrap();
+    assert!(first.len() <= 140, "{} bytes: {first}", first.len());
+    assert!(alerts[0].contains(long), "{alerts:?}");
+}
+
+/// repos.md section 4: a failed check named in `main_checks` makes main
+/// red, and one outside the list beside it still alerts.
+#[test]
+fn a_failed_check_inside_main_checks_is_red() {
+    let (config, _dir) = config("main-inside");
+    let config = with_main_checks(config, &["test"]);
+    let (red, alerts) = main_failing(&config, vec!["test", "nightly"]);
+    assert_eq!(red, [true, true, true]);
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+    assert!(
+        alerts.iter().all(|alert| alert.contains("`nightly`")),
+        "{alerts:?}"
+    );
+    // Main is held here, so the alert does not say it is not.
+    assert!(
+        alerts
+            .iter()
+            .all(|alert| !alert.contains("no merge is held")),
+        "{alerts:?}"
+    );
+}
+
+/// Tick over `config` while main reads as each of `reads` says, in
+/// order (the last again past the end), for three ticks: whether main is
+/// red after each, and the alerts.
+fn main_over(config: &Config, reads: Vec<(BaseCi, Vec<&'static str>)>) -> (Vec<bool>, Vec<String>) {
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let lanes = Arc::new(MainFailing::red(Vec::new()));
+    let shared = Arc::new(Shared::new(1));
+    let reads = &reads;
+    main_reading(config, &fake, lanes, shared, &repo, |lanes, index| {
+        let (ci, failed) = reads[index.min(reads.len() - 1)].clone();
+        *lanes.ci.lock().unwrap() = ci;
+        *lanes.failed.lock().unwrap() = failed;
+    })
+}
+
+/// repos.md section 4: while other checks still run, a failed check
+/// outside `main_checks` alerts and main is not red, and one inside it
+/// is red already (a check that is running is not, #164).
+#[test]
+fn an_outside_failure_on_a_main_whose_checks_still_run_alerts() {
+    let (config, _dir) = config("main-pending-outside");
+    let config = with_main_checks(config, &["test"]);
+    let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["nightly"])]);
+    assert_eq!(red, [false, false, false]);
+    assert_eq!(alerts.len(), 2, "one a day: {alerts:?}");
+    assert!(alerts[0].contains("`nightly`"), "{alerts:?}");
+}
+
+#[test]
+fn a_counted_failure_on_a_main_whose_checks_still_run_is_red() {
+    let (config, _dir) = config("main-pending-inside");
+    let config = with_main_checks(config, &["test"]);
+    let (red, alerts) = main_over(&config, vec![(BaseCi::Pending, vec!["test", "nightly"])]);
+    assert_eq!(red, [true, true, true]);
+    assert_eq!(alerts.len(), 2, "{alerts:?}");
+}
+
+/// A main that is red by a counted check and turns to a head whose
+/// counted failure is gone, with an outside check failed and others
+/// still running, is no longer red. With no failed check read it keeps
+/// what it had.
+#[test]
+fn a_red_main_whose_only_failure_is_now_outside_is_released_while_checks_run() {
+    let (config, _dir) = config("main-pending-release");
+    let config = with_main_checks(config, &["test"]);
+    let (red, _) = main_over(
+        &config,
+        vec![
+            (BaseCi::Red, vec!["test"]),
+            (BaseCi::Pending, Vec::new()),
+            (BaseCi::Pending, vec!["nightly"]),
+        ],
+    );
+    assert_eq!(red, [true, true, false]);
+}
+
+/// With neither list set a pending main keeps what it had, as before.
+#[test]
+fn with_no_repo_settings_a_pending_main_keeps_what_it_had() {
+    let (config, _dir) = config("main-pending-unset");
+    let (red, alerts) = main_over(
+        &config,
+        vec![
+            (BaseCi::Red, vec!["nightly"]),
+            (BaseCi::Pending, vec!["nightly"]),
+            (BaseCi::Pending, Vec::new()),
+        ],
+    );
+    assert_eq!(red, [true, true, true]);
+    assert_eq!(alerts, Vec::<String>::new());
+}
+
+/// `main_checks` falls back to `required_checks`.
+#[test]
+fn main_checks_default_to_the_required_checks() {
+    let (mut config, _dir) = config("main-required");
+    for repo in config.repos.values_mut() {
+        repo.required_checks = vec!["test".to_string()];
+    }
+    let (red, _) = main_failing(&config, vec!["nightly"]);
+    assert_eq!(red, [false, false, false]);
+    let (red, _) = main_failing(&config, vec!["test"]);
+    assert_eq!(red, [true, true, true]);
+}
+
+/// With neither list set, any failed check on main is red, as before,
+/// and none alerts as outside the list.
+#[test]
+fn with_no_repo_settings_a_failed_check_on_main_is_red() {
+    let (config, _dir) = config("main-unset");
+    let (red, alerts) = main_failing(&config, vec!["nightly"]);
+    assert_eq!(red, [true, true, true]);
+    assert_eq!(alerts, Vec::<String>::new());
+}
+
+/// parks.md P2: only a ticket the red main holds counts as waiting on it.
+/// The one marked as main's fix is let through, so it never holds the
+/// condition; one stopped by hand, with no pass to follow, lets go.
+#[test]
+fn a_red_main_counts_only_the_tickets_it_holds() {
+    let (config, _dir) = config("red-main-holders");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let ticket = |title| {
+        let mut new = crate::store::testing::new_ticket(title, &[]);
+        new.repo = repo.clone();
+        store.new_ticket(&new).unwrap().id
+    };
+    let (fix, held, building) = (ticket("fix"), ticket("held"), ticket("building"));
+    store
+        .set_fixes_main(fix, true, "surveyor", Some("main is red"))
+        .unwrap();
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    let name = format!("main:{repo}");
+    // With only the fix open and nothing held, main names no waiter.
+    shared.lock().paused = true;
+    dispatcher.tick().unwrap();
+    assert!(store.open_conditions().unwrap().is_empty());
+    // A pass held by the red main, and one that is merely open.
+    store.condition_hold(&name, held).unwrap();
+    store.condition_hold(&name, fix).unwrap();
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(
+        open[0].tickets,
+        [held],
+        "the fix and {building} do not wait"
+    );
+    // The one held is stopped by hand: nothing waits, so it closes.
+    store
+        .append_event(held, "parked", &serde_json::json!({"reason": "stopped"}))
+        .unwrap();
+    dispatcher.tick().unwrap();
+    assert!(store.open_conditions().unwrap().is_empty());
+}
+
+/// parks.md section 1: a brief names a red main's failed checks as its
+/// alert does, whether or not a ticket waits on it and a condition is open.
+#[test]
+fn a_red_main_with_no_waiting_ticket_still_names_its_failed_checks_in_a_brief() {
+    let (config, _dir) = config("red-main-no-waiter");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, _shared) = on_main(&config, &clock, &main);
+    dispatcher.tick().unwrap();
+    assert!(store.open_conditions().unwrap().is_empty());
+    let lines = store.factory_lines(None).unwrap();
+    assert!(
+        lines.contains(&format!(
+            "main {repo}: red; Failed: test (run 7 on macos-14)."
+        )),
+        "{lines:?}"
+    );
+    // Green again: the line says only that.
+    *main.ci.lock().unwrap() = BaseCi::Green;
+    dispatcher.tick().unwrap();
+    let lines = store.factory_lines(None).unwrap();
+    assert!(lines.contains(&format!("main {repo}: green")), "{lines:?}");
+}
+
+/// parks.md section 1: a `main:<repo>` alert names the failed checks, so
+/// a read that failed when the condition opened holds the one alert back
+/// until a read succeeds; the alert is then posted once, with them.
+#[test]
+fn the_red_main_alert_waits_for_a_read_of_its_failed_checks() {
+    use crate::store::{PostFilter, PostKind};
+
+    let (config, _dir) = config("red-main-read-fails");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("t", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(true),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    store.condition_hold(&format!("main:{repo}"), id).unwrap();
+    let alerts = || {
+        store
+            .read_posts(&PostFilter {
+                addressee: "flywheel",
+                after: 0,
+                kind: Some(PostKind::Alert),
+                open_questions: false,
+            })
+            .unwrap()
+            .into_iter()
+            .map(|post| post.body)
+            .collect::<Vec<_>>()
+    };
+    dispatcher.tick().unwrap();
+    fake.advance(Duration::from_secs(31 * 60));
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    assert_eq!(store.open_conditions().unwrap().len(), 1);
+    assert_eq!(alerts(), Vec::<String>::new());
+    // GitHub answers: the alert is posted once, naming the check.
+    *main.down.lock().unwrap() = false;
+    dispatcher.tick().unwrap();
+    dispatcher.tick().unwrap();
+    let alerts = alerts();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(alerts[0].contains("test (run 7 on macos-14)"), "{alerts:?}");
+}
+
+/// parks.md section 1: a `main:<repo>` holder is a ticket the red main
+/// holds. One that gains an open blocker or a manual hold after main
+/// refused it is refused for that reason first, so it lets go, and the
+/// last to go closes the condition with no alert written.
+#[test]
+fn a_ticket_that_gains_a_blocker_or_a_hold_lets_go_of_the_red_main() {
+    use crate::store::Hold;
+
+    let (config, _dir) = config("red-main-blocked-holder");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let ticket = |title| {
+        let mut new = crate::store::testing::new_ticket(title, &[]);
+        new.repo = repo.clone();
+        store.new_ticket(&new).unwrap().id
+    };
+    let (waiting, blocked, held, blocker) = (
+        ticket("waiting"),
+        ticket("blocked"),
+        ticket("held"),
+        ticket("blocker"),
+    );
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    let name = format!("main:{repo}");
+    for id in [waiting, blocked, held] {
+        store.condition_hold(&name, id).unwrap();
+    }
+    dispatcher.tick().unwrap();
+    assert_eq!(store.open_conditions().unwrap()[0].tickets.len(), 3);
+    // Admission now refuses two of them for another reason.
+    store.block(blocked, blocker).unwrap();
+    store.hold(held, &Hold::Sighting).unwrap();
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0].tickets, [waiting]);
+    // The last one blocked too: nothing waits, so nothing stays open.
+    store.block(waiting, blocker).unwrap();
+    dispatcher.tick().unwrap();
+    assert!(store.open_conditions().unwrap().is_empty());
+}
+
+/// parks.md P2: the console stopping the only ticket that waits on a CI
+/// wait leaves no pass to release it, so the dispatcher's sweep does: the
+/// condition closes, with its note when it had alerted.
+#[test]
+fn a_ticket_stopped_by_hand_lets_go_of_the_ci_condition_it_held() {
+    use crate::store::{PostFilter, PostKind};
+
+    let (config, _dir) = config("stopped-ci-holder");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("t", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let name = format!("ci:{repo}");
+    store.condition_hold(&name, id).unwrap();
+    assert!(store.condition_alert(&name, 0, Some("stuck")).unwrap());
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    // A ticket that is only waiting keeps it.
+    dispatcher.tick().unwrap();
+    assert_eq!(store.open_conditions().unwrap().len(), 1);
+    // Stopped by hand: no pass follows, and the next tick lets go.
+    store
+        .append_event(id, "parked", &serde_json::json!({"reason": "stopped"}))
+        .unwrap();
+    dispatcher.tick().unwrap();
+    assert!(store.open_conditions().unwrap().is_empty());
+    let alerts = store
+        .read_posts(&PostFilter {
+            addressee: "switchyard",
+            after: 0,
+            kind: Some(PostKind::Alert),
+            open_questions: false,
+        })
+        .unwrap();
+    assert_eq!(alerts.len(), 1, "{alerts:?}");
+    assert!(!store.topic(alerts[0].id).unwrap().open);
+}
+
+#[test]
+fn a_pending_main_keeps_the_state_it_had_and_records_nothing() {
+    let (config, _dir) = config("pending-main");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Pending),
+        down: Mutex::new(false),
+    });
+    let set = |ci| *main.ci.lock().unwrap() = ci;
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let red = || shared.lock().red.contains(&repo);
+
+    // Green on first sight.
+    dispatcher.tick().unwrap();
+    assert!(!red());
+    assert_eq!(changes(&store), []);
+
+    // A finished failure turns it red; pending after it stays red.
+    set(BaseCi::Red);
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    set(BaseCi::Pending);
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    assert!(red());
+    assert_eq!(changes(&store), [(true, 2_000)]);
+
+    // An all-passed commit turns it green; pending after it stays green.
+    set(BaseCi::Green);
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    set(BaseCi::Pending);
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    assert!(!red());
+    assert_eq!(changes(&store), [(true, 2_000), (false, 4_000)]);
+}
+
+#[test]
+fn a_failed_red_main_close_is_retried_with_the_count_of_held_merges() {
+    let (config, _dir) = config("red-main-retry");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let root = store
+        .new_post(&crate::store::NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: crate::store::PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: crate::store::red_main_title(&repo),
+        })
+        .unwrap()
+        .id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    dispatcher.tick().unwrap();
+    for pr in [1, 2] {
+        shared
+            .lock()
+            .held
+            .entry(repo.clone())
+            .or_default()
+            .insert(crate::types::PrNumber(pr));
+    }
+
+    // The close fails once: a trigger refuses the thread's green post.
+    let other = rusqlite::Connection::open(&config.database).unwrap();
+    other
+        .execute_batch(
+            "CREATE TRIGGER no_green BEFORE INSERT ON posts
+                 WHEN NEW.body LIKE 'Main is green%'
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END;",
+        )
+        .unwrap();
+    *main.ci.lock().unwrap() = BaseCi::Green;
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    assert!(store.topic(root).unwrap().open);
+
+    other.execute_batch("DROP TRIGGER no_green;").unwrap();
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    let topic = store.topic(root).unwrap();
+    assert!(!topic.open);
+    assert_eq!(
+        topic.replies[0].body,
+        "Main is green again; 2 merges were held"
+    );
+    assert!(shared.lock().held.is_empty());
+}
+
+#[test]
+fn the_green_report_counts_each_ticket_that_waited_on_main_not_only_held_merges() {
+    let (config, _dir) = config("red-main-waiters");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let root = store
+        .new_post(&crate::store::NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some("owner".to_string()),
+            kind: crate::store::PostKind::Alert,
+            ticket: None,
+            reply_to: None,
+            body: crate::store::red_main_title(&repo),
+        })
+        .unwrap()
+        .id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Red),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    // One head waits on what fails on main (no merge was held), and the
+    // conductor holds `main:<repo>` for it.
+    let mut new = crate::store::testing::new_ticket("waits", &[]);
+    new.repo = repo.clone();
+    let waiting = store.new_ticket(&new).unwrap().id;
+    store
+        .condition_hold(&format!("main:{repo}"), waiting)
+        .unwrap();
+    dispatcher.tick().unwrap();
+    assert!(shared.lock().held.is_empty());
+
+    *main.ci.lock().unwrap() = BaseCi::Green;
+    fake.advance(Duration::from_secs(1));
+    dispatcher.tick().unwrap();
+    let topic = store.topic(root).unwrap();
+    assert!(!topic.open);
+    assert_eq!(
+        topic.replies[0].body,
+        "Main is green again; 1 merges were held"
+    );
+}
+
+/// Release runs that fail to read while `down` is set, and list none after.
+struct Releases {
+    down: Mutex<bool>,
+}
+
+impl Lanes for Releases {
+    fn pass(&self, _: TicketId, _: &Shared) -> Result<Report, ConductorError> {
+        unreachable!("no ticket to launch")
+    }
+
+    fn main_ci(&self, _: &str) -> Result<BaseCi, ConductorError> {
+        Ok(BaseCi::Green)
+    }
+
+    fn workflow_runs(
+        &self,
+        _: &str,
+        _: &str,
+        _: &str,
+    ) -> Result<Vec<crate::ports::github::WorkflowRun>, ConductorError> {
+        match *self.down.lock().unwrap() {
+            true => Err(ConductorError::Port(crate::ports::PortError::Failed {
+                port: "github",
+                message: "no answer".to_string(),
+            })),
+            false => Ok(Vec::new()),
+        }
+    }
+
+    fn adopt(
+        &self,
+        _: TicketId,
+        _: &str,
+        _: &str,
+        _: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        unreachable!("no adoption in this test")
+    }
+}
+
+/// t-904: one unanswered GitHub read opens `github` and `github:<repo>`; a
+/// later answered read, even after `yardd` restarted, closes them.
+#[test]
+fn a_github_condition_opened_by_one_unanswered_read_closes_when_a_read_answers() {
+    let (mut config, _dir) = config("github-closes");
+    let repo = config.repos.keys().next().unwrap().clone();
+    config.repos.get_mut(&repo).unwrap().release_hold = Some(crate::config::ReleaseHold {
+        workflow: "release.yml".to_string(),
+        events: vec!["schedule".to_string()],
+        jobs: Vec::new(),
+    });
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Releases {
+        down: Mutex::new(true),
+    });
+    let new = || {
+        Dispatcher::new(
+            config.clone(),
+            clock.clone(),
+            lanes.clone(),
+            Arc::new(Shared::new(1)),
+        )
+        .unwrap()
+    };
+    let mut dispatcher = new();
+    dispatcher.tick().unwrap();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let open = |store: &Store| -> Vec<String> {
+        let mut names: Vec<String> = store
+            .open_conditions()
+            .unwrap()
+            .into_iter()
+            .map(|open| open.name)
+            .filter(|name| name.starts_with("github"))
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(open(&store), ["github", format!("github:{repo}").as_str()]);
+    // GitHub answers again; yardd restarted in between.
+    drop(dispatcher);
+    *lanes.down.lock().unwrap() = false;
+    fake.advance(Duration::from_secs(6 * 60));
+    let mut dispatcher = new();
+    dispatcher.tick().unwrap();
+    assert_eq!(
+        open(&store),
+        Vec::<String>::new(),
+        "still open after an answered read"
+    );
+    // The threshold passes with GitHub answering: no alert.
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(open(&store), Vec::<String>::new());
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+fn github_alerts(store: &Store) -> Vec<String> {
+    use crate::store::{PostFilter, PostKind};
+    ["flywheel", "switchyard", "owner"]
+        .into_iter()
+        .flat_map(|role| {
+            store
+                .read_posts(&PostFilter {
+                    addressee: role,
+                    after: 0,
+                    kind: Some(PostKind::Alert),
+                    open_questions: false,
+                })
+                .unwrap()
+        })
+        .map(|post| post.body)
+        .filter(|body| body.contains("GitHub"))
+        .collect()
+}
+
+/// t-904: a ticket holding `github` whose wait is no longer on GitHub (its
+/// pass ended another way) is released by the sweep, which closes the
+/// condition; no alert follows at the threshold.
+#[test]
+fn a_github_condition_held_by_a_ticket_no_longer_waiting_on_github_closes() {
+    let (config, _dir) = config("github-holder-gone");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    let mut new = crate::store::testing::new_ticket("t", &[]);
+    new.repo = repo.clone();
+    let id = store.new_ticket(&new).unwrap().id;
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_hold(&name, id).unwrap();
+        store.condition_alert(&name, 30, None).unwrap();
+    }
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert!(
+        open.iter().all(|open| !open.name.starts_with("github")),
+        "{open:?}"
+    );
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}
+
+/// t-904: a holderless `github` condition of a repo with no `release_hold`
+/// closes when an ordinary read of main answers; no alert follows.
+#[test]
+fn an_answered_read_of_main_closes_a_holderless_github_condition() {
+    let (config, _dir) = config("github-main-answers");
+    let repo = config.repos.keys().next().unwrap().clone();
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let store = Store::open(&config.database, clock.clone()).unwrap();
+    for name in ["github".to_string(), format!("github:{repo}")] {
+        store.condition_open(&name, None).unwrap();
+        store.condition_alert(&name, 30, None).unwrap();
+    }
+    let main = Arc::new(Main {
+        ci: Mutex::new(BaseCi::Green),
+        down: Mutex::new(false),
+    });
+    let (mut dispatcher, shared) = on_main(&config, &clock, &main);
+    shared.lock().paused = true;
+    dispatcher.tick().unwrap();
+    let open = store.open_conditions().unwrap();
+    assert!(
+        open.iter().all(|open| !open.name.starts_with("github")),
+        "{open:?}"
+    );
+    fake.advance(Duration::from_secs(40 * 60));
+    dispatcher.tick().unwrap();
+    assert_eq!(github_alerts(&store), Vec::<String>::new());
+}

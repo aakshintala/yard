@@ -54,7 +54,7 @@ impl Store {
             let post = self.new_post(&NewPost {
                 sender: YARDD.to_string(),
                 addressee: Some(to),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: Some(held.ticket),
                 reply_to: None,
                 body: body.to_string(),

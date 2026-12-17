@@ -1,5 +1,12 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
+//!
+//! Holds: The `yard` command; one JSON value per command. `yard ticket mark <t>
+//! run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`,
+//! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
+//! hand, no lane`.
+//!
+//! Edit it for: A new subcommand.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -53,6 +60,7 @@ mod activation;
 mod args;
 mod board;
 mod credentials;
+mod finding;
 mod live;
 mod park;
 mod roles;
@@ -61,10 +69,12 @@ mod stop;
 mod thread_export;
 mod ticket_args;
 mod tickets;
+pub mod variant_args;
 pub use activation::*;
 pub use args::*;
 pub use board::*;
 pub use credentials::*;
+pub use finding::FindingCommand;
 pub use live::*;
 pub use park::*;
 pub use roles::*;
@@ -73,6 +83,7 @@ pub use stop::*;
 pub use thread_export::export_topic;
 pub use ticket_args::*;
 pub(crate) use tickets::*;
+pub use variant_args::*;
 
 /// Exit codes of `yard run`, one per outcome.
 /// The refusal for `read --by` with a selector it does not take; the socket
@@ -200,79 +211,37 @@ pub enum Command {
         command: TicketCommand,
     },
     /// Claim a ticket for a holder. Fails while a live claim exists.
-    Claim {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// Who is taking the ticket. Admin only: a worker gives none, and its
-        /// claim is held as `run@<host>` for its own host.
-        #[arg(long)]
-        holder: Option<String>,
-        /// How long the claim lasts unless renewed, in seconds.
-        #[arg(long)]
-        lease_secs: u64,
-    },
+    Claim(ClaimArgs),
+
     /// Run one conductor pass over a ticket. Exits 0 when done, 10 on a wait,
     /// 20 on a park.
-    Run {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The configured host this pass runs on. Defaults to the config's
-        /// only host when it names one.
-        #[arg(long, env = "YARD_HOST")]
-        host: Option<String>,
-        /// The name the claim is held under. Defaults to `run@<host>`.
-        #[arg(long)]
-        holder: Option<String>,
-    },
+    Run(RunArgs),
+
     /// Print a ticket's events, oldest first.
-    Events {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-    },
+    Events(EventsArgs),
+
     /// Acknowledge a ticket's round alert, so round 6 does not stop it.
-    Ack {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The role acknowledging. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Ack(AckArgs),
+
     /// Approve a ticket's pushed head for merge as its repo's
     /// `second_review.role`: it stands in for the second review for named
     /// paths, and is the only approval a change to a required check takes.
     /// A new head needs a new approval.
-    Approve {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The head approved: the ticket's current pushed head, in full.
-        #[arg(long)]
-        head: String,
-        /// The role approving. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Approve(ApproveArgs),
+
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
+    ///
+    /// An unpark of a `job_failed` park at the check runs the check again
+    /// with no repair job: the repair's park limit is spent. To get a
+    /// repair after a ruling, run `yard ticket place <ticket> repair
+    /// --decision <id>` first, then unpark.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
     /// when the ticket is parked, and otherwise to the caller, so nobody is
     /// woken. Prints the post's id.
-    Note {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The guidance.
-        #[arg(long, value_parser = parse_text)]
-        text: String,
-        /// An earlier note this one withdraws, `P-<n>`: later briefs leave it out.
-        #[arg(long, value_parser = lessons::parse_post)]
-        replaces: Option<i64>,
-        /// The role leaving it. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Note(NoteArgs),
+
     /// Hand a parked ticket to another taker.
     Park {
         #[command(subcommand)]
@@ -288,23 +257,8 @@ pub enum Command {
     /// descending from the last pushed commit unless `--rewritten`. The
     /// ticket runs again, with the check, the CI wait and the first review
     /// on that head.
-    Adopt {
-        #[arg(value_parser = parse_ticket)]
-        ticket: TicketId,
-        /// The role adopting the head. Checked against the caller's token: it must be the caller's own name.
-        /// Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-        /// Why the head was pushed by hand.
-        #[arg(long)]
-        note: String,
-        /// Permit a head that does not descend from the last pushed commit:
-        /// a branch whose history was rewritten (rebased, squashed) after
-        /// review. The head is taken as new and unreviewed, and both reviews
-        /// run on it again. A head that descends adopts as without it.
-        #[arg(long)]
-        rewritten: bool,
-    },
+    Adopt(AdoptArgs),
+
     /// Answer the questions a ticket parked on: record the answer as a
     /// decision its briefs carry, and let it run again.
     Answer(AnswerArgs),
@@ -324,28 +278,23 @@ pub enum Command {
     /// open finding lifts a `round_limit` or `surveyor` park, and settling
     /// the last stuck finding a `finding_stuck` park: `unparked` follows.
     Settle(SettleArgs),
+    /// Correct what a verify said about findings: `yard finding cause <id>...
+    /// <cause> --decision D-<ticket>-<n>` gives open findings another cause,
+    /// and lifts an `environment` park once no environment finding is left.
+    Finding {
+        #[command(subcommand)]
+        command: FindingCommand,
+    },
     /// Write a post to a name, or to `all`. Prints the post's id.
     Post(PostArgs),
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
-    /// Close the topic a post is in, appending a post of kind `closed`.
-    Close {
-        /// The topic's root, or any post in it.
-        id: i64,
-        /// Who closes it: the root's author or recipient. Checked against the caller's token: it must
-        /// be the caller's own name.
-        #[arg(long)]
-        by: String,
-        /// Why it closes.
-        #[arg(long)]
-        text: Option<String>,
-        /// The newest post in the thread you have read (`seen:` of `yard
-        /// read --topic`): the close is refused, exit 3, while a newer post
-        /// by someone else is there.
-        #[arg(long)]
-        seen: Option<i64>,
-    },
+    /// Resolve an alert sent to you when its cause ends, or, as its chair,
+    /// a stand-up: `yardd` writes the resolving line in the thread
+    /// (console-api.md, The board). A thread never closes.
+    Resolve(ResolveArgs),
+
     /// React to a post in a thread with one emoji, or `+1` to agree
     /// (console-api.md Amendment 22): the post's author gets one item for
     /// the reactions of 5 seconds. Reacting twice with one emoji does
@@ -375,60 +324,23 @@ pub enum Command {
     /// then print every such post in the `read` format, and a line `seen:
     /// <topic> <id>` for each topic they are in, with the newest printed.
     /// Prints nothing at the timeout.
-    Wait {
-        /// The name waiting.
-        #[arg(long = "for")]
-        for_name: String,
-        /// Only posts with an id above this.
-        #[arg(long)]
-        after: i64,
-        /// Seconds to wait. Default: none, so it blocks.
-        #[arg(long)]
-        timeout: Option<u64>,
-    },
+    Wait(WaitArgs),
+
     /// Stop yardd launching passes. Passes running go on.
-    Pause {
-        /// Why, in one line of at most 200 bytes. yardd holds it with the
-        /// pause, in memory, until a resume; a resume from the console asks
-        /// the owner to confirm while one is held.
-        #[arg(long)]
-        reason: Option<String>,
-        /// Who paused. Under `enforce = "on"` it must be the caller's own
-        /// name; until then what is given here is what
-        /// `launching.paused_by` reports; with none, the caller (`admin`
-        /// for the box's own user).
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Pause(PauseArgs),
+
     /// Let yardd launch passes again. A pause the owner set is the owner's
     /// to lift; a role's resume of it is refused. A red main's hold is not
     /// a pause: it ends when main is green.
-    Resume {
-        /// Why, when the pause is another name's: required then, and sent
-        /// to that name when it is a role.
-        #[arg(long)]
-        why: Option<String>,
-    },
+    Resume(ResumeArgs),
+
     /// Set a host's lane, build and job caps while yardd runs. A cap never
     /// takes effect above the host's ceiling: its worker's `capacity`, or
     /// for a host in this process its `[hosts.<name>]` lanes, builds and
     /// jobs. Prints the effective caps beside the asked ones when they
     /// differ.
-    Caps {
-        /// The configured host.
-        #[arg(long)]
-        host: String,
-        /// Lanes at once. Default: the host's cap now.
-        #[arg(long)]
-        lanes: Option<u32>,
-        /// Builds at once. Default: the host's cap now.
-        #[arg(long)]
-        builds: Option<u32>,
-        /// Model jobs at once (a check is not one). Default: the cap set
-        /// before, else `[hosts.<name>] jobs`, else the lane cap.
-        #[arg(long)]
-        jobs: Option<u32>,
-    },
+    Caps(CapsArgs),
+
     /// Set an operating setting while yardd runs, over the config file's
     /// value (docs/design/settings.md): the next use takes it. `yard
     /// settings` lists the keys. A value admin set is changed only by admin.
@@ -440,17 +352,8 @@ pub enum Command {
     Settings,
     /// Print yardd's state: paused, red mains, running passes, build slots.
     /// With `--role`, set that role's status for the console instead.
-    Status {
-        /// The role whose status this sets.
-        #[arg(long, requires = "doing")]
-        role: Option<String>,
-        /// What the role is doing, in one line.
-        #[arg(long, requires = "role")]
-        doing: Option<String>,
-        /// Something the role waits on; repeat for each.
-        #[arg(long, requires = "role")]
-        waiting: Vec<String>,
-    },
+    Status(StatusArgs),
+
     /// Issue, list, revoke and rotate tokens.
     Token {
         #[command(subcommand)]
@@ -480,19 +383,8 @@ pub enum Command {
     },
     /// Mark a post as a miss: an answer wrong for lack of context, or a
     /// commitment missed.
-    Miss {
-        /// `P-<n>` or `<n>`.
-        #[arg(value_parser = lessons::parse_post)]
-        post: i64,
-        /// context or commitment.
-        #[arg(long, value_parser = ["context", "commitment"])]
-        kind: String,
-        #[arg(long)]
-        why: String,
-        /// Who marks it. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
+    Miss(MissArgs),
+
     /// The session log (list, show, search; harness.md section 3), a
     /// role's session reset, and a long session's usage (record).
     Session {
@@ -512,14 +404,8 @@ pub enum Command {
     /// Run one read-only SELECT over the tables `--schema` lists: at most
     /// 500 rows and 5 seconds (roles.md, section 10). A role reads its
     /// journal lines through the view `journal_own`. Not for a lane.
-    Query {
-        /// The SELECT.
-        #[arg(required_unless_present = "schema", conflicts_with = "schema")]
-        select: Option<String>,
-        /// Print the tables a query may read and their columns.
-        #[arg(long)]
-        schema: bool,
-    },
+    Query(QueryArgs),
+
     /// A role's activations. `brief` prints the brief one would get.
     Activation {
         #[command(subcommand)]
@@ -602,24 +488,8 @@ pub enum Command {
     /// as Markdown (contracts.md, Board). A subcommand or `--topic`, never
     /// both.
     #[command(args_conflicts_with_subcommands = true, arg_required_else_help = true)]
-    Export {
-        #[command(subcommand)]
-        command: Option<ExportCommand>,
-        /// Print this thread as Markdown: its root, or any post in it. A
-        /// read, open to whoever may `yard read --topic` it.
-        #[arg(long)]
-        #[serde(default)]
-        topic: Option<i64>,
-        /// With `--topic`: write the Markdown to this file, not stdout.
-        /// Refused when the file exists, unless `--force`.
-        #[arg(long, requires = "topic")]
-        #[serde(default)]
-        out: Option<PathBuf>,
-        /// With `--out`: overwrite a file that exists.
-        #[arg(long, requires = "out")]
-        #[serde(default)]
-        force: bool,
-    },
+    Export(ExportArgs),
+
     /// Search and read the closed issues and comments the import archived
     /// (`docs/design/move.md`, section 3). Read-only; never a ticket.
     Archive {
@@ -629,51 +499,18 @@ pub enum Command {
     /// A 1-hour token of the agents App for one repo, limited to what the
     /// caller may do. Prints the token; `--json` prints `{token,
     /// expires_at}`. yardd only.
-    GhToken {
-        /// The repo, `owner/name`, as the config names it.
-        #[arg(long)]
-        repo: String,
-        /// Add `workflows` to the conductor's set, to push a change under
-        /// `.github/workflows/`: only a role holding the `workflows` grant
-        /// gets it; anyone else is refused.
-        #[arg(long)]
-        #[serde(default)]
-        workflows: bool,
-        /// Limit the token to reading the repo's contents, whoever asks: a
-        /// caller whose own set is wider (a lane host's worker) takes this
-        /// for a fetch that needs no more.
-        #[arg(long, conflicts_with = "workflows")]
-        #[serde(default)]
-        read_only: bool,
-        /// The review worker's job the token is for, by its key: the review
-        /// worker gets a token only for a job with a receipt that has not
-        /// ended, and only for the receipt's repo (identities.md, the
-        /// amendment of 2026-12-06). Read by no other caller's check.
-        #[arg(long)]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        job: Option<String>,
-    },
+    GhToken(GhTokenArgs),
+
     /// git's credential helper: answers `get` for a GitHub repo the config
     /// names with a token from `gh-token`, and nothing else. `store` and
     /// `erase` do nothing.
-    Credential {
-        /// What git asks: `get`, `store` or `erase`.
-        action: String,
-        /// Ask `yardd` on the config's socket, whatever `[client] url` or
-        /// `YARD_URL` say: `yardd`'s own git, which holds no token for the
-        /// network API.
-        #[arg(long)]
-        #[serde(default)]
-        socket: bool,
-    },
+    Credential(CredentialArgs),
+
     /// Where waiting went over the last `--days` days
     /// (`docs/design/worker.md`, section 6b): each reason and host's time,
     /// most first, and the time no run of yardd recorded.
-    Waits {
-        /// Days of the window, from 1 to 90.
-        #[arg(long, default_value_t = 7)]
-        days: u32,
-    },
+    Waits(WaitsArgs),
+
     /// The pipelines a ticket's steps follow (`docs/design/pipeline.md`).
     Pipeline {
         #[command(subcommand)]
@@ -883,19 +720,18 @@ fn delegated_refuses_writes(
 fn reads_only(command: &Command) -> bool {
     match command {
         Command::Read { .. }
-        | Command::Export { topic: Some(_), .. }
-        | Command::Events { .. }
-        | Command::Wait { .. }
-        | Command::Waits { .. }
-        | Command::Query { .. }
+        | Command::Export(ExportArgs { topic: Some(_), .. })
+        | Command::Events(_)
+        | Command::Wait(_)
+        | Command::Waits(_)
+        | Command::Query(_)
         | Command::Search { .. }
         | Command::Pipeline { .. }
         | Command::Stats { .. } => true,
-        Command::Status { role, .. } => role.is_none(),
-        Command::Ticket { command } => matches!(
-            command,
-            TicketCommand::Show { .. } | TicketCommand::List { .. }
-        ),
+        Command::Status(StatusArgs { role, .. }) => role.is_none(),
+        Command::Ticket { command } => {
+            matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
+        }
         Command::Activation { command } => !matches!(
             command,
             ActivationCommand::Start { .. } | ActivationCommand::Stop { .. }
@@ -925,10 +761,17 @@ fn reads_only(command: &Command) -> bool {
 /// Run the command: by asking the yardd the config names, or with
 /// `--direct` by opening the store and wiring the live adapters here.
 pub fn run(cli: &Cli) -> Result<Output, CliError> {
+    run_in(cli, &|name| std::env::var(name).ok())
+}
+
+/// [`run`], with `env` standing for the process environment where it decides
+/// how `yardd` is reached (`YARD_URL`, `YARD_TOKEN`), so a test passes its
+/// own and never the one a lane's check runs under.
+pub fn run_in(cli: &Cli, env: &dyn Fn(&str) -> Option<String>) -> Result<Output, CliError> {
     check_arguments(&cli.command)?;
     delegated_refuses_writes(&cli.command, std::env::var_os("YARD_DELEGATED").as_deref())?;
     // git runs the helper; it reads git's request and asks yardd itself.
-    if let Command::Credential { action, socket } = &cli.command {
+    if let Command::Credential(CredentialArgs { action, socket }) = &cli.command {
         let config = cli.config.as_deref().map(Config::load).transpose()?;
         return credential_helper(
             action,
@@ -990,7 +833,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
         return written(&cli.command, output);
     }
     let config = cli.config.as_deref().map(Config::load).transpose()?;
-    let token = token(config.as_ref(), &env_token)?;
+    let token = token(config.as_ref(), &|| env("YARD_TOKEN"))?;
+    let url = env("YARD_URL");
+    let send = |config: Option<&Config>, request: &Request| send_to(config, request, url.clone());
     let mut ask = |command: Command, stdin: String| {
         let request = Request {
             command,
@@ -1003,8 +848,8 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     // client reads and writes the local file, never yardd.
     match &cli.command {
         Command::Build(BuildCommand::Slot {
-            command: SlotCommand::Run { job, command },
-        }) => return slot_run::run(job, command, cli.config.as_deref(), &mut ask),
+            command: SlotCommand::Run { .. },
+        }) => return slot_run::run_bounded(cli, config.as_ref(), &token),
         Command::File {
             command: FileCommand::Get { id, out, by },
         } => return file::get(*id, out, by.clone(), &mut ask),
@@ -1021,7 +866,10 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             return permission::ask(stdin, &mut ask);
         }
         Command::Post(PostArgs {
-            files, file_ids, ..
+            files,
+            file_ids,
+            from,
+            ..
         }) if !files.is_empty() => {
             if files.len() + file_ids.len() > crate::store::FILES_PER_POST {
                 return Err(CliError::Usage(format!(
@@ -1032,7 +880,9 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
             let mut command = cli.command.clone();
             let mut ids = file_ids.clone();
             for path in files {
-                ids.push(file::upload(path, None, &mut ask)?);
+                // Uploaded as the post's sender, so the post can take it
+                // whoever's token carries it (t-837).
+                ids.push(file::upload(path, Some(from), &mut ask)?);
             }
             if let Command::Post(PostArgs {
                 files, file_ids, ..
@@ -1049,11 +899,11 @@ pub fn run(cli: &Cli) -> Result<Output, CliError> {
     }
     let mut request = request(&cli.command)?;
     request.token = token;
-    if let Command::Wait { .. } = &cli.command {
+    if let Command::Wait(_) = &cli.command {
         return wait_retrying(
             &Pace::real(),
             &request,
-            &mut |request, within| send_within(config.as_ref(), request, within),
+            &mut |request, within| send_to_within(config.as_ref(), request, url.clone(), within),
             &mut |line| eprintln!("yard: {line}"),
         );
     }
@@ -1067,11 +917,11 @@ fn written(command: &Command, output: Output) -> Result<Output, CliError> {
         Command::Park {
             command: ParkCommand::Bundle { out, .. },
         } => write_bundle(output, out),
-        Command::Export {
+        Command::Export(ExportArgs {
             out: Some(out),
             force,
             ..
-        } => thread_export::write_out(output, out, *force),
+        }) => thread_export::write_out(output, out, *force),
         _ => Ok(output),
     }
 }
@@ -1119,8 +969,33 @@ fn send_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
-    let env = std::env::var("YARD_URL").ok();
-    match (api_url(config, &request.command, env), config) {
+    // A test names its own address, by `config` or `send_to`: the `YARD_URL`
+    // it inherited is a lane's, which names the live `yardd` (t-905).
+    let inherited = if cfg!(test) {
+        None
+    } else {
+        std::env::var("YARD_URL").ok()
+    };
+    send_to_within(config, request, inherited, within)
+}
+
+/// [`send`], with `env` standing for `YARD_URL`.
+fn send_to(
+    config: Option<&Config>,
+    request: &Request,
+    env: Option<String>,
+) -> Result<Output, CliError> {
+    send_to_within(config, request, env, None)
+}
+
+/// [`send_within`], with `env` standing for `YARD_URL`.
+fn send_to_within(
+    config: Option<&Config>,
+    request: &Request,
+    env: Option<String>,
+    within: Option<Duration>,
+) -> Result<Output, CliError> {
+    match (api_url(config, env), config) {
         (Some(url), _) => server::ask_url_within(&url, request, within),
         (None, Some(config)) => server::ask_within(&config.service.socket, request, within),
         (None, None) => Err(CliError::Usage(
@@ -1130,15 +1005,12 @@ fn send_within(
     }
 }
 
-/// The network API address a command is sent to, or `None` for the socket.
-/// `YARD_URL` (`env`) applies to the whole CLI when there is no config. With
-/// one, the config's `[client] url` decides, and `YARD_URL` still comes first
-/// for `gh-token`, which is what `yard credential` asks and which a host
-/// reached by URL runs under a config of its own (identities.md, ticket 7).
-fn api_url(config: Option<&Config>, command: &Command, env: Option<String>) -> Option<String> {
-    let env = env.filter(|url| !url.is_empty());
-    let env_first = config.is_none() || matches!(command, Command::GhToken { .. });
-    env.filter(|_| env_first)
+/// The network API address a command is sent to, or `None` for the socket:
+/// `YARD_URL` (`env`) when set and not empty, else the config's `[client]
+/// url`, whether or not a config is named (t-350, D27). The URL needs a
+/// token: with none, [`server::ask_url`] fails naming `YARD_TOKEN`.
+fn api_url(config: Option<&Config>, env: Option<String>) -> Option<String> {
+    env.filter(|url| !url.is_empty())
         .or_else(|| config.and_then(|config| config.client.url.clone()))
 }
 
@@ -1410,7 +1282,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
     {
         *out = PathBuf::from("-");
     }
-    if let Command::Export { out, .. } = &mut command {
+    if let Command::Export(ExportArgs { out, .. }) = &mut command {
         *out = None;
     }
     // A card file is read here into the card's text, beside the body.
@@ -1431,7 +1303,7 @@ pub(crate) fn request(command: &Command) -> Result<Request, CliError> {
         Command::Ticket {
             command:
                 TicketCommand::Edit(EditArgs { body_file, .. })
-                | TicketCommand::Capture { body_file, .. },
+                | TicketCommand::Capture(TicketCaptureArgs { body_file, .. }),
         } => Some(body_file),
         Command::Answer(AnswerArgs { text_file, .. })
         | Command::Post(PostArgs { text_file, .. }) => Some(text_file),
@@ -1490,7 +1362,10 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
-    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
+    // The ports read the config in force, as yardd's do: a `yard set` value
+    // is the file's here too.
+    let in_force = crate::settings::in_force(&config, &store)?;
+    let live = live_ports(&in_force, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,
@@ -1510,8 +1385,8 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
 /// branch.
 fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliError> {
     Ok(match command {
-        Command::Run { ticket, .. }
-        | Command::Adopt { ticket, .. }
+        Command::Run(RunArgs { ticket, .. })
+        | Command::Adopt(AdoptArgs { ticket, .. })
         | Command::Park {
             command: ParkCommand::Bundle { ticket, .. },
         }
@@ -1524,17 +1399,17 @@ fn live_repo(command: &Command, store: &Store) -> Result<Option<String>, CliErro
 /// given as `-`.
 pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result<Output, CliError> {
     match command {
-        Command::Run {
+        Command::Run(RunArgs {
             ticket,
             host,
             holder,
-        } => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
-        Command::Adopt {
+        }) => run_pass(*ticket, host.as_deref(), holder.as_deref(), env),
+        Command::Adopt(AdoptArgs {
             ticket,
             by,
             note,
             rewritten,
-        } => {
+        }) => {
             let by = named(by)?;
             let rows = conductor::adopt(
                 env.store, env.git, env.github, *ticket, by, note, *rewritten,
@@ -1544,11 +1419,11 @@ pub fn execute(command: &Command, env: &Env<'_>, stdin: &mut dyn Read) -> Result
         Command::Import { command } => {
             import_command(command, env.store, env.config, env.github, stdin)
         }
-        Command::Export {
+        Command::Export(ExportArgs {
             command: Some(_), ..
-        }
+        })
         | Command::Ticket {
-            command: TicketCommand::Return { .. },
+            command: TicketCommand::Return(_),
         } => move_out(command, env.store, env.config, env.git, env.github),
         command => {
             let on_base = |repo: &str, path: &str| -> Result<bool, CliError> {
@@ -1637,12 +1512,12 @@ pub fn move_out(
     github: &dyn GitHub,
 ) -> Result<Output, CliError> {
     let report = match command {
-        Command::Export {
+        Command::Export(ExportArgs {
             command: Some(ExportCommand::Github { repo, .. }),
             ..
-        } => crate::export::github(store, config, git, github, repo)?,
+        }) => crate::export::github(store, config, git, github, repo)?,
         Command::Ticket {
-            command: TicketCommand::Return { ticket, why, by },
+            command: TicketCommand::Return(TicketReturnArgs { ticket, why, by }),
         } => crate::export::return_ticket(store, config, git, github, *ticket, why, named(by)?)?,
         _ => return Err(CliError::Usage("not an export or a return".to_string())),
     };
@@ -1734,12 +1609,12 @@ pub fn execute_store_on(
         Command::Commitment { command } => commitment_command(command, store, config),
         Command::Lesson { command } => lessons::lesson_command(command, store, config),
         Command::Archive { command } => archive::archive_command(command, store),
-        Command::Miss {
+        Command::Miss(MissArgs {
             post,
             kind,
             why,
             by,
-        } => lessons::miss(store, *post, kind, named(by)?, why),
+        }) => lessons::miss(store, *post, kind, named(by)?, why),
         Command::Session { command } => lessons::session_command(command, store),
         Command::File { command } => file::file_command(command, store, config, stdin),
         Command::Journal { command } => journal::journal_command(command, store),
@@ -1761,7 +1636,9 @@ pub fn execute_store_on(
             };
             search::search(store, &words.join(" "), &filter)
         }
-        Command::Query { select, schema } => search::query(store, select.as_deref(), *schema),
+        Command::Query(QueryArgs { select, schema }) => {
+            search::query(store, select.as_deref(), *schema)
+        }
         Command::Activation {
             command: ActivationCommand::Restore,
         } => restore_command(store, config, stdin),
@@ -1791,11 +1668,11 @@ pub fn execute_store_on(
         Command::Config { .. } => Err(CliError::NeedsService("config reload")),
         Command::Restart { .. } => Err(CliError::NeedsService("restart")),
         Command::Lane { .. } => Err(CliError::NeedsService("lane stop")),
-        Command::Claim {
+        Command::Claim(ClaimArgs {
             ticket,
             holder,
             lease_secs,
-        } => {
+        }) => {
             let holder = holder
                 .as_deref()
                 .ok_or_else(|| CliError::Usage("give --holder".to_string()))?;
@@ -1806,27 +1683,27 @@ pub fn execute_store_on(
             );
             Output::new(claim, text)
         }
-        Command::Run { .. } => Err(CliError::NeedsService("run")),
-        Command::Adopt { .. } => Err(CliError::NeedsService("adopt")),
+        Command::Run(_) => Err(CliError::NeedsService("run")),
+        Command::Adopt(_) => Err(CliError::NeedsService("adopt")),
         Command::Import { .. } => Err(CliError::NeedsService("import")),
-        Command::Export {
+        Command::Export(ExportArgs {
             topic: Some(topic), ..
-        } => export_topic(store, *topic),
-        Command::Export { command: None, .. } => Err(CliError::Usage(
+        }) => export_topic(store, *topic),
+        Command::Export(ExportArgs { command: None, .. }) => Err(CliError::Usage(
             "yard export takes a subcommand or --topic".to_string(),
         )),
-        Command::Export { .. } => Err(CliError::NeedsService("export")),
-        Command::Pause { .. } => Err(CliError::NeedsService("pause")),
-        Command::Resume { .. } => Err(CliError::NeedsService("resume")),
-        Command::Caps { .. } => Err(CliError::NeedsService("caps")),
+        Command::Export(_) => Err(CliError::NeedsService("export")),
+        Command::Pause(_) => Err(CliError::NeedsService("pause")),
+        Command::Resume(_) => Err(CliError::NeedsService("resume")),
+        Command::Caps(_) => Err(CliError::NeedsService("caps")),
         Command::Set(_) | Command::Settings => {
             settings_command(command, store, config, crate::store::ADMIN)
         }
-        Command::Status {
+        Command::Status(StatusArgs {
             role: Some(role),
             doing,
             waiting,
-        } => {
+        }) => {
             let status = store.set_role_status(
                 &config.role_names(),
                 role,
@@ -1836,17 +1713,17 @@ pub fn execute_store_on(
             let text = format!("{}: {}", status.name, status.doing);
             Output::new(status, text)
         }
-        Command::Status { .. } => Err(CliError::NeedsService("status")),
+        Command::Status(_) => Err(CliError::NeedsService("status")),
         Command::Token { .. } => Err(CliError::NeedsService("token")),
         Command::Owner { .. } => Err(CliError::NeedsService("owner")),
         Command::Push { .. } => Err(CliError::NeedsService("push")),
-        Command::GhToken { .. } => Err(CliError::NeedsService("gh-token")),
-        Command::Credential { .. } => Err(CliError::Usage(
+        Command::GhToken(_) => Err(CliError::NeedsService("gh-token")),
+        Command::Credential(_) => Err(CliError::Usage(
             "credential is git's helper and runs in the client".to_string(),
         )),
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Card(CardArgs { command }) => card_command(command),
-        Command::Waits { days } => waits(store, *days),
+        Command::Waits(WaitsArgs { days }) => waits(store, *days),
         Command::Stats { command } => stats::stats_command(command, store, config),
         Command::Flake {
             command: FlakeCommand::List,
@@ -1879,14 +1756,14 @@ pub fn execute_store_on(
                 format!("{word} {emoji} on {post}"),
             )
         }
-        Command::Close { id, by, text, seen } => {
-            let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
+        Command::Resolve(ResolveArgs { id, by, text, seen }) => {
+            let post = match store.resolve_topic_seen(*id, by, text.as_deref(), *seen) {
                 Err(StoreError::Stale {
                     seen,
                     newest,
                     newer,
                 }) => return stale_output(store, seen, newest, &newer),
-                closed => closed?,
+                resolved => resolved?,
             };
             let text = post.id.to_string();
             Output::new(post, text)
@@ -1950,12 +1827,7 @@ pub fn execute_store_on(
         Command::Role {
             command: RoleCommand::Picture { file, clear, by },
         } => role_picture(store, config, file.as_deref(), *clear, by.as_deref(), stdin),
-        Command::Role {
-            command: RoleCommand::Add { .. },
-        } => Err(CliError::NeedsService("role add")),
-        Command::Role {
-            command: RoleCommand::Remove { .. },
-        } => Err(CliError::NeedsService("role remove")),
+        Command::Role { command } => roles::role_rest(command, store, config),
         Command::Work {
             command: command @ (WorkCommand::Hide { slug, by } | WorkCommand::Show { slug, by }),
         } => {
@@ -2058,11 +1930,24 @@ pub fn execute_store_on(
             )
         }
         Command::Topic {
-            command: TopicCommand::Reopen { topic, why, by },
+            command: TopicCommand::Subscribe { topic, by },
         } => {
-            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
-            let text = event.body.clone();
-            Output::new(event, text)
+            let by = named(by)?;
+            let root = store.subscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": true }),
+                format!("{by} subscribed to topic {root}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Unsubscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.unsubscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": false }),
+                format!("{by} unsubscribed from topic {root}"),
+            )
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },
@@ -2074,11 +1959,11 @@ pub fn execute_store_on(
                 format!("topic {root} detached"),
             )
         }
-        Command::Wait {
+        Command::Wait(WaitArgs {
             for_name,
             after,
             timeout,
-        } => wait_output(
+        }) => wait_output(
             store,
             &Pace::real(),
             for_name,
@@ -2086,12 +1971,12 @@ pub fn execute_store_on(
             *timeout,
             &mut || false,
         ),
-        Command::Note {
+        Command::Note(NoteArgs {
             ticket,
             text,
             replaces,
             by,
-        } => {
+        }) => {
             let post = store.note(*ticket, named(by)?, text, *replaces)?;
             let text = post.id.to_string();
             Output::new(post, text)
@@ -2158,13 +2043,15 @@ pub fn execute_store_on(
             );
             Output::new(rows, text)
         }
-        Command::Events { ticket } => {
+        Command::Events(EventsArgs { ticket }) => {
             let events = store.events(*ticket)?;
             let text = events.iter().map(event_line).collect::<Vec<_>>().join("\n");
             Output::new(events, text)
         }
-        Command::Approve { ticket, head, by } => approve(store, config, *ticket, head, named(by)?),
-        Command::Ack { ticket, by } => {
+        Command::Approve(ApproveArgs { ticket, head, by }) => {
+            approve(store, config, *ticket, head, named(by)?)
+        }
+        Command::Ack(AckArgs { ticket, by }) => {
             let by = named(by)?.to_string();
             let event = Event::RoundsAcknowledged { by };
             let (name, payload) = event.to_row()?;
@@ -2223,6 +2110,7 @@ pub fn execute_store_on(
         }
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
         Command::Settle(_) => settle_command(command, store),
+        Command::Finding { .. } => finding::finding_command(command, store),
     }
 }
 

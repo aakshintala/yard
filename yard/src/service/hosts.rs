@@ -2,12 +2,13 @@
 //! has been down `[service] host_alert_secs`, and `yard host forget`.
 //! See `docs/design/worker.md`, section 5.
 
-use crate::conductor::ParkReason;
+use crate::conductor::{ConductorError, ParkReason};
 use crate::config::Config;
 use crate::dispatcher;
+use crate::ports::PortError;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
-use crate::store::cards::{host_back, host_card, host_legacy_prefix};
+use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
 use crate::store::{EventRow, REVIEW_WORKER, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
@@ -110,6 +111,62 @@ pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
     from + config.service.worker_lease_secs as i64 * 1000
 }
 
+/// `yard job stop` at `now` on a job of `host`, whose worker is not
+/// connected (D-857-1): `Ok` with why the job has stopped once the host's
+/// lease has ended, as every supervisor there stops its job then; `Err` with
+/// the refusal before that, naming when the lease ends. A host whose jobs can
+/// outlive the lease, one taking only marked tickets (the Mac, worker.md
+/// section 6) or one not heard from in this run, is refused until it
+/// registers, which ends a job it lost.
+pub fn stop_while_down(
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    now: i64,
+) -> Result<String, String> {
+    let down = format!("the worker for {host} is not connected");
+    if shared.workers.marked(host).unwrap_or(true) {
+        return Err(format!(
+            "{down}, and its jobs can outlive its lease: the job is stopped when it registers"
+        ));
+    }
+    let end = lease_end(config, shared, host);
+    let at = crate::store::cards::clock_words(Timestamp(end), Timestamp(now));
+    match now >= end {
+        true => Ok(format!(
+            "the host is unreachable and its lease ended at {at}, so the job has stopped"
+        )),
+        false => Err(format!(
+            "{down}: its lease ends at {at}, in {} s; a stop after then ends the job",
+            (end - now + 999) / 1000
+        )),
+    }
+}
+
+/// A job stop's outcome `stopped`, with a host whose worker is not
+/// connected judged by [`stop_while_down`] at `now`; its refusal is the
+/// runner's error.
+pub fn stop_or_lease(
+    stopped: Result<crate::cli::JobStop, ConductorError>,
+    config: &Config,
+    shared: &Shared,
+    now: i64,
+) -> Result<crate::cli::JobStop, ConductorError> {
+    match stopped {
+        Err(ConductorError::Port(PortError::HostDown { host })) => {
+            stop_while_down(config, shared, &host, now)
+                .map(crate::cli::JobStop::Gone)
+                .map_err(|message| {
+                    ConductorError::Port(PortError::Failed {
+                        port: "job_runner",
+                        message,
+                    })
+                })
+        }
+        other => other,
+    }
+}
+
 /// Whether `host` has been down past `host_alert_secs` at `now`.
 pub fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
     down_since.is_some_and(|at| now - at >= config.service.host_alert_secs as i64 * 1000)
@@ -161,7 +218,10 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             continue;
         }
         let Some(since) = since else { continue };
+        let refused = shared.workers.sent(host).and_then(|sent| sent.refused);
         if shared.lock().down_alerted.get(host) == Some(&since) {
+            // The worker may have been refused after the card opened.
+            tell_refused(store, shared, host, is_review, refused.as_deref());
             continue;
         }
         let waiting = match is_review {
@@ -170,7 +230,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
                 .map(|tickets| tickets.len())
                 .unwrap_or(0),
         };
-        let forgetter = config.alerts.host.clone();
+        let forgetter = config.alerts.host.first().to_string();
         let card = host_card(
             host,
             is_review,
@@ -179,13 +239,21 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             waiting,
             &forgetter,
         );
+        // A worker yardd refused (another version) is down for that reason.
+        let card = match &refused {
+            Some(reason) => host_refused(card, reason),
+            None => card,
+        };
         eprintln!("yardd: alert: {}", card.first);
         // An alert or a card already open for this host, from before a
         // restart, stands.
         let posted = match store
             .open_card_or_legacy(&down_key(host), Some(&host_legacy_prefix(host, is_review)))
         {
-            Ok(Some(_)) => Ok(()),
+            Ok(Some(_)) => {
+                tell_refused(store, shared, host, is_review, refused.as_deref());
+                Ok(())
+            }
             Ok(None) => store
                 .raise_alert(Raise {
                     kind: AlertKind::Host,
@@ -206,10 +274,44 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
         };
         match posted {
             Ok(()) => {
-                shared.lock().down_alerted.insert(host.clone(), since);
+                let mut state = shared.lock();
+                state.down_alerted.insert(host.clone(), since);
+                if let Some(reason) = refused {
+                    state.down_refused.insert(host.clone(), reason);
+                }
             }
             Err(error) => eprintln!("yardd: posting the alert for {host}: {error}"),
         }
+    }
+}
+
+/// A worker refused after (or before a restart, while) the host's down card
+/// opened: its reason goes into the card's thread once, so the card says what
+/// to do and not only that the host is down (t-719).
+fn tell_refused(
+    store: &Store,
+    shared: &Shared,
+    host: &str,
+    is_review: bool,
+    refused: Option<&str>,
+) {
+    let Some(reason) = refused else { return };
+    if shared.lock().down_refused.get(host).map(String::as_str) == Some(reason) {
+        return;
+    }
+    let text = format!("Its worker was refused: {reason}.");
+    match store.note_card(
+        &down_key(host),
+        Some(&host_legacy_prefix(host, is_review)),
+        &text,
+    ) {
+        Ok(_) => {
+            shared
+                .lock()
+                .down_refused
+                .insert(host.to_string(), reason.to_string());
+        }
+        Err(error) => eprintln!("yardd: telling {host}'s alert it was refused: {error}"),
     }
 }
 
@@ -263,7 +365,7 @@ pub fn forget(
                 (None, Usage::default()),
             )
             .map_err(read)?;
-        shared.lock().unstopped.remove(&job.key);
+        shared.stopped(&job.key);
     }
     Ok(tickets)
 }

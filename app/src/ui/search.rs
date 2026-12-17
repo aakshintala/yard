@@ -731,11 +731,9 @@ fn chips(s: &Search, k: &Kit) -> El {
         );
         if set.is_some() {
             one = one.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                super::icons::glyph(&super::icons::CLOSE, format!("Clear {}", chip.title()))
                     .on_press(move |st: &mut State| choose(st, chip, None))
                     .build(k)
-                    .label(format!("Clear {}", chip.title()))
                     .key(format!("chip-{}-clear", chip.name())),
             );
         }
@@ -931,7 +929,9 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .label(label.clone())
                 .on_press(move |st: &mut State| choose(st, chip, value.clone()))
                 .child(text(label).font(k.ty.ui).color(k.c.text_base).grow(1.0))
-                .children(checked.then(|| text("✓").font(k.ty.ui).color(k.c.text_base))),
+                .children(checked.then(|| {
+                    super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)
+                })),
         );
     }
     Dialog::new(format!("picker-{name}"), chip.title())
@@ -963,8 +963,10 @@ mod tests {
     };
 
     /// Draws frames until `done` holds. A read lands on the frame after it posts its answer, so
-    /// between frames the test waits on the post itself, with no sleep and no deadline.
+    /// between frames the test waits on the post, or 5 ms when none comes: a change that needs
+    /// only another frame, with no post, is seen too. Fails after 10 s, naming `done`.
     fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+        let start = std::time::Instant::now();
         loop {
             let seen = crate::ui::posted::count();
             rt.frame(1.0 / 60.0);
@@ -972,7 +974,12 @@ mod tests {
                 rt.frame(1.0 / 60.0);
                 return;
             }
-            crate::ui::posted::wait_past(seen);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "{} never held",
+                std::any::type_name_of_val(&done)
+            );
+            crate::ui::posted::wait_past(seen, std::time::Duration::from_millis(5));
         }
     }
 
@@ -1894,6 +1901,7 @@ mod tests {
         rt.click("pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
+        crate::ui::icons::assert_glyph(&rt, "chip-kind-clear", "Clear Kind");
         rt.click("chip-kind-clear");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));

@@ -25,12 +25,30 @@ thiserror = "2"
 toml = { version = "1", default-features = false, features = ["parse", "serde"] }
 url = "2"
 ureq = { version = "3", features = ["json"] }
+# Backup copies are gzipped (contracts.md, the store); ureq already brings it.
+flate2 = "1"
 # One reaction is one extended grapheme cluster (console-api.md Amendment 22, D-448-1).
 unicode-segmentation = "1.13"
 webauthn-rs = { version = "0.6", features = ["danger-allow-state-serialisation"] }
 # Web Push (RFC 8291 encryption, RFC 8292 signing): console notifications.
 web-push-native = { version = "0.6", default-features = false, features = ["vapid"] }
 yaml-rust2 = "0.11"
+# Apple's push service speaks HTTP/2 only (app.md, Notifications): one
+# request per send over rustls with ring, as ureq already uses.
+bytes = "1"
+h2 = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio = { version = "1", features = ["rt", "net", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "1"
+# Not used directly: the `rsa` dev-dependency turns these features on, and
+# with them here too `cargo build` resolves these packages as `cargo test`
+# does, so the yard binary a test builds is already fresh (t-851).
+# repo-checks.sh's `features` check fails when a dev-dependency changes the
+# features of a package the normal build uses.
+getrandom-02 = { package = "getrandom", version = "0.2", features = ["std"] }
+lazy_static = { version = "1", features = ["spin_no_std"] }
+num-traits = { version = "0.2", features = ["libm"] }
 
 [dev-dependencies]
 rusqlite = { version = "0.43", features = ["bundled", "hooks"] }

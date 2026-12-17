@@ -1,6 +1,12 @@
 //! `yard config reload` (`docs/design/settings.md`, "`yard config
 //! reload`"): `yardd` reads its config file again and puts it in force in
 //! one step, with no restart.
+//!
+//! Holds: The config in force (`Live`), which every component of `yardd` reads
+//! at each use; `yard config reload` and its `config.reloaded` record
+//! (`docs/design/settings.md`).
+//!
+//! Edit it for: What a reload checks, refuses or records.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -72,8 +78,12 @@ pub(super) fn reload_held(
     // holds) is not used, and `setting.ignored` says so once.
     crate::settings::at_start(&new, store).map_err(|error| error.to_string())?;
     let changed = changed_keys(&live.file(), &file);
+    // A role added has its standing topic with the owner (roles.md section 10).
     store
-        .record_config_reloaded(by, &changed)
+        .open_standing_topics(&new.role_names())
+        .map_err(|error| error.to_string())?;
+    store
+        .record_config_reloaded(by, &changed, &new.role_names())
         .map_err(|error| error.to_string())?;
     // Worker pinning follows `[tools]` in the file now in force.
     shared.workers.set_pinning(new.tools.is_some());
@@ -142,6 +152,9 @@ pub fn reloaded_text(changed: &[String]) -> String {
 mod cpu_tests;
 
 #[cfg(test)]
+mod lock_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -165,6 +178,7 @@ pub(crate) mod tests {
             &format!("{briefs:?}"),
             1,
         );
+        let text = text + &crate::config::testing::authority(dir);
         let path = dir.join("yard.toml");
         std::fs::write(&path, edit(text)).unwrap();
         path
@@ -182,7 +196,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn server(live: &Live) -> Server {
+    pub(crate) fn server(live: &Live) -> Server {
         struct NoLanes;
         impl super::super::Lanes for NoLanes {
             fn pass(
@@ -220,7 +234,7 @@ pub(crate) mod tests {
     }
 
     /// Run `yard config reload` as admin.
-    fn reload(server: &Server) -> Response {
+    pub(crate) fn reload(server: &Server) -> Response {
         server.answer(&Request {
             command: command(),
             stdin: String::new(),
@@ -270,11 +284,12 @@ pub(crate) mod tests {
         assert_eq!(config.waits.alert_after_minutes, 7);
         assert_eq!(config.repos["example/widgets"].check, "make verify");
         let reloads = reloads(&live);
+        let roles = json!(["surveyor", "flywheel", "switchyard"]);
         assert_eq!(
             reloads,
             [
-                json!({"by": "admin", "changed": []}),
-                json!({"by": "admin", "changed": keys})
+                json!({"by": "admin", "changed": [], "roles": roles}),
+                json!({"by": "admin", "changed": keys, "roles": roles})
             ]
         );
         assert!(!format!("{reloads:?}").contains("make verify"));
@@ -303,6 +318,36 @@ pub(crate) mod tests {
             Response::Error(error) => panic!("{error}"),
         }
         assert!(!live.get().repos["example/widgets"].red_main_holds_merges);
+    }
+
+    /// `rerun_failed_checks` changes on a reload, no restart, and the next
+    /// pass's conductor config carries it.
+    #[test]
+    fn a_reload_turns_failed_check_reruns_off_for_the_next_pass() {
+        let dir = TempDir::new("reload", "rerun-failed-checks");
+        let path = write(&dir, |text| text);
+        let live = live(&path);
+        let server = server(&live);
+        let pass = |live: &Live| {
+            crate::conductor::settings::Settings::new(live.get(), "example/widgets")
+                .rerun_failed_checks()
+        };
+        assert!(pass(&live));
+        write(&dir, |text| {
+            text.replacen(
+                "main_checks = [\"ci\"]\n",
+                "main_checks = [\"ci\"]\nrerun_failed_checks = false\n",
+                1,
+            )
+        });
+        match reload(&server) {
+            Response::Ok(output) => assert_eq!(
+                output.value,
+                json!({"changed": ["repos.\"example/widgets\".rerun_failed_checks"]})
+            ),
+            Response::Error(error) => panic!("{error}"),
+        }
+        assert!(!pass(&live));
     }
 
     #[test]

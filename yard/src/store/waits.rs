@@ -18,6 +18,9 @@ pub enum Reason {
     LaneCap,
     Outranked,
     RepoLanes,
+    /// The repo's open ticket pull requests are at its lane count (order.md
+    /// section 3, Open pull requests limit new starts).
+    OpenPrs,
     JobCap,
     BuildSlot,
     Memory,
@@ -45,10 +48,11 @@ pub enum Reason {
 }
 
 impl Reason {
-    pub const ALL: [Reason; 25] = [
+    pub const ALL: [Reason; 26] = [
         Reason::LaneCap,
         Reason::Outranked,
         Reason::RepoLanes,
+        Reason::OpenPrs,
         Reason::JobCap,
         Reason::BuildSlot,
         Reason::Memory,
@@ -79,6 +83,7 @@ impl Reason {
             Reason::LaneCap => "lane_cap",
             Reason::Outranked => "outranked",
             Reason::RepoLanes => "repo_lanes",
+            Reason::OpenPrs => "open_prs",
             Reason::JobCap => "job_cap",
             Reason::BuildSlot => "build_slot",
             Reason::Memory => "memory",
@@ -464,6 +469,16 @@ impl Store {
             self.seen_now()?;
             Ok(true)
         })
+    }
+
+    /// Set the `detail` of `ticket`'s open row in place: the stretch goes
+    /// on, and only what it says changes. Returns whether it had a row.
+    pub fn wait_detail(&self, ticket: TicketId, detail: &str) -> Result<bool, StoreError> {
+        let set = self.conn.execute(
+            "UPDATE ticket_waits SET detail = ?2 WHERE ticket = ?1 AND ended_at IS NULL",
+            params![ticket.0, detail],
+        )?;
+        Ok(set > 0)
     }
 
     /// End `ticket`'s open row now, if it has one. Returns whether it had.

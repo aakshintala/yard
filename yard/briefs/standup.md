@@ -12,10 +12,10 @@ Ending with no write is the usual end and is not `unsettled`. Do not acknowledge
 
 An objection gives the proposing role one activation to answer, and the objector one to withdraw with `WITHDRAWN LC-<n>` as the first line, or hold. There is no third exchange.
 
-Reply with `yard post`, `--kind reply` and `--reply-to` the root's id, such as:
+Reply with `yard post`, `--kind post` and `--reply-to` the root's id, the first line the headline, such as:
 
 ```
-yard post --from surveyor --kind reply --reply-to 412 --headline "Objects to LC-7: too broad" --text-file reply.md
+yard post --from surveyor --kind post --reply-to 412 --text-file reply.md
 ```
 
 ## The chair
@@ -28,7 +28,7 @@ The chair runs last. It:
 4. Posts the summary: one report to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing:
 
    ```
-   yard post --from flywheel --to owner --kind report --headline "Stand-up: one lesson applied, one dropped" --text-file summary.md
+   yard post --from flywheel --to owner --kind post --text-file summary.md
    ```
 
-5. Closes the topic: `yard close <root>`. The close applies each change with no standing objection and drops the rest.
+5. Resolves the topic: `yard resolve <root> --by <chair>`. The resolution applies each change with no standing objection and drops the rest.

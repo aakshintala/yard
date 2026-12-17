@@ -17,6 +17,17 @@ pub const FLAKY_TITLE: &str = "Flaky test: ";
 /// The events that file a ticket for a test, which its `test` field names.
 const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
 
+/// How [`Store::file_seen_unless_quarantined`] treats a sighting beyond the
+/// ordinary rules (t-978).
+#[derive(Debug, Clone, Copy)]
+pub struct Quarantine<'a> {
+    /// Each test main quarantines with the ticket its entry names.
+    pub listed: &'a [(String, TicketId)],
+    /// Whether a test not quarantined may file or open a ticket; false when
+    /// the repo sets `file_flake_tickets = false`.
+    pub filing: bool,
+}
+
 /// One test of `yard flake list`: its flake ticket, its sightings in the
 /// window by host, and every sighting it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -271,7 +282,8 @@ impl Store {
     /// is appended, so of two first sightings of one test the later one sees
     /// the earlier and files. A test whose ticket ([`Store::flake_ticket`])
     /// is open is not filed again; a sighting of it opens that ticket again
-    /// when it was closed quiet (move.md, section 4a). A ticket closed for
+    /// when it was closed quiet (move.md, section 4a), and is noted on it
+    /// when a flake ticket closed into it. A ticket closed for
     /// any other reason stays closed: a test sighted again after that close,
     /// counting only the sightings since it, gets a new ticket whose body
     /// names the closed one (D-478-1).
@@ -283,16 +295,56 @@ impl Store {
         file: &[(String, NewTicket)],
         then: &[(String, Value)],
     ) -> Result<Vec<TicketId>, StoreError> {
+        self.file_seen_unless_quarantined(
+            held,
+            seen,
+            filed,
+            file,
+            Quarantine {
+                listed: &[],
+                filing: true,
+            },
+            then,
+        )
+    }
+
+    /// [`Store::file_seen_before`], except that a test of `file` main's
+    /// quarantine directory names (`quarantine.listed`: each test with the ticket
+    /// its entry names) is not filed when that ticket exists and is not closed:
+    /// `flake.sighted` is appended to that ticket's record instead
+    /// (D-978-1). An entry whose ticket is closed or not found quarantines
+    /// nothing, so the test files as before (D-978-2). With `filing` false
+    /// in `quarantine` (the repo sets `file_flake_tickets = false`) a quarantined test is
+    /// still noted on its listed ticket, and every other test files and opens
+    /// nothing.
+    pub fn file_seen_unless_quarantined(
+        &self,
+        held: Held<'_>,
+        seen: &str,
+        filed: &str,
+        file: &[(String, NewTicket)],
+        quarantine: Quarantine<'_>,
+        then: &[(String, Value)],
+    ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let mut repeats = Vec::new();
             let mut again = Vec::new();
             for (test, ticket) in file {
+                if let Some(listed) = self.quarantined_on(quarantine.listed, test)? {
+                    let payload = json!({ "test": test });
+                    self.append_event(listed, super::flakes::FLAKE_SIGHTED, &payload)?;
+                    continue;
+                }
+                if !quarantine.filing {
+                    continue;
+                }
                 if let Some(known) = self.flake_ticket(test)? {
                     if self.reopen_quiet(known, super::commitments::YARDD)? {
                         continue;
                     }
                     let Some(close) = self.closed_not_quiet(known)? else {
                         self.note_sighting_in_close(known, test)?;
+                        self.note_sighting_closed_into(known, test)?;
                         continue;
                     };
                     if self.sighted_after(seen, test, close.seq)? {
@@ -315,6 +367,26 @@ impl Store {
             }
             Ok(created)
         })
+    }
+
+    /// The ticket whose quarantine entry names `test`, when that ticket
+    /// exists and is not closed.
+    fn quarantined_on(
+        &self,
+        quarantined: &[(String, TicketId)],
+        test: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
+        for (listed, ticket) in quarantined {
+            if listed != test {
+                continue;
+            }
+            match self.ticket(*ticket) {
+                Ok(row) if row.state != TicketState::Closed => return Ok(Some(*ticket)),
+                Ok(_) | Err(StoreError::NoTicket(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     /// How `ticket` closed, when it is closed and its last close was not
@@ -379,8 +451,14 @@ impl Store {
 /// whose `ticket` field names the bug: the bugs [`Store::ask_triage`] reads.
 const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"];
 
-/// The event on a bug's record of the one post that asked its triage role
-/// to triage it (`docs/design/order.md`, Amendment 2026-12-10, O8).
+/// The event on a bug's record of the one post that asked its triage role to
+/// triage it (`docs/design/order.md`, section 7, Amendment 2026-12-10, O8): an
+/// open bug filed by `finding.filed`, `sighting.filed` or `flake.filed`, in a
+/// repo with a milestone, still had none 24 hours after it was filed, and
+/// `yardd` sent note `post` about it to role `to`. `to` is the bug's repo's
+/// triage role: its `[repos.<name>.import] triage` when set, else `[console]
+/// triage`, else surveyor (`Config::repo_triage`, D-741-1); `[console] triage`
+/// keeps placing the owner's threads. Written once a bug.
 pub const TRIAGE_ASKED: &str = "triage.asked";
 
 /// How long a filed bug may go without a milestone before its triage role
@@ -388,19 +466,21 @@ pub const TRIAGE_ASKED: &str = "triage.asked";
 pub const TRIAGE_AFTER_MS: i64 = 24 * 60 * 60 * 1000;
 
 impl Store {
-    /// Post once to the triage role about each open bug the conductor filed
+    /// Post once to its repo's triage role ([`super::ParkRouting::repo_triage`]:
+    /// the repo's `import.triage`, else `[console] triage`; D-741-1) about each open bug the conductor filed
     /// from a review finding or a flake, in a repo with at least one
     /// milestone, that still has no milestone 24 hours after it was filed
     /// (`docs/design/order.md`, Amendment 2026-12-10, O8; D-531-1). The note
-    /// goes from `yardd` to `triage` with the ticket set, and
+    /// goes from `yardd` to that role with the ticket set, and
     /// [`TRIAGE_ASKED`] on the bug's record keeps it from being sent again.
     /// Each bug is read again inside the transaction that posts, so a
     /// milestone or a close that lands first ends its wait. Returns the bugs
     /// asked about.
-    pub fn ask_triage(&self, triage: &str) -> Result<Vec<TicketId>, StoreError> {
+    pub fn ask_triage(&self) -> Result<Vec<TicketId>, StoreError> {
         let mut asked = Vec::new();
         for id in self.untriaged_bugs(None)? {
-            if self.ask_one(id, triage)? {
+            let repo = self.ticket(id)?.repo;
+            if self.ask_one(id, self.routing.repo_triage(&repo))? {
                 asked.push(id);
             }
         }
@@ -418,7 +498,7 @@ impl Store {
             let post = self.new_post(&super::NewPost {
                 sender: super::YARDD.to_string(),
                 addressee: Some(triage.to_string()),
-                kind: super::PostKind::Note,
+                kind: super::PostKind::Post,
                 ticket: Some(id),
                 reply_to: None,
                 body: triage_post(id, &ticket.title),
@@ -519,10 +599,18 @@ mod tests {
     /// A bug filed from `filing` on another ticket's record, and a task in
     /// milestone `v1` so its repo has a milestone. Returns the bug.
     fn filed_bug(store: &Store, filing: &str) -> TicketId {
+        filed_bug_in(store, filing, &new_ticket("", &[]).repo)
+    }
+
+    /// As `filed_bug`, in `repo`.
+    fn filed_bug_in(store: &Store, filing: &str, repo: &str) -> TicketId {
         let from = ticket(store, "from", &[]).id;
-        let other = ticket(store, "planned", &[]).id;
+        let mut planned = new_ticket("planned", &[]);
+        planned.repo = repo.to_string();
+        let other = store.new_ticket(&planned).unwrap().id;
         store.set_milestone(other, Some("v1")).unwrap();
         let mut new = new_ticket("Drops an item", &[]);
+        new.repo = repo.to_string();
         new.kind = super::super::TicketKind::Bug;
         let bug = store.new_ticket(&new).unwrap().id;
         store
@@ -542,9 +630,9 @@ mod tests {
             let (store, clock) = store();
             let bug = filed_bug(&store, filing);
             clock.advance(DAY - Duration::from_millis(1));
-            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
+            assert_eq!(store.ask_triage().unwrap(), [], "{filing}");
             clock.advance(Duration::from_millis(1));
-            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [bug], "{filing}");
+            assert_eq!(store.ask_triage().unwrap(), [bug], "{filing}");
             let asked: Vec<_> = store
                 .events(bug)
                 .unwrap()
@@ -561,7 +649,37 @@ mod tests {
             assert_eq!(post.body, triage_post(bug, "Drops an item"));
             // Never a second post for the same bug.
             clock.advance(DAY);
-            assert_eq!(store.ask_triage(SURVEYOR).unwrap(), [], "{filing}");
+            assert_eq!(store.ask_triage().unwrap(), [], "{filing}");
+        }
+    }
+
+    /// D-741-1: a bug's ask goes to its repo's `import.triage` role when the
+    /// repo sets one, and to `[console] triage` when it does not.
+    #[test]
+    fn a_bugs_ask_goes_to_its_repos_triage_role_else_the_console_triage_role() {
+        let (store, clock) = store();
+        let mut routing = super::super::ParkRouting {
+            triage: SURVEYOR.to_string(),
+            ..Default::default()
+        };
+        routing
+            .repo_triage
+            .insert("example/yard".to_string(), "design".to_string());
+        let store = store.with_routing(routing);
+        let yard = filed_bug_in(&store, "flake.filed", "example/yard");
+        let widgets = filed_bug_in(&store, "flake.filed", "example/widgets");
+        clock.advance(DAY);
+        assert_eq!(store.ask_triage().unwrap(), [yard, widgets]);
+        for (bug, role) in [(yard, "design"), (widgets, SURVEYOR)] {
+            let asked = store
+                .events(bug)
+                .unwrap()
+                .into_iter()
+                .find(|event| event.name == TRIAGE_ASKED)
+                .unwrap();
+            assert_eq!(asked.payload["to"], role, "{bug}");
+            let post = store.post(asked.payload["post"].as_i64().unwrap()).unwrap();
+            assert_eq!(post.addressee, role, "{bug}");
         }
     }
 
@@ -592,7 +710,7 @@ mod tests {
         store.set_milestone(set, Some("v1")).unwrap();
         store.close_ticket(closed).unwrap();
         clock.advance(DAY);
-        assert_eq!(store.ask_triage(SURVEYOR).unwrap(), []);
+        assert_eq!(store.ask_triage().unwrap(), []);
     }
 
     /// The bug is read again where the post is written: a milestone set
@@ -636,7 +754,7 @@ mod tests {
             .unwrap();
         store.set_milestone(from, Some("v1")).unwrap();
         clock.advance(DAY);
-        assert_eq!(store.ask_triage(SURVEYOR).unwrap(), []);
+        assert_eq!(store.ask_triage().unwrap(), []);
     }
 
     #[test]
@@ -914,6 +1032,113 @@ mod tests {
         assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
         let filed = sight("c5");
         assert_eq!(filed.len(), 1);
+    }
+
+    /// `old` closed into `into` by `yard ticket close --into`.
+    fn close_into(store: &Store, old: TicketId, into: TicketId) -> Result<(), StoreError> {
+        let close = json!({"reason": "duplicate of the open one", "by": "surveyor"});
+        store
+            .close_or_request(old, Some(into), "close.requested", &close, || Ok(()))
+            .map(|_| ())
+    }
+
+    /// A flake ticket closed into an open ticket hands its test over: later
+    /// sightings file nothing and are noted on the target, and when the
+    /// target closes the test follows that close.
+    #[test]
+    fn a_flake_ticket_closed_into_an_open_one_is_tracked_there() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        let target = ticket(&store, "Each read is drawn", &[]).id;
+
+        close_into(&store, old, target).unwrap();
+
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Closed);
+        let asked = store.events(old).unwrap();
+        let asked = asked.iter().find(|e| e.name == "close.requested").unwrap();
+        assert_eq!(asked.payload["into"], json!(target));
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(target));
+        assert!(sight("c3").is_empty());
+        assert!(sight("c4").is_empty());
+        let noted = store.events(target).unwrap();
+        let noted: Vec<_> = noted.iter().filter(|e| e.name == "flake.sighted").collect();
+        assert_eq!(noted.len(), 2);
+        assert_eq!(noted[0].payload, json!({"test": "a"}));
+        let line = &store.flake_list(Timestamp(0)).unwrap()[0];
+        assert_eq!((line.ticket, line.closed), (Some(target), false));
+
+        // The target closes as fixed: the test follows that close.
+        let fixed = json!({"reason": "fixed", "by": "surveyor"});
+        store
+            .close_or_request(target, None, "close.requested", &fixed, || Ok(()))
+            .unwrap();
+        assert!(sight("c5").is_empty());
+        let filed = sight("c6");
+        assert_eq!(filed.len(), 1);
+        let body = store.ticket(filed[0]).unwrap().body;
+        assert!(
+            body.contains(&format!("after {target} closed as fixed")),
+            "{body}"
+        );
+    }
+
+    /// A close still under way, asked again `--into` another ticket, moves
+    /// the test to the newer target.
+    #[test]
+    fn a_repeated_close_into_another_ticket_moves_the_test_to_it() {
+        let (store, _) = store();
+        let (old, sight) = filed_flake(&store);
+        let first = ticket(&store, "first", &[]).id;
+        let second = ticket(&store, "second", &[]).id;
+        // Placed on a host: its close is asked for, not done at once.
+        store.append_event(old, "placed", &json!({})).unwrap();
+
+        close_into(&store, old, first).unwrap();
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(first));
+        close_into(&store, old, second).unwrap();
+
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(second));
+        assert!(sight("c3").is_empty());
+        let on = |t| {
+            let events = store.events(t).unwrap();
+            events.iter().filter(|e| e.name == "flake.sighted").count()
+        };
+        assert_eq!((on(first), on(second)), (0, 1));
+    }
+
+    /// `--into` refuses the ticket itself, a closed target and a target of
+    /// another repo, and writes nothing then.
+    #[test]
+    fn a_close_into_refuses_itself_a_closed_ticket_and_another_repo() {
+        let (store, _) = store();
+        let (old, _) = filed_flake(&store);
+        let closed = ticket(&store, "closed", &[]).id;
+        store.close_ticket(closed).unwrap();
+        let mut elsewhere = new_ticket("elsewhere", &[]);
+        elsewhere.repo = "example/gadgets".to_string();
+        let elsewhere = store.new_ticket(&elsewhere).unwrap().id;
+
+        for (into, says) in [
+            (old, "cannot close into itself"),
+            (closed, "is closed"),
+            (elsewhere, "is of repo example/gadgets"),
+        ] {
+            let error = close_into(&store, old, into).unwrap_err();
+            assert!(error.to_string().contains(says), "{error}");
+        }
+        assert_eq!(store.ticket(old).unwrap().state, TicketState::Open);
+        assert_eq!(store.flake_ticket("a").unwrap(), Some(old));
+        let names: Vec<_> = store
+            .events(old)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(
+            !names.iter().any(|name| name == "close.requested"),
+            "{names:?}"
+        );
     }
 
     #[test]

@@ -1,4 +1,6 @@
 //! Runs and the jobs they start.
+//!
+//! Edit it for: Spend.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -7,6 +9,13 @@ use serde_json::Value;
 use super::{Held, Store, StoreError, parsed, text};
 use crate::ports::job_runner::{JobKind, JobModel, JobState, Usage};
 use crate::types::{CommitSha, JobId, RunId, TicketId, Tier, Timestamp};
+
+/// The log of a job ended because its host registered again without it.
+pub const LOST_ON_REGISTER: &str = "lost: the host lost the job: it restarted";
+
+/// The log of a job whose dir or `exit` file was missing when yardd read it,
+/// with no supervisor running it (D-883-1).
+pub const LOST_UNREAD: &str = "lost: its job dir or exit file is missing and no supervisor runs it";
 
 /// One conductor invocation on a ticket.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -228,6 +237,9 @@ fn job_from(row: &Row<'_>) -> rusqlite::Result<Job> {
             duration_ms: None,
             compactions: None,
             last_context: None,
+            build: Default::default(),
+            // Read for the System table alone, by its own query.
+            worktree_build_mb: None,
         },
         tier: match row.get::<_, Option<String>>(20)? {
             Some(_) => Some(parsed(row, 20)?),
@@ -377,13 +389,16 @@ impl Store {
         tier: Tier,
     ) -> Result<(), StoreError> {
         self.conn.execute(
-            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, tier = ?5 WHERE id = ?1",
+            "UPDATE jobs SET model = ?2, family = ?3, provider = ?4, tier = ?5,
+                 harness = COALESCE(?6, harness)
+             WHERE id = ?1",
             params![
                 job.0,
                 model.model,
                 model.family,
                 model.provider,
-                tier.to_string()
+                tier.to_string(),
+                model.harness,
             ],
         )?;
         Ok(())
@@ -455,6 +470,28 @@ impl Store {
     pub fn job_node(&self, job: JobId) -> Result<Option<String>, StoreError> {
         Ok(self.conn.query_row(
             "SELECT node FROM jobs WHERE id = ?1",
+            params![job.0],
+            |row| row.get(0),
+        )?)
+    }
+
+    /// Record the name of the `job` node the conductor sent `job` for, when
+    /// it is dispatched. The first name stays: a pass that finds the job
+    /// still running after a restart on a changed config is not sending it
+    /// again.
+    pub fn set_job_producer(&self, job: JobId, node: &str) -> Result<(), StoreError> {
+        self.conn.execute(
+            "UPDATE jobs SET producer = COALESCE(producer, ?2) WHERE id = ?1",
+            params![job.0, node],
+        )?;
+        Ok(())
+    }
+
+    /// The node recorded by [`Store::set_job_producer`]; none for a job from
+    /// before it was recorded.
+    pub fn job_producer(&self, job: JobId) -> Result<Option<String>, StoreError> {
+        Ok(self.conn.query_row(
+            "SELECT producer FROM jobs WHERE id = ?1",
             params![job.0],
             |row| row.get(0),
         )?)
@@ -564,7 +601,9 @@ impl Store {
         self.finish_job_using(job, state, log, tokens, &Usage::default())
     }
 
-    /// Record how a job ended and what it used.
+    /// Record how a job ended and what it used. The harness is the one
+    /// `usage` names, else the one recorded at the pick, else, for a job
+    /// with a model, `unknown`: a model job never ends with no harness.
     pub fn finish_job_using(
         &self,
         job: JobId,
@@ -577,9 +616,12 @@ impl Store {
             "UPDATE jobs SET state = ?2, log = ?3, tokens = ?4, ended_at = ?5,
                  input_tokens = ?6, output_tokens = ?7, cache_read_tokens = ?8,
                  cache_write_tokens = ?9, cost_usd = ?10, cost_estimated = ?11,
-                 session_id = ?12, harness = ?13, harness_version = ?14,
+                 session_id = ?12,
+                 harness = COALESCE(?13, harness,
+                     CASE WHEN model IS NOT NULL THEN 'unknown' END),
+                 harness_version = ?14,
                  model_reported = ?15, retries = ?16, sends_refused = ?17,
-                 cost_source = ?18
+                 cost_source = ?18, worktree_build_mb = ?19
              WHERE id = ?1",
             params![
                 job.0,
@@ -600,8 +642,19 @@ impl Store {
                 usage.retries,
                 usage.sends_refused,
                 usage.cost_source(),
+                usage.worktree_build_mb,
             ],
         )?;
+        // A check's measures go on the build that held its slot, under the
+        // job's key (repos.md section 6).
+        if usage.build != Default::default() {
+            let key: String =
+                self.conn
+                    .query_row("SELECT key FROM jobs WHERE id = ?1", [job.0], |row| {
+                        row.get(0)
+                    })?;
+            self.note_build_measure(&key, &usage.build)?;
+        }
         // A run stored while the job ran holds what the job row knew then:
         // the session and harness are known only now.
         self.conn.execute(
@@ -716,6 +769,17 @@ impl Store {
             self.append_event(held.ticket, name, payload)?;
             Ok(())
         })
+    }
+
+    /// The ids of `ticket`'s jobs a `job.stopped` names: `yard job stop`
+    /// or a close stopped each, whether or not it has ended since.
+    pub fn stopped_job_ids(&self, ticket: TicketId) -> Result<Vec<JobId>, StoreError> {
+        Ok(self
+            .events(ticket)?
+            .iter()
+            .filter(|row| row.name == "job.stopped")
+            .filter_map(|row| row.payload["job"].as_i64().map(JobId))
+            .collect())
     }
 
     /// Every job of every run of a ticket, oldest first.

@@ -2,6 +2,11 @@
 //! says which activations' briefs it reaches (`docs/design/roles.md`,
 //! section 2c). A lesson is never edited: `--replaces` and `rescope` write a
 //! new row and retire the old one in one transaction.
+//!
+//! Holds: Lessons (`L-<n>`) with their scopes, the lessons matching a subject
+//! and the cut.
+//!
+//! Edit it for: `yard lesson` (`docs/design/roles.md`).
 
 use std::fmt;
 
@@ -891,7 +896,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket,
                 reply_to: None,
                 body: body.to_string(),
@@ -1321,12 +1326,15 @@ mod tests {
             | ParkReason::HostLost
             | ParkReason::HostFit
             | ParkReason::ReadyFailed
+            | ParkReason::NoIssue
             | ParkReason::WorkflowEdit
             | ParkReason::SpecGap
             | ParkReason::CauseNotFound
             | ParkReason::NoCiJob
             | ParkReason::Question
-            | ParkReason::PipelineChanged => ParkReason::ALL.contains(&reason),
+            | ParkReason::PipelineChanged
+            | ParkReason::Evicted
+            | ParkReason::MergeWorkflow => ParkReason::ALL.contains(&reason),
         };
         assert!(ParkReason::ALL.iter().all(|reason| listed(*reason)));
         let mut unique = park_reasons();

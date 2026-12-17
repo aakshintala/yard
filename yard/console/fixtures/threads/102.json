@@ -16,11 +16,10 @@
   "last_at": 1796212500000,
   "last_from": "owner",
   "last_id": 103,
-  "members": [
+  "subscribers": [
     "flywheel",
     "owner"
   ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -31,10 +30,9 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "flywheel wants to run Bash",
       "id": 102,
       "kind": "permission",
       "permission": {
@@ -56,6 +54,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "flywheel",
       "tags": [],
       "text": "flywheel wants to run Bash\n\nflywheel says: The lane's worktree holds a stale lock.\n\nrm -f .git/index.lock",
@@ -68,10 +67,9 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Denied: Find out who holds it first.",
       "id": 103,
       "kind": "closed",
       "picked_up": [],
@@ -79,6 +77,7 @@
       "question": null,
       "quote": null,
       "reply_to": null,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Denied: Find out who holds it first.",
@@ -86,10 +85,12 @@
     }
   ],
   "question": null,
+  "refs": [],
   "reading": [],
   "repliers": [],
   "replies": 1,
   "root_more": false,
+  "root_files": [],
   "root_tags": [],
   "root_text": "flywheel wants to run Bash\n\nflywheel says: The lane's worktree holds a stale lock.\n\nrm -f .git/index.lock",
   "sightings_7d": null,
@@ -102,6 +103,7 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "flywheel wants to run Bash",
   "to": "owner",
   "triage_note": false,

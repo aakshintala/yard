@@ -59,13 +59,6 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796205720000,
-      "text": "Merged, PR #5291",
-      "state": "done"
-    }
-  ],
   "title": "Fix flaky resize test on narrow terminals",
   "tone": "good",
   "rounds": 0,
@@ -81,7 +74,7 @@
   ],
   "round_causes": [],
   "labels": [],
-  "milestone": null,
+  "milestone": "v0.4",
   "priority": "normal",
   "priority_effective": "normal",
   "priority_by": null,
@@ -90,5 +83,48 @@
   "fixes_main": false,
   "fixes_main_by": null,
   "fixes_main_why": null,
-  "waiting": null
+  "waiting": null,
+  "phases": [
+    {
+      "name": "Filed",
+      "state": "done",
+      "from": 1796190000000,
+      "to": 1796205720000,
+      "outcome": "Filed",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "source": "yardd",
+          "kind": "filed",
+          "text": "Filed",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    },
+    {
+      "name": "Merged",
+      "state": "merged",
+      "from": 1796205720000,
+      "to": 1796205720000,
+      "outcome": "PR #5291",
+      "steps": [
+        {
+          "at": 1796205720000,
+          "source": "yardd",
+          "kind": "merged",
+          "text": "Merged, PR #5291",
+          "post": null,
+          "stands_out": null,
+          "run": null,
+          "finding": null,
+          "reason": null
+        }
+      ]
+    }
+  ],
+  "closed_at": 1796205720000
 }

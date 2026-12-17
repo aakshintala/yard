@@ -1,7 +1,7 @@
 //! The sign-in sheet (app.md, Sign-in). A write that answers 401 `sign_in` opens it; "Sign in"
 //! signs in with the passkey, keeps the session's token in the Keychain and sends the refused
 //! write once more, by itself, once. "Cancel" closes it and the write shows "Not sent: sign in to
-//! Yard first".
+//! Yard first". "Enrol with a code" opens that sheet (`enrol.rs`) over this one.
 
 use std::sync::Arc;
 
@@ -32,6 +32,8 @@ pub struct SignIn {
     pub busy: bool,
     /// Why the last sign-in did not give a session.
     pub failed: Option<Failed>,
+    /// A passkey was just enrolled from the sheet: it says so until "Sign in" is pressed.
+    pub added: bool,
     /// The writes refused for want of a session, each sent once more after sign-in.
     waiting: Vec<Again>,
     /// Counts the sheets' sign-ins: Cancel ends the one in flight, and its answer, when it
@@ -53,7 +55,15 @@ pub fn refused(st: &mut State, again: Again) {
         st.signin.open = true;
         st.signin.busy = false;
         st.signin.failed = None;
+        st.signin.added = false;
     }
+}
+
+/// A passkey was enrolled from this sheet: it says so and offers "Sign in" again. Enrolling did
+/// not sign in, so no device prompt comes until the owner presses it (app.md, Sign-in).
+pub fn added(st: &mut State) {
+    st.signin.failed = None;
+    st.signin.added = true;
 }
 
 /// Reads the token kept for the kept origin and gives it to the client for that origin alone.
@@ -90,15 +100,18 @@ fn keep(keychain: &Credentials, origin: &str, token: &str) -> Result<(), Failed>
 }
 
 /// Signs in at `origin`, keeps the token and gives it to `fetch`, in that order: the client never
-/// holds a token the Keychain does not.
+/// holds a token the Keychain does not. With no keychain (a `--data-dir` copy) the token lives
+/// only until the app closes, and no credential is written.
 fn session(
     fetch: &dyn crate::client::Fetch,
     passkey: &dyn crate::platform::Passkey,
-    keychain: &Credentials,
+    keychain: Option<&Credentials>,
     origin: &str,
 ) -> Result<(), Failed> {
     let token = auth::sign_in(fetch, passkey, origin)?;
-    keep(keychain, origin, &token)?;
+    if let Some(keychain) = keychain {
+        keep(keychain, origin, &token)?;
+    }
     fetch.set_token(origin, Some(token));
     Ok(())
 }
@@ -112,11 +125,13 @@ fn sign_in(st: &mut State, tx: &mut Tx) {
     };
     st.signin.busy = true;
     st.signin.failed = None;
+    st.signin.added = false;
     let epoch = st.signin.epoch;
     let passkey = Arc::clone(&st.passkey);
-    let keychain = st.keychain.clone();
-    let work =
-        move |fetch: &dyn crate::client::Fetch| session(fetch, &*passkey, &keychain, &origin);
+    let keychain = st.keep_session.then(|| st.keychain.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        session(fetch, &*passkey, keychain.as_ref(), &origin)
+    };
     if !super::run(st, work, move |st, answer, tx| {
         landed(st, epoch, answer, tx)
     }) {
@@ -157,6 +172,7 @@ fn cancel(st: &mut State) {
     st.signin.busy = false;
     st.signin.open = false;
     st.signin.failed = None;
+    st.signin.added = false;
     for again in std::mem::take(&mut st.signin.waiting) {
         again(st, false);
     }
@@ -172,9 +188,14 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
             .wrap()
             .key("signin-ask"),
     );
-    if let Some(failed) = &s.failed {
+    let line = match (&s.failed, s.added) {
+        (Some(failed), _) => Some(failed.line()),
+        (None, true) => Some("Passkey added. Sign in with it.".to_owned()),
+        (None, false) => None,
+    };
+    if let Some(line) = line {
         body = body.child(
-            text(failed.line())
+            text(line)
                 .font(k.ty.ui)
                 .color(k.c.text_base)
                 .wrap()
@@ -199,13 +220,20 @@ pub fn sheet(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
             .build(k)
             .key("signin-cancel"),
     );
+    // Offered always: a device cannot know whether another device's passkey syncs to it.
+    let enrol = Button::new("Enrol with a code")
+        .disabled(s.busy)
+        .on_press(super::enrol::from_sign_in)
+        .build(k)
+        .key("signin-enrol");
     Dialog::new("signin", "Sign in to Yard")
-        .open(s.open)
+        // Hidden, not closed, while the enrol sheet it opened is up: that sheet returns to it.
+        .open(s.open && !(st.enrol.open && st.enrol.from == super::enrol::From::SignIn))
         .width(width.min(400.0) - 32.0)
         .fit()
         .close_button(false)
         .click_outside(false)
-        .child(body.child(buttons))
+        .child(body.child(buttons).child(enrol))
         .on_close(cancel)
         .build(k, layer);
 }
@@ -328,6 +356,33 @@ mod tests {
         assert_eq!(error(&mut rt), None);
     }
 
+    /// A `--data-dir` copy signs in for this run alone: the token reaches the client and no
+    /// credential is written.
+    #[test]
+    fn a_data_dir_copy_signs_in_without_writing_a_credential() {
+        let fake = console();
+        let passkey = Arc::new(Passkeys::signing());
+        // Started as `main` starts it: the flag alone turns the credential off.
+        let dir = std::env::temp_dir().join(format!("yard-app-signin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        rune::prefs::Prefs::at(dir.join("prefs.json"))
+            .set("origin", KEPT)
+            .unwrap();
+        let device = crate::ui_tests::device_for(PHONE);
+        let arg = dir.to_str().unwrap();
+        let mut rt = crate::ui_tests::runtime_args(&fake, &["--data-dir", arg], device, PHONE);
+        let passkey = Arc::clone(&passkey);
+        rt.update(move |st, _| st.passkey = passkey);
+        send(&mut rt);
+        until(&mut rt, open);
+        rt.click("signin-go");
+        until(&mut rt, |st| !open(st) && draft_empty(st));
+        assert_eq!(fake.token(KEPT).as_deref(), Some("tok-1"));
+        let kept = read(&mut rt, |st| st.keychain.read(&service(KEPT)).unwrap());
+        assert!(kept.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn draft_empty(st: &State) -> bool {
         matches!(st.top(), Screen::Thread(t) if t.draft.text.is_empty())
     }
@@ -366,7 +421,12 @@ mod tests {
         let fake = console();
         // An origin with a NUL cannot be an account: the Keychain refuses it.
         let origin = "https://yard.example.ts.net\0";
-        let failed = session(&*fake, &Passkeys::signing(), &Credentials::memory(), origin);
+        let failed = session(
+            &*fake,
+            &Passkeys::signing(),
+            Some(&Credentials::memory()),
+            origin,
+        );
         let Err(Failed::Refused(why)) = failed else {
             panic!("{failed:?}");
         };
@@ -512,10 +572,7 @@ mod tests {
             r#"{"ok":false,"error":"no passkey"}"#,
         );
         let (rt, line) = failed_with(&fake, Passkeys::signing());
-        assert_eq!(
-            line,
-            "No passkey is registered for Yard. Register one in the console first."
-        );
+        assert_eq!(line, "No passkey is registered for Yard yet.");
         assert!(!has(&rt, "signin-go"));
         assert!(has(&rt, "signin-cancel"));
     }

@@ -2,10 +2,11 @@
 
 use super::*;
 
-/// A ticket placed at fix by a ruling with no open findings runs its fix
-/// job; `all` over an empty list once parked it for surveyor on nothing.
+/// A ticket placed at fix by a ruling with no open findings does not park
+/// for surveyor on nothing (`all` over an empty list once did); on its green
+/// head it starts no fix job either and goes on to merge (t-813).
 #[test]
-fn a_fix_placed_with_no_open_findings_runs_and_does_not_park() {
+fn a_fix_placed_with_no_open_findings_does_not_park_and_goes_on_to_merge() {
     let mut events = up_to_review(&[]);
     events.push(Event::TicketPlaced {
         node: "fix".to_string(),
@@ -14,7 +15,8 @@ fn a_fix_placed_with_no_open_findings_runs_and_does_not_park() {
     });
     let facts = Facts::fold(&events);
     assert!(facts.open_findings.is_empty());
-    assert_eq!(at(&events, None), Position::Run(Step::Fix));
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
 
 /// One open finding held for surveyor still parks for surveyor, naming it.

@@ -1,6 +1,6 @@
 # The Yard app: Mac and iPhone
 
-`console-api.md` is the console's contract and stands. This page adds a second client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser stays, as the place a layout is tried first and as the fallback.
+`console-api.md` is the console's contract and stands. This page adds a client of it: a native app for the Mac and the iPhone, in one Rust codebase. The page in the browser takes no new work and is deleted once the app covers it, except three break-glass pages (console-api.md, The page's end).
 
 This replaces two lines of `console-cards.md`: that the app waits until the screens are settled, and that its toolkit is not chosen.
 
@@ -20,7 +20,7 @@ The Mac is the owner's main device: several threads in view, the keyboard, long 
 
 ## What is fixed and what is not
 
-The app draws what the page draws, by `console-api.md`. A screen's layout is decided on the page and in that document; this one never restates it. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
+The app draws what `console-api.md` describes. A screen's layout is decided in that document and in the phone mock (`mocks/phone/index.html` and its `INVENTORY.md`); this one never restates it. Where the document and the mock disagree, the document decides. Where the app cannot do what the page does, the ticket says so and the difference is recorded here.
 
 A change to what a screen shows is made in `console-api.md` and reaches both clients. The app adds no endpoint of its own except the three under Server.
 
@@ -48,6 +48,14 @@ The pin moves forward every week, and at once when a Rune issue the app raised i
 
 On iPhone the app takes its push address through Rune's hook and changes nothing of Rune's. Rune has no such hook on the Mac, and the Mac delivers the address only to the application's delegate, which is Rune's: there the app adds the two methods to that class, the one place it changes Rune from outside. It breaks if Rune renames the class or implements either method. On the Mac the app checks for both at start and says so in its log and on its Notifications sheet, and the bump of a pin runs the check. The check is `yard-app --start-check`, which exits 0 when Rune's delegate can take both methods and 1 when it cannot; `app/bump-rune.py` runs it once any file under `app/src/` names the flag, and only after a host build of that bump passed. A bump is complete only when run on a Mac, since the two iPhone builds and this check need one; elsewhere the script exits 3. Rejected: keeping the app's own methods on iPhone beside Rune's hook, which Rune's delegate now implements itself.
 
+The app's own flags sit beside `--start-check` and Rune's `--text-scale`; `app/src/flags.rs` reads them and leaves every other argument to Rune. Arguments are read as OS strings, so a directory whose name is not UTF-8 is kept as it is. `yard-app --data-dir <dir>` keeps the prefs, pictures and attached files under `<dir>` and never opens the default directory. An empty `<dir>` (an unset shell variable) exits 2 with "--data-dir needs a directory" before anything is read or written; a relative `<dir>` is made absolute against the current directory once, at start. It may read the signed-in session from the Keychain but writes no credential: a sign-in in such a copy lasts until it quits. A copy started this way runs beside the owner's copy without touching it. `yard-app --measure-state <hidden|minimised|scrolling>` starts as usual, waits for Home's first read, then puts its own window in that state and stays there. It prints `yard-app: measuring <state>` to stderr only once the state is seen, so a script that starts measuring on that line does not sample early: `hidden` after Rune's visibility callback reports the window gone, `minimised` once `AppHandle::is_minimized` answers true (polled every 0.1 s), `scrolling` after the first glide is queued. An unknown state, or either flag with no value, exits 2. They exist so a job can measure the app (`app-footprint.md`, How to measure) with no key press and no Accessibility permission.
+
+`hidden` is a window hide: `AppHandle::hide` orders out the one window. It is not Command-H (`NSApplication hide:`), which hides every window of the app and makes the app inactive; Rune has no call for that. For a one-window app the two leave the same window ordered out, UNVERIFIED that they cost the same, so the hidden row of `app-footprint.md` stays OPEN until the whole-app hide exists and is measured. UNVERIFIED: whether Rune's timer wake-ups keep firing while the window is hidden or minimised; the hidden line does not depend on them, the minimised line does, and t-826 checks both on the Mac.
+
+`scrolling` opens the listed channel with the most open threads, waits for its list to be laid out and its threads read, and glides it from its foot to its top and back every 5 seconds; a trip turns round only once every older page is read and the list is at its top. When that list is no taller than its view, it tries the next channel, longest first. When none is taller than its view, so no channel scrolls, it prints `yard-app: measuring scrolling: unavailable, no list scrolls` and exits 3 without measuring (D-763-2). The live step-4 run is t-826's (D-763-1).
+
+Rune issue for the owner to read before it goes out (not filed; the coordinator shows it to the owner and files it, and t-763 links it). Title: "Expose a whole-app hide (`NSApplication hide:`)". Body: "`AppHandle::hide` orders out one window. There is no call for `NSApplication hide:`, which is what Command-H runs: it hides every window of the app at once, makes the app inactive, and shows it again when the Dock icon is clicked. An app cannot put itself in the state a user's Command-H puts it in, so a job that measures the app hidden has to measure a window hide, which may cost differently (swap chains, timers, activation policy). Ask: `AppHandle::hide_app()` (and a way to unhide), applied on the main thread after the handler as `hide` is, and, for a headless runtime, a latched record that it was asked, as `Tx::minimize` is latched, so an app's test can see the request. A window hide is not enough because the question is what the app costs in the state a person puts it in." OPEN until filed.
+
 ## Thread and post controls
 
 What each control does is `console-api.md`'s: The thread's bar, A post's actions and Quoting a part of a post. This section says how the app reaches them on each platform. The sheet is Rune's `Sheet`, the swipe Rune's `SwipeRow` and the long press and right click its context menu; the app builds none of them.
@@ -59,6 +67,44 @@ What each control does is `console-api.md`'s: The thread's bar, A post's actions
 - Reply quotes the post, and the reply carries `reply_to`. A thread's root has no Reply in the swipe, sheet, hover bar or menu, except in a Direct conversation (`console-api.md`, "The root").
 - Selecting text in one post offers Quote: on iPhone just below the selection, on the Mac above it and in the right-click menu.
 - Each write and each platform's way in has a test.
+
+## Links in a post
+
+What a post's text links to. `console-api.md` gives `#<post id>` and `t-<n>` (The owner as a participant); this section is the app's whole list. Nothing inside a code span, a code block or a link's own text is linked. A reference opens where the thing lives, not in the screen the press came from: a post of a ticket's thread opens in that thread even from a Direct conversation.
+
+| In the text | Opens |
+|---|---|
+| `#<n>`, digits only, not after a letter, digit, `/`, `#`, `@`, `.` or `-` | The thread holding post `<n>`, scrolled to it, with the post marked for 2 seconds. `GET /api/topics/{id}` takes any post of a thread and names the root. A 404 opens a page reading "No post #<n>" with Back |
+| `PR #<n>`, `pull request #<n>`, `issue #<n>`, `<owner>/<repo>#<n>` | GitHub in the system browser, not a post: `https://github.com/<repo>/pull/<n>`, or `/issues/<n>` for an issue. `<repo>` is the one written, else the thread's ticket's repo, else the post's `repo`. With none of those the text stays text |
+| `t-<n>` | That ticket's page, as `console-api.md` gives, with its "No ticket t-<n>" page for a 404 |
+| `D-<t>-<n>` | Ticket `t-<t>`'s page, scrolled to that decision. A decision the page does not list opens the ticket's page at the top |
+| `#<slug>`, a letter first | That channel, when the channel list the app has loaded holds the slug, hidden channels included; otherwise text, never a not-found screen |
+| `@<role>` | Direct with that role, when the role is in the roles the app has loaded; otherwise text |
+| A URL, `https://` or `http://` | The system browser, sending no referrer |
+
+Left as text, because the app has nothing to open for them: commit hashes, file paths and `path:line`, `DECISION-<x>-<n>` names, and the web page's own addresses.
+
+Copy link on a post copies `#<post id>`, which links again wherever it is pasted into a post. `console-api.md`'s Copy link row, which copies an address, is the web page's; the app has no address of its own to copy.
+
+Each row has a test of its match and of where a press goes, including `PR #<n>` not opening post `<n>`, a reference in a code span staying text, and a post of another thread opening in its own thread.
+
+## Glyphs and words on buttons
+
+A button whose action every phone user knows is a glyph, on iPhone and on the Mac. A button that answers, confirms or changes something keeps its words.
+
+| Action | Glyph |
+|---|---|
+| Send | an arrow pointing up |
+| Back | a chevron pointing left |
+| Attach, and Photo and File behind it | + opening its menu (The box on iPhone); the menu's rows keep their words |
+| Previous and Next, in search's bar | chevrons pointing up and down |
+| Close | × |
+| Retry, on a file or image that failed | a circular arrow |
+| Search and Settings | a magnifier and a gear |
+
+- Words stay on a card's answers and options, on Answer, and on Sign in and Cancel. A glyph there would hide what is being agreed to or sent.
+- Every glyph is drawn in the mock's style: a 24-unit outline with a stroke of 2 and round ends, at 20 to 22px in the text's colour, from the same folder as the tab icons. A glyph is never a text character such as ⚙, ×, ⋯ or ›: those draw at the text's size, too small to see or hit. The same holds for marks that are not buttons, such as a row's › and a ✓.
+- Every glyph keeps its action's name as its VoiceOver label, shows it as a tooltip on the Mac while the pointer rests on it, and has a target of at least 44 by 44 points.
 
 ## On the Mac
 
@@ -74,11 +120,27 @@ The menu bar is Rune's `native_menu`, with the standard items and these commands
 | Back | Command-[ | Goes back one screen. |
 | Search | Command-K | Opens search. |
 | Settings | Command-comma | Opens Settings. |
+| Larger text, Smaller text | Command-=, Command-minus | Moves the text size one step up or down (Text size). Command-Shift-= (Command-+) is Larger text too. At the top or bottom step the command is disabled. |
+| Actual size | Command-0 | Puts the text size back to its default. |
 
 - The window remembers its size and place between launches.
 - The window has two boundaries that drag (D-735-1): the left column's edge, from 180 to 340 points, and the line between a channel and its thread, with the channel at least 320 points and the thread at least 460. The app has no inner rail, so console-api.md's 240 to 520 point rail rule is not built here. A thread pane starts at 440 points when that fits.
 - The thread sits beside its channel while the left column's current width plus 320 plus 460 fits the window; otherwise the thread covers the channel and the left column stays (console-api.md, A narrow window). A kept width that no longer fits is narrowed for drawing and kept as stored, so widening the window brings it back.
+- A thread's rail (console-api.md, The thread's rail) is never a pane beside the thread, so the window gains no third pane and no boundary (D-795-1). On the Mac the rail is a 360 point panel that drops under the thread's bar from its own glyph there, a panel with the amber count of "Waiting on you", at most 72% of the window's height and scrolling inside. The glyph, Escape or a press outside it closes it, and it does not resize. Under 900 points the first line of the thread's ⋯ sheet, "Thread details" with the count, opens the rail as a full sheet; until Rename, Move, Summarise and Unsubscribe are built, ⋯ shows only on a thread whose rail holds something. Summary and On the shelf are not drawn, with no placeholder in their place; questions come from the thread's posts and tickets from `refs[]`.
 - The app keeps running with its window closed, and shows the Needs you count on its Dock icon (`rune::taskbar::set_app_badge`): `nav.needs_you` with `pending_answers`. While the window is closed the app reads nav on Home's interval, so the count stays current; it stops when the app quits.
+
+### Text size
+
+The app has its own text size, on iPhone and the Mac, set in Settings, What you see, "Text size", and on the Mac by the menu's Larger text, Smaller text and Actual size.
+
+| Item | Rule |
+|---|---|
+| The steps | 85%, 100%, 115%, 130%, 150%, 175% and 200% of the kit's sizes. The default is 115% on the Mac, which draws the kit's 13 pt rows at 15 pt, and 100% on iPhone |
+| With the device's size | It multiplies the device's own text size (`Kit::with_text_scale`), so a larger system setting still makes text larger. The kit's range of 0.5 to 3.0 holds the device's size as set, not its product with the step: past 3.0 the type grows by the rest, so the system's largest at the Mac's 115% draws at 3.45 |
+| What it scales | Every text: rows, labels, headers, tables and posts. Spacing follows the kit's text-scaled metrics. Icons and the window's chrome do not change |
+| Where it is kept | On the device, as the window's size is, and kept between launches. It is not sent to `yardd`, so the phone and the Mac each keep their own |
+| The Settings row | "Text size", its value as a percentage, opening a screen with the seven steps as a list, the current one checked, and a line of sample text drawn at the step under the pointer or the selection. "Actual size" resets it |
+| Layouts | A layout that changes with text size, such as a wide table that gives way to cards, decides by whether its content fits at the size drawn, never by a fixed scale |
 
 ## Accessibility
 
@@ -109,7 +171,9 @@ The Mac app's memory and idle CPU, measured as `app-footprint.md` says, stay wit
 |---|---|---|
 | At rest, window open, a window filling a 16-inch Retina screen | 140 MB | 1% |
 | After an hour of normal use, the same window | 200 MB (OPEN: provisional until measured) | 1% |
-| Hidden or minimised | 140 MB, lowered once the drawing surfaces are released (`app-footprint.md`, Causes and targets) | 0.5% (OPEN: provisional until measured) |
+| Hidden, a window hide (`--measure-state hidden`) | 80 MB: measured 67 MB, one drawing surface kept (`app-footprint.md`, Hidden and minimised). Lowered to 40 MB once Rune releases it (t-924) | 0.5%: measured 0.02% |
+| Minimised | 120 MB: measured 99 MB, two drawing surfaces kept. Lowered to 40 MB once Rune releases them (t-924) | 0.5%: measured 0.02% |
+| Hidden by Command-H | OPEN: Rune has no whole-app hide yet (The toolkit); measured once it ships | OPEN |
 
 The footprint is `footprint -p`, the number Activity Monitor shows; resident size is not the measure, since most of the footprint sits compressed. Rejected: a budget on resident size, which moves with the system's memory pressure and not with the app.
 
@@ -148,21 +212,39 @@ Written from Apple's documentation, then rewritten from the owner's sign-in on e
 - Mac: developer mode works the same way, and is switched on with `sudo swcutil developer-mode -e true`. That needs an administrator, so it is the owner's own act. Seen on a Mac: with developer mode switched on, the app installed with `install.py mac` signed in with its passkey, and `yardd` accepted the assertion.
 - Port: the entry names a host and no port, so the console is served on port 443 of its host (`tailscale serve`); the install script refuses a `console_host` with a port. Seen on an iPhone and a Mac: both signed in against that entry.
 - Origin in the assertion: the device writes `https://<rp_id>`, the console's origin on port 443, into the assertion's client data, which is what `yardd` checks. Seen on an iPhone and a Mac: `yardd` logged `(its origin: "https://<rp_id>")` for each, the bare `rp_id` with no port (the next bullet).
-- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`), and only while `[console] app_ids` is set. A cookie sign-in, registration and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
+- The origin in the app's assertion is `https://<rp_id>`, with no port: Apple's platform ties the app to the domain, not to a page, so it never writes `[console] origin`'s port. Seen on a device on 2026-12-11: the app's sign-in on an iPhone was accepted, and `yardd` logged `console passkey: assertion accepted (its origin: "https://<rp_id>")`, the bare `rp_id`. (An earlier run on an iPhone was refused as not `[console] origin`; the log line did not then name the origin.) `yardd` logs the origin of every assertion it checks, accepted or refused, as `(its origin: ...)`. `yardd` allows `https://<rp_id>` only when finishing a sign-in that asks for a token (`"token": true`) or an enrolment (`POST /auth/enrol`, whose client data holds the origin; its options request carries none), and only while `[console] app_ids` is set (D-790-1). Enrolment from that origin widens nothing that matters: it still needs a one-time code that only `yard owner enroll` on the host makes, and the app's link to `rp_id` is already checked through its associated domain. While `app_ids` is empty an enrolment from `https://<rp_id>` is refused as before. A cookie sign-in, registration from the console's page and the step-up check stay held to `[console] origin` alone, and the sign-in's begin request stays under the `Origin` rule, so a page at `https://<rp_id>` gets no challenge to sign.
 
 The owner signed in once on each device; on the Mac, the owner first ran `sudo swcutil developer-mode -e true`. Had the Mac not signed in, the iPhone's part would have merged alone and the Mac's sheet would read "Sign-in on this Mac is not ready yet. Use the console in a browser to write.", with one button, "Close". The Mac signed in, so its sheet is the same as the iPhone's.
 
 ### The sign-in sheet
 
-- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel".
+- It opens when a write is answered 401 `sign_in`. Title "Sign in to Yard", the line "Use your passkey to continue.", and the buttons "Sign in" and "Cancel", with "Enrol with a code" under them. That button is always offered: a device cannot know whether another device's passkey syncs to it, so one rule covers a device with no passkey and a device whose passkey is not among the others.
 - "Sign in" asks `POST /auth/login/options` and then the device: the sign-in route above, which `console-api.md` (Sign in) gives. `POST /auth/challenge` is not used here: it is the signed write's route (Each signed write) and answers 401 `sign_in` to a request with no live session (`console-api.md`), so it cannot start one.
 - The owner cancels the device's prompt: the sheet stays, with "Sign-in was cancelled."
-- 409: "No passkey is registered for Yard. Register one in the console first.", and "Sign in" is not offered.
+- 409: "No passkey is registered for Yard yet.", and "Sign in" is not offered; "Enrol with a code" is.
 - 503: "Yard cannot sign you in right now. Try again in a moment."
 - No answer: "Cannot reach Yard. Check that this device is on the tailnet."
 - Success: the sheet closes and the write that was refused is sent once more, by itself, once. If that is also refused, nothing is sent again and "Not sent: sign in to Yard first" shows.
 - "Cancel": the sheet closes, the draft is kept, and "Not sent: sign in to Yard first" shows. That line shows in no other case. A sign-in still waiting on the device's prompt when the owner cancels is ended with the sheet: its answer, when it comes, changes nothing, and a sheet opened since is not closed by it.
 - Each failure line is announced to VoiceOver when it appears. The sheet's buttons are reached by the keyboard on the Mac.
+
+### Enrol with a code
+
+The app makes passkeys itself, so the console's enrol page is not needed to add one (D-790-1). The sheet opens from the sign-in sheet's "Enrol with a code" and from Settings' "Add a device"; the owner runs `yard owner enroll` on the host first, and the sheet says so.
+
+- Title "Enrol with a code", the line "On the yard host, run `yard owner enroll --label <name>`, then type the code it prints.", one field, "Code", and the buttons "Enrol" and "Cancel". There is no label field: the label comes from `--label` on the host.
+- "Enrol" does what the enrol page (`yard/console/enrol.js`) does: `POST /auth/enrol/options` with the code, the device's create call with the answer's `publicKey`, then `POST /auth/enrol` with the code and the new credential (`console-api.md`, Enrol). Both carry `Origin` set to the console's origin; the device writes `https://<rp_id>` into the credential's client data, which `yardd` takes while `[console] app_ids` is set (above). "Enrol" does nothing while the field is empty.
+- A failure shows on one line under the field, is announced to VoiceOver, and the field keeps its text:
+  - 401, the code is unknown, used or expired (`yardd` does not say which): "That code is wrong, used or expired. Run yard owner enroll for a new one."
+  - 400, the credential did not verify: "This device's passkey wasn't accepted. Try again." The code stays good.
+  - The owner cancels the device's prompt: no line; the sheet stays as it was.
+  - 503: "Yard can't enrol right now. Try again in a minute."
+  - No answer: "Can't reach yard. Check this device is on the tailnet."
+  - Any other refusal: "Not enrolled: <the console's words>".
+- The lines name `yard owner enroll` without code marks: the sheet draws plain text.
+- After a passkey is added, from the sign-in sheet: the enrol sheet closes and the sign-in sheet, hidden under it meanwhile, shows again with the line "Passkey added. Sign in with it." and "Sign in" offered. Enrolling does not sign in, so no second device prompt comes unasked: the owner presses "Sign in", and the refused write is then sent once, as after any sign-in.
+- After a passkey is added, from Settings: the sheet closes and the passkey list is read again, so the new row shows at once.
+- "Cancel" closes the sheet and returns to where it was opened, as it was. An enrolment still waiting on the device when the owner cancels changes nothing when it lands.
 
 Rejected: opening the console's sign-in page inside the app. A passkey prompt in an embedded page is the same check, with a web view added.
 
@@ -182,8 +264,8 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 
 | Item | In the app |
 |---|---|
-| Words | The role's name, and "needs you" or "wants to run a command". Unencrypted, never the thread's title. Never the post's text or the command |
-| Opening | A press opens the thread |
+| Words | The role's name, and one of three fixed lines: "wants to run a command" for a permission card, "Test notification" for "Send a test" (whose role is `yard`), and "needs you" for every other, a thread-less alert to all and a record naming no thread included. Unencrypted, never the thread's title, never an alert's headline. Never the post's text or the command (D-301-1) |
+| Opening | A press opens the thread. A notification with no thread (the test, an alert to all, a record naming no thread) opens the app at home |
 | Buttons | Unencrypted, none: Allow and Deny are pressed on the card, in the app |
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre |
@@ -198,7 +280,9 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 
 A device registered at development signing has an address only Apple's sandbox push host accepts, so a subscription records its `environment` and `yardd` picks the host by it.
 
-The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made.
+The key is a credential. `yardd` does not load a key file that its group or others can read, and says so on System; the key and the tokens signed with it appear in no log, read or event; a signed token is renewed between 20 and 60 minutes after it was made (40).
+
+While any of the four is unset, or the key file is refused, nothing is sent to an app device. The Notifications sheet reads "Push to the app is off: set <names> in [console]", naming each unset setting, in place of the app's device list, or the line System shows for a refused key file (`GET /api/push`, `app_off`). The key's path, its contents and any token never show.
 
 A device that holds both the installed page and the app would be sent each notification twice, and `yardd` cannot tell that two subscriptions are one device. When notifications are turned on in the app, its sheet lists the devices and says to remove the page's entry for this one.
 
@@ -211,6 +295,15 @@ A device that holds both the installed page and the app would be sent each notif
 | `POST /api/push/subscriptions` | Takes `{"kind": "apns", "token", "environment", "label"}` beside the Web Push form; `environment` is `sandbox` or `production` |
 | Config | `[console] app_ids`, `apns_key_file`, `apns_key_id`, `apns_team_id`, `apns_topic`: kept settings |
 
+## Direct
+
+A role's page is one conversation (console-api.md, Direct). How the app draws it (t-844):
+
+- The posts of the standing topic that `GET /api/direct/{role}` names in `standing` are the conversation's own messages, read from `GET /api/topics/{id}` and drawn in time order: the sender's mark and name, the time, the text and its files. They have no reply fold and open no thread screen. The standing topic's root, `yardd`'s opening note, is not drawn, and the standing topic is not drawn as an entry.
+- A thread split out of the standing topic is an entry, with its root, its fold and its own thread screen, as on a channel. Its entry sits at its root's start time (`at`), the order the read gives, and does not move when the thread gets replies; a new reply shows as the fold's unread count, and Needs you or the role's own post in the conversation brings it to the owner's attention (D-844-1). A conversation whose old parts jumped about would be harder to read than a chat list.
+- The page reads the standing topic with each read of its newest page, so a reply that lands there, and a message sent from the box (stored as a reply in the standing topic), shows at the foot of the conversation. A read that shows a post newer than the last one marked sends `POST /api/topics/{id}/seen` for it, since the conversation on screen shows it.
+- The header's count is of the split threads; the standing topic is not counted.
+
 ## A reply that is sent
 
 - A reply that is sent belongs to the thread until it is known to have arrived. It is written to the app's saved state, beside the draft, before the request goes out, so it outlives the screen and the process: a screen of that thread opened again, or after a restart, starts with Send held and reads back, and a double post after a restart is the same fault as one after a reopen (console-api.md (A send that got no answer)).
@@ -219,10 +312,11 @@ A device that holds both the installed page and the app would be sent each notif
 ## How the app draws cards
 
 - The form card of `console-cards.md` version 1, its six field kinds, buttons, starting values and 24 KB bound, under the options question card of console-api.md (The question card). A card above version 1, or with a field kind the app does not know, shows its `card_text` and "This card needs a newer Yard to draw it. Answer it in a reply." A `date` field is a text box that takes `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM` with `time`, until Rune's date picker can be drawn inside a card.
-- A question has no expiry. Answered, it folds to one row: a tick, the question, the option chosen and Show. Never answered in a closed thread, it is drawn read-only with "Not answered", as a permission card is.
-- The cards `yardd` writes to the owner (console-api.md, One rule for every card to the owner) are drawn with their controls, as the page draws them: "Ask <role>", a park's "Let it continue" and "Hand to a role", and an alert's "Dismiss", each with its line on its effect. Inbox's Needs you carries Dismiss on each alert and "Dismiss alerts" in its heading (console-api.md, Needs you, Dismiss). A card's text form stays under "Show the detail".
-- The confirm card is one component, drawn on System under "Answers recorded for you"; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with no buttons and one line for its state: `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer".
-- How the cards write: an answer to a question goes out as a session write, and when the console refuses it as needing a challenge (a `keep_list` question: `challenge_required` or `assertion_required`) the app asks `POST /auth/challenge` for that request's method, path and body, then sends the same body again with `X-Yard-Challenge`, or with `X-Yard-Assertion` when the challenge asks for one. Confirm is always signed that way; "Not what I said" and a permission answer are session writes. The assertion is the device's passkey, the call sign-in uses: the app has it sign the challenge and sends the credential as `X-Yard-Assertion`. A card's write answered 401 `sign_in` (a form answer, a permission answer, a Confirm or a "Not what I said") opens the sign-in sheet and, once the owner has signed in, sends the same submission once more, as an option answer and a reply do; a second 401 shows "Not sent". A permission's input is cut at 2,000 bytes with `input_more`: "Show all" reads the rest from `GET /api/permissions/{id}` and, until it has, the card says so. A number or a date is checked against its `min` and `max`, and a date against the calendar, before it is sent. An option answer carries the files attached in the reply box, as a reply does. An answer that gets no reply reads "Not sent" only once the next read shows its card still waiting, and a read that shows it taken clears the note and files it sent from the reply box, keeping what the owner wrote since; an option answer with no reply is kept with the app's settings until a read says, so leaving the thread or the app does not turn its note and files into a reply to send again; a Confirm or "Not what I said" is checked the same way against System, which reads again on Home's schedule while it is open, and a check whose read fails stays uncertain (never "Not sent") until a read lands; a card the read shows answered, expired or closed loses its pick and its error.
+- A question has no expiry. Answered, it folds to one row: a tick (the answer's receipt tick), the question, the option chosen and Show. Never answered in a closed thread, it is drawn read-only with "Not answered", as a permission card is.
+- The cards `yardd` writes to the owner (console-api.md, One rule for every card to the owner) are drawn with their controls, as the page draws them: "Ask <role>", a park's "Let it continue" and "Hand to a role", each with its line on its effect, and an alert's "Dismiss", a text control at the right end of the card's header line, after the sender and time, with no border and no line on its effect (t-843). A card's text form stays under "Show the detail". How the app does it (t-761): "Ask <role>" opens the role's page with the card's first line quoted in its box, closing a thread that covers the main column, so the owner's next message starts the thread. "Let it continue" and "Hand to a role" open the ticket sheet's Unpark and Move to a role over the thread, and what the write said shows as a line under the card. A park that cannot simply continue (`park_offer`) draws Hand to a role and the line on why. Dismiss sends `POST /api/needs-you/dismiss` with the topic, reads "Dismissing…" while the write is out and does nothing if tapped again, then "Dismissed" once yardd answers ok. A refusal or failure reads "Not sent: <reason>" in its place, and the next tap reads "Dismiss" again (D-843-1 (3)).
+- Needs you dismisses alerts by a swipe or by Select (console-api.md, Needs you, Dismiss; t-843, D-843-1). A row carries no Dismiss word. A row that can be dismissed, an alert, swipes left to show a Dismiss action, with Rune's list-row swipe actions; on the Mac a trackpad's two-finger swipe left over the row shows it, and a swipe right closes it. A question or a park has no swipe. "Select" in the heading puts an empty circle at the left of every alert's row, and a tap on a row fills or clears its circle; "Done" takes its place and leaves the mode. Every other row is inert while selecting, drawn in the secondary text colour. A bar with "Select all" on the left and "Dismiss <n>" on the right replaces the tab bar on iPhone; on the Mac it runs along the foot of the Needs you column, its full width. With none chosen it reads "Dismiss" and is disabled. A swipe's Dismiss or the bar's sends one write naming every topic, so all go or none do. While it is out the control reads "Dismissing…" and does nothing again. Each row yardd took shows "Dismissed" in its place for one second, then leaves the list, and Select's mode ends. On a refusal or failure a swiped row closes and shows "Not sent: <reason>" under its title until the next action on it; Select's bar shows "Not sent: <reason>" above its buttons, and the mode stays on with the same rows chosen, so "Dismiss <n>" again retries.
+- The confirm card is one component, drawn in Settings under "The record", "Answers recorded for you" (console-api.md, Settings), and not on System; Needs you opens it there. The thread shows the recorded answer's event as the page does, with no card. A confirm card that is not pending stays drawn, with its state as a status tag (a filled label, not grey words that read as a button): `holds` "Holds", `used` "Confirmed", `retracted` "Not what I said", `expired` "Expired <time>", `ended` "Ended", `replaced` "Replaced by a later answer". One that holds keeps "Not what I said" and has no Confirm (console-api.md, `recorded_answers[].state`; its "End" is not built in the app); any other state has no buttons.
+- How the cards write: an answer to a question goes out as a session write, and when the console refuses it as needing a challenge (a `keep_list` question: `challenge_required` or `assertion_required`) the app asks `POST /auth/challenge` for that request's method, path and body, then sends the same body again with `X-Yard-Challenge`, or with `X-Yard-Assertion` when the challenge asks for one. Confirm is always signed that way; "Not what I said" and a permission answer are session writes. The assertion is the device's passkey, the call sign-in uses: the app has it sign the challenge and sends the credential as `X-Yard-Assertion`. A card's write answered 401 `sign_in` (a form answer, a permission answer, a Confirm or a "Not what I said") opens the sign-in sheet and, once the owner has signed in, sends the same submission once more, as an option answer and a reply do; a second 401 shows "Not sent". A permission's input is cut at 2,000 bytes with `input_more`: "Show all" reads the rest from `GET /api/permissions/{id}` and, until it has, the card says so. A number or a date is checked against its `min` and `max`, and a date against the calendar, before it is sent. An option answer carries the files attached in the reply box, as a reply does. An answer that gets no reply reads "Not sent" only once the next read shows its card still waiting, and a read that shows it taken clears the note and files it sent from the reply box, keeping what the owner wrote since; an option answer with no reply is kept with the app's settings until a read says, so leaving the thread or the app does not turn its note and files into a reply to send again; a Confirm or "Not what I said" is checked the same way against the system read, which Settings > Answers reads again on Home's schedule while it is open, and a check whose read fails stays uncertain (never "Not sent") until a read lands; a card the read shows answered, expired or closed loses its pick and its error.
 - While the server sends `card` as a boolean, with no form card's read (`card`, `card_text`, `card_answer`), the app draws the post's text.
 
 ## Files on a post in the app
@@ -231,10 +325,51 @@ A device that holds both the installed page and the app would be sent each notif
 
 - An image draws within the console's bounds and reserves its space. A press opens it at full size: a screen pushed on the stack, the image fitted, closed by Back and the back swipe. On iPhone a pinch zooms and a drag pans; on the Mac a trackpad pinch zooms.
 - Another kind draws as a row. A press opens the viewer's address in the system's browser.
-- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library, the Files picker and the system's paste control in the box. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
+- The reply box and the new-thread box attach a photo, a file and a pasted image. On iPhone they come from the photo library and the Files picker through the box's + menu (The box on iPhone, t-777), and a pasted image from Paste in the system's edit menu (a long press in the text field). The app draws no paste button of its own: a paste the owner picks from that menu raises no "Allow Paste?" prompt. On the Mac they come from a picker, a paste (image data or copied files) and a drop on the window. A pasted image is named `pasted-<n>.png`.
 - A drop on the Mac goes to the box under the pointer. A drop elsewhere in the window goes to the open thread's reply box, else to the new-thread box, when one is on screen. With neither, nothing is attached, and a notice reads "Open a thread or a channel to attach files." for 4 seconds.
 - Attached files belong to the draft. They are kept on the device with its text and picks through leaving the thread and a restart, and uploaded only on Send, each chip showing progress. The post is written once every upload succeeds. A failed upload keeps the post unsent, with Retry on its chip.
 - The page uploads a file when it is picked; the app waits for Send. `yardd` drops an upload not put on a post within an hour, and a draft on the device can wait longer than that.
+
+## The box on iPhone
+
+The reply box and the new-thread box on iPhone take the whole width, so the text has room. Its controls are icons, and Photo and File sit in a + menu.
+
+| State | What shows |
+|---|---|
+| Not focused | One capsule the width of the screen, with a hairline border and a soft shadow, floating above the tab bar. At its left, + in a filled grey circle; then the text field with the placeholder "Message <name>"; at its right end Send as an arrow icon once it holds text or a file, and nothing while it is empty. A draft longer than one line shows its first line, cut with an ellipsis |
+| Focused | The box grows upward into a card the width of the screen. The text field is on top, at full width, and grows as text is typed, up to 40% of the screen's height. Under it is one row of controls: + at the left and Send at the right as an arrow icon, dimmed while the box holds no text and no file. The tab bar is hidden while the box is focused, and only then: another field's keyboard, such as Search's, leaves it shown |
+| Leaving the card | A tap outside the card, a scroll of the thread or channel, or the keyboard's own dismissal ends focus and returns the box to its one row. The draft, its text and its files, stays |
+| The + menu | Rune's menu, anchored to +: "Photo" (the photo library) and "File" (the Files picker). A later attach source joins this menu, not the row |
+| Attached files | Their chips show above the box in both states: above the one row, and inside the card above the text field |
+
+- Every control in the row is an icon of 22px with a target of at least 44 by 44 points, and a VoiceOver label: "Attach" and "Send".
+- The Mac's box is described in The box on the Mac. iPhone keeps a plain text field: it has no formatting row.
+
+## The box on the Mac
+
+The reply box and the new-thread box on the Mac format text as it is typed, as a chat app's box does, and send Markdown. The field is Rune's rich text field (`rune-edit`, `TextEdit::rich`); the app patches nothing in Rune.
+
+The box is one rounded rectangle (radius 10, hairline border, the sheet colour) the width of the pane, in three rows:
+
+| Row | What it holds |
+|---|---|
+| Formatting | Bold, Italic, Strikethrough; Link; Numbered list, Bulleted list; Quote; Code, Code block. Icons of 16px in groups split by a hairline, each with a tooltip naming its shortcut. A control whose mark covers the selection or the caret is drawn pressed |
+| Text | The rich field, with the placeholder "New thread in #<slug>", "Message <Role>" or "Reply". It grows with its text up to 40% of the window's height (less the box's padding, from the window's height as last drawn), then scrolls |
+| Controls | At the left: + (Attach, opening the picker), Aa (shows or hides the formatting row), the emoji button, @. At the right: Send as the up arrow, dimmed while the box holds no text and no file |
+
+- Aa's choice is kept in the app's settings. The formatting row is shown at first.
+- Shortcuts: Command-B, Command-I, Command-Shift-X (strikethrough), Command-Shift-U (link, with the selection as its text; Command-K stays search), Command-Shift-7 and Command-Shift-8 (numbered and bulleted list), Command-Shift-9 (quote), Command-E (code), Command-Option-Shift-C (code block). Return sends; Shift-Return starts a new line, and inside a list a new item. Tab moves focus from the text to Send, and Shift-Tab from the text back through the box's controls, as in any Mac form; Tab never inserts a character in plain text. The exceptions: inside a list item, Tab and Shift-Tab indent and outdent the item; inside a code block, Tab inserts a tab; with the @ list open, Tab picks the highlighted role.
+- Link (D-938-1): the control and Command-Shift-U open a popover at the selection with two fields, Text and Link, Text filled from the selection. Return applies and Escape cancels. With no selection, an empty Text uses the URL as the text. With the caret in a link, the same popover edits it and adds Remove, which keeps the words and drops the link. A URL pasted over a selection makes the selection a link to it.
+- Typed Markdown becomes formatting as it is typed: `**x**`, `_x_`, `~~x~~` and `` `x` `` when their closing mark is typed; `- `, `1. ` and `> ` at a line's start; three backticks on an empty line starts a code block. Command-Z right after undoes the conversion and keeps the typed characters.
+- The emoji button opens the system's character picker (the one Control-Command-Space opens) at the caret.
+- @ opens a list of the roles the nav names, filtered as more is typed, in a reply as in a new thread. The @ control and a typed `@` open it alike. Up and Down move in it, Return or Tab picks the highlighted role, a click picks a row, and Escape closes it. Picking one, or typing `@role` and a space, puts the role in the text as a pill: one unit the caret steps over and Delete removes whole. A pill does what `@role` text does today (console-api.md, the composer): the post also goes to that role, so a reply's `tags` name each role with a pill in it, once each. Only a name typed after an `@` typed in this box (or picked from the list) becomes a pill when the space follows: a name already in the box that way, pasted or restored with the draft, stays text when a space is typed after it, and tags nobody. A paste, even of one character, closes the open list and opens none, in a reply as in a new thread (a pasted `@` starts no name), so a name part pasted and the rest typed is text too. An `@` typed right after a letter, digit, `_`, `-` or `.` starts no name (the thread reads no mention there), and the @ control puts a space first in that place. Picking a role replaces the whole name the caret is in, not only what is before it.
+- What is sent is Markdown: bold `**`, italic `_`, strikethrough `~~`, a link `[text](url)`, lists as `- ` and `1. `, a quote as `> `, code in backticks, a code block fenced with backticks (three, or one more than the longest run of backticks inside it, so a line of ``` in the code never closes it), a pill as `@role`. A link's URL may hold balanced parentheses. A link applied to a selection keeps the selection's edge spaces outside the link. Text inside a code mark or a code block is sent as it stands, with no escaping of its own characters; Markdown characters typed as plain text elsewhere are escaped so they read as typed: that includes an `&` that opens an entity (`&copy;` is sent as `\&copy;`) a line that starts with four spaces (its first space is sent as `&#x20;`, so it is not a code block), and a `<` before a letter, `/`, `!` or `?` (`<https://x>` is sent as `\<https://x>`, so it is not a link or a tag).
+- A paste of plain text that is Markdown is converted as if typed, escapes included: pasted `\*x\*` is the text `*x*`. A paste of rich text (from a browser or another app) keeps bold, italic, strikethrough, links, lists, quotes and code, and drops every other style: fonts, sizes, colours and underline. Markdown lists nest by their indent, as Markdown does (a child indented two, three or four spaces under its parent is one level down), and a blank line between two items or two quotes is read as one list or quote (a loose list), with no empty paragraph; the box keeps no loose mark and writes it tight (`- one\n- two`). A numbered list always counts from 1: Rune draws a numbered list from 1 and holds no start value, so Markdown that starts at 5 is read as 1, 2, … and written so (OPEN: keeping the start needs Rune to draw it; until then the box would show `1.` where it sends `5.`, which the drawing rule forbids). A paste into a code block is plain text. Command-Shift-V pastes plain text with no conversion: the box asks for the clipboard itself and inserts its text as it stands, so `**bold**` stays literal and a URL is not linked, and a single pasted character is never read as typed. A pasted name of a role is plain text.
+- The draft is saved as the Markdown it would send, and read back through the same conversion, so a draft and its sent post never differ. A pill and a `@role` pasted as text are the same Markdown, so the draft also keeps where its pills stand; read back, only those are pills, with or without the nav, and any other `@role` is text.
+- What the box shows is what the thread draws: a post just sent renders with the same marks it had in the box. A case where they differ is a bug, and the app's tests hold one round trip (box to Markdown to box, and box to Markdown to the thread's drawing) for every row of the formatting row and for a pill.
+- Underline, colour, headings, tables, images inline and slash commands are not offered: Markdown posts have no underline, and yard's commands are the CLI's.
+- Every control has a VoiceOver label, its tooltip text, and is reachable by Tab and Shift-Tab from the field. Dictation and the system's text input work in the field as in any Mac text field.
+- Files attach as in Files on a post in the app: by +, paste and drop. Their chips show above the text row.
 
 ## Search in the app
 
@@ -248,3 +383,13 @@ A device that holds both the installed page and the app would be sent each notif
 - The search field takes at most 200 bytes of UTF-8, as console-api.md limits `q`: typing past the limit adds nothing, and a paste is cut at the last whole character within 200 bytes. No length message shows. If the console still refuses `q` for its length (400), the results area reads "Search is limited to 200 bytes", with no Try again.
 - On iPhone, Search opens over the place it was opened from, so Back and the edge swipe return to that channel or role's page; from 900 points it takes the main column. A thread's row and a ticket's row are separated by a one-point rule.
 - A page that fails to load after the first shows "Could not load more" and "Try again" in place of the loading row; it is not asked for again until Try again is pressed.
+
+## Tickets in the app
+
+The Tickets place (console-api.md, Tickets) is built from `GET /api/tickets` (t-713). Where the app draws it differently, it is recorded here.
+
+- It opens from the phone bar's Tickets tab and from a Tickets row in the Mac's left column, above System. The ticket page's milestone and each label open it over the ticket with only that filter set, on the tab that holds the ticket ("A filtered arrival"); Back returns to the ticket at every width.
+- From 900 points a row opens the ticket in a second card beside the list at every width, 560 points wide while the list keeps 320, and narrower, down to 240, in a window too narrow for both (the web console's 460 least would leave the list under 320 there), with `t-<n>`, "Open as a page" and Close in its bar; Open as a page makes it the main column's page, with Back to the list. Under 900 a row opens the ticket's page.
+- The folds go by the width the list is drawn in (at most 1000 points), after the left column and the second card, not the window's: under 1080 points the text filter shortens, under 920 the Labels, Milestone, Kind and Repo menus fold into one Filters menu, and under 760 the tabs fold into one menu and the filter into a search button that shows it. From 900 points a menu opens under its pill; under 900 it is a sheet.
+- A row's meta reads what the list gives: a running ticket its position and host; a parked one its position in the warning ink with its taker and how long ago it parked; a held one "held until <day>"; a blocked one "waits on <first blocker>". Under 600 points the meta takes its own line under the title.
+- A row's age is the time since the ticket was filed (`created_at`). The urgent chip's accessible name and tooltip say why, as console-api.md's priority rule gives it.

@@ -11,6 +11,12 @@
 //! wakes the author as a post addressed to it would. A reaction to the
 //! owner's post sends nothing: it marks the thread unread instead (see the
 //! console's thread reads).
+//!
+//! Holds: Reactions on posts: what one emoji is, who may react, the reactions a
+//! read draws, the 5-second window and the item it sends the author.
+//!
+//! Edit it for: `yard react` and the console's reaction writes
+//! (`docs/design/console-api.md`, Amendment 22, Reactions).
 
 use std::collections::HashMap;
 
@@ -89,14 +95,14 @@ fn item_text(reactors: &[(String, Vec<String>)], post: &Post) -> String {
 
 impl Store {
     /// React to post `post` as `by` with `emoji`. The post must be in a
-    /// thread, `by` a member of it or the owner; a closed thread takes it
+    /// thread, `by` a configured role or the owner; a closed thread takes it
     /// and stays closed. Reacting twice with the same emoji does nothing.
     pub fn react(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
         check_emoji(emoji)?;
         let tx = self.join()?;
         let target = self.post(post)?;
         let root = self.topic_root(post)?;
-        if by != OWNER && !self.is_member(root.id, by)? {
+        if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::NotAParty {
                 name: by.to_string(),
                 topic: root.id,
@@ -131,7 +137,7 @@ impl Store {
     pub fn unreact(&self, post: i64, by: &str, emoji: &str) -> Result<(), StoreError> {
         check_emoji(emoji)?;
         let root = self.topic_root(post)?;
-        if by != OWNER && !self.is_member(root.id, by)? {
+        if by != OWNER && !self.routing.roles.iter().any(|role| role == by) {
             return Err(StoreError::NotAParty {
                 name: by.to_string(),
                 topic: root.id,
@@ -272,7 +278,7 @@ impl Store {
                 let sent = self.new_post(&NewPost {
                     sender: YARDD.to_string(),
                     addressee: Some(post.sender.clone()),
-                    kind: PostKind::Report,
+                    kind: PostKind::Post,
                     ticket: post.ticket,
                     reply_to: Some(post.id),
                     body: item_text(&reactors, &post),
@@ -284,7 +290,7 @@ impl Store {
                     && (owner_reacted || !self.routing.unbudgeted.contains(&post.sender));
                 if startable {
                     // The wake a `wake_on` match of this report queues, so
-                    // a role with `post:report` has one activation, not two;
+                    // a role with `post:post` has one activation, not two;
                     // it settles on a clean exit with no reply, as nothing
                     // replies to a reaction.
                     let wake = Subject {

@@ -1,0 +1,9 @@
+# cargo-nextest's settings for this workspace. CI runs the suite with
+# `--profile ci`: every test runs whatever fails, and the results, with each
+# test's time, are written as JUnit XML to target/nextest/ci/junit.xml, which
+# CI uploads as an artifact.
+[profile.ci]
+fail-fast = false
+
+[profile.ci.junit]
+path = "junit.xml"

@@ -1,3 +1,10 @@
+//! The `yard` command's subcommand enums and argument structs that are not a
+//! ticket's or a post's (those are in `ticket_args.rs`): what clap parses, and
+//! the JSON each is serialized to when the client sends it to `yardd`.
+//!
+//! Edit it for: A new subcommand or flag; its handler goes in the file for its
+//! command.
+
 use super::*;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -336,6 +343,10 @@ pub enum SlotCommand {
         /// `YARD_JOB`.
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Give up, exit 75 and say to run it again, past this many seconds
+        /// waiting before the command starts; 0: no cap (repos.md section 3).
+        #[arg(long, env = "CARGO_SLOT_MAX_WAIT", default_value_t = super::slot_run::MAX_WAIT_SECS)]
+        max_wait: u64,
         /// The command and its arguments, after `--`.
         #[arg(last = true, required = true)]
         command: Vec<String>,
@@ -345,6 +356,10 @@ pub enum SlotCommand {
     Take {
         #[arg(long, env = "YARD_JOB")]
         job: String,
+        /// Wait at most this many milliseconds, if under yardd's own bound.
+        #[arg(long)]
+        #[serde(default)]
+        wait_ms: Option<u64>,
     },
     /// Claim the slot `slot run` took, as its guard; refused once it was
     /// given back. yardd only.
@@ -359,7 +374,14 @@ pub enum SlotCommand {
     },
     /// Free the slot `slot run` took. yardd only.
     #[command(hide = true)]
-    Free { key: String },
+    Free {
+        key: String,
+        /// The most memory the command's process group held at once, in MB,
+        /// when a sample found it (repos.md section 6).
+        #[arg(long)]
+        #[serde(default)]
+        peak_mem_mb: Option<u32>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -823,6 +845,35 @@ pub enum RoleCommand {
         /// The role.
         name: String,
     },
+    /// A role's charter (docs/design/roles.md, section 1).
+    Charter {
+        #[command(subcommand)]
+        command: CharterCommand,
+    },
+}
+
+#[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CharterCommand {
+    /// Apply a ratified decision's unified diff to the role's charter and
+    /// append `charter.changed` with the old text. Only the decision's
+    /// ratifier runs it. Refused, writing nothing, when the decision is not
+    /// ratified, its ratifier is its proposer or the charter's own role,
+    /// the diff does not apply cleanly, the result is over
+    /// `charter_max_bytes`, or the diff changes the `## May decide` section,
+    /// which only the owner changes.
+    Apply {
+        /// The role whose charter changes.
+        role: String,
+        /// The decision post's id, `P-<n>` or `<n>`.
+        #[arg(long, value_parser = super::lessons::parse_post)]
+        decision: i64,
+        /// Who applies it: the decision's ratifier. Checked against the
+        /// caller's token: it must be the caller's own name. Default: the
+        /// caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
@@ -848,7 +899,7 @@ pub enum TopicCommand {
     },
     /// Rename the thread a post is in: store the title on its root and
     /// write an event naming who renamed it. A role renames a thread it is
-    /// a member of.
+    /// subscribed to.
     Rename {
         /// The topic's root, or any post in it.
         topic: i64,
@@ -873,8 +924,8 @@ pub enum TopicCommand {
         /// The new topic's addressee.
         #[arg(long)]
         to: Option<String>,
-        /// The new topic's kind: question or note.
-        #[arg(long, value_parser = parse_post_kind, default_value = "note")]
+        /// The new topic's kind: question or post.
+        #[arg(long, value_parser = parse_post_kind, default_value = "post")]
         kind: PostKind,
         /// The new topic's text.
         #[arg(long)]
@@ -884,26 +935,32 @@ pub enum TopicCommand {
         #[arg(long)]
         by: Option<String>,
     },
-    /// Reopen a closed topic you are a member of: every post and member
-    /// stays, an event says who reopened it and why, and nobody owes a reply
-    /// but the asked party of a question still unanswered.
-    Reopen {
-        /// The topic's root, or any post in it.
-        topic: i64,
-        /// Why it is open again: required, and written in the event.
-        #[arg(long)]
-        why: String,
-        /// The role reopening it. Checked against the caller's token: it must be the caller's
-        /// own name. Default: the caller.
-        #[arg(long)]
-        by: Option<String>,
-    },
     /// Detach a live session from a topic: a later reply starts an
     /// activation again.
     Detach {
         /// The topic's root, or any post in it.
         topic: i64,
         /// The role whose session detaches. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Subscribe to the thread a post is in: every later post there reaches
+    /// you through `yard wait` and starts your activation. Writes no post.
+    Subscribe {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role or owner subscribing. Checked against the caller's token: it must be the
+        /// caller's own name. Default: the caller.
+        #[arg(long)]
+        by: Option<String>,
+    },
+    /// Unsubscribe from the thread a post is in: its later posts no longer
+    /// reach you, until you post or are tagged there again. Writes no post.
+    Unsubscribe {
+        /// The topic's root, or any post in it.
+        topic: i64,
+        /// The role or owner unsubscribing. Checked against the caller's token: it must be the
         /// caller's own name. Default: the caller.
         #[arg(long)]
         by: Option<String>,

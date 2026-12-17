@@ -4,7 +4,14 @@
 //!
 //! Parts 1 to 3 are the stable part: the same bytes for every activation
 //! of a role until the preamble, the charter or an `always` lesson changes.
+//!
+//! Holds: An activation's brief: ten parts, each cut to its budget; parts 1 to
+//! 3 the stable part.
+//!
+//! Edit it for: `yard activation brief` (`docs/design/roles.md`, sections 3
+//! and 6).
 
+use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
 use crate::store::{
     ALWAYS_HEADING, Commitment, CommitmentState, Decision, DecisionKind, EarlierActivation, Lesson,
@@ -77,6 +84,10 @@ pub enum BriefError {
     Preamble(usize),
     #[error("the charter is {size} bytes with its heading, more than charter_max_bytes {max}")]
     Charter { size: usize, max: usize },
+    #[error(
+        "the authority file is {size} bytes with its heading, more than authority_max_bytes {max}"
+    )]
+    Authority { size: usize, max: usize },
     #[error(
         "briefs/triage.md is {size} bytes, more than half of the triage role's \
          subject_max_bytes {max}"
@@ -225,14 +236,16 @@ struct About {
 }
 
 /// Build the brief `role` would get for `subject`. `preamble` is
-/// `briefs/activation.md` and `charter` the role's charter; `triage` is what
-/// a triage brief adds. Reads only.
+/// `briefs/activation.md`, `authority` the authority file and `charter` the
+/// role's charter; `triage` is what a triage brief adds. Reads only.
+#[allow(clippy::too_many_arguments)] // the fixed texts are read by the caller, fresh each brief
 pub fn build(
     store: &Store,
     name: &str,
     role: &Role,
     subject: Subject,
     preamble: &str,
+    authority: &str,
     charter: &str,
     triage: &Triage,
 ) -> Result<Brief, BriefError> {
@@ -242,8 +255,15 @@ pub fn build(
     let about = about(store, subject)?;
     let note = triage_note(store, name, subject)?;
     let preamble_part = whole("How an activation works", preamble, PREAMBLE_MAX_BYTES);
-    if preamble_part.text.len() > PREAMBLE_MAX_BYTES {
+    if preamble_part.text.len() > PREAMBLE_MAX_BYTES + crate::briefs::PATH_MAX_BYTES {
         return Err(BriefError::Preamble(preamble_part.text.len()));
+    }
+    let authority_part = whole(AUTHORITY_TITLE, authority, role.authority_max_bytes);
+    if authority_part.text.len() > role.authority_max_bytes {
+        return Err(BriefError::Authority {
+            size: authority_part.text.len(),
+            max: role.authority_max_bytes,
+        });
     }
     let charter_part = whole("Charter", charter, role.charter_max_bytes);
     if charter_part.text.len() > role.charter_max_bytes {
@@ -253,7 +273,12 @@ pub fn build(
         });
     }
     let (always_part, lessons_always) = always(store, name, role)?;
-    let mut parts = vec![preamble_part, charter_part, hold(always_part)];
+    let mut parts = vec![
+        preamble_part,
+        authority_part,
+        charter_part,
+        hold(always_part),
+    ];
     let stable_bytes = parts.iter().map(|part| part.text.len()).sum();
     parts.push(hold(commitments(store, name, role, &about)?));
     // The subject first: a `tool:` lesson matches the subject as rendered.
@@ -607,7 +632,8 @@ pub fn resume_prompt(
 
 /// What is new on a topic subject since the session's cursor: each post in
 /// `new_posts` not written by the role, whole when it is addressed to the
-/// role, tags it or replies to one of its posts, else one line, within
+/// role, tags it, replies to one of its posts or is by the one other
+/// name subscribed to the thread, else one line, within
 /// `subject_max_bytes`. None for a subject that is not a topic, or when
 /// nothing is new: the caller shows the subject part then.
 fn new_on_topic(
@@ -645,6 +671,20 @@ fn new_on_topic(
         .filter(|post| post.sender == name)
         .map(|post| post.id)
         .collect();
+    // A reply names no addressee: in a thread of two, the other's post is
+    // to the role and whole; once a third name is in, it is a line.
+    let subscribers = store.subscribers(id)?;
+    let pair: Option<&str> = match subscribers.iter().any(|sub| sub == name) {
+        true => match &subscribers
+            .iter()
+            .filter(|sub| *sub != name)
+            .collect::<Vec<_>>()[..]
+        {
+            [other] => Some(other.as_str()),
+            _ => None,
+        },
+        false => None,
+    };
     let now = store.now();
     let mut whole_entries: Vec<String> = Vec::new();
     let entries: Vec<String> = posts
@@ -653,7 +693,8 @@ fn new_on_topic(
         .filter_map(|post| {
             let whole = post.addressee == name
                 || post.tags.iter().any(|tag| tag == name)
-                || post.reply_to.is_some_and(|to| own.contains(&to));
+                || post.reply_to.is_some_and(|to| own.contains(&to))
+                || pair == Some(post.sender.as_str());
             if whole {
                 whole_entries.push(post_entry(post, None));
                 None
@@ -1311,10 +1352,9 @@ fn subject_part(
                 .chain(&topic.replies)
                 .map(|post| post_entry(post, since))
                 .collect();
-            let state = match (topic.open, &topic.owes) {
-                (true, Some(owes)) => format!("open; {owes} owes the next post"),
-                (true, None) => "open; nobody owes the next post".to_string(),
-                (false, _) => "closed".to_string(),
+            let state = match topic.open {
+                true => format!("open; subscribed: {}", topic.others("")),
+                false => "closed".to_string(),
             };
             let lead = format!("Topic P-{} ({state}).\n\n", topic.root.id);
             (
@@ -1426,11 +1466,16 @@ fn subject_part(
             );
             lead.push_str("\n\n");
             if let Some(post) = commitment.fired_post {
-                // The due post opens with the commitment's text, shown
-                // above: what follows it is the trigger and the match.
+                // The due post opens with its headline and a blank line,
+                // then the commitment's text, shown above: what follows it
+                // is the trigger and the match.
                 let body = store.post(post)?.body;
                 let own = format!("{}: {}\n", commitment.name(), commitment.text);
-                let rest = body.strip_prefix(&own).unwrap_or(&body);
+                let below = body.split_once("\n\n").map_or(&body[..], |(_, rest)| rest);
+                let rest = below
+                    .strip_prefix(&own)
+                    .or_else(|| body.strip_prefix(&own))
+                    .unwrap_or(&body);
                 let matched = format!("What matched, P-{post}:\n{}", plain(rest));
                 lead += &cut(matched.trim_end(), budget / 4);
                 lead.push_str("\n\n");
@@ -2245,7 +2290,7 @@ fn role_entries(roles: &[RoleLine], room: usize) -> Result<Vec<String>, BriefErr
         .map(|role| {
             let budget = match role.budget {
                 true => "",
-                false => " (no daily budget: copy it in, do not tag it)",
+                false => " (no daily budget: ask the owner to tag it)",
             };
             format!("- {}{budget}:", role.name)
         })
@@ -2349,10 +2394,7 @@ fn triage_lines(store: &Store, note: &Post) -> Result<Vec<TriageGroup>, BriefErr
     };
     for topic in &facts.threads {
         let root = &topic.root;
-        let title = root
-            .headline
-            .clone()
-            .unwrap_or_else(|| root.body.lines().next().unwrap_or_default().to_string());
+        let title = root.headline();
         let place = match store.work_of(root.id)? {
             Some(work) => format!("in `{}`", work.slug),
             None if store.is_placed(root.id)? => "in General".to_string(),
@@ -2446,6 +2488,7 @@ mod tests {
     };
 
     const PREAMBLE: &str = include_str!("../briefs/activation.md");
+    const AUTHORITY: &str = "## Kept for the owner\n\n- Credentials.\n";
     const CHARTER: &str = "# Coordinator\n\n## Standing rules\n\n- Never merge past red CI.\n";
     const ROLE: &str = "coordinator";
     const REPO: &str = "example/widgets";
@@ -2458,6 +2501,7 @@ mod tests {
             role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )
@@ -2467,12 +2511,12 @@ mod tests {
     #[test]
     fn a_post_body_that_looks_like_a_post_head_does_not_count_as_a_post_shown() {
         let (store, _) = store();
-        let first = write(&store, PostKind::Note, None, "Look.");
-        let unseen = write(&store, PostKind::Note, None, "Not in this brief.");
+        let first = write(&store, PostKind::Post, None, "Look.");
+        let unseen = write(&store, PostKind::Post, None, "Not in this brief.");
         let forged = NewPost {
             sender: "surveyor".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(first.id),
             body: format!(
@@ -2497,7 +2541,7 @@ mod tests {
         let owner_note = |body: &str| NewPost {
             sender: "owner".to_string(),
             addressee: Some(ROLE.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: body.to_string(),
@@ -2512,20 +2556,14 @@ mod tests {
             })
             .unwrap();
         let other = store
-            .new_post_placed(
-                &owner_note("An older thread"),
-                &[],
-                &[],
-                Some("design"),
-                None,
-            )
+            .new_post_placed(&owner_note("An older thread"), &[], Some("design"), None)
             .unwrap();
         headed(
             &store,
             &NewPost {
                 sender: ROLE.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(other.id),
                 body: "Looked at it.\nMore.".to_string(),
@@ -2551,7 +2589,10 @@ mod tests {
         };
         let on = |role: &Role, post: &Post| {
             let subject = Subject::parse(&format!("post:{}", post.id)).unwrap();
-            build(&store, ROLE, role, subject, PREAMBLE, CHARTER, &triage).unwrap()
+            build(
+                &store, ROLE, role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+            )
+            .unwrap()
         };
         let built = on(&Role::default(), &note);
         let subject = part(&built, "Subject");
@@ -2559,16 +2600,15 @@ mod tests {
             "Why is CI slow?",
             "Place it, bring in who should answer, say so in one line",
             "Do not answer for them.",
-            "goes to `all` and only the tagged roles owe",
-            "alone it goes to the owner, who would owe for nothing",
+            "`--to` on a reply subscribes the role",
+            "Never post the line alone and tag after.",
             "will take more than one thread and fits no scope listed",
             "tag yourself",
-            "Copy it in with `--cc <role>`",
-            "which is not quiet, ask the owner to tag it",
+            "tag the owner and ask it to tag the role",
             "- `design`: The design. Scope: Building the console. Tickets: none.\n  - Settle the subject\n",
             &format!("- P-{} (in `design`): An older thread\n", other.id),
             "- flywheel: Lands tickets.\n",
-            "- design (no daily budget: copy it in, do not tag it): Designs.\n",
+            "- design (no daily budget: ask the owner to tag it): Designs.\n",
         ] {
             assert!(subject.contains(said), "{said}\n{subject}");
         }
@@ -2591,7 +2631,10 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
-        let error = build(&store, ROLE, &small, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        let error = build(
+            &store, ROLE, &small, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageText { .. }), "{error}");
 
         // The least budget the triage role may have keeps every instruction.
@@ -2610,7 +2653,7 @@ mod tests {
             store
                 .new_post(&owner_note(&format!(
                     "Another thread number {n} {}",
-                    "x".repeat(130)
+                    "x".repeat(110)
                 )))
                 .unwrap();
         }
@@ -2633,7 +2676,7 @@ mod tests {
         let owner_note = |body: &str| NewPost {
             sender: "owner".to_string(),
             addressee: Some(ROLE.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: body.to_string(),
@@ -2651,7 +2694,6 @@ mod tests {
             store
                 .new_post_placed(
                     &owner_note(&format!("A thread {n} {}", "t".repeat(100))),
-                    &[],
                     &[],
                     Some(&format!("work-{n}")),
                     None,
@@ -2675,13 +2717,16 @@ mod tests {
             ..Role::default()
         };
         let subject = Subject::parse(&format!("post:{}", note.id)).unwrap();
-        let built = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap();
+        let built = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap();
         let text = part(&built, "Subject");
         assert!(text.len() <= crate::config::MIN_TRIAGE_SUBJECT_BYTES);
         // The last role's line is the last in the part, so nothing was cut
         // off the end, and every role is named with its budget.
         for n in 0..25 {
-            let line = format!("- role-{n} (no daily budget: copy it in, do not tag it):");
+            let line = format!("- role-{n} (no daily budget: ask the owner to tag it):");
             assert!(text.contains(&line), "{line}\n{text}");
         }
         assert!(text.trim_end().ends_with("[cut]"), "{text}");
@@ -2712,7 +2757,10 @@ mod tests {
                 .collect(),
             text: triage.text.clone(),
         };
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &many).unwrap_err();
+        let error = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &many,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageRoles { .. }), "{error}");
 
         // One-line forms that cannot fit are an error naming the budget key,
@@ -2728,7 +2776,10 @@ mod tests {
                 })
                 .unwrap();
         }
-        let error = build(&store, ROLE, &role, subject, PREAMBLE, CHARTER, &triage).unwrap_err();
+        let error = build(
+            &store, ROLE, &role, subject, PREAMBLE, AUTHORITY, CHARTER, &triage,
+        )
+        .unwrap_err();
         assert!(matches!(error, BriefError::TriageLists { .. }), "{error}");
         assert!(error.to_string().contains("subject_max_bytes"), "{error}");
     }
@@ -2745,7 +2796,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "owner".to_string(),
                 addressee: Some(ROLE.to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "A direct note".to_string(),
@@ -2779,8 +2830,10 @@ mod tests {
 
     /// Write a role's post with [`HEADLINE`]; a question's is its title.
     fn headed(store: &Store, new: &NewPost) -> Post {
-        let headline = (new.kind != PostKind::Question).then_some(HEADLINE);
-        store.new_post_headed(new, &[], &[], headline).unwrap()
+        match new.kind {
+            PostKind::Question => store.new_post_tagged(new, &[]).unwrap(),
+            _ => store.new_post_headed(new, &[], HEADLINE).unwrap(),
+        }
     }
 
     fn write(store: &Store, kind: PostKind, ticket: Option<TicketId>, body: &str) -> Post {
@@ -2814,10 +2867,15 @@ mod tests {
             kind: PostKind::Decision,
             ticket,
             reply_to: None,
-            body: body.to_string(),
+            // The first line is the headline, at most 140 bytes: a long
+            // ruling goes under a short line.
+            body: match body.lines().next().is_some_and(|line| line.len() > 140) {
+                true => format!("A long ruling\n{body}"),
+                false => body.to_string(),
+            },
         };
         store
-            .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), Some(&asked))
+            .new_post_with(&new, &[], (None, None), Some(&asked))
             .unwrap()
     }
 
@@ -2825,14 +2883,12 @@ mod tests {
         let new = NewPost {
             sender: "flywheel".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(decision),
             body: format!("RATIFIED {decision}"),
         };
-        store
-            .new_post_with(&new, &[], &[], Some(HEADLINE), (None, None), None)
-            .unwrap();
+        store.new_post_with(&new, &[], (None, None), None).unwrap();
     }
 
     fn repo_rule(repo: &str) -> NewReach {
@@ -2847,7 +2903,7 @@ mod tests {
 
     fn lesson(store: &Store, scopes: &[&str], text: &str) -> i64 {
         if store.post(1).is_err() {
-            write(store, PostKind::Note, None, "evidence");
+            write(store, PostKind::Post, None, "evidence");
         }
         let new = NewLesson {
             role: ROLE.to_string(),
@@ -2888,13 +2944,7 @@ mod tests {
     fn the_preamble_is_under_its_budget_and_says_what_an_activation_posts() {
         assert!(PREAMBLE.len() < PREAMBLE_MAX_BYTES, "{}", PREAMBLE.len());
         assert!(PREAMBLE.contains("You post no status"));
-        for kind in [
-            "`decision`",
-            "`alert`",
-            "`question`",
-            "`answer`",
-            "`report`",
-        ] {
+        for kind in ["`decision`", "`alert`", "`question`", "`answer`", "`post`"] {
             assert!(PREAMBLE.contains(&format!("| {kind} |")), "{kind}");
         }
     }
@@ -2904,7 +2954,7 @@ mod tests {
     #[test]
     fn the_rendered_preamble_says_a_reply_in_a_shared_thread_carries_seen() {
         let (store, _) = store();
-        let note = write(&store, PostKind::Note, None, "Look.");
+        let note = write(&store, PostKind::Post, None, "Look.");
         let brief = brief_with(&store, &Role::default(), &format!("post:{}", note.id));
         let preamble = part(&brief, "How an activation works");
         let rule = "In a shared thread add `--seen <id>` (`seen:` of `yard read`).";
@@ -2938,19 +2988,20 @@ mod tests {
             .map(|said| rule.find(said).unwrap_or_else(|| panic!("{said}: {rule}")))
             .collect();
         assert!(at.is_sorted(), "{rule}");
-        // A role closes a thread it finished.
-        let close = PREAMBLE
+        // Threads never close: a finished one needs no command.
+        let resolve = PREAMBLE
             .lines()
-            .find(|line| line.starts_with("- `yard close "))
+            .find(|line| line.starts_with("- `yard resolve "))
             .unwrap();
-        assert!(close.contains("close a thread you have finished"));
+        assert!(resolve.contains("Threads never close"), "{resolve}");
+        assert!(!PREAMBLE.contains("yard close"));
     }
 
     /// A role is told a post's body is Markdown before it writes (t-361).
     #[test]
     fn the_rendered_preamble_says_a_body_is_markdown_and_to_fence_a_diagram() {
         let (store, _) = store();
-        let post = write(&store, PostKind::Note, None, "Look.");
+        let post = write(&store, PostKind::Post, None, "Look.");
         let brief = brief_with(&store, &Role::default(), &format!("topic:{}", post.id));
         assert!(brief.text().contains(
             "The body is Markdown: a diagram, a space-aligned table or a command goes in a ``` fence."
@@ -2980,7 +3031,7 @@ mod tests {
     #[test]
     fn the_built_preamble_says_when_to_quote_a_post() {
         let (store, _) = store();
-        let topic = write(&store, PostKind::Note, None, "Look at the panes.");
+        let topic = write(&store, PostKind::Post, None, "Look at the panes.");
         let text = brief(&store, &format!("topic:{}", topic.id)).text();
         let preamble = text.split("## How an activation works\n\n").nth(1).unwrap();
         let quote = preamble
@@ -3002,7 +3053,7 @@ mod tests {
             &["always"],
             "`yard wait` sleeps; never loop on `yard read`",
         );
-        let topic = write(&store, PostKind::Note, Some(t1), "Look at the panes.");
+        let topic = write(&store, PostKind::Post, Some(t1), "Look at the panes.");
         let post = write(&store, PostKind::Alert, None, "A host is down.");
         let one = brief(&store, &format!("topic:{}", topic.id));
         let two = brief(&store, &format!("post:{}", post.id));
@@ -3090,7 +3141,7 @@ mod tests {
             .unwrap();
         store.close_ticket(doc_ticket(&lapsed)).unwrap();
 
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let text = brief(&store, &format!("topic:{}", subject.id)).text();
         let decisions = text[text.find("## Decisions").unwrap()..].to_string();
         let at = |marker: &str| decisions.find(marker);
@@ -3156,15 +3207,15 @@ mod tests {
         let objection = NewPost {
             sender: "switchyard".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(objected.id),
             body: format!("OBJECTION {}\nNo.", objected.id),
         };
         store
-            .new_post_with(&objection, &[], &[], Some(HEADLINE), (None, None), None)
+            .new_post_with(&objection, &[], (None, None), None)
             .unwrap();
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let part = |store: &Store| {
             let text = brief(store, &format!("topic:{}", subject.id)).text();
             text[text.find("## Decisions").unwrap()..].to_string()
@@ -3203,7 +3254,7 @@ mod tests {
                 NewReach::default(),
             );
         }
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let brief = brief(&store, &format!("topic:{}", subject.id));
         let decisions = part(&brief, "Decisions");
         assert_eq!(decisions.matches(": SAME ").count(), SAME_TICKET_CAP);
@@ -3231,7 +3282,7 @@ mod tests {
         }
         // The newest joined decision is shown, so its ticket gets no line.
         rule(quiet, "QUIET".to_string());
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let subject = format!("topic:{}", subject.id);
         let built = brief(&store, &subject);
         let decisions = part(&built, "Decisions");
@@ -3276,7 +3327,7 @@ mod tests {
             clock.advance(Duration::from_secs(1));
             decide(&store, Some(joined), &format!("J {n}"), NewReach::default());
         }
-        let topic = write(&store, PostKind::Note, Some(t1), "What now?");
+        let topic = write(&store, PostKind::Post, Some(t1), "What now?");
         (store, t1, format!("topic:{}", topic.id))
     }
 
@@ -3407,13 +3458,13 @@ mod tests {
                 .unwrap();
             lesson(&store, &["ticket:t-1"], &format!("lesson {n} {filler}"));
         }
-        let root = write(&store, PostKind::Note, Some(t1), "root post");
+        let root = write(&store, PostKind::Post, Some(t1), "root post");
         for n in 0..499 {
             let sender = if n % 2 == 0 { ROLE } else { "surveyor" };
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: Some(t1),
                 reply_to: Some(root.id),
                 body: format!("reply {n} {filler}"),
@@ -3463,7 +3514,7 @@ mod tests {
         assert_eq!(one.lessons_left_out.len(), 200 - shown);
         let subject = part(&one, "Subject");
         let shown = subject.matches("### P-").count();
-        assert!(subject.contains(&format!("### P-{} note", root.id)));
+        assert!(subject.contains(&format!("### P-{} post", root.id)));
         let line = subject
             .lines()
             .find(|line| line.contains("posts left out"))
@@ -3559,7 +3610,7 @@ mod tests {
         let new = NewPost {
             sender: "surveyor".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: root.ticket,
             reply_to: Some(root.id),
             body: body.to_string(),
@@ -3593,6 +3644,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             &at_cap,
             &Triage::default(),
         )
@@ -3606,6 +3658,7 @@ mod tests {
             &role,
             subject,
             PREAMBLE,
+            AUTHORITY,
             &over,
             &Triage::default(),
         )
@@ -3629,7 +3682,7 @@ mod tests {
             factory_max_bytes: min,
             ..Role::default()
         };
-        let root = write(&store, PostKind::Note, Some(t1), &"r".repeat(5000));
+        let root = write(&store, PostKind::Post, Some(t1), &"r".repeat(5000));
         let a = crate::store::journal_tests::running(&store, ROLE, "park:1", Some(t1.0));
         let store = store.with_activation(a, ROLE);
         for n in 0..20 {
@@ -3685,7 +3738,7 @@ mod tests {
     fn a_journal_line_reaches_the_roles_next_brief_on_another_session_and_no_other_roles() {
         let (store, _) = store();
         let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
-        let other = write(&store, PostKind::Note, Some(t2), "on the other ticket");
+        let other = write(&store, PostKind::Post, Some(t2), "on the other ticket");
         let store = journaling(store, ROLE, t1);
         let line = store
             .add_journal("rejected the retry: the flake is in the fixture", None)
@@ -3705,6 +3758,7 @@ mod tests {
             &Role::default(),
             Subject::parse(&format!("topic:{}", other.id)).unwrap(),
             PREAMBLE,
+            AUTHORITY,
             CHARTER,
             &Triage::default(),
         )
@@ -3734,7 +3788,7 @@ mod tests {
     fn two_hundred_journal_lines_stay_within_both_budgets_with_the_left_out_count() {
         let (store, _) = store();
         let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
-        let root = write(&store, PostKind::Note, Some(t1), "subject");
+        let root = write(&store, PostKind::Post, Some(t1), "subject");
         let store = journaling(store, ROLE, t1);
         for n in 0..100 {
             store
@@ -3780,7 +3834,7 @@ mod tests {
     fn an_old_line_on_this_session_shows_in_the_second_list_when_the_first_is_full() {
         let (store, clock) = store();
         let (t1, t2) = (ticket(&store, "one", &[]).id, ticket(&store, "two", &[]).id);
-        let root = write(&store, PostKind::Note, Some(t1), "subject");
+        let root = write(&store, PostKind::Post, Some(t1), "subject");
         let store = journaling(store, ROLE, t1);
         let old = store
             .add_journal("holding: surveyor owes the scope ruling", None)
@@ -3811,7 +3865,7 @@ mod tests {
             "{rest}"
         );
         // Another ticket's brief leaves the old line out.
-        let other = write(&store, PostKind::Note, Some(t2), "the other");
+        let other = write(&store, PostKind::Post, Some(t2), "the other");
         let journal = part(
             &brief_with(&store, &role, &format!("topic:{}", other.id)),
             "Your journal",
@@ -3828,7 +3882,7 @@ mod tests {
         let built = brief(&store, &format!("post:{}", post.id));
         assert!(part(&built, "Subject").contains(&big));
         let t1 = ticket(&store, "subject", &[]).id;
-        let root = write(&store, PostKind::Note, Some(t1), &big);
+        let root = write(&store, PostKind::Post, Some(t1), &big);
         reply(&store, &root, &"v".repeat(3000));
         let built = brief(&store, &format!("topic:{}", root.id));
         let subject = part(&built, "Subject");
@@ -3853,7 +3907,7 @@ mod tests {
         let (store, _) = store();
         let t1 = ticket(&store, "subject", &[]).id;
         let gh = lesson(&store, &["tool:gh"], "gh needs --repo");
-        let root = write(&store, PostKind::Note, Some(t1), "start");
+        let root = write(&store, PostKind::Post, Some(t1), "start");
         reply(
             &store,
             &root,
@@ -4189,7 +4243,7 @@ mod tests {
                 Some("flywheel"),
             )
             .unwrap();
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         let decisions = part(&built, "Decisions");
         assert!(!decisions.contains("PROPOSED"), "{decisions}");
@@ -4598,7 +4652,7 @@ mod tests {
         let console: Vec<_> = lines.iter().filter(|l| l.contains("CONSOLE")).collect();
         assert!(console[0].contains("(holds; unsigned, -)"), "{console:?}");
         // A brief carries only what holds.
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         assert!(!part(&built, "Decisions").contains("SESSION"));
     }
@@ -4610,16 +4664,18 @@ mod tests {
         let (store, clock) = store();
         let t1 = ticket(&store, "subject", &[]).id;
         let root = owner_question(&store, t1);
-        let nested = write_as(
-            &store,
-            "surveyor",
-            "owner",
-            PostKind::Question,
-            t1,
-            Some(root),
-            &store.post(root).unwrap().body,
-        )
-        .id;
+        // A question inside a thread, as one written before t-695 stands.
+        let nested = store
+            .insert_old_post(&NewPost {
+                sender: "surveyor".to_string(),
+                addressee: Some("owner".to_string()),
+                kind: PostKind::Question,
+                ticket: Some(t1),
+                reply_to: Some(root),
+                body: store.post(root).unwrap().body,
+            })
+            .unwrap()
+            .id;
         let first = write_as(
             &store,
             "owner",
@@ -4665,7 +4721,7 @@ mod tests {
             "by owner, in session, recorded by surveyor, {}",
             when(said_at)
         );
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         let decisions = part(&built, "Decisions");
         assert!(decisions.contains(&expected), "{decisions}");
@@ -4684,7 +4740,7 @@ mod tests {
         store
             .record_decision(t1, DecisionKind::Owner, "ROW", None, Some("owner"), None)
             .unwrap();
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         let decisions = part(&built, "Decisions");
         assert!(decisions.contains("ROW"), "{decisions}");
@@ -4720,7 +4776,7 @@ mod tests {
         store
             .record_decision(later, kind, "NEWEST", None, Some("owner"), None)
             .unwrap();
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let built = brief(&store, &format!("topic:{}", subject.id));
         let decisions = part(&built, "Decisions");
         assert!(decisions.contains("NEWEST"), "{decisions}");
@@ -4748,11 +4804,12 @@ mod tests {
             decide(
                 &store,
                 None,
-                &format!("rule {n} {}", "y".repeat(size)),
+                // A short headline line, the long ruling under it.
+                &format!("rule {n}\n{}", "y".repeat(size)),
                 reach,
             );
         }
-        let subject = write(&store, PostKind::Note, Some(t1), "What now?");
+        let subject = write(&store, PostKind::Post, Some(t1), "What now?");
         let subject = format!("topic:{}", subject.id);
         let lines = repo_decision_lines(&store, &repo).unwrap();
         let head = heading("Decisions").len() + 1;
@@ -4781,204 +4838,5 @@ mod tests {
         assert!(!decisions.contains("left out"), "{decisions}");
     }
 
-    #[test]
-    fn a_due_subject_on_a_topic_or_a_post_trigger_takes_the_ticket_of_its_record() {
-        let (store, _clock) = store();
-        let t1 = ticket(&store, "subject", &[]).id;
-        let other = ticket(&store, "other", &[]).id;
-        decide(&store, Some(t1), "RULE ON T1", NewReach::default());
-        decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
-        let root = write(&store, PostKind::Note, Some(t1), "A topic.");
-        let on_topic = store
-            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
-            .unwrap();
-        let on_post = store
-            .add_commitment(ROLE, "post:note", "answer the note", 30)
-            .unwrap();
-        // The note that fires `post:note` is about `t1`.
-        write(&store, PostKind::Note, Some(t1), "Another note.");
-        store.close_topic(root.id, "owner", None).unwrap();
-        assert_eq!(store.commitment(on_topic.id).unwrap().ticket, None);
-        assert_eq!(store.commitment(on_post.id).unwrap().ticket, None);
-        for commitment in [on_post.id, on_topic.id] {
-            let built = brief(&store, &format!("due:{commitment}"));
-            let decisions = part(&built, "Decisions");
-            assert!(
-                decisions.contains("RULE ON T1"),
-                "{commitment}: {decisions}"
-            );
-            assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
-        }
-    }
-
-    #[test]
-    fn a_due_subject_on_a_topic_closed_by_a_ticketless_answer_takes_the_topics_ticket() {
-        let (store, _clock) = store();
-        let t1 = ticket(&store, "subject", &[]).id;
-        let other = ticket(&store, "other", &[]).id;
-        decide(&store, Some(t1), "RULE ON T1", NewReach::default());
-        decide(&store, Some(other), "RULE ON OTHER", NewReach::default());
-        let root = write(&store, PostKind::Question, Some(t1), "A topic?");
-        let on_topic = store
-            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
-            .unwrap();
-        // The answer names no ticket, though its topic is on `t1`.
-        let answer = NewPost {
-            sender: ROLE.to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Answer,
-            ticket: None,
-            reply_to: Some(root.id),
-            body: "Done.".to_string(),
-        };
-        store.new_post(&answer).unwrap();
-        let fired = store.commitment(on_topic.id).unwrap();
-        assert!(fired.fired_post.is_some());
-        let built = brief(&store, &format!("due:{}", on_topic.id));
-        let decisions = part(&built, "Decisions");
-        assert!(decisions.contains("RULE ON T1"), "{decisions}");
-        assert!(!decisions.contains("RULE ON OTHER"), "{decisions}");
-    }
-
-    #[test]
-    fn a_topic_closed_by_an_answer_naming_another_ticket_takes_the_topics_ticket() {
-        let (store, _clock) = store();
-        let a = ticket(&store, "subject", &[]).id;
-        let b = ticket(&store, "other", &[]).id;
-        decide(&store, Some(a), "RULE ON A", NewReach::default());
-        decide(&store, Some(b), "RULE ON B", NewReach::default());
-        let repo_rule_a = NewReach {
-            repos: vec![REPO.to_string()],
-            ..repo_rule(REPO)
-        };
-        decide(&store, Some(a), "REPO RULE", repo_rule_a);
-        lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
-        lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
-        let root = write(&store, PostKind::Question, Some(a), "A topic?");
-        let on_topic = store
-            .add_commitment(ROLE, &format!("topic:{}:closed", root.id), "follow up", 30)
-            .unwrap();
-        let answer = NewPost {
-            sender: ROLE.to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Answer,
-            ticket: Some(b),
-            reply_to: Some(root.id),
-            body: "Done.".to_string(),
-        };
-        store.new_post(&answer).unwrap();
-        let fired = store.commitment(on_topic.id).unwrap();
-        assert!(fired.fired_post.is_some());
-        assert_eq!(fired.ticket, None);
-        let built = brief(&store, &format!("due:{}", on_topic.id));
-        let decisions = part(&built, "Decisions");
-        assert!(decisions.contains("RULE ON A"), "{decisions}");
-        assert!(decisions.contains("REPO RULE"), "{decisions}");
-        assert!(!decisions.contains("RULE ON B"), "{decisions}");
-        let text = built.text();
-        assert!(text.contains("LESSON ON A"), "{text}");
-        assert!(!text.contains("LESSON ON B"), "{text}");
-    }
-
-    #[test]
-    fn a_post_commitment_fired_by_a_ticketed_post_takes_that_posts_ticket() {
-        let (store, _clock) = store();
-        let a = ticket(&store, "subject", &[]).id;
-        let b = ticket(&store, "other", &[]).id;
-        decide(&store, Some(a), "RULE ON A", NewReach::default());
-        decide(&store, Some(b), "RULE ON B", NewReach::default());
-        lesson(&store, &[&format!("ticket:{a}")], "LESSON ON A");
-        lesson(&store, &[&format!("ticket:{b}")], "LESSON ON B");
-        let on_post = store
-            .add_commitment(ROLE, "post:note", "answer the note", 30)
-            .unwrap();
-        write(&store, PostKind::Note, Some(a), "A note.");
-        let fired = store.commitment(on_post.id).unwrap();
-        assert!(fired.fired_post.is_some());
-        assert_eq!(fired.ticket, None);
-        let built = brief(&store, &format!("due:{}", on_post.id));
-        let decisions = part(&built, "Decisions");
-        assert!(decisions.contains("RULE ON A"), "{decisions}");
-        assert!(!decisions.contains("RULE ON B"), "{decisions}");
-        let text = built.text();
-        assert!(text.contains("LESSON ON A"), "{text}");
-        assert!(!text.contains("LESSON ON B"), "{text}");
-    }
-
-    #[test]
-    fn the_longest_names_the_config_allows_keep_each_left_out_line_whole() {
-        let role_name = "r".repeat(crate::config::MAX_NAME_BYTES);
-        let repo = format!("example/{}", "w".repeat(crate::config::MAX_REPO_BYTES - 8));
-        let (store, clock) = store();
-        let t1 = store
-            .new_ticket(&NewTicket {
-                repo: repo.clone(),
-                ..crate::store::testing::new_ticket("subject", &[])
-            })
-            .unwrap()
-            .id;
-        let evidence = write(&store, PostKind::Note, Some(t1), "evidence");
-        for n in 0..200 {
-            store
-                .add_commitment(&role_name, "ticket:t-1:merged", &format!("c {n}"), 1000)
-                .unwrap();
-            let new = NewLesson {
-                role: role_name.clone(),
-                kind: LessonKind::Fact,
-                scopes: vec!["ticket:t-1".to_string()],
-                evidence: format!("P-{}", evidence.id),
-                text: format!("lesson {n} {}", "x".repeat(60)),
-                replaces: None,
-            };
-            store.add_lesson(&new, 8000).unwrap();
-        }
-        for n in 0..30 {
-            clock.advance(Duration::from_secs(1));
-            let reach = NewReach {
-                repos: vec![repo.clone()],
-                ..repo_rule(&repo)
-            };
-            decide(
-                &store,
-                Some(t1),
-                &format!("repo rule {n} {}", "y".repeat(60)),
-                reach,
-            );
-        }
-        let min = crate::config::MIN_PART_BYTES;
-        let role = Role {
-            commitments_max_bytes: min,
-            lessons_matched_max_bytes: min,
-            decisions_max_bytes: min,
-            ..Role::default()
-        };
-        let subject = Subject::parse(&format!("topic:{}", evidence.id)).unwrap();
-        let built = build(
-            &store,
-            &role_name,
-            &role,
-            subject,
-            PREAMBLE,
-            CHARTER,
-            &Triage::default(),
-        )
-        .unwrap();
-        for (name, line) in [
-            ("Commitments", format!("--role {role_name}`")),
-            (
-                "Lessons for this subject",
-                format!("--role {role_name} --subject {subject}`"),
-            ),
-            ("Decisions", format!("--repo {repo}`")),
-        ] {
-            let text = part(&built, name);
-            assert!(text.len() <= min, "{name}: {}", text.len());
-            let last = text.trim_end().lines().last().unwrap();
-            assert!(last.ends_with(&line), "{name}: {last}");
-            assert!(
-                last.split(' ').next().unwrap().parse::<usize>().is_ok(),
-                "{last}"
-            );
-        }
-    }
+    mod due_subjects;
 }

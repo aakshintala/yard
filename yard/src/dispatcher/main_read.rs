@@ -1,0 +1,295 @@
+//! Reading main's CI for each repo and keeping its colour in the store.
+
+use super::*;
+
+impl Dispatcher {
+    /// Mark each repo whose main is red, and record each change between red
+    /// and green in the store. A repo whose CI is pending or cannot be read
+    /// keeps what it had.
+    pub(super) fn read_main(&self) {
+        for repo in self.config.repos.keys() {
+            let ci = self.lanes.main_ci(repo);
+            if ci.is_ok() {
+                self.main_answered(repo);
+            }
+            let finished = matches!(ci, Ok(BaseCi::Red));
+            let red = match ci {
+                Ok(BaseCi::Red) => match self.counted_red(repo, false) {
+                    Some(red) => red,
+                    None => continue,
+                },
+                Ok(BaseCi::Green) => false,
+                // A check still running is not red (#164), but one that has
+                // failed already is read: a counted failure makes main red,
+                // and an outside one alerts. With no failed check read, main
+                // keeps what it had.
+                Ok(BaseCi::Pending) => match self.counted_red(repo, true) {
+                    Some(red) => red,
+                    None => continue,
+                },
+                Err(error) => {
+                    eprintln!("yardd: reading main of {repo}: {error}");
+                    continue;
+                }
+            };
+            let held = match red {
+                true => {
+                    self.shared.lock().red.insert(repo.clone());
+                    0
+                }
+                false => {
+                    // Held merges and heads that waited on what fails on
+                    // main both hold `main:<repo>`, closed below.
+                    let waiting = match self.store.open_conditions() {
+                        Ok(open) => open
+                            .iter()
+                            .find(|open| open.name == format!("main:{repo}"))
+                            .map_or(0, |open| open.tickets.len()),
+                        Err(error) => {
+                            eprintln!("yardd: reading the main:{repo} condition: {error}");
+                            0
+                        }
+                    };
+                    let mut state = self.shared.lock();
+                    state.red.remove(repo);
+                    waiting.max(state.held.get(repo).map_or(0, |held| held.len()))
+                }
+            };
+            if let Err(error) = self.store.record_main(repo, red) {
+                eprintln!("yardd: recording main of {repo}: {error}");
+            }
+            if let Err(error) = self.keep_main(repo, red) {
+                eprintln!("yardd: the main:{repo} condition: {error}");
+            }
+            // A finished push run that leaves main red files its fix
+            // (pipeline.md section 5, "A red main files its fix").
+            if red
+                && finished
+                && let Err(error) = self.file_main_fix(repo)
+            {
+                eprintln!("yardd: filing the fix of main of {repo}: {error}");
+            }
+            // Each read of a green main closes an open red-main thread for
+            // it: the turn to green, and at startup one left open. The
+            // count of held merges is forgotten only once the thread is
+            // closed, so a failed close is retried with it.
+            if !red {
+                match self.store.close_red_main(repo, held) {
+                    Ok(_) => {
+                        self.shared.lock().held.remove(repo);
+                    }
+                    Err(error) => {
+                        eprintln!("yardd: closing the red-main thread of {repo}: {error}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether main of `repo`, which GitHub reads as red, is red by the
+    /// checks that count (`docs/design/repos.md`, section 4): a failed check
+    /// among `main_checks`, or `required_checks` when that is empty. With
+    /// both empty every check counts. Each failed check outside the list
+    /// alerts flywheel once per check name a day, naming its run. `None`
+    /// when the failed checks cannot be read: main keeps what it had.
+    ///
+    /// With `pending`, GitHub reads main as still running checks: a repo
+    /// that names none keeps what it had, as before, and one that does reads
+    /// the checks that have failed, so an outside failure still alerts. With
+    /// none failed `None` keeps what main had.
+    fn counted_red(&self, repo: &str, pending: bool) -> Option<bool> {
+        let Some(settings) = self.config.repos.get(repo) else {
+            return (!pending).then_some(true);
+        };
+        let named = main_counted(&settings.main_checks, &settings.required_checks);
+        if named.is_empty() {
+            return (!pending).then_some(true);
+        }
+        let failed = match self.lanes.main_failed(repo) {
+            Ok(failed) => failed,
+            Err(error) => {
+                eprintln!("yardd: reading main's failed checks of {repo}: {error}");
+                return None;
+            }
+        };
+        // An adapter that lists no failed check cannot say which failed: the
+        // red read stands.
+        if failed.is_empty() {
+            return (!pending).then_some(true);
+        }
+        let (inside, outside): (Vec<_>, Vec<_>) =
+            failed.iter().partition(|check| named.contains(&check.name));
+        let now = self.clock.now().0;
+        let day = crate::store::format_at(Timestamp(now - now.rem_euclid(DAY_MS)));
+        let day = &day[..10];
+        for check in outside {
+            // The news first (console-api.md, "First line"); the first line
+            // up to the comma is the key that sends it once a day.
+            // The names are cut so the first line stays within 140 bytes; the
+            // body holds them whole.
+            let key = format!(
+                "The check `{}` failed on main of {} on {day} (UTC)",
+                cut_name(&check.name, 30),
+                cut_name(repo, 25)
+            );
+            let body = format!(
+                "{key}, but it does not make main red\n\nThe check `{}` failed on main of \
+                 {repo}. The run: {}. It is not in the repo's main_checks, so merges are not \
+                 held for it.",
+                check.name,
+                check.named()
+            );
+            for role in self.store.alerts().check_outside_main.names() {
+                if let Err(error) = self.store.alert_once(role, None, &key, &body) {
+                    eprintln!("yardd: alerting {key}: {error}");
+                }
+            }
+        }
+        Some(!inside.is_empty())
+    }
+
+    /// Keep `main:<repo>` (`docs/design/parks.md`, section 1). It opens when
+    /// a pass waits on the red main: a held merge (`HoldMerges`), or a head
+    /// that waits on what fails on main (`main_red`), each holding it for
+    /// its ticket. This closes it
+    /// when main is green. While main is red it keeps main's failed checks,
+    /// read once when main turns red and on every tick while the condition
+    /// is open: the condition's alert names them, and so does a brief when
+    /// no condition is open. A failed read keeps what was last read, and the
+    /// alert waits for a read ([`Store::condition_alert`]).
+    fn keep_main(&self, repo: &str, red: bool) -> Result<(), StoreError> {
+        let name = format!("main:{repo}");
+        if !red {
+            self.store.set_main_failed(repo, None)?;
+            self.store.condition_close(&name)?;
+            return Ok(());
+        }
+        let open = self.is_open(&name)?;
+        let known = self.store.main_failed(repo)?;
+        if known.is_none() || open {
+            match self.lanes.main_failed(repo) {
+                Ok(mut failed) => {
+                    // Only the checks that make main red.
+                    if let Some(settings) = self.config.repos.get(repo) {
+                        let named = main_counted(&settings.main_checks, &settings.required_checks);
+                        if !named.is_empty() {
+                            failed.retain(|check| named.contains(&check.name));
+                        }
+                    }
+                    let detail = match failed.is_empty() {
+                        true => "No failed check is listed.".to_string(),
+                        false => format!(
+                            "Failed: {}.",
+                            failed
+                                .iter()
+                                .map(crate::ports::github::Check::named)
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    };
+                    self.store.set_main_failed(repo, Some(&detail))?;
+                    if open {
+                        self.store.condition_detail(&name, Some(&detail))?;
+                    }
+                    return Ok(());
+                }
+                Err(error) => {
+                    eprintln!("yardd: reading main's failed checks of {repo}: {error}");
+                }
+            }
+        }
+        // The condition may have opened since the last read.
+        if open && let Some(known) = known {
+            self.store.condition_detail(&name, Some(&known))?;
+        }
+        Ok(())
+    }
+
+    /// A read of main answered, so GitHub answers for `repo`: `github` and
+    /// `github:<repo>` that no ticket holds, as a failed read leaves them,
+    /// close for a repo with no `release_hold`, whose release read keeps them otherwise (t-904). One a
+    /// ticket holds is that ticket's, closed by its pass or the sweep.
+    fn main_answered(&self, repo: &str) {
+        // A repo with a `release_hold` has its release read keep both, and
+        // that read's failure holds them open; `github` also stays while any
+        // repo's release read may hold it.
+        let reads_release = |repo: &str| {
+            self.config
+                .repos
+                .get(repo)
+                .is_some_and(|settings| settings.release_hold.is_some())
+        };
+        if reads_release(repo) {
+            return;
+        }
+        let mut names = vec![format!("github:{repo}")];
+        if !self.config.repos.keys().any(|of| reads_release(of)) {
+            names.push("github".to_string());
+        }
+        let held = match self.store.open_conditions() {
+            Ok(open) => open,
+            Err(error) => {
+                eprintln!("yardd: reading the github conditions: {error}");
+                return;
+            }
+        };
+        for open in held.iter().filter(|open| names.contains(&open.name)) {
+            if open.tickets.is_empty()
+                && let Err(error) = self.store.condition_close(&open.name)
+            {
+                eprintln!("yardd: the {} condition: {error}", open.name);
+            }
+        }
+    }
+
+    /// A ticket that is closed or stopped waits on nothing, and the one
+    /// marked as main's fix is not held by its red (unless an earlier-marked
+    /// fix still holds its merge, which is a wait on main), nor one that admission
+    /// now refuses for another reason (an open blocker, a manual hold; a
+    /// requested close runs past both), nor one no longer marked for the
+    /// host of a `host:<name>:harness` wait: release each such holder of
+    /// every open condition, so a stop or a close by hand, which no pass follows,
+    /// still lets a condition close (parks.md section 1: the last waiter to
+    /// go closes it).
+    pub(super) fn release_idle_holders(&self) -> Result<(), StoreError> {
+        let closing = self.store.close_requested()?;
+        for open in self.store.open_conditions()? {
+            for id in open.tickets {
+                let ticket = self.store.ticket(id)?;
+                // A red release run holds as a red main does (order.md,
+                // Amendment 2026-12-09).
+                let main = open.name.starts_with("main:") || open.name.starts_with("release:");
+                // A harness wait is the marked host's: a ticket no longer
+                // marked for it waits on it no more (D-164-1).
+                let unmarked = crate::store::harness_host(&open.name)
+                    .is_some_and(|host| ticket.host_mark.as_deref() != Some(host));
+                // A GitHub outage is held by a ticket whose wait is on
+                // GitHub: one whose pass ended another way holds it no more
+                // (t-904).
+                let github_over = (open.name == "github" || open.name.starts_with("github:"))
+                    && self
+                        .store
+                        .open_wait(id)?
+                        .is_none_or(|wait| wait.reason != "github");
+                let idle = ticket.state == TicketState::Closed
+                    || github_over
+                    || unmarked
+                    || stopped(&self.store.events(id)?).is_some()
+                    || (main && ticket.fixes_main && !self.store.marked_earlier(&ticket)?)
+                    || (main
+                        && !closing.contains(&id)
+                        && (self.store.is_held(id)? || !self.store.open_blockers(id)?.is_empty()));
+                if idle {
+                    // A ticket let go of a harness wait needs a lane again,
+                    // as one whose gap ended does (`end_harness_waits`).
+                    if unmarked && ticket.state != TicketState::Closed {
+                        resume_harness_wait(&self.store, &self.shared, &open.name, id)?;
+                    } else {
+                        self.store.condition_release(&open.name, id)?;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

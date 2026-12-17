@@ -1,4 +1,9 @@
 //! Calls to Apple APIs (app.md, Where the code lives). The rest of the app is plain Rust.
+//!
+//! Here and under `src/platform/`: the one-image picker and the files picker (the photo library or
+//! the Files picker on iPhone, the open panel on the Mac), opening a page in the browser, and the
+//! passkey prompts, signing and making one (`passkey.rs`). Tests answer Rune's scripted dialog and
+//! a fake passkey (`fixtures::Passkeys`).
 
 use std::sync::Arc;
 
@@ -29,6 +34,10 @@ pub enum PasskeyError {
 /// thread.
 pub trait Passkey: Send + Sync {
     fn get(&self, options: &Value) -> Result<Value, PasskeyError>;
+    /// Makes a new passkey on this device from the WebAuthn creation options `yardd` sends (its
+    /// `publicKey` object) and gives it as the page's `PublicKeyCredential.toJSON()` does. It
+    /// blocks as [`Passkey::get`] does.
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError>;
 }
 
 /// A device with no passkey: Linux, and a run with no window.
@@ -39,6 +48,10 @@ impl Passkey for NoPasskey {
         Err(PasskeyError::Failed(
             "this device cannot use a passkey".into(),
         ))
+    }
+
+    fn create(&self, options: &Value) -> Result<Value, PasskeyError> {
+        self.get(options)
     }
 }
 
@@ -73,6 +86,26 @@ pub fn badges() -> Vec<u32> {
     BADGES.with(|b| b.borrow().clone())
 }
 
+/// Opens the system's character picker, the one Control-Command-Space opens, at the caret of the
+/// focused field. A no-op off the Mac; under test, counted.
+pub fn character_palette() {
+    #[cfg(all(target_os = "macos", not(test)))]
+    mac::character_palette();
+    #[cfg(test)]
+    PALETTES.with(|p| p.set(p.get() + 1));
+}
+
+#[cfg(test)]
+thread_local! {
+    static PALETTES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Test only: how many times [`character_palette`] was asked for on this thread.
+#[cfg(test)]
+pub fn palettes() -> u32 {
+    PALETTES.with(|p| p.get())
+}
+
 /// What the picker gave: the file's bytes, `None` when the owner cancelled, or why none came.
 pub type Picked = Result<Option<Vec<u8>>, String>;
 
@@ -97,8 +130,10 @@ pub fn pick_picture<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick("Your picture", &KINDS);
-        return handle.update(move |s, _| done(s, picked));
+        let handle = handle.clone();
+        return mac::pick("Your picture", &KINDS, move |picked| {
+            handle.update(move |s, _| done(s, picked));
+        });
     }
     let _ = handle;
     let options = FileDialogOptions {
@@ -128,6 +163,12 @@ pub enum From {
 /// one could not be read.
 pub type PickedFiles = Result<Vec<(String, Vec<u8>)>, String>;
 
+#[cfg(test)]
+thread_local! {
+    /// The source the last picker of this test thread was asked for.
+    pub static LAST_PICK: std::cell::Cell<Option<From>> = const { std::cell::Cell::new(None) };
+}
+
 /// Asks the owner for up to `most` files to attach: from the photo library or the Files picker
 /// on iPhone, from the open panel on the Mac and, in a test or a run with no window, from Rune's
 /// scripted dialog. `done` runs with the answer on a later frame.
@@ -144,10 +185,16 @@ pub fn pick_files<S: 'static>(
     }
     #[cfg(all(target_os = "macos", not(test)))]
     if let Some(handle) = handle {
-        let picked = mac::pick_files("Attach files").and_then(|paths| read_all(&paths, most));
-        return handle.update(move |s, tx| done(s, picked, tx));
+        let handle = handle.clone();
+        return mac::pick_files("Attach files", move |paths| {
+            let picked = paths.and_then(|paths| read_all(&paths, most));
+            handle.update(move |s, tx| done(s, picked, tx));
+        });
     }
-    let _ = (handle, from);
+    let _ = handle;
+    #[cfg(test)]
+    LAST_PICK.with(|l| l.set(Some(from)));
+    let _ = from;
     let options = FileDialogOptions {
         title: "Attach files".into(),
         ..FileDialogOptions::new()
@@ -188,43 +235,6 @@ pub fn read_file(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     std::fs::read(path)
         .map(|bytes| (name.clone(), bytes))
         .map_err(|e| format!("Could not read {name}: {e}"))
-}
-
-/// What the system's paste control gave: each image as PNG bytes, or why none came.
-pub type Pasted = Result<Vec<Vec<u8>>, String>;
-
-/// What runs with a paste, on any thread.
-pub type Deliver = std::sync::Arc<dyn Fn(Pasted) + Send + Sync>;
-
-/// Puts the iPhone's system paste control (`UIPasteControl`) over `at`, `[x, y, w, h]` in window
-/// points, or takes it away with `None`. A press of it hands the images on the clipboard to
-/// `deliver`, with no prompt: the control is the owner's consent to paste. Nothing on the Mac,
-/// whose paste is a key; a test reads where it was put and presses it with [`press_paste`].
-pub fn paste_control(deliver: Deliver, at: Option<[f32; 4]>) {
-    #[cfg(all(target_os = "ios", not(test)))]
-    ios::paste_control(deliver, at);
-    #[cfg(test)]
-    PLACED.with(|p| *p.borrow_mut() = at.map(|at| (at, deliver)));
-    #[cfg(all(not(target_os = "ios"), not(test)))]
-    let _ = (deliver, at);
-}
-
-#[cfg(test)]
-thread_local! {
-    static PLACED: std::cell::RefCell<Option<([f32; 4], Deliver)>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Where the paste control is, in a test.
-#[cfg(test)]
-pub fn placed() -> Option<[f32; 4]> {
-    PLACED.with(|p| p.borrow().as_ref().map(|(at, _)| *at))
-}
-
-/// Presses the paste control, in a test, with `pasted` on the clipboard.
-#[cfg(test)]
-pub fn press_paste(pasted: Pasted) {
-    let deliver = PLACED.with(|p| p.borrow().as_ref().map(|(_, d)| d.clone()));
-    deliver.expect("a paste control is up")(pasted);
 }
 
 /// Opens `url` in the system's browser. A test reads the request instead.

@@ -34,7 +34,7 @@ A new number in code that fits none of these is a review finding. contracts.md, 
 | Operating | The file gives the default; `yard set` gives the value in force | Any role, and admin | The next use: the next job, the next tick |
 | Kept | The file only | Admin, with `yard config reload` | At the reload |
 
-Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
+Kept, and never set by command: a role's `may`, `may_not`, `parks`, `activations` and `max_tokens_per_day`; `[identity]`; `[github]`; `[hosts.<name>]` ceilings and tokens; every address and path in `[service]`, `[console]` and `[client]`; `[console] start_command`, the command System shows to start `yardd` while it is not answering (console-api.md (System); none by default); `[console] time_zone`, an IANA name such as `Europe/Berlin` that the times in a card's text are written in (by default the host's zone; `yardd` sets its process's zone from it at start and refuses to start on a name the system's zone database lacks); `database`, `clones`, `worktrees`; a repo's `check`, `check_tests` and `format` commands, its `park_clean` and `park_clean_after` (repos.md section 3, Idle worktrees), which decide what `yardd` deletes and when, `[jobs] path` and `check_env`, a harness's `program`, which decide what `yardd` executes; a repo's labels, logins and import rules; the pipelines (pipeline.md). These are permissions, identities, places, or commands. The file is still the owner's. `roles.d` is kept too (roles.md (Where a role's table lives)): each role's table, `roles.d/<name>.toml`, and its charter, `roles.d/<name>.md`, beside `yard.toml`, are files only, written by admin (by hand, or with `yard role add` and moved aside with `yard role remove`) and in force at a reload; config load reads them after `yard.toml`. `[owner] once_days` (default 7) is kept too: it decides how long a `once` owner answer on a topic, and a `pending` one, approve, so it is part of what the owner's answers mean (identities.md section 4a).
 
 Pipelines are kept although a change to a pipeline rule is the team's to decide: a pipeline says which checks and reviews stand between a change and `main`, and removing a node is loosening a guard. The team decides and ratifies the change; admin applies it with the file and a reload.
 
@@ -48,26 +48,28 @@ Operating settings, the whole list:
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
 | `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane on its host before `yardd` moves it to a host with a free one (parks.md section 3, Moved after a lane wait) |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
-| `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A role may only lower it |
+| `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
 | `limits.spend_factor` | 3 | 1 to 20. The spend brake's multiple. A role may only lower it: a higher value lets spend run longer before the stop |
 | `limits.saved_work_days` | 30 | At least 1. A role may only raise it: a lower value deletes saved work sooner |
 | `limits.git_timeout_secs` | 600 | 30 to 7200 |
 | `limits.github_timeout_secs` | 30 | 5 to 300 |
 | `console.stuck_minutes` | 60 | At least 5. When a running job is called stuck |
-| `console.quota_warn_pct` | 20 | 1 to 100. Under this percent left, System names the subscription that runs out first (console-api.md (System)) |
 | `console.silent_minutes` | 120 | 10 to 1440. Minutes a post a role owes on may wait before System calls the role silent (console-api.md (System)) |
-| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
+| `alerts.host`, `alerts.github_repo`, `alerts.ci_queued`, `alerts.activation_failed` | `switchyard` | A configured role's name, or a list of them: the first takes the alert and the rest get a copy. Who gets that alert from `yardd` (console-api.md (Alerts a role acts on)) |
 | `alerts.token_cap` | `flywheel` | The same |
 | `alerts.owner_after_minutes` | 60 | At least 1. Minutes an alert may go unanswered by its role before the owner gets it |
+| `alerts.present_minutes` | 20 | At least 1. Minutes a role counts as present after its last `yard wait` or write, and after `yardd` starts (console-api.md, Alerts a role acts on) |
 | `console.yardd_replies_to` | The role `unknown_filer` names | A configured role's name. Who reads the owner's reply to a post from `yardd` (console-api.md (A reply to `yardd`)) |
 | `console.workflow_diff_max_lines` | 200 | At least 20. Lines of a workflow file's diff a permissions question shows (console-api.md (The `permissions:` question)) |
 | `merge_lock_lease_secs` | 60 | From 60 to 600: the merge call sends a 30 second request only with more than 30 seconds of the lease left. How long a repo's merge lock lasts without renewal; its holder's keeper thread renews it at a third of this, from the take until the release (contracts.md, the merge step; t-473) |
 | `store.wait_days` | 90 | From 1 to 90. Days a closed row of `ticket_waits` (worker.md section 6b) or `ticket_blocks` (parks.md section 5a) is kept |
+| `store.github_call_days` | 30 | At least 1. Days a row of `github_calls` is kept |
 | `dispatch_stop_after` | 5 | From 2 to 50. Jobs of one step in a row that fail on a host before any model turn, with the same error, before yardd stops dispatching that step there and alerts (models.md, amendment 2026-12-11) |
 | `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md (Files on a post)) |
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
+| `repos.<name>.fix_cancel_after_secs` | 60 | At least 1. Seconds a red main's fix's required check waits for a runner before yard cancels other tickets' runs (ci-throughput.md section 6; repos.md section 4). `fix_cancel_max_fraction` is the file's alone |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 
@@ -115,7 +117,7 @@ Both names are in the file's pool, so each takes its entry from there. The next 
 - The new config replaces the old in one step: every component reads the config in force at each use, not a copy taken at start.
 - Keys that cannot change while running: `database`, `[service] socket`, `worker_listen`, `[console] listen`, `[console] time_zone` (the process's zone is set once, at start). A reload whose file changes one is refused, naming the key and saying a restart is needed.
 - Stored values are the `settings` table's rows (key, TOML value, who, why, when, and the reason the value is ignored). A reload reads them after the file passes: a model list that names a model the new file's `[models]` and roles' lists no longer hold is marked ignored, and `setting.ignored` (an `audit` row of `key` and `reason`) is appended once.
-- `config.reloaded` {`by`, `changed`: the key names that differ, never their values} is appended.
+- `config.reloaded` {`by`, `changed`: the key names that differ, never their values, `roles`: the names of the roles the file now holds} is appended. A park or commitment written for a role is refused unless the latest `config.reloaded` or `role.removed` leaves it a role, so a role removed by editing `roles.d` and reloading is refused as one `yard role remove` took, and one put back by hand and reloaded is a role again.
 - A running job keeps what it started with.
 
 Rejected: rereading on a signal. The caller gets no error back when the file is wrong. Rejected: watching the file. A half-written edit would be loaded.
@@ -139,6 +141,21 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 ## Pause outlives a restart
 
 `yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
+
+## A pause for one repo
+
+`yard pause --repo <owner/name> --reason <text>` pauses launching for one repo, and `yard resume --repo <owner/name>` lifts it, so one repo can back out (move.md) while yard's other repos go on.
+
+- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes, and the next job of a pass already admitted (a check after its build) is held at its launch until the resume. Role activations are not per repo and are not held.
+- The two pauses are independent. `yard resume` with no `--repo` lifts only the global pause; `yard resume --repo X` lifts X's pause whether or not the global one holds, and the global one still holds after it.
+- Pausing a repo already paused replaces its reason and actor and keeps its since.
+- `--repo` must name a configured repo; anything else is refused with an error naming the configured repos.
+- It is stored like the global pause (`repo_pauses`: repo, who, reason, since), so it outlives a restart.
+- `yard status` lists each paused repo with actor, age and reason, and its JSON has `paused_repos[]`. The `action` post names the repo: "Paused launching for <repo>: <reason>" and "Resumed launching for <repo>".
+- `GET /api/system` gains a read-only `paused_repos[]` (`repo`, `by`, `since`, `reason`). The console and app have no control for it; their pause, health dot and Resume button stay global.
+- A held ticket's wait row reads `paused`, and its refusal names the repo and the `yard resume --repo` that lifts it.
+
+Rejected: a repo's resume that also lifts the global pause, or a global resume that lifts every repo's. Backing one repo out and pausing all of yard are separate decisions by possibly different people; neither should undo the other.
 
 ## The other program's list
 
@@ -165,6 +182,6 @@ Rejected: a key that carries a ruling per model, passed by `yardd`. It is code f
 |---|---|
 | contracts.md Rules | The rule's paragraph and the four classes |
 | contracts.md Config | `[[models.pool]]`; `[limits]` (`pass_errors`, `no_progress`, `merge_refusals`, `spend_factor`, `saved_work_days`, `git_timeout_secs`, `github_timeout_secs`); `[console] stuck_minutes`; a key in force is the set value, else the file's |
-| contracts.md Events | `setting.changed`, `setting.ignored`, `config.reloaded` |
+| `src/conductor/event.rs` | `setting.changed`, `setting.ignored`, `config.reloaded` |
 | contracts.md CLI | `yard set`, `yard settings`, `yard config reload` |
 | identities.md section 1 | Rows: `set`, `settings` for roles and admin; `config reload` for admin |

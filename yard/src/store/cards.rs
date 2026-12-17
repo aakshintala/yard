@@ -46,7 +46,7 @@ pub fn fill(text: impl Into<String>) -> Part {
 const CUT_MIN: usize = 4;
 
 /// `text` cut at a character boundary to at most `max` bytes, ending "…".
-fn cut(text: &str, max: usize) -> String {
+pub(crate) fn cut(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
@@ -316,7 +316,7 @@ impl Card {
     }
 }
 
-fn key_line(key: &str) -> String {
+pub(super) fn key_line(key: &str) -> String {
     format!("card: {key}")
 }
 
@@ -366,8 +366,7 @@ impl Store {
                 body: body.clone(),
             },
             &[],
-            &[],
-            Some(&card.first),
+            &card.first,
         )?;
         let post = self.set_detail(post, Some(card.stored_detail()))?;
         if let Some(tx) = tx {
@@ -474,7 +473,7 @@ impl Store {
         let Some(root) = self.open_card_or_legacy(key, legacy)? else {
             return Ok(None);
         };
-        let closed = self.close_topic(root, super::commitments::YARDD, Some(text))?;
+        let closed = self.resolve_topic(root, super::commitments::YARDD, Some(text))?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -506,6 +505,28 @@ impl Store {
         }))
     }
 
+    /// The card keyed by `key` (or the post [`Store::open_card_or_legacy`]
+    /// finds by `legacy`) gains a line: `text` in its thread as an `event`
+    /// from `yardd`, which changes nothing else about it. Nothing when none
+    /// is open. Returns the event.
+    pub fn note_card(
+        &self,
+        key: &str,
+        legacy: Option<&str>,
+        text: &str,
+    ) -> Result<Option<Post>, StoreError> {
+        let tx = self.join()?;
+        let Some(root) = self.open_card_or_legacy(key, legacy)? else {
+            return Ok(None);
+        };
+        let root = self.post(root)?;
+        let event = self.topic_event(&root, Some(root.id), text.to_string())?;
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(Some(event))
+    }
+
     /// Close every open failing-check card of `ticket` but the one for the
     /// head `keep`, with `why` saying what ended.
     pub fn close_red_checks(
@@ -518,7 +539,7 @@ impl Store {
             if keep.is_some_and(|head| red_check_of(&key, ticket, head)) {
                 continue;
             }
-            self.close_topic(root, super::commitments::YARDD, Some(why))?;
+            self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
         }
         Ok(())
     }
@@ -715,6 +736,15 @@ pub fn host_card(
         detail: Some(format!("yard host forget {host}")),
         key: None,
     }
+}
+
+/// `card` for a host whose worker `yardd` refused at `register`: the reason
+/// is the card's evidence and its meaning, so the alert says what to do
+/// (t-719).
+pub fn host_refused(mut card: Card, reason: &str) -> Card {
+    card.means = format!("{} Its worker was refused: {reason}.", card.means);
+    card.evidence.push(format!("Refused: {reason}"));
+    card
 }
 
 /// How a host alert written before cards had a detail starts.
@@ -1136,6 +1166,23 @@ mod tests {
             ]
         );
         assert_eq!(card.detail.as_deref(), Some("reason: ci_failed"));
+    }
+
+    #[test]
+    fn a_host_card_names_why_its_worker_was_refused() {
+        let since = Timestamp(NOW.0 - 2 * HOUR);
+        let why = "worker build a (0.1.0+a) is not yardd's b (0.1.0+b): upgrade the worker";
+        let card = host_refused(
+            host_card("lane-host", false, since, NOW, 3, "switchyard"),
+            why,
+        );
+        assert!(
+            card.means
+                .ends_with(&format!("Its worker was refused: {why}.")),
+            "{}",
+            card.means
+        );
+        assert_eq!(card.evidence.last().unwrap(), &format!("Refused: {why}"));
     }
 
     #[test]

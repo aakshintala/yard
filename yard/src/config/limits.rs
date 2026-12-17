@@ -13,12 +13,21 @@ pub struct Limits {
     /// Passes in a row that end in an error before the ticket parks with
     /// `pass_failed`.
     pub pass_errors: u32,
-    /// Equal events in a row before the ticket parks with `no_progress`.
+    /// Equal events in a row, or check results in a row on one head with
+    /// nothing between but wip saves, before the ticket parks with
+    /// `no_progress`.
     pub no_progress: u32,
     /// Merges GitHub refuses before the ticket parks with `merge_refused`.
     pub merge_refusals: u32,
     /// The spend brake stops a ticket past this many times the median.
     pub spend_factor: u32,
+    /// Days saved work is kept before it is deleted (settings.md). A role may
+    /// only raise it.
+    pub saved_work_days: u32,
+    /// Seconds a `git` call may run before it is stopped.
+    pub git_timeout_secs: u32,
+    /// Seconds a call to GitHub may take before it is given up.
+    pub github_timeout_secs: u32,
 }
 
 /// Which way a role may move a one-way key from the file's value.
@@ -26,6 +35,8 @@ pub struct Limits {
 pub enum OneWay {
     /// Only to the file's value or below.
     Lower,
+    /// Only to the file's value or above.
+    Raise,
 }
 
 impl Limits {
@@ -35,31 +46,43 @@ impl Limits {
         no_progress: 3,
         merge_refusals: 5,
         spend_factor: 8,
+        saved_work_days: 30,
+        git_timeout_secs: 600,
+        github_timeout_secs: 30,
     };
 
     /// Each key with its bound, as `yard set` and a load hold it.
-    pub const BOUNDS: [(&'static str, u32, u32); 4] = [
+    pub const BOUNDS: [(&'static str, u32, u32); 6] = [
         ("pass_errors", 1, 20),
         ("no_progress", 2, 20),
         ("merge_refusals", 1, 50),
         ("spend_factor", 1, 20),
+        ("git_timeout_secs", 30, 7200),
+        ("github_timeout_secs", 5, 300),
     ];
 
+    /// The least `limits.saved_work_days`, which has no upper bound.
+    pub const MIN_SAVED_WORK_DAYS: u32 = 1;
+
     /// The keys a role may move one way only, and which way.
-    pub const ONE_WAY: [(&'static str, OneWay); 4] = [
+    pub const ONE_WAY: [(&'static str, OneWay); 5] = [
         ("limits.pass_errors", OneWay::Lower),
         ("limits.no_progress", OneWay::Lower),
         ("limits.merge_refusals", OneWay::Lower),
         ("limits.spend_factor", OneWay::Lower),
+        ("limits.saved_work_days", OneWay::Raise),
     ];
 
-    /// The value of `key`, a name of [`Limits::BOUNDS`].
+    /// The value of `key`: a name of [`Limits::BOUNDS`], or `saved_work_days`.
     pub fn get(&self, key: &str) -> Option<u32> {
         Some(match key {
             "pass_errors" => self.pass_errors,
             "no_progress" => self.no_progress,
             "merge_refusals" => self.merge_refusals,
             "spend_factor" => self.spend_factor,
+            "saved_work_days" => self.saved_work_days,
+            "git_timeout_secs" => self.git_timeout_secs,
+            "github_timeout_secs" => self.github_timeout_secs,
             _ => return None,
         })
     }
@@ -72,6 +95,13 @@ impl Limits {
             if !(low..=high).contains(&value) {
                 return Err(format!("[limits] {name} is {value}: it is {low} to {high}"));
             }
+        }
+        if self.saved_work_days < Limits::MIN_SAVED_WORK_DAYS {
+            return Err(format!(
+                "[limits] saved_work_days is {}: it is at least {}",
+                self.saved_work_days,
+                Limits::MIN_SAVED_WORK_DAYS
+            ));
         }
         Ok(())
     }

@@ -2,12 +2,12 @@
 
 You are fixing review findings in this worktree. Do not delegate further.
 
-For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Under a finding a verify kept open is that verify's file, line and reason (`why`): the finding stands for that reason, whatever the code looks like now. If you answer that it is already fixed or not a defect, quote the part of the verify's reason you answer, word for word, and say why it no longer holds, in that finding's claim `line`; an answer that quotes none of it is recorded as a smell. Change nothing the findings do not ask for. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. Leave your changes uncommitted: yard commits them.
+For each finding below, either fix it with a test that fails without the fix, or refute it with evidence (a test, a command and its output, or the line of a doc that settles it). For a finding that starts with `UNDECIDED:` or shows the cause `spec_gap`, propose the answer as a doc line in this branch, in the doc that owns the topic, and make the code match it. Under a finding a verify kept open is that verify's file, line and reason (`why`): the finding stands for that reason, whatever the code looks like now. If you answer that it is already fixed or not a defect, quote the part of the verify's reason you answer, word for word, and say why it no longer holds, in that finding's claim `line`; an answer that quotes none of it is recorded as a smell. Change nothing the findings do not ask for. Run every build and test command through `yard slot run -- <command>`: it waits for one of the host's build slots and runs the command with the repo's build settings. Leave your changes uncommitted: yard commits them. Add new commits. Never amend or rebase a commit that is already on the remote branch.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.
 
-Run only the tests for the code you changed, as evidence it works: for example one module's tests, one test file or one named test, as the repo's docs say to run them. When you change a test file, run every test in that file, not a filtered subset. The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it.
+Run only the tests for the code you changed, as evidence it works: for example one module's tests, one test file or one named test, as the repo's docs say to run them. When you change a test file, run every test in that file, not a filtered subset. Do not run the whole suite. New behaviour gets a new or changed test. If a test for your change also fails on main, say so in `check` and do not try to fix it.
 
 The ticket ends with its amendments, which override its text.
 
@@ -47,6 +47,7 @@ Before you claim `fixed`, read the finding again and check the code at the line 
 
 - `environment` when the host or a tool stopped you and the change is not the cause (a command killed for memory, a full disk, a service that is down, a missing program). `details`: what failed, with the command and its last error line.
 - `denied` when a permission guard refused a command you need. Do not try another way to run it. Add `command` (the exact command), `cwd` (the directory it ran in) and `refused` (the refusal line, word for word).
+- `flake`, only when this is a CI fix and its section below says when.
 - `other` for anything else, with `details` saying what stops you.
 
 Add `summary`: one line of at most 80 bytes saying what stopped you, for a reader who has not seen the ticket. Say the thing, not the category: "the box was overloaded", not "an environment problem".

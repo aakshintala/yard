@@ -3,6 +3,10 @@
 //! sessions. From 900 points the facts are a 240-point rail beside a main column of at most 680
 //! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
 //! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
+//!
+//! It opens at a decision when a `D-<t>-<n>` asks, and a ticket the console does not hold opens its
+//! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
+//! Tickets list is `tickets.rs`.
 
 use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -11,7 +15,7 @@ use super::channel::{self, Place};
 use super::settings::note;
 use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
-use super::{Device, Screen, State, home, thread};
+use super::{Device, Screen, State, home, thread, tickets};
 use crate::client::nav::Nav;
 use crate::client::ticket::{self as client, Detail, Edge, Entry, Phase, Run, Stand};
 
@@ -32,6 +36,10 @@ pub struct Ticket {
     pub line: Option<String>,
     /// The roles' marks and pictures, from Home's nav when the page opened and each read since.
     nav: Option<Nav>,
+    /// The decision a `D-<t>-<n>` link opened the page at, until the first read lands.
+    goto: Option<String>,
+    /// Opened from the Tickets list as the second card beside it, not as a page.
+    card: bool,
 }
 
 pub enum Read {
@@ -45,6 +53,32 @@ pub enum Read {
 
 /// Opens ticket `id`'s page over what is drawn, and reads it.
 pub fn open(st: &mut State, id: String) {
+    open_as(st, id, false, None);
+}
+
+/// [`open`], scrolled to `decision` once the read lands, or at the top when the page does not
+/// list it (app.md, Links in a post).
+pub fn open_at(st: &mut State, id: String, decision: Option<String>) {
+    open_as(st, id, false, decision);
+}
+
+/// Opens ticket `id` as the second card beside the Tickets list, in place of one already open
+/// there (console-api.md, "The Tickets place", A press).
+pub(super) fn open_card(st: &mut State, id: String) {
+    if matches!(st.top(), Screen::Ticket(t) if t.card) {
+        super::back(st);
+    }
+    open_as(st, id, true, None);
+}
+
+impl Ticket {
+    /// Whether it is the second card beside the Tickets list.
+    pub(super) fn card(&self) -> bool {
+        self.card
+    }
+}
+
+fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
     let Some(origin) = st.kept() else { return };
     let nav = home::nav(st).cloned();
     let page = Ticket {
@@ -58,6 +92,8 @@ pub fn open(st: &mut State, id: String) {
         more: false,
         line: None,
         nav,
+        goto: decision,
+        card,
     };
     super::push(st, Screen::Ticket(page));
     let at = *st.nav.top();
@@ -87,9 +123,9 @@ pub(super) fn refresh(st: &mut State, at: u64) {
         };
         (detail, runs)
     };
-    let started = super::run(st, work, move |st, (detail, runs), _| landed(st, at, detail.ok(), runs));
+    let started = super::run(st, work, move |st, (detail, runs), tx| landed(st, at, detail.ok(), runs, tx));
     if !started {
-        landed(st, at, None, None);
+        landed(st, at, None, None, &mut Tx::default());
     }
 }
 
@@ -105,7 +141,7 @@ pub(super) fn tick(st: &mut State) -> bool {
     }
 }
 
-fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>) {
+fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<Vec<Run>>, tx: &mut Tx) {
     let roles = home::role_names(st);
     let nav = home::nav_now(st).cloned();
     let Some(t) = find(st, at) else { return };
@@ -120,6 +156,9 @@ fn landed(st: &mut State, at: u64, detail: Option<Option<Detail>>, runs: Option<
             t.taker = taker(&d, &roles);
             if runs.is_some() || t.runs.is_none() {
                 t.runs = runs;
+            }
+            if let Some(g) = t.goto.take().filter(|g| d.decisions.iter().any(|dec| &dec.id == g)) {
+                tx.scroll_into_view(format!("decision-{g}"));
             }
             t.read = Read::Ready(Box::new(d));
         }
@@ -157,6 +196,10 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         if let Some(th) = d.threads.last() {
             let (topic, title) = (th.topic as u64, th.title.clone());
             thread::open(st, origin, topic, title);
+            // On iPhone a kept draft shows as its first line until the box is the card.
+            if st.device.phone {
+                st.boxed = Some(super::attach::Target::Reply(topic));
+            }
             return tx.focus_when_shown("reply", false);
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
@@ -164,6 +207,10 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         // A draft the owner left is kept; the ticket's reference is put at its head.
         if let Some((_, Screen::Channel(c))) = st.screens.last_mut() {
             c.draft.lead_with(&format!("{id}:"));
+        }
+        // The led draft is not empty: the box must be the card for its field to take focus.
+        if st.device.phone {
+            st.boxed = Some(super::attach::Target::NewThread);
         }
         tx.focus_when_shown("compose-text", false);
     }
@@ -203,8 +250,8 @@ fn sheet(at: u64, which: Which) -> impl Fn(&mut State) + 'static {
 }
 
 /// A ticket's state, as its mark and word.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Kind {
     Parked,
     Running,
     Ready,
@@ -215,11 +262,13 @@ enum Kind {
 
 impl Kind {
     fn of(d: &Detail) -> Kind {
-        Kind::of_word(d.group.as_deref())
+        // An unclaimed ticket with no group is held while its position says so, else blocked.
+        let held = d.group.is_none() && d.position.as_deref().is_some_and(|p| p.starts_with("held"));
+        if held { Kind::Held } else { Kind::of_word(d.group.as_deref()) }
     }
 
     /// The kind a state word names. A null word is a blocked, unclaimed ticket.
-    fn of_word(word: Option<&str>) -> Kind {
+    pub(super) fn of_word(word: Option<&str>) -> Kind {
         match word {
             None | Some("blocked") => Kind::Blocked,
             Some("parked") => Kind::Parked,
@@ -230,7 +279,7 @@ impl Kind {
         }
     }
 
-    fn word(self) -> &'static str {
+    pub(super) fn word(self) -> &'static str {
         match self {
             Kind::Parked => "Parked",
             Kind::Running => "Running",
@@ -242,7 +291,7 @@ impl Kind {
     }
 
     /// The mark, its state its accessible name.
-    fn mark(self, k: &Kit) -> El {
+    pub(super) fn mark(self, k: &Kit) -> El {
         let (glyph, colour) = match self {
             Kind::Parked => ("●", k.c.warning.fg),
             Kind::Running => ("◉", k.c.text_base),
@@ -311,11 +360,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar.child(
@@ -326,6 +371,27 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .min_w(0.0)
             .key("ticket-id"),
     );
+    if t.card && !back {
+        let at = t.at;
+        bar = bar
+            .child(
+                Button::new("Open as a page")
+                    .variant(ButtonVariant::Ghost)
+                    .on_press(move |st: &mut State| {
+                        if let Some(t) = find(st, at) {
+                            t.card = false;
+                        }
+                    })
+                    .build(k)
+                    .key("ticket-page"),
+            )
+            .child(
+                super::icons::glyph(&super::icons::CLOSE, "Close")
+                    .on_press(super::back)
+                    .build(k)
+                    .key("ticket-close"),
+            );
+    }
     let page = col().key("ticket").w_full().h_full().child(bar);
     let d = match &t.read {
         Read::Ready(d) => d,
@@ -434,11 +500,9 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                             .key("ticket-answer"),
                     )
                     .child(
-                        Button::new("⋯")
-                            .variant(ButtonVariant::Ghost)
+                        super::icons::glyph(&super::icons::MORE, "More")
                             .on_press(toggle_more(at))
                             .build(k)
-                            .label("More")
                             .key("ticket-more"),
                     ),
             );
@@ -476,9 +540,25 @@ fn web(key: String, words: String, url: String, k: &Kit) -> El {
         .key(key)
 }
 
-/// A milestone or a label, as plain text: the app has no Tickets list to open it in yet (D-327-5).
-fn filter(value: String, key: String, k: &Kit) -> El {
-    text(value).font(k.ty.ui).color(k.c.text_base).wrap().key(key)
+/// A milestone or a label: a link that opens Tickets with only it set, on the tab that holds
+/// this ticket ("A filtered arrival", D-713-1).
+fn filter(value: String, key: String, kind: Kind, k: &Kit) -> El {
+    let milestone = key == "ticket-milestone";
+    text(value.clone())
+        .font(k.ty.ui)
+        .color(k.c.text_base)
+        .wrap()
+        .role("link")
+        .label(value.clone())
+        .on_press(move |st: &mut State| {
+            let filter = if milestone {
+                tickets::Filter::Milestone(value.clone())
+            } else {
+                tickets::Filter::Label(value.clone())
+            };
+            tickets::arrive(st, filter, tickets::Tab::of(kind));
+        })
+        .key(key)
 }
 
 /// The facts in their order (State, Milestone, PR, Review, Cost, Labels, Threads, Filed), a
@@ -492,7 +572,7 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         row().gap(6.0).child(kind.mark(k)).child(quiet(kind.word().into())),
     )];
     if let Some(m) = d.milestone() {
-        list.push(("Milestone", filter(m, "ticket-milestone".into(), k)));
+        list.push(("Milestone", filter(m, "ticket-milestone".into(), kind, k)));
     }
     if let Some(pr) = d.pr {
         let fact = match &d.pr_url {
@@ -520,7 +600,7 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
         list.push(("Cost", quiet(words)));
     }
     if !d.labels.is_empty() {
-        let labels = d.labels.iter().map(|l| filter(l.clone(), format!("ticket-label-{l}"), k));
+        let labels = d.labels.iter().map(|l| filter(l.clone(), format!("ticket-label-{l}"), kind, k));
         list.push(("Labels", col().gap(4.0).children(labels)));
     }
     if !d.threads.is_empty() {
@@ -640,6 +720,7 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
             let ink = if dec.replaced_by.is_some() { k.c.text_muted } else { k.c.text_base };
             s = s.child(
                 col()
+                    .key(format!("decision-{}", dec.id))
                     .w_full()
                     .gap(2.0)
                     .child(text(format!("{}: {}", dec.id, dec.text)).font(k.ty.ui).color(ink).wrap())
@@ -664,10 +745,11 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
 }
 
 /// Who claimed a merged ticket and which review confirmed it, from what the read holds: the
-/// claim step's source (else the host), the review's reviewers and round.
+/// claim step's source (else the host, as when yardd made the claim), the review's reviewers
+/// and round.
 fn confirmation(d: &Detail) -> String {
     let claim = d.phases.iter().flat_map(|p| &p.steps).find(|e| e.line().starts_with("Claimed"));
-    let claimed = match (claim.filter(|e| !e.source.is_empty()), &d.host) {
+    let claimed = match (claim.filter(|e| !e.source.is_empty() && e.source != "yardd"), &d.host) {
         (Some(e), _) => Some(home::name(&e.source)),
         (None, Some(h)) => Some(h.clone()),
         (None, None) => None,
@@ -926,7 +1008,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
                         .min_w(0.0)
                         .truncate(),
                 )
-                .child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden()),
+                .child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint)),
         );
     }
     s

@@ -6,6 +6,7 @@
   "from": "switchyard",
   "to": "all",
   "ticket": null,
+  "ticket_repo": null,
   "label": "yard",
   "keep_list": false,
   "title": "Socket test fails on the box only",
@@ -15,10 +16,9 @@
   "last": "The path was too long for Linux. Fixed in the config.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "flaky-tests",
   "headline": "The path was too long for Linux. Fixed in the config.",
-  "members": [
+  "subscribers": [
     "switchyard",
     "flywheel"
   ],
@@ -42,8 +42,8 @@
       "card_answer": null,
       "headline": "The socket test failed on the box: the path it makes is longer than Linux allows.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -68,8 +68,8 @@
       "tags": [
         "switchyard"
       ],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -92,8 +92,8 @@
       "card_answer": null,
       "headline": "The path was too long for Linux. Fixed in the config.",
       "tags": [],
-      "cc": [],
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -115,9 +115,11 @@
   "ci_failed": null,
   "park_offer": null,
   "continued_in": [],
+  "refs": [],
   "reading": [],
   "root_text": "The test makes its socket under the run folder, which on the box sits 19 characters deeper than on the Mac.",
   "root_more": false,
+  "root_files": [],
   "repliers": [
     "switchyard",
     "flywheel"
