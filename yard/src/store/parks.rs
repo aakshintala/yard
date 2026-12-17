@@ -14,25 +14,60 @@ use super::posts::{CLOSES, COLUMNS, row_post};
 use super::{EventRow, Post, PostKind, Store, StoreError};
 use crate::types::{TicketId, Timestamp};
 
-/// The event a role appends to hand a park to another taker.
+/// The event a role appends to hand a park to another taker: `yard park move
+/// <ticket> --to <role> --why <text>` handed the park to `to` (a role or
+/// `owner`). `{from, to, by, why}`. Refused for a ticket that is not parked.
 pub const PARK_MOVED: &str = "park.moved";
 
-/// The event `yard park bundle` appends: `commit` (the commit the bundle
-/// holds), `ref` (where the taker pushes it) and `by` (the caller).
+/// The event `yard park bundle <ticket> --out <file>` appends
+/// (`docs/design/parks.md`, section 3b): `commit` (the commit the bundle
+/// holds), `ref` (where the taker pushes it) and `by` (the caller, the taker of
+/// the ticket's open `workflow_edit` park). `ref` is the held head's branch
+/// that `push.held` names, or, on a park the close opened (step `after_merge`),
+/// `refs/yard/closed/<ticket>` for the commit the close saves. The runner on
+/// the ticket's host writes the bundle in the lane's worktree with the lane's
+/// token, holding the one ref `refs/yard/bundle/<ticket>` (made for the bundle
+/// and deleted after), as for the worker's push; a remote host's comes back
+/// over its worker's connection, and the answer carries it in base64 for the
+/// CLI to write at `--out`, which yardd is never told. Refused, writing
+/// nothing, for a ticket with no open park, a park of another reason, a caller
+/// that is not the park's taker (admin counts as the owner), a held head the
+/// worktree no longer has, and a commit already on the base branch. Like
+/// `park.moved`, an annotation.
 pub const PARK_BUNDLED: &str = "park.bundled";
 
-/// The events the conductor appends after each job's wip save
-/// (parks.md section 3): `{commit, after_job}` or `{error, after_job}`.
+/// The events the conductor appends after each job's wip save (parks.md
+/// section 3): `{commit, after_job}` or, for [`WIP_FAILED`], `{error,
+/// after_job}`. After every job but a review, behaviour review or verify (whose
+/// strays `worktree.reset` names instead; the stop and `blocked` parks
+/// included) the conductor pushes the worktree to `refs/yard/wip/<branch>`: the
+/// head when the worktree is clean, else one commit on the head holding its
+/// tracked and untracked files (ignored ones left out), made through a temp
+/// index so the worktree, its index and the branch do not move. Not `job`, so
+/// no step takes it for a job's done record. Like `park.moved`, an annotation:
+/// it neither breaks nor joins a no-progress run.
 pub const WIP_SAVED: &str = "wip.saved";
+/// The save after `after_job` failed with `error`: the job's result stands and
+/// the ticket goes on. Only a lost claim on the append ends the pass.
 pub const WIP_FAILED: &str = "wip.failed";
 
-/// Appended by the conductor when a `workflow_edit` park's head did not
-/// reach yardd's clone (parks.md section 3b, D-816-1): `{commit, branch,
-/// error}`. The park stands.
+/// Appended by the conductor when a `workflow_edit` park's head did not reach
+/// yardd's clone (parks.md section 3b, D-816-1): `{commit, branch, error}`. At
+/// a `workflow_edit` park of the push step, `yardd` could not keep the held
+/// head in its own clone as `refs/yard/parked/<branch>` (on a remote worker,
+/// the head comes as a git bundle over the worker's connection). The park
+/// stands, and its `seen` names `yard park bundle` instead. Like `park.moved`,
+/// an annotation.
 pub const PARKED_SAVE_FAILED: &str = "parked_save.failed";
 
-/// Appended by `yardd` when it deleted a worktree's build output
-/// (repos.md section 3): `{bytes, why}`.
+/// Appended by `yardd` when it deleted a build directory of an idle worktree,
+/// keeping the worktree and branch, one record per directory (repos.md sections
+/// 3 and 5): `bytes`; `why` (`closed`, `park` or `low disk`; a record from
+/// before t-659 may say `parked a day`); `path` (the `park_clean` directory
+/// deleted, relative to the worktree; null when the clear deleted none; absent
+/// before t-659); `left` (how many listed paths the clear left whole; absent
+/// when none). Like `park.moved`, an annotation: it neither breaks nor joins a
+/// no-progress run.
 pub const BUILD_CLEARED: &str = "build.cleared";
 
 /// Whether the record shows the ticket's branch pushed: a push step's

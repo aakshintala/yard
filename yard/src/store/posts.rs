@@ -7,6 +7,8 @@
 //! request at its root by `yardd`'s resolving `event` (console-api.md, The
 //! board). `closed` rows written before t-695 stay in the table and are
 //! left out of every read.
+//!
+//! Edit it for: `yard post`, `yard read`, `yard wait`, `yard close`.
 
 use std::collections::HashMap;
 

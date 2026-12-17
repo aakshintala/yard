@@ -41,6 +41,11 @@
 //! The harness gets `DELEGATE_JOB_ID` and `DELEGATE_JOB_CHAIN`, set to the
 //! job's key: the older ticket tools refuse to run where they are set, while
 //! they are installed on a lane host.
+//!
+//! Holds: `yard supervise --builtin`, which holds every model job with the
+//! harness layer.
+//!
+//! Edit it for: What a builtin job writes (`docs/design/harness.md`).
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Write};

@@ -1,3 +1,9 @@
+//! The park commands: `yard unpark` (with or without a decision), `settle`, and
+//! the checks on their flags and stdin. Unparking to a model is in `park/model.rs`.
+//!
+//! Edit it for: A change to what `yard unpark` or `yard settle` accepts or
+//! records.
+
 use super::*;
 
 mod model;

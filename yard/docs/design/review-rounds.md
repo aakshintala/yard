@@ -451,27 +451,27 @@ Each line of `contracts.md` or `spec.md` this design changes:
 
 | Where | Line | Change |
 |---|---|---|
-| contracts.md Events | `review.done` | Adds `causes` |
-| contracts.md Events | `verify.done` | Adds `causes` |
-| contracts.md Events | `findings.settled` | Adds `cause` (`disputed`) |
-| contracts.md Events | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
-| contracts.md Events | new | `sighting.filed` {`text`, `ticket`} |
-| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
-| contracts.md Module map, `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
-| contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
-| contracts.md Events | new | `diagnose.again` {`by`} |
-| contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
-| contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` |
+| `src/conductor/event.rs` | `review.done` | Adds `causes` |
+| `src/conductor/event.rs` | `verify.done` | Adds `causes` |
+| `src/conductor/event.rs` | `findings.settled` | Adds `cause` (`disputed`) |
+| `src/conductor/event.rs` | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
+| `src/conductor/event.rs` | new | `sighting.filed` {`text`, `ticket`} |
+| `src/conductor/event.rs` | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
+| `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
+| `src/conductor/event.rs` | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
+| `src/conductor/event.rs` | new | `diagnose.again` {`by`} |
+| contracts.md, the `reason` values | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
+| `src/conductor/event.rs` | `ticket.body_changed` | New: `old`, `ruling`, `by` |
 | contracts.md Reviews | Causes | Adds `environment`; such a finding parks `environment` (parks.md) |
 | contracts.md Reviews | "may add only a new P1 that the fix diff introduces" | "on a line the fix diff added or changed, cause `regression`; anything else goes in `elsewhere` and becomes a ticket" |
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" |
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
-| contracts.md Events | new | `finding.deferred` {`finding`, `ticket`} |
+| `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
 | contracts.md Reviews | "Every finding blocks." | Each finding carries a severity (section 1j); only a blocking finding goes to a fix and holds the merge; a note is posted on the PR |
-| contracts.md Events | `review.done` `findings` | The blocking findings' ids only |
+| `src/conductor/event.rs` | `review.done` `findings` | The blocking findings' ids only |
 | contracts.md Store, yard query | Tables `yard query` reads | Adds `reviews` and `findings` |
 | spec 4.5 | "Every finding blocks" | "Every blocking finding blocks"; a note is posted on the PR, never a fix |
 

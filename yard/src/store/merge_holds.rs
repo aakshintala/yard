@@ -8,8 +8,13 @@ use super::tickets::bad_why;
 use super::{EventRow, Held, Store, StoreError, TicketState};
 use crate::types::{TicketId, Timestamp};
 
-/// The event that sets or clears a merge hold: `{by, set, why}`, `why` null
-/// on a clear.
+/// The event that sets or clears a merge hold: `{by, set, why}`, `set` true to
+/// set and false to clear, `why` null on a clear. `yard ticket
+/// hold --merge-only` wrote it to `merge_holds` in the same transaction
+/// (`docs/design/move.md`, section 3, Merge holds). Not a conductor event; like
+/// `ticket.fixes_main`, it annotates the record and is never its last record. A
+/// merge-held ticket at its merge waits with reason `merge` and cause
+/// `merge_hold`.
 pub const TICKET_MERGE_HOLD: &str = "ticket.merge_hold";
 
 /// A ticket's merge hold: who set it, why, and when.

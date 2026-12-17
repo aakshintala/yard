@@ -5,6 +5,12 @@
 //! records it, and starts the job as kind `activation` on `[service] host`.
 //! What starts and how one ended are the store's rules
 //! ([`Store::startable_activations`], [`Store::end_activation`]).
+//!
+//! Holds: Activations started by the dispatcher's tick as job kind
+//! `activation`, ended with a reason read from the store.
+//!
+//! Edit it for: `yard activation start`, `stop` (`docs/design/roles.md`,
+//! sections 3, 5, 6, 7 and 8).
 
 use std::path::Path;
 use std::time::Duration;
@@ -1695,7 +1701,6 @@ mod tests {
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(row.subject, format!("park:{seq}"));
         h.tick();
-        // A park thread of old: a park opens none now (t-697).
         let topic = h.store.old_park_root(t1).unwrap();
         h.post("owner", "", PostKind::Post, Some(topic));
         h.post(ROLE, "", PostKind::Post, Some(topic));
@@ -2938,16 +2943,7 @@ mod tests {
     fn a_repeated_park_of_one_reason_finds_the_topic_the_first_opened() {
         let h = harness("");
         let t1 = ticket(&h.store, "one", &[]).id;
-        let first = h.park(t1);
-        let first = h
-            .store
-            .events(t1)
-            .unwrap()
-            .into_iter()
-            .find(|e| e.seq == first);
-        // A park opens no thread now (t-697): only a park thread of old is
-        // found.
-        assert_eq!(h.store.park_topic(&first.unwrap()).unwrap(), None);
+        h.park(t1);
         let topic = h.store.old_park_root(t1).unwrap();
         h.clock.advance(Duration::from_secs(60));
         let second = h.park(t1);

@@ -4,6 +4,12 @@
 //! (`crate::activations`) starts and ends them. Which queued ones may start,
 //! how one ended and whether it starts again are decided here, from the
 //! store, so every rule reads the same rows the writes do.
+//!
+//! Holds: Activations queued on a subject event in the store call that writes
+//! it; topics attached to a session.
+//!
+//! Edit it for: `yard activation list`, `show`, `cost`; `yard topic attach`,
+//! `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
 
 use std::collections::BTreeSet;
 
