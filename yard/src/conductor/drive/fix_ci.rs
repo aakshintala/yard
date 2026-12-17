@@ -374,14 +374,16 @@ impl Conductor<'_> {
     }
 }
 
-/// The logs of `checks` among `logs`: a log whose job a check names. When
+/// The logs of `checks` among `logs`: a log whose job a check names, whole
+/// or as the last part of a `workflow / job` name (never a prefix or other
+/// substring, so `test` is not `test-linux`). When
 /// none matches (GitHub names a check's job differently), none: a log of
 /// another failure is not this job's.
 fn fix_ci_logs(logs: Vec<FailedLog>, checks: &[String]) -> Vec<FailedLog> {
     let named = |log: &FailedLog| {
         checks
             .iter()
-            .any(|check| check == &log.job || check.contains(log.job.as_str()))
+            .any(|check| check == &log.job || check.ends_with(&format!(" / {}", log.job)))
     };
     match logs.iter().any(named) {
         true => logs.into_iter().filter(named).collect(),
@@ -413,6 +415,21 @@ mod tests {
         assert_eq!(
             jobs(fix_ci_logs(vec![log("build"), log("lint")], &checks)),
             Vec::<String>::new()
+        );
+        // A job whose name is only part of a failed check's name is not its log.
+        assert_eq!(
+            jobs(fix_ci_logs(
+                vec![log("test"), log("test-linux")],
+                &["test-linux".to_string()]
+            )),
+            ["test-linux"]
+        );
+        assert_eq!(
+            jobs(fix_ci_logs(
+                vec![log("test"), log("lint")],
+                &["ci / test".to_string()]
+            )),
+            ["test"]
         );
     }
 }
