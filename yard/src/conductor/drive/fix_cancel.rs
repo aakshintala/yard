@@ -69,7 +69,7 @@ impl Conductor<'_> {
         since: Timestamp,
         needed: usize,
     ) -> Result<(), ConductorError> {
-        let limits = self.config().fix_cancel;
+        let limits = self.settings().fix_cancel();
         let now = self.store.now();
         if needed == 0
             || now.0 - since.0 < i64::try_from(limits.after_secs * 1000).unwrap_or(i64::MAX)

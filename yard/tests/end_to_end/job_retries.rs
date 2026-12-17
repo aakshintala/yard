@@ -440,7 +440,7 @@ fn five_identical_instant_failures_stop_a_step_on_its_host_and_alert_once() {
     // Another host runs review on r-1 as before.
     let fifth = world.ticket(TicketKind::Task, &[]);
     let mut other = world.conductor("lane-b");
-    other.config.host = "other-host".to_string();
+    other.host = "other-host".to_string();
     assert_eq!(other.run(fifth).unwrap(), done());
 
     // A resume ends the stop: the waiting ticket goes on.
@@ -700,8 +700,8 @@ fn stopping<'a>(
     after: u32,
 ) -> Conductor<'a> {
     let mut conductor = world.conductor_over("lane-a", jobs);
-    conductor.config.host = host.to_string();
-    conductor.config.dispatch_stop_after = after;
+    conductor.host = host.to_string();
+    conductor.config_mut().dispatch_stop_after = after;
     conductor
 }
 
@@ -1045,9 +1045,9 @@ fn a_changed_dispatch_stop_after_is_used_by_the_pass_in_progress() {
         .jobs
         .use_list(JobKind::Review, Tier::Normal, vec![entry("r-1", "b")]);
     fail_to_start(&world, JobKind::Review, 2);
-    let mut now = world.conductor("lane-a").config;
-    now.dispatch_stop_after = 2;
-    let now = std::rc::Rc::new(now);
+    let mut now = world.conductor("lane-a");
+    now.config_mut().dispatch_stop_after = 2;
+    let now = now.config.clone();
     let fresh = || now.clone();
     let mut last = None;
     for _ in 0..2 {
@@ -1135,7 +1135,7 @@ fn second_review_failures_stop_their_own_step_not_the_code_review() {
         fail_with(&world, JobKind::Review, "this host refuses harness fiber");
         let ticket = world.ticket(TicketKind::Task, &[]);
         let mut conductor = second_review_conductor(&world);
-        conductor.config.dispatch_stop_after = 2;
+        conductor.config_mut().dispatch_stop_after = 2;
         last = Some(conductor.run(ticket).unwrap());
     }
     let last = last.unwrap();

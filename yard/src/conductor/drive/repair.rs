@@ -558,9 +558,9 @@ impl Conductor<'_> {
         if ci == BaseCi::Green {
             return Ok((None, false));
         }
-        let config = self.config();
-        let named =
-            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
+        let settings = self.settings();
+        let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
+        let named = crate::ports::github::main_counted(&main_checks, &required_checks);
         let all = github.base_failed(&ticket.repo)?;
         let mut failed: Vec<String> = Vec::new();
         for check in &all {
@@ -589,9 +589,9 @@ impl Conductor<'_> {
     /// adapter cannot list them (order.md section 4).
     pub(super) fn newest_red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         let github = self.github.for_ticket(ticket.id);
-        let config = self.config();
-        let named =
-            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
+        let settings = self.settings();
+        let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
+        let named = crate::ports::github::main_counted(&main_checks, &required_checks);
         let commits = match github.base_commits(&ticket.repo, crate::dispatcher::GREEN_LOOKBACK) {
             Ok(commits) => commits,
             Err(PortError::NotImplemented { .. }) => return Ok(None),
@@ -642,7 +642,7 @@ impl Conductor<'_> {
         };
         format!(
             "the local check timed out{again} at {} s (check_timeout_secs){after}; {running}",
-            self.config().check_timeout.as_secs()
+            self.settings().check_timeout().as_secs()
         )
     }
 
