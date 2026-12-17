@@ -506,6 +506,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
 | `launching.since` | ms or null | When launching was paused; `null` while it is on. A second pause while paused keeps it. Lost on a restart, as the pause is | memory (pause state) |
+| `paused_repos[]` | object[] | `{repo, by, since, reason}`, one per repo whose launching is paused on its own (settings.md (A pause for one repo)), by repo name; `[]` when none. Read only: no button sets or lifts it, and `launching` and `system.state` stay the global pause's | store `repo_pauses` |
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
 | `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |
@@ -596,6 +597,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `tickets` | integer | Tickets counted | `merge.done` in the window |
 | `per_ticket[].rounds` | `0`, `1`, `2`, `3`, `4+` | Fix-round bucket, as a string | |
 | `per_ticket[].tickets` | integer | Tickets with that many fix rounds | `fix.done` per ticket |
+| `fix_ci_rounds` | integer | Rounds at the `fix_ci` node of the tickets counted: each `fix.done` of node `fix_ci`, each `fix_ci.flake` and each `fix_ci.blocked` is one (ci-throughput.md, section 7, measure 3). Over `tickets` it is the rounds per merged ticket | `fix.done`.node, `fix_ci.flake`, `fix_ci.blocked` |
 | `by_cause[].cause` | string | A finding cause | findings.cause, NULL read as `implementation` |
 | `by_cause[].rounds` | number | Fix rounds given to the cause, one decimal place: a round sent `n` findings gives 1/`n` to each one's cause. Most rounds first | `fix.done`.findings |
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
@@ -606,6 +608,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `parks[].median_secs` | integer | Median length, whole seconds, nearest rank: from the `parked` record to its `unparked`, `close.requested` or `after_merge.done`; an open park runs to now | `unparked`, `close.requested`, `after_merge.done` |
 | `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
 | `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
+| `parks[].total_secs` | integer | The lengths summed, whole seconds, as `median_secs` measures each: the ticket-hours parked with the reason (`ci_failed`'s is measure 3 of ci-throughput.md, section 7) | as above |
 | `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
 | `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5) | condition_spans.opened_at |
 | `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |

@@ -52,7 +52,7 @@ fn repair_try(
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.migrations = migrations;
+    conductor.repo_mut().migrations = migrations;
     conductor.run(ticket)
 }
 
@@ -101,7 +101,7 @@ fn a_follow_up_over_the_line_limit_resets_the_reviews() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let limit = world.conductor("lane-a").config.merge.limit;
+    let limit = world.conductor("lane-a").settings().merge().limit;
     world.git.set_follow_up(vec![Remerged {
         path: "src/widget.rs".to_string(),
         conflicted: false,
@@ -207,7 +207,7 @@ fn a_clean_merge_and_a_big_follow_up_reset_the_reviews() {
     let world = World::new();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
-    let limit = world.conductor("lane-a").config.merge.limit;
+    let limit = world.conductor("lane-a").settings().merge().limit;
     world.git.set_follow_up(vec![Remerged {
         path: "src/widget.rs".to_string(),
         conflicted: false,
@@ -356,7 +356,7 @@ fn a_repair_pass_that_fails_after_the_renumber_commit_renumbers_again() {
     world.git.set_renumber(renumbers);
     world.git.leave_unchanged();
     let mut conductor = world.conductor("lane-a");
-    conductor.config.migrations = Some(migrations);
+    conductor.repo_mut().migrations = Some(migrations);
     let report = conductor.run(ticket).unwrap();
 
     assert!(waits_for_ci(&report), "{report:?}");
@@ -395,7 +395,7 @@ fn a_repair_that_died_after_the_renumber_commit_judges_the_jobs_head_and_renumbe
     world.git.set_renumber(renumbers);
     world.git.leave_unchanged();
     let mut conductor = world.conductor("lane-a");
-    conductor.config.migrations = Some(migrations);
+    conductor.repo_mut().migrations = Some(migrations);
     let report = conductor.run(ticket).unwrap();
 
     assert!(waits_for_ci(&report), "{report:?}");

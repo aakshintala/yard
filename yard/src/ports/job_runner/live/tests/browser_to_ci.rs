@@ -31,19 +31,69 @@ fn the_verify_brief_leaves_a_browser_the_host_cannot_start_to_ci() {
     assert!(at < brief.find("{{findings}}").unwrap());
 }
 
+/// The one filter a suite-wide nextest step may carry: it skips only the
+/// tests with an entry file in scripts/quarantine/yard/, so with none for the
+/// viewer, it runs it.
+const QUARANTINE_FILTER: &str = r#"-E "$(bash scripts/quarantine-skips.sh yard --nextest)""#;
+
+/// Whether a workflow line is `cargo nextest run` over the whole suite: it
+/// names a profile and the quarantine filter and nothing that narrows the
+/// selection (another `-E`, `--skip`, `-p`, `--exact`, a name after `--`).
+fn runs_the_whole_suite(line: &str) -> bool {
+    let Some((_, after)) = line.split_once("cargo nextest run") else {
+        return false;
+    };
+    let rest = after.replace(QUARANTINE_FILTER, "");
+    let mut words = rest.split_whitespace();
+    while let Some(word) = words.next() {
+        match word {
+            "--profile" => {
+                if words.next().is_none() {
+                    return false;
+                }
+            }
+            "--no-fail-fast" => {}
+            _ => return false,
+        }
+    }
+    true
+}
+
+/// A step that filters the viewer out of the suite is not one that runs it.
+#[test]
+fn a_nextest_step_that_narrows_the_suite_does_not_count_as_running_it() {
+    let ok = format!("run: cargo nextest run --profile ci {QUARANTINE_FILTER}");
+    assert!(runs_the_whole_suite(&ok));
+    for narrowed in [
+        format!("{ok} -E 'not test({VIEWER_TEST})'"),
+        format!("{ok} --filter-expr 'not test({VIEWER_TEST})'"),
+        format!("{ok} --skip {VIEWER_TEST}"),
+        format!("{ok} -- --skip {VIEWER_TEST}"),
+        format!("{ok} --exact other_test"),
+        format!("{ok} -p other"),
+        format!("{ok} other_test"),
+        "run: cargo nextest run --profile ci -E 'all()'".to_string(),
+        "run: cargo test".to_string(),
+    ] {
+        assert!(!runs_the_whole_suite(&narrowed), "{narrowed}");
+    }
+}
+
 /// CI really holds the claim: the Linux `check` job runs the viewer's
 /// browser test with `YARD_REQUIRE_BROWSERS=1`, which fails it when a
-/// browser is missing. While scripts/quarantine/ skips it as a flake (t-749), a
-/// step of its own runs it by name; once its entry file is gone, the full
-/// `cargo test` step runs it.
+/// browser is missing. While an entry file in scripts/quarantine/yard/ skips it
+/// as a flake, a step of its own runs it by name; with no entry file for it,
+/// the full `cargo nextest run` step runs it.
 #[test]
 fn the_linux_check_job_runs_the_file_viewers_browser_test() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let files = fs::read_to_string(root.join("src/service/console/tests/files.rs")).unwrap();
     assert!(files.contains(&format!("#[test]\nfn {VIEWER_TEST}()")));
     let full = format!("service::console::tests::files::{VIEWER_TEST}");
-    let quarantined = fs::read_dir(root.join("scripts/quarantine"))
-        .unwrap()
+    // Git drops the folder once its last entry file is deleted.
+    let quarantined = fs::read_dir(root.join("scripts/quarantine/yard"))
+        .into_iter()
+        .flatten()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .any(|name| name != "README" && full.contains(&name));
     let workflow = fs::read_to_string(root.join("../.github/workflows/yard.yml")).unwrap();
@@ -61,7 +111,7 @@ fn the_linux_check_job_runs_the_file_viewers_browser_test() {
             && !step.contains("continue-on-error")
             && match quarantined {
                 true => step.contains(&full) && step.contains("cargo test"),
-                false => step.contains("cargo test --no-fail-fast"),
+                false => step.lines().any(runs_the_whole_suite),
             }
     });
     assert!(

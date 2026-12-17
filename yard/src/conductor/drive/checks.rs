@@ -49,8 +49,8 @@ impl Conductor<'_> {
             return Ok(());
         }
         let pattern = self
-            .config()
-            .failed_test_pattern
+            .settings()
+            .failed_test_pattern()
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
         let github = self.github.for_ticket(ticket.id);
@@ -65,7 +65,7 @@ impl Conductor<'_> {
             }
         }
         self.store
-            .note_ci_failed(ticket.id, &commit.0, &tests, &self.config().host)?;
+            .note_ci_failed(ticket.id, &commit.0, &tests, &self.host)?;
         Ok(())
     }
 
@@ -88,12 +88,7 @@ impl Conductor<'_> {
     ) -> Result<(), ConductorError> {
         let (host, source, place, job) = match seen {
             Seen::Ci => ("ci".to_string(), "ci", "in CI", None),
-            Seen::Local(job) => (
-                self.config().host.clone(),
-                "local",
-                "in the local check",
-                Some(job),
-            ),
+            Seen::Local(job) => (self.host.clone(), "local", "in the local check", Some(job)),
         };
         let mut file = Vec::new();
         let mut then = Vec::new();
@@ -131,7 +126,7 @@ impl Conductor<'_> {
             &file,
             Quarantine {
                 listed: &quarantined,
-                filing: self.config().file_flake_tickets,
+                filing: self.settings().file_flake_tickets(),
             },
             &then,
         )?;
@@ -184,7 +179,7 @@ impl Conductor<'_> {
     /// repo counts that as a failure all the same.
     pub(super) fn known_flakes_note(&self, tests: &[String]) -> Result<String, ConductorError> {
         let mut note = String::new();
-        let why = match self.config().flake {
+        let why = match self.settings().flake() {
             FlakePolicy::PassOnRerun => "It failed its rerun on this head too",
             FlakePolicy::Fail => "This repo counts a pass on rerun as a failure",
         };
@@ -308,7 +303,7 @@ impl Conductor<'_> {
         run: Option<&str>,
         merge_check: Option<(&str, &[String])>,
     ) -> Result<Option<ReceiptKey>, ConductorError> {
-        let command = match self.config().receipt_days {
+        let command = match self.settings().receipt_days() {
             0 => None,
             _ => self.jobs.check_command(),
         };
@@ -321,7 +316,7 @@ impl Conductor<'_> {
         // A receipt a check made under `pass_on_rerun` may stand on a pass on
         // rerun, which `flake = fail` counts as a failure: the policies keep
         // receipts apart.
-        if self.config().flake == FlakePolicy::Fail {
+        if self.settings().flake() == FlakePolicy::Fail {
             command.push("flake=fail".to_string());
         }
         // The check's tests are chosen from its diff against the base
@@ -353,7 +348,7 @@ impl Conductor<'_> {
             // 9, W8). Every receipt holds the empty one until a worker does;
             // record the version here when it is reported.
             tools: String::new(),
-            host: self.config().host.clone(),
+            host: self.host.clone(),
         }))
     }
 
@@ -583,7 +578,7 @@ impl Conductor<'_> {
 
     /// How old a receipt may be and still answer a check.
     pub(super) fn receipt_window(&self) -> Duration {
-        Duration::from_secs(u64::from(self.config().receipt_days) * 24 * 60 * 60)
+        Duration::from_secs(u64::from(self.settings().receipt_days()) * 24 * 60 * 60)
     }
 
     /// The local check on `commit` ended with no pass. Only a check whose
@@ -629,7 +624,7 @@ impl Conductor<'_> {
         // The repo's `flake = fail`: a test that passed its rerun is a failed
         // test beside those that failed it too, whether or not another test
         // failed its rerun.
-        if self.config().flake == FlakePolicy::Fail
+        if self.settings().flake() == FlakePolicy::Fail
             && let JobOutput::Check { failed, flaky, .. } = &mut result.output
         {
             for test in flaky.iter() {

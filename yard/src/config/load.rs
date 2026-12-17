@@ -1124,7 +1124,8 @@ impl Config {
     }
 
     pub fn merge_lock_lease(&self) -> Duration {
-        Duration::from_secs(self.merge_lock_lease_secs)
+        self.merge_lock_lease_override
+            .unwrap_or(Duration::from_secs(self.merge_lock_lease_secs))
     }
 
     /// The roles a tools deploy's note and alerts go to: `[tools] notify`,

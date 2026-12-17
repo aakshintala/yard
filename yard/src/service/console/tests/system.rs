@@ -402,6 +402,104 @@ fn launching_since_is_set_by_yard_pause_kept_by_a_second_and_cleared_by_a_resume
     );
 }
 
+/// `yard pause --repo` holds one configured repo apart from the global
+/// pause (settings.md, "A pause for one repo"): stored, listed by `yard
+/// status` and `/api/system`, posted naming the repo, and each resume lifts
+/// only its own pause.
+#[test]
+fn a_repo_pause_is_stored_shown_and_lifted_apart_from_the_global_one() {
+    use crate::service::server::Response;
+    let world = world("system-repo-pause", Duration::from_secs(5));
+    let repo = "example/widgets";
+    let ok = |answer: Response| match answer {
+        Response::Ok(output) => output,
+        Response::Error(error) => panic!("{error}"),
+    };
+    // Only a configured repo, and the error names them.
+    match yard(
+        &world,
+        &["pause", "--repo", "example/nope", "--reason", "x"],
+    ) {
+        Response::Error(error) => assert!(error.contains(repo), "{error}"),
+        other => panic!("{other:?}"),
+    }
+    let since = world.store.now().0;
+    ok(yard(
+        &world,
+        &["pause", "--repo", repo, "--reason", "backing out"],
+    ));
+    world.clock.advance(Duration::from_secs(60));
+    // Again: the reason and who are replaced; the time kept.
+    let status = ok(yard(
+        &world,
+        &[
+            "pause",
+            "--repo",
+            repo,
+            "--reason",
+            "still out",
+            "--by",
+            "flywheel",
+        ],
+    ));
+    let held = json!([{"repo": repo, "by": "flywheel", "since": since, "reason": "still out"}]);
+    assert_eq!(status.value["paused_repos"], held);
+    assert_eq!(status.value["paused"], false, "the global pause is apart");
+    assert!(
+        status.text.contains(&format!(
+            "launching for {repo}: paused by flywheel 1m ago: still out"
+        )),
+        "{}",
+        status.text
+    );
+    let system = json_of(&world, "/api/system");
+    assert_eq!(system["paused_repos"], held);
+    assert_eq!(system["launching"]["on"], true);
+    assert_eq!(
+        world.store.repo_pauses().unwrap()[repo].reason.as_deref(),
+        Some("still out"),
+        "stored, so a restart keeps it"
+    );
+
+    // The global pause and the repo's are lifted apart.
+    ok(yard(&world, &["pause"]));
+    let status = ok(yard(&world, &["resume"]));
+    assert_eq!(status.value["paused"], false);
+    assert_eq!(status.value["paused_repos"], held, "a bare resume keeps it");
+    ok(yard(&world, &["pause"]));
+    let status = ok(yard(
+        &world,
+        &["resume", "--repo", repo, "--why", "back in"],
+    ));
+    assert_eq!(status.value["paused"], true, "the global pause still holds");
+    assert_eq!(status.value["paused_repos"], json!([]));
+    assert!(world.store.repo_pauses().unwrap().is_empty());
+    // A resume of a repo not paused changes nothing and posts nothing.
+    ok(yard(&world, &["resume", "--repo", repo]));
+
+    let posts = world
+        .store
+        .read_posts(&crate::store::PostFilter {
+            addressee: "all",
+            after: 0,
+            kind: Some(crate::store::PostKind::Post),
+            open_questions: false,
+        })
+        .unwrap();
+    let bodies: Vec<&str> = posts.iter().map(|post| post.body.as_str()).collect();
+    assert_eq!(
+        bodies,
+        [
+            "Paused launching for example/widgets: backing out",
+            "Paused launching for example/widgets: still out",
+            "Paused launching",
+            "Resumed launching",
+            "Paused launching",
+            "Resumed launching for example/widgets: back in",
+        ]
+    );
+}
+
 /// `running[]` holds each ticket taking a lane, parked ones left out, with
 /// its group by the rule: its piece of work, else its title's words before
 /// its number, else its repo. `version` is served; `merged_today` and
@@ -1124,6 +1222,7 @@ fn api_system_gives_each_repo_and_hosts_build_measures() {
         until_ms,
         claim_by_ms: None,
         guard_pid: None,
+        started_ms: None,
     };
     let store = &world.store;
     store.keep_slot_hold(&hold("check", None)).unwrap();
