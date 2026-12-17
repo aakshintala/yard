@@ -1486,3 +1486,9 @@
 1885 yard/src/service/slot.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
+# t-833 merged with main
+1994 yard/docs/design/console-api.md
+# t-833 merged with main
+2966 yard/src/service/console/tests/threads.rs
+# t-833 merged with main
+1950 yard/src/service/console/topics.rs
