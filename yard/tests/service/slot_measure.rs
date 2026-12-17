@@ -141,6 +141,7 @@ fn a_change_of_the_builds_cap_is_kept_with_the_time_it_took_effect() {
         until_ms: None,
         claim_by_ms: None,
         guard_pid: None,
+        started_ms: None,
     };
     world.store.keep_slot_hold(&hold).unwrap();
     world.clock.advance(Duration::from_secs(86_400));

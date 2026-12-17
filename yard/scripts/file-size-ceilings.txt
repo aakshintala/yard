@@ -98,6 +98,9 @@
 347 yard/src/config.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 # t-548: placement reads a dispatch stop for the node of the ticket's current step (stop_target, stop_fit), under its configured pipeline
+# t-848: the guard tick sweeps each host's holds and the set-aside build directories (D-848-1), 11 lines on top of main
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 # yard set and yard settings show the owner as holder and the file settings (t-324)
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -169,6 +172,9 @@
 347 yard/src/config.rs
 # t-652: park routing carries each repo's import.triage, built beside the other routing fields, with its test
 347 yard/src/config.rs
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
+347 yard/src/config.rs
 394 yard/src/dispatcher.rs
 2606 yard/src/import.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests; review fixes added a concurrency test and a pick test
@@ -191,11 +197,22 @@
 347 yard/src/config.rs
 # t-667 (repos.md S7): the guard tick samples each host's CPU pressure where it keeps the host conditions
 # t-717: declares the main-read test module (its tests live in dispatcher/tests/main_read.rs)
+408 yard/src/dispatcher.rs
+2603 yard/src/import.rs
+408 yard/src/dispatcher.rs
+# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
+# t-301: the four [console] apns_* settings beside push_contact, and parse_with's deserializing in its own frame (clippy large_stack_frames), set to the size after merging main
+347 yard/src/config.rs
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 2603 yard/src/import.rs
 394 yard/src/dispatcher.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-301: the four [console] apns_* settings beside push_contact, and parse_with's deserializing in its own frame (clippy large_stack_frames), set to the size after merging main
+342 yard/src/config.rs
+397 yard/src/dispatcher.rs
+342 yard/src/config.rs
 347 yard/src/config.rs
 394 yard/src/dispatcher.rs
 # t-149: [parks] stale_hours must live beside absent_minutes in the Parks table, with its load check and test; its default test also covers an omitted key and an omitted [parks] table
@@ -203,11 +220,36 @@
 347 yard/src/config.rs
 347 yard/src/config.rs
 # t-149: the tick calls the stale-park alert beside the other owner alerts
+408 yard/src/dispatcher.rs
+347 yard/src/config.rs
 394 yard/src/dispatcher.rs
 347 yard/src/config.rs
 # t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
+408 yard/src/dispatcher.rs
+408 yard/src/dispatcher.rs
+347 yard/src/config.rs
+408 yard/src/dispatcher.rs
+# t-535: the summary tick ends a stop never confirmed once its host's lease has passed
+408 yard/src/dispatcher.rs
+# t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
+408 yard/src/dispatcher.rs
+# t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
+408 yard/src/dispatcher.rs
+# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
+342 yard/src/config.rs
+# t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
+397 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
+342 yard/src/config.rs
+397 yard/src/dispatcher.rs
+394 yard/src/dispatcher.rs
+342 yard/src/config.rs
+# t-550: the local gauge read takes the shared disk lock, so a clear's credit is not counted twice
 394 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
+342 yard/src/config.rs
 347 yard/src/config.rs
 394 yard/src/dispatcher.rs
 # t-535: the summary tick ends a stop never confirmed once its host's lease has passed
@@ -401,6 +443,9 @@
 # t-667 (repos.md S7): the 30-second build start spacing, its start rule (a check at its slot, a slot run at its claim) and the CPU guard live in the build slots; the first claim rechecks the CPU guard and each claim restamps the start; a refused claim records its ticket for the CPU condition; a CPU-held claim keeps its slot and says so (CPU_HELD)
 # t-686: the stale-refresh race test sits in gate::tests beside the build-slot tests it extends, and take_refreshing re-reads the fix mark once the slot frees
 # t-265: Gated carries the spend factor in force to the brake
+# t-721: the stale-read test waits until a read begun after the older one has applied, instead of racing two threads; the test now also waits on the older waiter's next read before checking the mark
+# t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
+# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 392 yard/src/service/gate.rs
 # t-721: the stale-read test waits until a read begun after the older one has applied, instead of racing two threads; the test now also waits on the older waiter's next read before checking the mark
 392 yard/src/service/gate.rs
@@ -777,6 +822,8 @@
 # t-682: the conflict-repair report ends with the ticket's whole title, and the main_red brief note asks for a summary
 1158 yard/src/conductor/drive.rs
 # t-682: the main-check alert leads with the news, and its test pins the first line
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 # t-682: blocked and question forms take a required one-line summary; the rule itself lives in stop_notice.rs
 1771 yard/src/store/handoffs.rs
@@ -828,6 +875,8 @@
 1158 yard/src/conductor/drive.rs
 # t-682: merged with main; the news-first main-check alert and its pinned first line add these lines on top of main; the bounded check name and its test (F-3158)
 # t-265: a pass reads pass_errors and spend_factor from the config it starts with; declares the limits test module
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 # t-682: merged with main; the stop_notice module declaration adds this line on top of main
 1587 yard/src/store/mod.rs
@@ -886,6 +935,8 @@
 # t-639: head.adopted gains rewritten and abandoned, named in the fold test's HeadAdopted fixture
 638 yard/src/conductor/position.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each of the 20 test fakes here
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 # t-639: Lanes::adopt gains a rewritten parameter, passed through to the conductor and its two tests' calls
 755 yard/src/service/mod.rs
@@ -902,6 +953,8 @@
 # t-639: Lanes::adopt gains a rewritten parameter, passed through by the test fake
 516 yard/tests/service.rs
 # t-639: after merging main, the rewritten parameter in the test fakes sits on top of main's growth
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 # t-639: after merging main, the rewritten parameter sits on top of main's growth
 516 yard/tests/service.rs
@@ -991,6 +1044,8 @@
 # t-301: merge of main; set to the size after the merge (the four [console] apns_* settings and their path resolution live here)
 347 yard/src/config.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (the wait between ticks gives the feed reader its turns)
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
 394 yard/src/dispatcher.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 1114 yard/src/ports/job_runner/live.rs
@@ -1106,6 +1161,9 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 347 yard/src/config.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
+408 yard/src/dispatcher.rs
+397 yard/src/dispatcher.rs
+# t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
 394 yard/src/dispatcher.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that the gate brakes by the factor it was given
 392 yard/src/service/gate.rs
@@ -1407,6 +1465,25 @@
 # t-858: its conductor Config literal names ci_verdict
 2874 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
+2875 yard/tests/job_end.rs
+# t-848: slot run's guard records its command's group beside the slot directory, so a survivor past the deadline has the directory set aside
+1790 yard/src/cli/slot_run.rs
+# t-848: a hold past its deadline is expired, not extended; expire_here kills its group; the expiry and sweep tests
+1740 yard/src/service/slot.rs
+# t-848: the runner removes set-aside slot directories whose group is gone when yardd lists the guards
+1812 yard/src/worker/runner.rs
+# t-487: the ticket read gives phases and closed_at in place of steps; its route code grew one line
+1842 yard/src/service/console.rs
+# t-848 (review fixes): a failed mark_group fails the run
+1793 yard/src/cli/slot_run.rs
+# t-848 (review fixes): the guard-file and deadline checks, worker expiry, and their tests
+1964 yard/src/service/slot.rs
+# t-848 (review fixes): the heartbeat's guard names carry when they were heard (Heard)
+3323 yard/src/service/workers.rs
+# t-848 (review fixes): CacheCall::Expire and its round-trip test
+1573 yard/src/worker/protocol.rs
+# t-848 (review fixes): the runner answers CacheCall::Expire
+1824 yard/src/worker/runner.rs
 2874 yard/tests/job_end.rs
 # t-857: Workers keeps a worker's only_marked after it drops, for a stop while it is down
 1504 yard/src/ports/job_runner/remote.rs
@@ -1464,6 +1541,11 @@
 # t-859: the review order names the wip ref; the merge of main grew remote.rs further
 1527 yard/src/ports/job_runner/remote.rs
 # t-655: its conductor Config literal names subjects
+2875 yard/tests/job_end.rs
+# t-848: merged with main's park-bundle parts (bundle_part, kept) and the capacity os field on top of CacheCall::Expire
+1598 yard/src/worker/protocol.rs
+# t-848: merged with main's park-bundle parts: the runner keeps a bundle and answers bundle_part beside Expire
+1844 yard/src/worker/runner.rs
 2874 yard/tests/job_end.rs
 # t-695: a press or a reaction item is a `post` that starts no thread, so the start rule asks whether a post is a root
 1687 yard/src/store/activations.rs
@@ -1475,6 +1557,14 @@
 1576 yard/src/worker/protocol.rs
 # t-835: a connection reads the os its worker reports in capacity
 1526 yard/src/ports/job_runner/remote.rs
+# t-848 (review fixes): the guard's copy-back fence and its tests, beside the code that takes the slot lock; the guard marks its file `copy` there (D-848-4)
+1826 yard/src/cli/slot_run.rs
+# t-848 (review fixes): the end-to-end expiry test through the production ledger, the hung-guard tests (a still-marked guard with an exited command, D-848-4) and the worker-host tests stay beside the deadline code they cover
+2185 yard/src/service/slot.rs
+# t-848 (review fixes): CacheCall::Expire carries the hold's start (started_ms) and its job without a group, and its round-trip test follows, on top of main's growth
+1636 yard/src/worker/protocol.rs
+# t-848 (review fixes): the runner passes the hold's start to expiry, on top of main's growth
+1864 yard/src/worker/runner.rs
 # t-859: the review order names the wip ref; a later merge of main grew remote.rs again
 1532 yard/src/ports/job_runner/remote.rs
 # t-859: the review order names the wip ref; a later merge of main grew remote.rs again
@@ -1567,6 +1657,12 @@
 1546 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
+# t-848 (review fixes): the guard looks for its leader's exit with waitid and tells the run is over before the reap, so the copy-back mark precedes the group's end (D-848-4), with its test
+1975 yard/src/cli/slot_run.rs
+# t-848 (review fixes): the tests of the identity rule: a started hold with no guard file, and the restart and expiry tests that record their command's identity
+2457 yard/src/service/slot.rs
+# t-848 (F-4447): a hold with no recorded group still names its job, so a late expiry checks the slot's marker before it signals, with its test
+1756 yard/src/ports/job_runner/slots.rs
 # t-914: grew 1823 -> 1842 lines: the fake's reset_keep, its edit hook and a head that moves during changed
 1842 yard/src/ports/git/fake.rs
 # t-914: grew 1504 -> 1512 lines: the live port's reset_keep (git reset --keep) for adopt
@@ -1594,6 +1690,8 @@
 # t-446: merge of main, and the worker's test-threads entries kept in order after the repo's (1911 lines)
 # t-978: grew 1911 -> 1919 lines
 1919 yard/src/worker/runner.rs
+# t-848: grew 1919 -> 1945 lines: the merge of main, the guard names the worker reports with when they were heard, and the expiry naming its hold's job
+1945 yard/src/worker/runner.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
