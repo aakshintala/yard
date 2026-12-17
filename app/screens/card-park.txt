@@ -9,7 +9,7 @@ thread-posts "" 0 76 390 1050 bg=#e0e0e0 ink=#202020
 thread-top "" 16 751 358 28 bg=#e0e0e0 ink=#606060
 thread-about "About t-38." 16 763 358 12 bg=#e0e0e0 ink=#606060
 - "Wed 2 Dec 2026" 151 791 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 916 29 12 bg=#e0e0e0 ink=#c0c0c0
+- "Reply" 1 916 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 26 827 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 819 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 823 28 12 bg=#e0e0e0 ink=#808080

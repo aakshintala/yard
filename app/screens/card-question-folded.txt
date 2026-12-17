@@ -8,7 +8,7 @@ thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
 thread-posts "" 0 76 390 2050 bg=#e0e0e0 ink=#202020
 thread-top "" 16 1342 358 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 151 1370 88 12 bg=#e0e0e0 ink=#606060
-- "Reply" 39 1420 29 12 bg=#e0e0e0 ink=#202020
+- "Reply" 1 1420 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 16 1398 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 1406 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 1398 24 20 bg=#e0e0e0 ink=#202020
