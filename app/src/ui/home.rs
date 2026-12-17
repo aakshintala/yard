@@ -124,6 +124,19 @@ pub(super) fn nav(st: &mut State) -> Option<&Nav> {
     }
 }
 
+/// The unread count of `place`'s row in the left column, as the nav Home last read has it.
+pub(super) fn unread_mut<'a>(st: &'a mut State, place: &Place) -> Option<&'a mut u32> {
+    let Read::Ready(lists) = &mut find(st)?.read else {
+        return None;
+    };
+    let nav = &mut lists.nav;
+    match place {
+        Place::Channel(Channel::General, _) => Some(&mut nav.general.unread),
+        Place::Channel(Channel::Work(slug), _) => nav.works.iter_mut().find(|w| w.slug == *slug).map(|w| &mut w.unread),
+        Place::Role(role) => nav.direct.iter_mut().find(|d| d.role == *role).map(|d| &mut d.unread),
+    }
+}
+
 /// [`nav`] for a state that is only read.
 pub(super) fn nav_now(st: &State) -> Option<&Nav> {
     st.screens.iter().find_map(|(_, s)| match s {
@@ -209,6 +222,7 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
             if let Read::Ready(lists) = &mut home.read {
                 lists.nav = nav;
             }
+            channel::nav_landed(st);
             super::mac::badge(st, count);
         }
     });
@@ -266,6 +280,7 @@ fn reread(st: &mut State) {
                 } else {
                     home.read = Read::Ready(lists);
                 }
+                channel::nav_landed(st);
                 super::mac::badge(st, count);
             }
             // A read that fails after one that landed keeps what is drawn.

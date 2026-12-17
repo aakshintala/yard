@@ -4,8 +4,9 @@
 use rune::{El, Tx, row};
 use rune_kit::{ButtonVariant, Kit};
 
-use super::{Channel, Read, Screen, State, find, load, top_shown};
-use crate::client::topics;
+use super::{Channel, Place, Read, Screen, State, find, home, load, top_shown};
+use crate::client::picture::WriteError;
+use crate::client::topics::{self, Row};
 
 impl Channel {
     /// The loaded threads that are unread, in the order drawn.
@@ -221,14 +222,59 @@ pub(super) fn read_one(st: &mut State, id: u64) {
     }
 }
 
-/// Mark all read: tells `yardd` every thread here is read. Once it has, the threads that were
-/// unread when it was sent are read here, and the channel is read again, so a thread that gained
-/// a post meanwhile stays unread and the count is the console's.
+/// Mark all read while its answer is out: the threads unread at the press, each with the marker
+/// of its last post, and how many more the console counted on pages not loaded.
+pub(in crate::ui) struct All {
+    sent: Vec<(u64, i64)>,
+    beyond: u32,
+}
+
+impl All {
+    /// Every unread thread the press cleared.
+    fn total(&self) -> u32 {
+        self.sent.len() as u32 + self.beyond
+    }
+
+    /// A read of the channel's newest page that lands while the answer is out. When its count
+    /// still holds every thread the press cleared, the console has not marked them yet: they stay
+    /// read here, and the count is what is left. A thread that gained a post since stays unread.
+    /// A smaller count is the console's after the mark, and stands as it is.
+    pub(super) fn mask(&self, rows: &mut [Row], count: &mut u32, oldest: &mut Option<u64>) {
+        if *count < self.total() {
+            return;
+        }
+        let mut masked = 0;
+        for r in rows.iter_mut().filter(|r| r.unread && self.sent.contains(&(r.id, r.last_at))) {
+            r.unread = false;
+            masked += 1;
+        }
+        *count = count.saturating_sub(masked + self.beyond);
+        *oldest = rows.iter().find(|r| r.new_replies()).map(|r| r.id).filter(|_| *count > 0);
+    }
+}
+
+/// A read of the nav that lands while Mark all read is out leaves its channel's row in the left
+/// column as the press left it, as [`All::mask`] does for the channel.
+pub(in crate::ui) fn nav_landed(st: &mut State) {
+    let Some((place, total)) = find(st).and_then(|c| Some((c.place.clone(), c.all.as_ref()?.total()))) else {
+        return;
+    };
+    if let Some(n) = home::unread_mut(st, &place)
+        && *n >= total
+    {
+        *n -= total;
+    }
+}
+
+/// Mark all read: every unread mark of the channel goes at the press (each row's, the pill, and
+/// the channel's bold and count in the left column), and `yardd` is told every thread here is
+/// read. Once it has, the channel is read again, so a thread that gained a post meanwhile stays
+/// unread and the count is the console's. A tell that fails puts the marks back and says why.
 pub(super) fn read_all(st: &mut State) {
     let Some(origin) = st.kept() else {
         return;
     };
-    let Some(c) = find(st) else {
+    let Some(c) = find(st).filter(|c| c.all.is_none()) else {
         return;
     };
     let place = c.place.clone();
@@ -240,30 +286,47 @@ pub(super) fn read_all(st: &mut State) {
         .collect();
     // The unread threads on pages not loaded: the console reads them too.
     let beyond = c.count.saturating_sub(sent.len() as u32);
-    let reads = c.reads;
+    let oldest = c.oldest;
+    for r in c.rows.iter_mut() {
+        r.unread = false;
+    }
+    (c.count, c.oldest, c.seek, c.line) = (0, None, None, None);
+    c.all = Some(All { sent, beyond });
+    let took = home::unread_mut(st, &place).map(std::mem::take).unwrap_or(0);
     let within = place.within();
     let work = move |fetch: &dyn crate::client::Fetch| topics::seen(fetch, &origin, &within);
-    crate::ui::run(st, work, move |st, answer, _| {
-        if answer.is_err() {
-            return;
-        }
-        if let Some(open) = find(st).filter(|o| o.place == place) {
-            let mut cleared = 0;
-            for r in open.rows.iter_mut().filter(|r| r.unread && sent.contains(&(r.id, r.last_at))) {
-                r.unread = false;
-                cleared += 1;
-            }
-            // A read of the channel that landed since has the console's count, a thread that gained
-            // a post among it, and the rows it left unread were counted there: nothing leaves it
-            // here. The read that follows settles it.
-            if open.reads == reads {
-                open.count = open.count.saturating_sub(cleared + beyond);
-                if open.count == 0 {
-                    open.oldest = None;
-                }
-            }
-            open.seek = None;
-            load(st, None);
-        }
+    let back = place.clone();
+    let started = crate::ui::run(st, work, move |st, answer, _| {
+        settled(st, &place, answer.err(), oldest, took);
     });
+    if !started {
+        settled(st, &back, Some(WriteError::NoAnswer), oldest, took);
+    }
+}
+
+/// The answer to Mark all read. Told, the channel is read again. Not told, the marks the press
+/// cleared come back, but on a thread a read since has left read, and the line says why.
+fn settled(st: &mut State, place: &Place, failed: Option<WriteError>, oldest: Option<u64>, took: u32) {
+    if failed.is_some()
+        && let Some(n) = home::unread_mut(st, place)
+    {
+        *n += took;
+    }
+    let Some(c) = find(st).filter(|c| c.place == *place) else {
+        return;
+    };
+    let Some(all) = c.all.take() else {
+        return;
+    };
+    if let Some(e) = failed {
+        let mut back = 0;
+        for r in c.rows.iter_mut().filter(|r| !r.unread && all.sent.contains(&(r.id, r.last_at))) {
+            r.unread = true;
+            back += 1;
+        }
+        c.count += back + all.beyond;
+        c.oldest = oldest.or_else(|| c.rows.iter().find(|r| r.new_replies()).map(|r| r.id));
+        c.line = Some(e.line());
+    }
+    load(st, None);
 }

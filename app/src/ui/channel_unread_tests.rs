@@ -246,6 +246,98 @@ fn mark_all_read_clears_the_count_and_the_pill() {
 }
 
 #[test]
+fn mark_all_read_clears_every_unread_mark_before_the_console_answers() {
+    let (fake, mut rt) = eval_with(|_| {});
+    assert!(has(&rt, "new-replies"));
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(channel(&mut rt, Channel::unseen).is_empty(), "rows still unread before the answer");
+    assert!(!has(&rt, "new-replies"), "the pill shows before the answer");
+    fake.release_writes();
+}
+
+/// The unread count of eval's row in the left column.
+fn left_count(rt: &mut Runtime<State>) -> u32 {
+    let place = channel(rt, |c| c.place.clone());
+    let mut n = None;
+    rt.update(|st, _| n = crate::ui::home::unread_mut(st, &place).map(|n| *n));
+    n.expect("eval has a row in the left column")
+}
+
+/// Sets the unread count of eval's row in the left column.
+fn set_left_count(rt: &mut Runtime<State>, to: u32) {
+    let place = channel(rt, |c| c.place.clone());
+    rt.update(move |st, _| *crate::ui::home::unread_mut(st, &place).unwrap() = to);
+}
+
+#[test]
+fn mark_all_read_clears_the_left_column_at_the_press() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    rt.frame(1.0 / 60.0);
+    assert_eq!(left_count(&mut rt), 0, "the channel's bold and count go at the press");
+    fake.release_writes();
+}
+
+#[test]
+fn a_read_that_lands_before_the_answer_brings_no_mark_back() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    // The console has not marked the channel yet: its pages and nav still say every thread is unread.
+    let reads = channel(&mut rt, |c| c.reads);
+    rt.update(|st, _| load(st, None));
+    until(&mut rt, move |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.reads > reads))
+    });
+    rt.update(|st, _| {
+        let place = super::find(st).unwrap().place.clone();
+        *crate::ui::home::unread_mut(st, &place).unwrap() = 12;
+        super::nav_landed(st);
+    });
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(channel(&mut rt, Channel::unseen).is_empty(), "a row is unread again");
+    assert!(!has(&rt, "new-replies"), "the pill is back");
+    assert_eq!(left_count(&mut rt), 0, "the left column is bold again");
+    fake.release_writes();
+}
+
+#[test]
+fn a_failed_mark_all_read_puts_every_mark_back_and_says_why() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    assert!(channel(&mut rt, Channel::unseen).is_empty());
+    fake.answer_writes(500, "{}");
+    fake.release_writes();
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.line.is_some()))
+    });
+    assert_eq!(channel(&mut rt, Channel::unseen).len(), 12, "every row is unread again");
+    assert_eq!(channel(&mut rt, |c| c.count), 12);
+    assert!(has(&rt, "new-replies"), "the pill is back");
+    assert_eq!(left_count(&mut rt), 12, "the left column's count is back");
+    let line = channel(&mut rt, |c| c.line.clone().unwrap());
+    assert!(line.starts_with("Not sent"), "{line}");
+    for _ in 0..5 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(texts(&rt).contains(&line), "the line shows: {:?}", texts(&rt));
+}
+
+#[test]
 fn the_count_is_every_unread_thread_whatever_is_on_screen() {
     let fake = Arc::new(Fake::console());
     fake.serve(
