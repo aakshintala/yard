@@ -1123,10 +1123,16 @@ impl Git for LiveGit {
             });
         }
         let commit = format!("{source}^{{commit}}");
-        let head = self.git(
-            &worktree.path,
-            &["rev-parse", "--verify", "--end-of-options", commit.as_str()],
-        )?;
+        let verify = ["rev-parse", "--verify", "--end-of-options", commit.as_str()];
+        // Another ticket's pushed commit (say the merge of main its own
+        // wait_ci made) may never have reached this clone: a full sha the
+        // clone lacks is fetched by its own name before it is read (t-987).
+        let is_sha = source.len() == 40 && source.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if is_sha && self.run(&worktree.path, &verify)?.code != Some(0) {
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, source])?;
+        }
+        let head = self.git(&worktree.path, &verify)?;
         let range = format!("refs/remotes/{REMOTE}/{}..{head}", self.main);
         // `-m`: a merge is shown against each parent, so what an evil merge
         // changed is seen. Each commit on its own: an edit a later commit

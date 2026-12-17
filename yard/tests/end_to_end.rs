@@ -210,6 +210,7 @@ impl World {
         config.repos.get_mut(REPO).unwrap().pipeline = self.pipelines.setting.clone();
         Conductor {
             fresh: None,
+            hosts: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -354,6 +355,9 @@ fn done() -> Report {
 
 #[path = "end_to_end/rewritten.rs"]
 mod rewritten;
+
+#[path = "end_to_end/diagnose_hosts.rs"]
+mod diagnose_hosts;
 
 #[path = "end_to_end/ceilings_clamp.rs"]
 mod ceilings_clamp;

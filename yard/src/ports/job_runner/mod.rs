@@ -770,7 +770,8 @@ pub enum JobOutput {
 pub enum Diagnosis {
     /// The cause, where it is, and a reproduction that fails now: a test,
     /// a command, or both. `local` says whether it fails where the repo's
-    /// local check runs; `ci_job` names the CI job that runs where it does.
+    /// local check runs; `ci_job` names the CI job that runs where it does,
+    /// or `host` the host in `[hosts]` whose local check does (section 2c).
     /// `written`: the diagnosis wrote the test itself; `test_patch` is the
     /// worktree's diff that holds it, which the conductor reads after the
     /// job (review-rounds.md, section 2e).
@@ -784,6 +785,8 @@ pub enum Diagnosis {
         local: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ci_job: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         written: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
