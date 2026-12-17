@@ -258,7 +258,7 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         .filter(|topic| topic.needs(OWNER).is_some())
         .collect();
     owed.sort_by_key(|topic| (last_at(topic), topic.root.id));
-    let topics = owed
+    let topics_open = owed
         .into_iter()
         .map(|topic| {
             let mut value = summary(store, topic)?;
@@ -281,12 +281,39 @@ pub fn needs_you(store: &Store) -> Result<Value, StoreError> {
         expired.push((last_at(&thread.topic), thread.topic.root.id, value));
     }
     expired.sort_by_key(|(at, id, _)| (*at, *id));
-    let mut topics = topics;
+    // A park the owner takes opens no thread: its entry opens the ticket's
+    // page (console-api.md, Read endpoints), the longest parked first.
+    let mut topics: Vec<Value> = owner_parks(store)?
+        .iter()
+        .map(|park| {
+            let title = store.ticket(park.ticket).map(|ticket| ticket.title)?;
+            Ok(json!({
+                "kind": "park",
+                "ticket": park.ticket.to_string(),
+                "title": title,
+                "reason": park.reason,
+                "since": park.since.0,
+            }))
+        })
+        .collect::<Result<_, StoreError>>()?;
+    topics.extend(topics_open);
     topics.extend(expired.into_iter().map(|(_, _, value)| value));
     let mut alerts = alert_posts(store)?;
     alerts.extend(round_alerts(store)?);
     alerts.sort_by_key(|alert| Reverse(alert["at"].as_i64()));
     Ok(json!({ "topics": topics, "alerts": alerts }))
+}
+
+/// The parks the owner takes, the longest parked first. A park thread of
+/// old the owner takes is one too: it is listed here, not as a thread.
+fn owner_parks(store: &Store) -> Result<Vec<crate::store::Park>, StoreError> {
+    let mut parks: Vec<_> = store
+        .parks()?
+        .into_iter()
+        .filter(|park| park.taker == OWNER)
+        .collect();
+    parks.sort_by_key(|park| (park.since, park.ticket));
+    Ok(parks)
 }
 
 /// Alert posts to the owner or `all` from the last 24 hours, but those that
@@ -1146,7 +1173,7 @@ fn in_work(thread: &Thread, work: &Work) -> bool {
 pub fn needs_you_count(store: &Store) -> Result<usize, StoreError> {
     let all = threads(store)?;
     let owed = all.iter().filter(|t| t.listed_open() && t.owed()).count();
-    Ok(owed + store.pending_answers()?.len())
+    Ok(owed + owner_parks(store)?.len() + store.pending_answers()?.len())
 }
 
 /// `GET /api/nav`. `paused` is whether launching is paused.
@@ -1156,7 +1183,9 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
     // A record of the owner's words that waits to be confirmed needs the
     // owner too (identities.md section 4a).
     let pending_answers = store.pending_answers()?.len();
-    let needs_you = open.iter().filter(|thread| thread.owed()).count() + pending_answers;
+    let needs_you = open.iter().filter(|thread| thread.owed()).count()
+        + owner_parks(store)?.len()
+        + pending_answers;
     let today = super::tickets::start_of_day(store);
     let merged_today = store
         .events_since(today)?
@@ -1509,8 +1538,9 @@ mod tests {
         let ticket = crate::store::testing::ticket(&store, "one", &[]).id;
         let payload = json!({"step": "build", "reason": "ci_failed", "seen": "red", "logs": []});
         store.append_event(ticket, "parked", &payload).unwrap();
-        let root = store.open_park(ticket).unwrap().unwrap();
-        let taker = root.addressee.clone();
+        // A park thread of old (t-697): a park opens none now.
+        let root = store.old_park_root(ticket).unwrap();
+        let taker = store.post(root).unwrap().addressee;
         let seq = store
             .events(ticket)
             .unwrap()
@@ -1524,11 +1554,11 @@ mod tests {
             addressee: None,
             kind: PostKind::Post,
             ticket: Some(ticket),
-            reply_to: Some(root.id),
+            reply_to: Some(root),
             body: "Go on.".to_string(),
         };
         store.new_post(&reply).unwrap();
-        assert_eq!(activity_of(&store, root.id), json!([]));
+        assert_eq!(activity_of(&store, root), json!([]));
         let started = later(&clock);
         let queued = store
             .activations(Some(&taker), None)
@@ -1542,7 +1572,7 @@ mod tests {
         };
         store.mark_running(queued.id, &key).unwrap();
         assert_eq!(
-            activity_of(&store, root.id),
+            activity_of(&store, root),
             json!([entry(&taker, "working", started)])
         );
     }

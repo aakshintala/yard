@@ -466,35 +466,36 @@ fn a_question_goes_to_the_questions_role_then_a_parks_list_then_its_kinds_defaul
     );
 }
 
-#[test]
-fn unpark_and_close_request_close_the_topic_naming_who() {
-    let (store, _) = store();
-    let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "ci_failed", "ci red");
-    let root = store.open_park(id).unwrap().unwrap();
-    store
-        .append_event(id, "unparked", &json!({"by": "flywheel"}))
-        .unwrap();
-    let topic = store.topic(root.id).unwrap();
-    assert!(!topic.open);
-    let closed = topic.replies.last().unwrap();
-    assert_eq!(
-        (closed.sender.as_str(), closed.body.as_str()),
-        ("yardd", "unparked by flywheel")
-    );
-    assert!(store.parks().unwrap().is_empty());
-
-    park(&store, id, "ci_failed", "ci red again");
-    let root = store.open_park(id).unwrap().unwrap();
-    let close = json!({"reason": "won't do", "by": "surveyor"});
-    store.append_event(id, "close.requested", &close).unwrap();
-    let topic = store.topic(root.id).unwrap();
-    assert!(!topic.open);
-    assert!(topic.replies.last().unwrap().body.contains("surveyor"));
+/// The ticket's posts from `yardd`, oldest first.
+fn notices(store: &Store, id: TicketId) -> Vec<crate::store::Post> {
+    let mut posts = store.posts_since(Timestamp(0)).unwrap();
+    posts.retain(|post| post.ticket == Some(id) && post.sender == "yardd");
+    posts
 }
 
 #[test]
-fn a_ticket_that_closes_while_parked_closes_its_topic() {
+fn unpark_and_close_request_end_the_park_with_no_post() {
+    let (store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    park(&store, id, "ci_failed", "ci red");
+    assert!(store.open_park(id).unwrap().is_some());
+    store
+        .append_event(id, "unparked", &json!({"by": "flywheel"}))
+        .unwrap();
+    assert!(store.open_park(id).unwrap().is_none());
+    assert!(store.parks().unwrap().is_empty());
+    assert_eq!(notices(&store, id).len(), 1, "the unpark posts nothing");
+
+    park(&store, id, "ci_failed", "ci red again");
+    assert!(store.open_park(id).unwrap().is_some());
+    let close = json!({"reason": "won't do", "by": "surveyor"});
+    store.append_event(id, "close.requested", &close).unwrap();
+    assert!(store.open_park(id).unwrap().is_none());
+    assert_eq!(notices(&store, id).len(), 2);
+}
+
+#[test]
+fn a_ticket_that_closes_while_parked_ends_its_park() {
     use crate::store::Held;
 
     let (store, _) = store();
@@ -507,14 +508,14 @@ fn a_ticket_that_closes_while_parked_closes_its_topic() {
     // Finished by the store, as a settled round-limit park is.
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "round_limit", "findings left");
-    let root = store.open_park(id).unwrap().unwrap();
+    assert!(store.open_park(id).unwrap().is_some());
     store.claim(id, "lane-a", lease).unwrap();
     store
         .finish_ticket(held(id), |_| {
             Ok(("after_merge.done".to_string(), json!({})))
         })
         .unwrap();
-    assert!(!store.topic(root.id).unwrap().open);
+    assert!(store.open_park(id).unwrap().is_none());
     assert!(store.parks().unwrap().is_empty());
     // Closed outright.
     let id = ticket(&store, "two", &[]).id;
@@ -523,64 +524,80 @@ fn a_ticket_that_closes_while_parked_closes_its_topic() {
     assert!(store.parks().unwrap().is_empty());
 }
 
+/// console-api, What `yardd` posts: a park is a notice to its taker in no
+/// thread, and the stop wakes the taker (t-697).
 #[test]
-fn a_seen_that_goes_blank_is_posted_to_the_open_topic() {
+fn a_park_is_a_notice_to_its_taker_in_no_thread_that_wakes_it() {
     let (store, _) = store();
+    let mut routing = routing(&["flywheel", "surveyor"], &[], &[]);
+    let activating = crate::store::Activating {
+        wake_on: Vec::new(),
+        max_parallel: 3,
+        max_minutes: 30,
+        max_tokens_per_day: None,
+        improve_every_hours: 0,
+        always_max_bytes: 8000,
+    };
+    routing.activating = [("flywheel".to_string(), activating)].into();
+    let store = store.with_routing(routing);
     let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "job_failed", "first");
-    let root = store.open_park(id).unwrap().unwrap();
-    park(&store, id, "job_failed", "  ");
-    let replies = store.topic(root.id).unwrap().replies;
-    assert_eq!(replies.len(), 1);
-    let detail = replies[0].detail.as_deref().unwrap_or_default();
-    assert!(detail.starts_with("seen"), "{detail}");
-    // Blank again: unchanged, nothing new.
-    park(&store, id, "job_failed", "  ");
-    assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
+    let row = park(&store, id, "ci_failed", "ci red");
+    let notice = store.open_park(id).unwrap().unwrap();
+    assert_eq!(
+        (notice.sender.as_str(), notice.addressee.as_str()),
+        ("yardd", "flywheel")
+    );
+    assert_eq!(row.payload["for"], "flywheel");
+    assert_eq!(notice.topic, None);
+    assert!(matches!(
+        store.topic(notice.id),
+        Err(StoreError::NotInTopic(_))
+    ));
+    assert!(store.open_topics("flywheel").unwrap().is_empty());
+    let woken = store.startable_activations().unwrap();
+    assert!(
+        woken.iter().any(|activation| activation.role == "flywheel"),
+        "{woken:?}"
+    );
 }
 
 #[test]
-fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
+fn the_same_stop_again_posts_nothing_and_keeps_its_taker() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "job_failed", "first");
-    // Moved, then parked again with the same reason: the topic and its
-    // taker stay, and the new `seen` is a reply in it.
+    let first = store.open_park(id).unwrap().unwrap();
+    // A blank `seen`, and the same reason again: the event is the record.
+    park(&store, id, "job_failed", "  ");
+    park(&store, id, "job_failed", "second");
+    assert_eq!(notices(&store, id).len(), 1);
+    assert_eq!(store.open_park(id).unwrap().unwrap().id, first.id);
+}
+
+#[test]
+fn the_same_reason_again_keeps_the_taker_and_a_new_reason_tells_it_anew() {
+    let (store, _) = store();
+    let id = ticket(&store, "one", &[]).id;
+    park(&store, id, "job_failed", "first");
+    // Moved, then parked again with the same reason: the taker stays, and
+    // nothing more is posted.
     let moved = store
         .move_park(id, "switchyard", "flywheel", "a tool", || Ok(()))
         .unwrap();
     assert_eq!(moved.name, PARK_MOVED);
-    let root = store.open_park(id).unwrap().unwrap();
+    let notice = store.open_park(id).unwrap().unwrap();
+    assert_eq!(notice.addressee, "switchyard");
+    let before = notices(&store, id).len();
     let row = park(&store, id, "job_failed", "second");
     assert_eq!(row.payload["for"], "switchyard");
-    assert_eq!(store.open_park(id).unwrap().unwrap().id, root.id);
-    let replies = store.topic(root.id).unwrap().replies;
-    assert_eq!(replies.len(), 1);
-    assert_eq!(
-        (replies[0].sender.as_str(), replies[0].detail.as_deref()),
-        ("yardd", Some("seen: second"))
-    );
-    assert_eq!(
-        Some(replies[0].headline().as_str()),
-        Some(PARK_SEEN_HEADLINE)
-    );
-    assert_eq!(
-        Some(store.post(root.id).unwrap().headline().as_str()),
-        Some("t-1 stopped in build: The build job failed")
-    );
-    // The same `seen` again posts nothing.
-    park(&store, id, "job_failed", "second");
-    assert_eq!(store.topic(root.id).unwrap().replies.len(), 1);
-    // A different reason closes the topic and opens one to its taker.
+    assert_eq!(store.open_park(id).unwrap().unwrap().id, notice.id);
+    assert_eq!(notices(&store, id).len(), before);
+    // A different reason is a new notice to its taker.
     let row = park(&store, id, "pass_failed", "three errors");
-    assert!(!store.topic(root.id).unwrap().open);
-    let closed = store.topic(root.id).unwrap().replies.pop().unwrap();
+    let new = store.open_park(id).unwrap().unwrap();
+    assert_ne!(new.id, notice.id);
     assert_eq!(
-        Some(closed.headline().as_str()),
-        Some("closed: the ticket parked again with pass_failed")
-    );
-    assert_eq!(
-        Some(store.open_park(id).unwrap().unwrap().headline().as_str()),
+        Some(new.headline().as_str()),
         Some("t-1 stopped in build: Yard itself failed three times on this")
     );
     assert_eq!(taker(&store, id, &row), "switchyard");
@@ -594,7 +611,7 @@ fn the_same_reason_again_keeps_the_topic_and_a_new_reason_opens_one() {
 }
 
 #[test]
-fn a_park_move_closes_the_topic_and_opens_one_to_the_new_taker() {
+fn a_park_move_tells_the_new_taker_in_no_thread() {
     let (store, _) = store();
     let id = ticket(&store, "one", &[]).id;
     park(&store, id, "ci_failed", "ci red");
@@ -612,16 +629,13 @@ fn a_park_move_closes_the_topic_and_opens_one_to_the_new_taker() {
         row.payload,
         json!({"from": "flywheel", "to": "surveyor", "by": "flywheel", "why": "is the ticket still wanted"})
     );
-    let closed = store.topic(old.id).unwrap();
-    assert!(!closed.open);
-    assert!(closed.replies[0].body.contains("moved to surveyor"));
     let new = store.open_park(id).unwrap().unwrap();
+    assert_ne!(new.id, old.id);
     assert_eq!(new.addressee, "surveyor");
-    let detail = new.detail.as_deref().unwrap_or_default();
-    assert!(
-        detail.contains(&format!("moved from topic {}", old.id)),
-        "{detail}"
-    );
+    assert!(matches!(
+        store.topic(new.id),
+        Err(StoreError::NotInTopic(_))
+    ));
     assert_eq!(store.parks().unwrap()[0].taker, "surveyor");
 
     // Not a role: refused. Not parked: refused, and nothing written.
@@ -639,39 +653,6 @@ fn a_park_move_closes_the_topic_and_opens_one_to_the_new_taker() {
         .unwrap_err();
     assert!(error.to_string().contains("is not parked"), "{error}");
     assert_eq!(store.events(id).unwrap().len(), before);
-}
-
-#[test]
-fn only_yardd_resolves_a_park_topic() {
-    let (store, _) = store();
-    let id = ticket(&store, "one", &[]).id;
-    park(&store, id, "ci_failed", "ci red");
-    let root = store.open_park(id).unwrap().unwrap();
-    for by in ["flywheel", "owner"] {
-        let error = store.resolve_topic(root.id, by, None).unwrap_err();
-        assert!(matches!(error, StoreError::Board(_)), "{error}");
-        assert!(
-            error.to_string().contains("a thread never closes"),
-            "{error}"
-        );
-    }
-    assert!(store.open_park(id).unwrap().is_some());
-    // The taker's reply subscribes the taker.
-    let reply = NewPost {
-        sender: "flywheel".to_string(),
-        addressee: None,
-        kind: PostKind::Post,
-        ticket: Some(id),
-        reply_to: Some(root.id),
-        body: "looking".to_string(),
-    };
-    store.new_post(&reply).unwrap();
-    assert!(store.topic(root.id).unwrap().is_subscribed("flywheel"));
-    // The park's end resolves the topic.
-    store
-        .append_event(id, "unparked", &json!({"by": "flywheel"}))
-        .unwrap();
-    assert!(!store.topic(root.id).unwrap().open);
 }
 
 #[test]
@@ -1134,9 +1115,7 @@ fn a_lane_wait_move_leaves_a_ticket_stopped_since_it_was_chosen() {
             _ => {}
         }
         let before = store.events(id).unwrap().len();
-        let err = store
-            .move_after_lane_wait(id, "box", "other", 30)
-            .unwrap_err();
+        let err = store.move_after_lane_wait(id, "box", "other").unwrap_err();
         assert!(matches!(err, StoreError::Refused { .. }), "{stop}: {err:?}");
         assert_eq!(store.events(id).unwrap().len(), before, "{stop}");
         assert!(
@@ -1224,123 +1203,31 @@ fn placed_and_saved(store: &Store, id: TicketId, from: &str) {
     store.append_event(id, "wip.saved", &saved).unwrap();
 }
 
-const MOVE_LINE: &str = "Moved from box to mac by yardd after 30 minutes waiting for a lane";
-
-/// A ticket with a topic gets the move line as a quiet reply in it.
+/// console-api.md, What `yardd` posts: a lane wait move is recorded by
+/// its event, which names both hosts, and posts nothing (t-697).
 #[test]
-fn a_lane_wait_move_replies_in_the_tickets_newest_topic() {
+fn a_lane_wait_move_posts_nothing_and_its_event_names_both_hosts() {
     let (store, _) = store();
     let id = ticket(&store, "Waits", &[]).id;
-    let older = store
-        .new_post(&NewPost {
-            sender: "flywheel".to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Post,
-            ticket: Some(id),
-            reply_to: None,
-            body: "older".to_string(),
-        })
-        .unwrap();
-    let root = store
-        .new_post(&NewPost {
-            sender: "flywheel".to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Post,
-            ticket: Some(id),
-            reply_to: None,
-            body: "newer".to_string(),
-        })
-        .unwrap();
-    placed_and_saved(&store, id, "box");
-    store.move_after_lane_wait(id, "box", "mac", 30).unwrap();
-    let line = store
-        .posts_since(Timestamp(0))
-        .unwrap()
-        .into_iter()
-        .find(|post| post.body == MOVE_LINE)
-        .expect("the move line");
-    assert_eq!(line.kind, PostKind::Post);
-    assert_eq!(line.reply_to, Some(root.id));
-    assert_eq!(line.topic, Some(root.id));
-    assert_eq!(line.ticket, Some(id));
-    assert_eq!(line.sender, "yardd");
-    assert_ne!(line.topic, Some(older.id));
-    assert_eq!(store.topic_root(line.id).unwrap().id, root.id);
-}
-
-/// A ticket with no topic gets a note tagged with it, which opens one.
-#[test]
-fn a_lane_wait_move_opens_a_topic_when_the_ticket_has_none() {
-    let (store, _) = store();
-    let id = ticket(&store, "Waits", &[]).id;
-    let other = ticket(&store, "Other", &[]).id;
-    // A topic on another ticket is not this ticket's.
-    store
-        .new_post(&NewPost {
-            sender: "flywheel".to_string(),
-            addressee: Some("surveyor".to_string()),
-            kind: PostKind::Post,
-            ticket: Some(other),
-            reply_to: None,
-            body: "elsewhere".to_string(),
-        })
-        .unwrap();
-    placed_and_saved(&store, id, "box");
-    store.move_after_lane_wait(id, "box", "mac", 30).unwrap();
-    let line = store
-        .posts_since(Timestamp(0))
-        .unwrap()
-        .into_iter()
-        .find(|post| post.body == MOVE_LINE)
-        .expect("the move line");
-    assert_eq!(line.kind, PostKind::Post);
-    assert_eq!(line.ticket, Some(id));
-    assert_eq!(line.reply_to, None);
-    assert_eq!(line.topic, None);
-    assert_eq!(store.topic_root(line.id).unwrap().id, line.id, "a root");
-}
-
-/// A configured host name of 4 or more characters is masked, as in every
-/// post; yard's own `box` and `mac` are shorter and show.
-#[test]
-fn a_lane_wait_move_line_shows_short_host_names_and_masks_long_ones() {
-    use crate::ports::github::redact::Known;
-    let (store, _) = store();
-    let store = store.with_redactor(Known::new(
-        vec![],
-        None,
-        vec![
-            "box".to_string(),
-            "mac".to_string(),
-            "long-host".to_string(),
-        ],
-    ));
-    let short = ticket(&store, "Short", &[]).id;
-    let long = ticket(&store, "Long", &[]).id;
-    placed_and_saved(&store, short, "box");
-    placed_and_saved(&store, long, "long-host");
-    store.move_after_lane_wait(short, "box", "mac", 30).unwrap();
-    store
-        .move_after_lane_wait(long, "long-host", "mac", 30)
-        .unwrap();
+    placed_and_saved(&store, id, "long-host");
+    store.move_after_lane_wait(id, "long-host", "mac").unwrap();
     let posts = store.posts_since(Timestamp(0)).unwrap();
-    let body_of = |id| {
-        posts
-            .iter()
-            .find(|post| post.ticket == Some(id))
-            .map(|post| post.body.clone())
-    };
-    assert_eq!(body_of(short).as_deref(), Some(MOVE_LINE));
-    assert_eq!(
-        body_of(long).as_deref(),
-        Some("Moved from [host] to mac by yardd after 30 minutes waiting for a lane")
+    assert!(
+        posts.iter().all(|post| post.ticket != Some(id)),
+        "{posts:?}"
     );
-    // The event keeps both names for the ticket page.
     let moved = store
-        .events(long)
+        .events(id)
         .unwrap()
         .into_iter()
         .find(|event| event.name == crate::dispatcher::PLACEMENT_MOVED)
         .expect("placement.moved");
-    assert_eq!(moved.payload["from"], "long-host");
+    assert_eq!(
+        (
+            &moved.payload["from"],
+            &moved.payload["to"],
+            &moved.payload["why"]
+        ),
+        (&json!("long-host"), &json!("mac"), &json!("lane_wait"))
+    );
 }

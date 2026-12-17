@@ -337,17 +337,36 @@ impl Store {
         recheck: bool,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
-        self.unpark_moving(ticket, by, recheck, None, check)
+        self.unpark_why(ticket, by, recheck, None, check)
     }
 
-    /// [`Store::unpark_rechecking`], with `moved` for `yard unpark
-    /// --model`: the `unparked` carries the parked step's list as `step`
-    /// and the entry chosen on it as `model` (models.md, section 3).
-    pub(super) fn unpark_moving(
+    /// [`Store::unpark_rechecking`], with `why` for `yard unpark --why`:
+    /// the `unparked` carries it, so the ticket's Activity entry says why
+    /// (console-api.md, "A stop's notice"). A blank `why` is refused.
+    pub fn unpark_why(
         &self,
         ticket: TicketId,
         by: &str,
         recheck: bool,
+        why: Option<&str>,
+        check: impl FnOnce() -> Result<(), String>,
+    ) -> Result<EventRow, StoreError> {
+        if why.is_some_and(|why| why.trim().is_empty()) {
+            return Err(StoreError::BlankWhy);
+        }
+        self.unpark_moving(ticket, by, (recheck, why.map(str::trim)), None, check)
+    }
+
+    /// [`Store::unpark_rechecking`], with `moved` for `yard unpark
+    /// --model`: the `unparked` carries the parked step's list as `step`
+    /// and the entry chosen on it as `model` (models.md, section 3). A
+    /// release that records a held workflow commit pushed by hand carries
+    /// its sha as `pushed` (identities.md section 5).
+    pub(super) fn unpark_moving(
+        &self,
+        ticket: TicketId,
+        by: &str,
+        (recheck, why): (bool, Option<&str>),
         moved: Option<(JobKind, &str)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
@@ -403,6 +422,12 @@ impl Store {
         }
         if recheck {
             payload["recheck"] = Value::Bool(true);
+        }
+        if let Some(why) = why {
+            payload["why"] = Value::String(why.to_string());
+        }
+        if let Some((_, pushed)) = pushed.iter().find(|(name, _)| name == "push.done") {
+            payload["pushed"] = pushed["commit"].clone();
         }
         if let Some((step, model)) = moved {
             payload["step"] = serde_json::to_value(step)?;

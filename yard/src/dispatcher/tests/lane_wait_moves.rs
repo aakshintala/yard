@@ -195,13 +195,13 @@ fn a_ticket_moves_to_a_free_host_after_the_wait() {
     assert_eq!(rig.store.held_by(&holder(&rig.to)).unwrap(), [id]);
     assert!(!rig.store.held_by(&holder(&rig.from)).unwrap().contains(&id));
     assert_eq!(*rig.lanes.removed.lock().unwrap(), [(rig.from.clone(), id)]);
-    // The store writes each host name in a post as `[host]`.
+    // The move is its event alone, no post (t-697): only the park's
+    // notice to its taker is on the board.
     let posts = rig.store.posts_since(Timestamp(0)).unwrap();
-    let line = "Moved from [host] to [host] by yardd after 30 minutes waiting for a lane";
     assert!(
-        posts
+        !posts
             .iter()
-            .any(|post| post.ticket == Some(id) && post.body == line),
+            .any(|post| post.ticket == Some(id) && post.body.contains("Moved from")),
         "{posts:?}"
     );
 }

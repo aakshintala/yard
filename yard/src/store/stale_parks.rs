@@ -1,12 +1,12 @@
 //! A park nobody acts on reaches the owner (`docs/design/parks.md`,
 //! section 4; ticket P3).
 //!
-//! The clock of a park starts when its topic opens, so a `park.moved`,
-//! which opens a new topic to the new taker, starts a fresh clock and
+//! The clock of a park starts when its notice is sent, so a `park.moved`,
+//! which sends a new notice to the new taker, starts a fresh clock and
 //! allows a fresh alert (D-149-1). It restarts at each action of the taker
-//! on the park: a post in the park's topic, or an event on the ticket the
-//! taker wrote (`by`) since the topic opened. Measuring actions, not posts
-//! alone, keeps the rule when the board stops giving a park a thread.
+//! on the park: an event on the ticket the taker wrote (`by`) since the
+//! notice, or a post in a park thread of old. A park opens no thread
+//! (t-697), so measuring actions, not posts, is what keeps the rule.
 
 use rusqlite::params;
 
@@ -247,28 +247,6 @@ mod tests {
         }
         clock.advance(HOUR * 4);
         assert!(alerts(&store).is_empty(), "none again at 8 hours");
-    }
-
-    #[test]
-    fn a_post_from_the_taker_at_three_hours_restarts_the_clock() {
-        let (store, clock) = store();
-        let (id, topic) = parked(&store);
-        store.waiter_opened("flywheel", None).unwrap();
-        clock.advance(HOUR * 3);
-        store
-            .new_post(&NewPost {
-                sender: "flywheel".into(),
-                addressee: None,
-                kind: PostKind::Post,
-                ticket: Some(id),
-                reply_to: Some(topic),
-                body: "looking at the log".into(),
-            })
-            .unwrap();
-        clock.advance(HOUR);
-        assert!(alerts(&store).is_empty(), "the taker posted at 3 hours");
-        clock.advance(HOUR * 3);
-        assert_eq!(alerts(&store).len(), 1, "4 hours after its post");
     }
 
     #[test]
@@ -636,27 +614,6 @@ mod tests {
         assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
     }
 
-    #[test]
-    fn a_taker_post_in_the_alerts_own_millisecond_resolves_it() {
-        let (store, clock) = store();
-        let (id, topic) = parked(&store);
-        clock.advance(MINUTE * 30);
-        assert_eq!(alerts(&store).len(), 1, "the alert fired");
-        store
-            .new_post(&NewPost {
-                sender: "flywheel".into(),
-                addressee: None,
-                kind: PostKind::Post,
-                ticket: Some(id),
-                reply_to: Some(topic),
-                body: "looking at the log".into(),
-            })
-            .unwrap();
-        assert!(open_alert(&store, topic).is_none(), "the taker posted");
-        assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
-    }
-
-    /// `yard settle` releases a park by appending `unparked`.
     #[test]
     fn a_settled_park_resolves_its_stale_alert() {
         let (store, clock) = store();

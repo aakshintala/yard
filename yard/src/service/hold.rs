@@ -574,18 +574,22 @@ mod tests {
         store
             .set_fixes_main(ticket, false, "flywheel", None)
             .unwrap();
-        let reports: Vec<String> = store
-            .posts_since(crate::types::Timestamp(0))
+        // The record is the report (t-697): Activity shows it, no post.
+        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+        let passed: Vec<(String, String)> = store
+            .events(ticket)
             .unwrap()
             .into_iter()
-            .filter(|post| post.kind == crate::store::PostKind::Post)
-            .map(|post| post.body)
+            .filter(|event| event.name == "main.hold_passed")
+            .map(|event| {
+                let text = |key: &str| event.payload[key].as_str().unwrap().to_string();
+                (text("by"), text("why"))
+            })
             .collect();
         assert_eq!(
-            reports,
-            [format!(
-                "{ticket} merged while main is red, as its fix (marked by surveyor: the base is broken)"
-            )]
+            passed,
+            [("surveyor".to_string(), "the base is broken".to_string())]
         );
     }
 }

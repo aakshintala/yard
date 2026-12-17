@@ -1080,10 +1080,9 @@ impl Store {
 
     /// Record that `id`, marked as the fix for its repo's red main, merges
     /// in spite of the red main: append `main.hold_passed` {`ticket`,
-    /// `step`}, and at the first such pass under the mark send the owner a
-    /// `report` naming the step (`docs/design/order.md`, section 4). `step`
-    /// is `merge`; a red main holds no start since t-147, and a `start`
-    /// record from before still counts as the mark's report.
+    /// `step`, `cause`, `by`, `why`}, which Activity shows with who marked
+    /// it and why (`docs/design/order.md`, section 4); no post. `step` is
+    /// `merge`; a red main holds no start since t-147.
     ///
     /// The mark is read and the record written in one transaction, so a
     /// ticket whose mark was cleared a moment ago is not passed. Returns
@@ -1102,7 +1101,7 @@ impl Store {
 
     /// [`Store::record_hold_passed`] for the hold `cause` names: [`HOLD_MAIN`]
     /// for a red main, [`HOLD_RELEASE`] for a red release run (order.md,
-    /// Amendment 2026-12-09). The record carries the cause, and the report
+    /// Amendment 2026-12-09). The record carries the cause, and Activity
     /// says which hold the merge went through.
     pub fn record_hold_passed_for(
         &self,
@@ -1135,35 +1134,17 @@ impl Store {
         {
             return Ok(Some((*done).clone()));
         }
-        // A pass since the mark was last set has had its report.
-        let reported = since.iter().any(|event| event.name == "main.hold_passed");
+        // The record is the report: Activity shows it with who marked the
+        // ticket and why (console-api.md, What `yardd` posts); no post.
+        let by = ticket.fixes_main_by.as_deref().unwrap_or(UNKNOWN_FILER);
+        let why = ticket.fixes_main_why.as_deref().unwrap_or("");
         let row = self.append_event(
             id,
             "main.hold_passed",
-            &serde_json::json!({ "ticket": id, "step": step, "cause": cause }),
+            &serde_json::json!({
+                "ticket": id, "step": step, "cause": cause, "by": by, "why": why,
+            }),
         )?;
-        if !reported {
-            let event = match step {
-                "merge" => "merged",
-                _ => "started",
-            };
-            let by = ticket.fixes_main_by.as_deref().unwrap_or(UNKNOWN_FILER);
-            let why = ticket.fixes_main_why.as_deref().unwrap_or("");
-            self.new_post(&super::NewPost {
-                sender: super::commitments::YARDD.to_string(),
-                addressee: Some(OWNER.to_string()),
-                kind: super::PostKind::Post,
-                ticket: Some(id),
-                reply_to: None,
-                body: format!(
-                    "{id} {event} while {}, as its fix (marked by {by}: {why})",
-                    match cause {
-                        HOLD_RELEASE => "the release run is red",
-                        _ => "main is red",
-                    }
-                ),
-            })?;
-        }
         if let Some(tx) = tx {
             tx.commit()?;
         }

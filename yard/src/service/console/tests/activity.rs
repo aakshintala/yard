@@ -387,3 +387,63 @@ fn activity_starts_today_at_midnight_in_the_clocks_zone() {
         ]
     );
 }
+
+/// A marked fix's merge through a red main is a `main` row on Activity, not
+/// a post (t-697).
+#[test]
+fn a_marked_fix_passing_the_hold_is_an_activity_row_and_no_post() {
+    let world = world("activity-hold", Duration::from_secs(5));
+    let fix = ticket_n(&world, 7, "example/yard", "Fix main", "", None);
+    world
+        .store
+        .set_fixes_main(fix, true, "surveyor", Some("test x fails on main"))
+        .unwrap();
+    world
+        .store
+        .record_hold_passed(fix, "merge")
+        .unwrap()
+        .unwrap();
+    let posts = world.store.posts_since(crate::types::Timestamp(0)).unwrap();
+    assert!(
+        !posts
+            .iter()
+            .any(|post| post.sender == "yardd" && post.kind == PostKind::Post),
+        "{posts:?}"
+    );
+    let reply = json_of(&world, "/api/activity");
+    let row = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "main")
+        .unwrap();
+    assert_eq!(row["ticket"], "t-7");
+    assert_eq!(
+        row["text"],
+        "t-7 merged while main is red, as its fix (marked by surveyor: test x fails on main)"
+    );
+}
+
+/// A save no job laid over, found as the branch is deleted, is an Activity
+/// row and no post (console-api.md, What `yardd` posts).
+#[test]
+fn an_unused_save_is_an_activity_row() {
+    let world = world("activity-save", Duration::from_secs(5));
+    let id = ticket_n(&world, 8, "example/yard", "Save", "", None);
+    append(
+        &world,
+        id,
+        &[Event::SaveUnused {
+            commit: sha("abcdef0123456789"),
+        }],
+    );
+    let reply = json_of(&world, "/api/activity");
+    let row = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["ticket"] == "t-8")
+        .unwrap();
+    assert_eq!(row["kind"], "merge");
+    assert_eq!(row["text"], "t-8 saved work abcdef0 was not used (yard)");
+}

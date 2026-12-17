@@ -455,7 +455,7 @@ Today's record: yardd's events and roles' decisions and alerts, newest first, wi
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
+yardd rows come from: `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
 
 A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are on the board, not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 

@@ -333,6 +333,18 @@ pub struct UnparkArgs {
     )]
     #[serde(default)]
     pub model: Option<String>,
+    /// Why the ticket goes on: recorded on the unpark's Activity entry
+    /// (console-api.md, "A stop's notice"). A park opens no thread, so
+    /// this is where the reason is kept, such as the sha of a held
+    /// workflow commit pushed by hand. A bare unpark's, with or without
+    /// `--recheck`: a ruling says why already.
+    #[arg(
+        long,
+        value_parser = parse_text,
+        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "override", "model"]
+    )]
+    #[serde(default)]
+    pub why: Option<String>,
 }
 
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]

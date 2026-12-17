@@ -54,7 +54,11 @@ const HEADLINE: &str = "a post's headline is its body's first line, folded in";
 const MEMBERS: &str = "a thread's members became its subscribers, muted ones dropped";
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
-const DELETED_ROWS: &[(&str, &str, &str)] = &[];
+const DELETED_ROWS: &[(&str, &str, &str)] = &[(
+    "202612171200_park_threads",
+    "subscriptions",
+    "a park opens no thread: nobody stays subscribed to the park threads of old (t-697)",
+)];
 
 /// The versions that two or more migrations already share:
 /// `(version, slugs, why it is harmless)`. Each group touches different

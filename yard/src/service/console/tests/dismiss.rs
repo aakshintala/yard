@@ -156,14 +156,12 @@ fn a_question_a_park_or_a_permission_is_refused_and_nothing_is_written() {
         .store
         .move_park(parked, "owner", "flywheel", "yours", || Ok(()))
         .unwrap();
+    // A park opens no thread (t-697): its notice to the owner is refused.
     let park = world
         .store
-        .all_topics()
+        .open_park(parked)
         .unwrap()
-        .into_iter()
-        .find(|topic| topic.root.kind == PostKind::Park)
-        .expect("the park's thread")
-        .root
+        .expect("the park's notice")
         .id;
     // A permission request's thread.
     let activation =

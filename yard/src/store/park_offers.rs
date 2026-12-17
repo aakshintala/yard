@@ -262,4 +262,26 @@ mod tests {
         );
         assert!(store.parked(id).unwrap());
     }
+
+    /// identities.md section 5: a hand push of a held workflow commit is
+    /// recorded by the unpark, with the sha `yardd` read on the remote as
+    /// `pushed` and the role's `--why` beside it (t-697).
+    #[test]
+    fn an_unpark_after_a_hand_push_records_the_sha_and_the_why() {
+        let (store, _) = store();
+        let heads: crate::store::BranchHeads =
+            std::sync::Arc::new(|_, _| Ok(Some(crate::types::CommitSha("c1".into()))));
+        let store = store.with_branch_heads(heads);
+        let id = ticket(&store, "Fix it", &[]).id;
+        let payload = json!({"commit": "c1", "branch": "b", "remote": "c0"});
+        store.append_event(id, "push.held", &payload).unwrap();
+        park(&store, id, "workflow_edit", "push");
+        let why = Some("pushed the workflow change by hand");
+        let row = store
+            .unpark_why(id, "switchyard", false, why, || Ok(()))
+            .unwrap();
+        assert_eq!(row.name, "unparked");
+        assert_eq!(row.payload["pushed"], "c1");
+        assert_eq!(row.payload["why"], "pushed the workflow change by hand");
+    }
 }

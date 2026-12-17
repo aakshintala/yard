@@ -87,8 +87,7 @@ impl Dispatcher {
             let Some(to) = self.move_target(&ticket, from, plan)? else {
                 continue;
             };
-            let waited = (now.0 - wait.since.0) / 60_000;
-            match self.store.move_after_lane_wait(id, from, &to, waited) {
+            match self.store.move_after_lane_wait(id, from, &to) {
                 Ok(LaneMove::Moved(_)) => {
                     // The lane it takes on `to` is counted once, from here on.
                     plan.reserved.entry(from.to_string()).and_modify(|held| {

@@ -1026,6 +1026,7 @@ fn a_ci_job_name_with_a_semicolon_is_refused() {
         ran: false,
         ran_as: None,
         model: None,
+        why: None,
     });
     let error = check_unpark_flags(&sent).unwrap_err();
     assert!(error.to_string().contains("CI job name"), "{error}");

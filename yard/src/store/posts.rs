@@ -60,12 +60,13 @@ impl PostKind {
         }
     }
 
-    /// A question, a plain post, a park or a permission: the kinds whose
-    /// root opens a topic.
+    /// A question, a plain post or a permission: the kinds whose root
+    /// opens a topic. A park opens none: its notice goes to its taker in no
+    /// thread (console-api.md, "A stop's notice").
     pub(super) fn opens_topic(self) -> bool {
         matches!(
             self,
-            PostKind::Question | PostKind::Post | PostKind::Park | PostKind::Permission
+            PostKind::Question | PostKind::Post | PostKind::Permission
         )
     }
 }
@@ -387,8 +388,10 @@ impl Topic {
 
     /// What in the open thread waits on `name` (console-api.md, The board,
     /// Needs you): the oldest of a question to it with no answer, and a
-    /// root to it that is a park, a permission request or an alert `yardd`
-    /// has not resolved. `None` on a closed thread.
+    /// root to it that is a permission request or an alert `yardd` has not
+    /// resolved. `None` on a closed thread. A park is in Needs you by
+    /// [`Store::parks`], not by a thread: a park thread of old is not
+    /// counted twice.
     pub fn needs(&self, name: &str) -> Option<&Post> {
         if !self.open {
             return None;
@@ -399,7 +402,7 @@ impl Topic {
             post.addressee == name
                 && match post.kind {
                     PostKind::Question => !self.is_answered(post),
-                    PostKind::Park | PostKind::Permission => post.id == self.root.id,
+                    PostKind::Permission => post.id == self.root.id,
                     PostKind::Alert => post.id == self.root.id && !resolved && !dismissed,
                     _ => false,
                 }
