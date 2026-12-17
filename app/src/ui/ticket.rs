@@ -430,7 +430,22 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .h_full()
             .scroll(ScrollSpec::default())
             .child(main);
-        page.child(row().w_full().grow(1.0).min_h(0.0).child(scroller).child(rail))
+        // The ticket is 680 points wide with its rail beside it, the two centred together, so the
+        // rail stays by the text on a wide window (console-api.md, "The Mac's shell, from 900px").
+        let pair = row()
+            .w_full()
+            .max_w(680.0 + 240.0)
+            .h_full()
+            .child(scroller)
+            .child(rail);
+        page.child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .justify_center()
+                .child(pair),
+        )
     } else {
         let panel = col()
             .key("ticket-facts")
