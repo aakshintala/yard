@@ -168,8 +168,7 @@ fn a_finished_piece_of_work_is_hidden_only_when_the_owner_hides_it() {
 fn general_is_refused_by_the_write_and_no_work_can_have_that_slug() {
     let (world, phone) = enrolled_with("hidden-general", false);
     // The slug is reserved (D-937-2): opening it is refused, so the write
-    // refusal is General's alone. The store's own test keeps the case of a
-    // row inserted directly.
+    // refusal is General's alone.
     let opened = world.store.open_work(&NewWork {
         slug: "general".to_string(),
         name: "general".to_string(),
@@ -181,4 +180,22 @@ fn general_is_refused_by_the_write_and_no_work_can_have_that_slug() {
     let (code, value) = hidden(&world, &phone, "general", r#"{"hidden":true}"#);
     assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")));
     assert!(world.store.work("general").is_err());
+}
+
+#[test]
+fn general_is_refused_by_the_write_even_when_a_store_holds_a_work_with_that_slug() {
+    let (world, phone) = enrolled_with("hidden-general-row", false);
+    // The reservation keeps new ones out; a row that is there anyway (the
+    // known edge, D-937-2) is not hidden by hiding General.
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
+             VALUES ('general', 'The general', 'work', 'Scope', 'flywheel', NULL, 0, 0)",
+            [],
+        )
+        .unwrap();
+    let (code, value) = hidden(&world, &phone, "general", r#"{"hidden":true}"#);
+    assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")));
+    assert!(!world.store.work("general").unwrap().hidden);
 }

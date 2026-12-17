@@ -410,3 +410,41 @@ fn a_roles_page_counts_and_marks_past_one_page_and_its_standing_topic() {
     let (_, value) = seen(&world, Some(&phone.session), "role:flywheel", "");
     assert_eq!(value["marked"], 0, "{value}");
 }
+
+#[test]
+fn a_reaction_alone_makes_a_thread_unread_and_mark_all_read_clears_it() {
+    let (world, phone) = enrolled_with("seen-reaction", false);
+    open_work(&world, "eval");
+    // The owner's own thread, seen to its newest post: read.
+    let mine = owners_post(&world, "eval", "My question");
+    world.store.mark_read(mine, mine).unwrap();
+    // A thread that stays unread by a post, for contrast.
+    let news = post(&world, Some("eval"), "News");
+    let path = "/api/topics?work=eval&state=any";
+    assert_eq!(
+        json_of(&world, path)["unread"],
+        json!({"count": 1, "oldest": news})
+    );
+    // A role reacts to the owner's post after the owner's last look: no new
+    // post, so the row is not behind, yet the thread is unread (D-448-1).
+    world.clock.advance(std::time::Duration::from_secs(60));
+    world.store.react(mine, "flywheel", "👍").unwrap();
+    assert_eq!(
+        world.store.read_of(mine).unwrap().map(|(post, _)| post),
+        Some(mine),
+        "the row is at the newest post"
+    );
+    let unread = json_of(&world, path)["unread"].clone();
+    assert_eq!(unread, json!({"count": 2, "oldest": mine}), "{unread}");
+
+    world.clock.advance(std::time::Duration::from_secs(60));
+    let (code, value) = seen(&world, Some(&phone.session), "eval", "");
+    assert_eq!(code, "200");
+    assert_eq!(value["marked"], 2, "{value}");
+    assert_eq!(
+        json_of(&world, path)["unread"],
+        json!({"count": 0, "oldest": null})
+    );
+    let (_, value) = seen(&world, Some(&phone.session), "eval", "");
+    assert_eq!(value["marked"], 0, "{value}");
+}
