@@ -21,9 +21,10 @@ pub const TICKET_REOPENED: &str = "ticket.reopened";
 /// `{test}`: on a flake ticket whose `quiet` close was asked for and has not
 /// finished, a sighting of `test`; the close, once finished, opens the ticket
 /// again (move.md section 4a). Or, on an open ticket with no close asked for
-/// that `test`'s flake ticket closed into, a sighting of `test`, which files
-/// nothing. Written by `Store::file_seen_before`; the conductor reads it as no
-/// event.
+/// that `test`'s flake ticket closed into, or that main's quarantine
+/// directory names `test` under, a sighting of `test`, which files nothing
+/// (t-978). Written by `Store::file_seen_before` and
+/// `Store::file_seen_unless_quarantined`; the conductor reads it as no event.
 pub const FLAKE_SIGHTED: &str = "flake.sighted";
 
 /// The event the poll appends once the issue of a reopened ticket is open
