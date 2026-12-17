@@ -171,7 +171,6 @@ impl Beating {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
-            protocol: crate::worker::protocol::PROTOCOL,
             build: crate::worker::protocol::BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
