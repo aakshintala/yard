@@ -312,6 +312,133 @@ fn a_read_that_lands_before_the_answer_brings_no_mark_back() {
     fake.release_writes();
 }
 
+/// Serves eval's newest page as `f` changes each of its 12 threads, and reads it now.
+fn read_with(fake: &Fake, rt: &mut Runtime<State>, f: impl Fn(&mut Value)) {
+    let mut body: Value = serde_json::from_str(&many(12)).unwrap();
+    body["topics"].as_array_mut().unwrap().iter_mut().for_each(f);
+    fake.serve(EVAL, crate::fixtures::topics::page(&body.to_string(), "work=eval"));
+    let reads = channel(rt, |c| c.reads);
+    rt.update(|st, _| load(st, None));
+    until(rt, move |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.reads > reads)));
+}
+
+#[test]
+fn mark_all_read_clears_every_drawn_mark_in_the_frame_of_the_press() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    assert!(has(&rt, "new-12") && has(&rt, "unread-pill"));
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "new-12") && !has(&rt, "new-1"), "a dot is drawn");
+    assert!(!has(&rt, "unread-pill"), "the pill is drawn");
+    assert_eq!(left_count(&mut rt), 0, "the left column keeps its count");
+    fake.release_writes();
+}
+
+#[test]
+fn a_read_before_the_answer_hides_the_cleared_threads_whatever_its_count_is() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    // Another client read thread 1 meanwhile: the console says 11, and has not marked the rest.
+    read_with(&fake, &mut rt, |t| t["unread"] = (t["id"] != 1).into());
+    assert!(channel(&mut rt, Channel::unseen).is_empty());
+    assert_eq!(channel(&mut rt, |c| c.count), 0);
+    // A thread that gained a post meanwhile stays unread, and the left column says one.
+    read_with(&fake, &mut rt, |t| {
+        if t["id"] == 5 {
+            t["last_at"] = (t["last_at"].as_i64().unwrap() + 1).into();
+        }
+    });
+    assert_eq!(channel(&mut rt, Channel::unseen), vec![5]);
+    rt.update(|st, _| {
+        let place = super::find(st).unwrap().place.clone();
+        *crate::ui::home::unread_mut(st, &place).unwrap() = 12;
+        super::nav_landed(st);
+    });
+    assert_eq!(left_count(&mut rt), 1, "the left column shows the new unread thread");
+    fake.release_writes();
+}
+
+#[test]
+fn a_page_of_older_threads_read_before_the_press_brings_no_dot_back() {
+    let fake = Arc::new(Fake::console());
+    let threads = many(35);
+    fake.serve(EVAL, crate::fixtures::topics::page(&threads, "work=eval"));
+    fake.serve(
+        "/api/topics?work=eval&state=any&order=started&before=6",
+        crate::fixtures::topics::page(&threads, "work=eval&before=6"),
+    );
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    rt.update(|st, _| super::top_shown(st));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+    });
+    assert!(channel(&mut rt, Channel::unseen).is_empty(), "an older row is unread again");
+    fake.release_writes();
+}
+
+#[test]
+fn a_thread_opened_while_mark_all_read_is_out_stays_read_when_it_fails() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    rt.update(|st, _| super::unread::read_one(st, 12));
+    fake.answer_writes(500, "{}");
+    fake.hold_reads(EVAL);
+    fake.release_writes();
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.line.is_some()))
+    });
+    assert_eq!(channel(&mut rt, Channel::unseen).len(), 11);
+    assert!(!channel(&mut rt, Channel::unseen).contains(&12));
+    fake.release_reads();
+}
+
+#[test]
+fn a_failure_after_a_read_saw_the_consoles_count_adds_nothing_to_it() {
+    let (fake, mut rt) = eval_with(|_| {});
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    // The console has marked the channel, but its answer is lost.
+    read_with(&fake, &mut rt, |t| t["unread"] = false.into());
+    fake.answer_writes(500, "{}");
+    fake.release_writes();
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.line.is_some()))
+    });
+    assert_eq!(channel(&mut rt, |c| c.count), 0);
+    assert!(channel(&mut rt, Channel::unseen).is_empty());
+}
+
+#[test]
+fn a_nav_read_out_at_the_answer_does_not_bring_the_left_count_back() {
+    let (fake, mut rt) = eval_with(|_| {});
+    set_left_count(&mut rt, 12);
+    let mut read: Value = serde_json::from_str(&many(12)).unwrap();
+    read["topics"].as_array_mut().unwrap().iter_mut().for_each(|t| t["unread"] = false.into());
+    fake.after_write("POST /api/seen?in=eval", EVAL, crate::fixtures::topics::page(&read.to_string(), "work=eval"));
+    rt.click("mark-all-read");
+    until(&mut rt, |st| st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.all.is_none())));
+    rt.update(|st, _| super::find(st).unwrap().nav_hold = true);
+    set_left_count(&mut rt, 12);
+    rt.update(|_, _| ());
+    rt.update(|st, _| super::nav_landed(st));
+    assert_eq!(left_count(&mut rt), 0);
+}
+
 #[test]
 fn a_failed_mark_all_read_puts_every_mark_back_and_says_why() {
     let (fake, mut rt) = eval_with(|_| {});
@@ -565,6 +692,9 @@ fn mark_all_read_does_not_hide_a_new_reply_when_a_refresh_leaves_stale_rows_behi
     let mut after: Value = serde_json::from_str(&all).unwrap();
     for t in after["topics"].as_array_mut().unwrap() {
         t["unread"] = (t["id"] == 35).into();
+        if t["id"] == 35 {
+            t["last_at"] = (t["last_at"].as_i64().unwrap() + 1).into();
+        }
     }
     let after = crate::fixtures::topics::page(&after.to_string(), "work=eval");
     fake.hold_writes();

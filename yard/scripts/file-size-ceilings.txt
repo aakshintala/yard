@@ -2036,8 +2036,8 @@
 2993 app/src/ui/thread.rs
 # t-938: the new-thread box is the Mac's rich box, its edit and paste hook reach the channel's field (D-938-2)
 # t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2238 -> 2261 lines
-# t-997: Mark all read clears at the press, and a read landing before its answer keeps it clear: grew 2261 -> 2267 lines
-2267 app/src/ui/channel.rs
+# t-997: Mark all read clears at the press, and a read landing before its answer keeps it clear (newest page, older page, nav): grew 2261 -> 2275 lines
+2275 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs

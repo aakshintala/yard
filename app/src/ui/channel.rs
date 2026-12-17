@@ -200,6 +200,9 @@ pub struct Channel {
     older: bool,
     /// Mark all read is out: what it cleared at the press (`unread.rs`).
     all: Option<unread::All>,
+    /// A nav read was out when Mark all read answered: it lands with the old count, and the
+    /// channel's own count stands in the left column instead.
+    nav_hold: bool,
     /// The nav Home last read: the marks, and the names the box's panels list.
     pub(super) nav: Option<Nav>,
     names: Names,
@@ -270,6 +273,7 @@ impl Channel {
             reads: 0,
             older: false,
             all: None,
+            nav_hold: false,
             nav,
             names,
             draft,
@@ -576,7 +580,7 @@ fn landed(
                     rows.iter().find(|r| r.new_replies()).map(|r| r.id),
                 ),
             };
-            if let Some(all) = &c.all {
+            if let Some(all) = c.all.as_mut() {
                 all.mask(&mut rows, &mut c.count, &mut c.oldest);
             }
             c.reads += 1;
@@ -592,6 +596,10 @@ fn landed(
             c.relaid();
             let mut rows = page.topics;
             rows.retain(|r| c.rows.iter().all(|o| o.id != r.id) && Some(r.id) != c.standing);
+            // A page read before the press brings back the marks it cleared.
+            if let Some(all) = c.all.as_mut() {
+                all.hide_older(&mut rows);
+            }
             rows.append(&mut c.rows);
             c.rows = rows;
             c.next_before = page.next_before;

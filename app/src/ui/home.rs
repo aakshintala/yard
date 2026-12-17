@@ -110,8 +110,7 @@ fn find(st: &mut State) -> Option<&mut Home> {
     })
 }
 
-/// Whether Home's read is out; lets a test wait for it to land.
-#[cfg(test)]
+/// Whether Home's read is out.
 pub(crate) fn reading(st: &State) -> bool {
     st.screens.iter().any(|(_, s)| matches!(s, Screen::Home(h) if h.reading.is_some()))
 }

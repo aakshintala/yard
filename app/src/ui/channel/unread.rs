@@ -219,6 +219,13 @@ pub(in crate::ui) fn dwell(st: &mut State, now: f64, tx: &mut Tx) -> bool {
 pub(super) fn read_one(st: &mut State, id: u64) {
     if let Some(c) = find(st) {
         c.read_row(id);
+        // Read by its own write while Mark all read is out: a failed bulk write must not mark it
+        // unread again.
+        if let Some(all) = c.all.as_mut()
+            && let Some(i) = all.sent.iter().position(|(t, _)| *t == id)
+        {
+            all.sent.remove(i);
+        }
     }
 }
 
@@ -227,42 +234,70 @@ pub(super) fn read_one(st: &mut State, id: u64) {
 pub(in crate::ui) struct All {
     sent: Vec<(u64, i64)>,
     beyond: u32,
+    /// The id of the oldest thread loaded at the press: an older page that loads since holds
+    /// only threads the press cleared (those it counted in `beyond`).
+    floor: Option<u64>,
+    /// Threads of an older page that were unread when it landed, and are held read here.
+    older: Vec<u64>,
+    /// The last read of the newest page left the console's count as it was: the console had
+    /// marked the channel by then, so a failed tell has nothing to put back.
+    known: bool,
 }
 
 impl All {
-    /// Every unread thread the press cleared.
-    fn total(&self) -> u32 {
-        self.sent.len() as u32 + self.beyond
+    /// A read of the channel's newest page that lands while the answer is out. A cleared thread
+    /// still unread in it, with the marker it had at the press, is one the console has not marked
+    /// yet: it stays read here, and the count is what is left. When none is, the console has
+    /// marked the channel (or each thread gained a post) and its count stands as it is.
+    pub(super) fn mask(&mut self, rows: &mut [Row], count: &mut u32, oldest: &mut Option<u64>) {
+        let masked = self.hide(rows);
+        let unmarked = masked > 0 || (self.sent.is_empty() && self.beyond > 0 && *count >= self.beyond);
+        self.known = !unmarked;
+        if unmarked {
+            *count = count.saturating_sub(masked + self.beyond);
+            *oldest = rows.iter().find(|r| r.new_replies()).map(|r| r.id).filter(|_| *count > 0);
+        }
     }
 
-    /// A read of the channel's newest page that lands while the answer is out. When its count
-    /// still holds every thread the press cleared, the console has not marked them yet: they stay
-    /// read here, and the count is what is left. A thread that gained a post since stays unread.
-    /// A smaller count is the console's after the mark, and stands as it is.
-    pub(super) fn mask(&self, rows: &mut [Row], count: &mut u32, oldest: &mut Option<u64>) {
-        if *count < self.total() {
+    /// A page of older threads lands: those the press counted but had not loaded are read here.
+    pub(super) fn hide_older(&mut self, rows: &mut [Row]) {
+        self.hide(rows);
+        let Some(floor) = self.floor else {
             return;
+        };
+        for r in rows.iter_mut().filter(|r| r.unread && r.id < floor) {
+            r.unread = false;
+            self.older.push(r.id);
         }
+    }
+
+    /// Reads, in `rows`, each thread the press cleared that has not gained a post. How many.
+    pub(super) fn hide(&self, rows: &mut [Row]) -> u32 {
         let mut masked = 0;
         for r in rows.iter_mut().filter(|r| r.unread && self.sent.contains(&(r.id, r.last_at))) {
             r.unread = false;
             masked += 1;
         }
-        *count = count.saturating_sub(masked + self.beyond);
-        *oldest = rows.iter().find(|r| r.new_replies()).map(|r| r.id).filter(|_| *count > 0);
+        masked
     }
 }
 
-/// A read of the nav that lands while Mark all read is out leaves its channel's row in the left
-/// column as the press left it, as [`All::mask`] does for the channel.
+/// A read of the nav that lands while Mark all read is out, or that was out when it answered,
+/// leaves its channel's row in the left column as the channel shows it: the nav cannot tell
+/// the threads the press cleared from a post that came since, the channel's own read can.
 pub(in crate::ui) fn nav_landed(st: &mut State) {
-    let Some((place, total)) = find(st).and_then(|c| Some((c.place.clone(), c.all.as_ref()?.total()))) else {
+    let Some(c) = find(st) else {
         return;
     };
-    if let Some(n) = home::unread_mut(st, &place)
-        && *n >= total
-    {
-        *n -= total;
+    if c.all.is_none() && !c.nav_hold {
+        return;
+    }
+    let (place, count) = (c.place.clone(), c.count);
+    if c.all.is_none() {
+        c.nav_hold = false;
+    }
+    if let Some(n) = home::unread_mut(st, &place) {
+        *n = count;
     }
 }
 
@@ -278,6 +313,8 @@ pub(super) fn read_all(st: &mut State) {
         return;
     };
     let place = c.place.clone();
+    c.nav_hold = false;
+    let floor = c.rows.first().map(|r| r.id);
     let sent: Vec<(u64, i64)> = c
         .rows
         .iter()
@@ -291,7 +328,7 @@ pub(super) fn read_all(st: &mut State) {
         r.unread = false;
     }
     (c.count, c.oldest, c.seek, c.line) = (0, None, None, None);
-    c.all = Some(All { sent, beyond });
+    c.all = Some(All { sent, beyond, floor, older: Vec::new(), known: false });
     let took = home::unread_mut(st, &place).map(std::mem::take).unwrap_or(0);
     let within = place.within();
     let work = move |fetch: &dyn crate::client::Fetch| topics::seen(fetch, &origin, &within);
@@ -307,26 +344,43 @@ pub(super) fn read_all(st: &mut State) {
 /// The answer to Mark all read. Told, the channel is read again. Not told, the marks the press
 /// cleared come back, but on a thread a read since has left read, and the line says why.
 fn settled(st: &mut State, place: &Place, failed: Option<WriteError>, oldest: Option<u64>, took: u32) {
-    if failed.is_some()
-        && let Some(n) = home::unread_mut(st, place)
-    {
-        *n += took;
-    }
     let Some(c) = find(st).filter(|c| c.place == *place) else {
+        if failed.is_some()
+            && let Some(n) = home::unread_mut(st, place)
+        {
+            *n += took;
+        }
         return;
     };
     let Some(all) = c.all.take() else {
         return;
     };
+    let failed_before = failed.is_some();
     if let Some(e) = failed {
-        let mut back = 0;
-        for r in c.rows.iter_mut().filter(|r| !r.unread && all.sent.contains(&(r.id, r.last_at))) {
-            r.unread = true;
-            back += 1;
+        // A read that landed since saw the console's count, whole: nothing is put back by hand.
+        if !all.known {
+            for r in c.rows.iter_mut().filter(|r| !r.unread && all.sent.contains(&(r.id, r.last_at))) {
+                r.unread = true;
+                c.count += 1;
+            }
+            for r in c.rows.iter_mut().filter(|r| all.older.contains(&r.id)) {
+                r.unread = true;
+            }
+            c.count += all.beyond;
+            c.oldest = oldest.or_else(|| c.rows.iter().find(|r| r.new_replies()).map(|r| r.id));
         }
-        c.count += back + all.beyond;
-        c.oldest = oldest.or_else(|| c.rows.iter().find(|r| r.new_replies()).map(|r| r.id));
         c.line = Some(e.line());
+    }
+    let count = c.count;
+    // A nav read out now began before the write, and lands with the old count.
+    let busy = home::reading(st);
+    if let Some(c) = find(st) {
+        c.nav_hold = busy;
+    }
+    if failed_before
+        && let Some(n) = home::unread_mut(st, place)
+    {
+        *n = count;
     }
     load(st, None);
 }
