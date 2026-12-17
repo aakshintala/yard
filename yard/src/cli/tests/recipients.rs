@@ -60,7 +60,7 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
     .unwrap();
     let stored = world.store.post(twice.text.parse().unwrap()).unwrap();
     assert_eq!(stored.tags, ["flywheel", "switchyard"]);
-    // One name is the addressee alone, as before.
+    // One name is the addressee and a tag too.
     let one = post(
         &world,
         &[
@@ -69,10 +69,96 @@ fn a_root_to_two_names_opens_one_thread_both_are_subscribed_to() {
     )
     .unwrap();
     let stored = world.store.post(one.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.addressee, "flywheel");
+    assert_eq!(stored.tags, ["flywheel"]);
+}
+
+#[test]
+fn tag_alone_and_mixed_with_to_on_a_root_act_as_to() {
+    let world = World::new("tag-root");
+    let alone = post(
+        &world,
+        &[
+            "--from", "surveyor", "--tag", "flywheel", "--kind", "post", "--text", "hi",
+        ],
+    )
+    .unwrap();
+    let stored = world.store.post(alone.text.parse().unwrap()).unwrap();
     assert_eq!(
-        (stored.addressee.as_str(), stored.tags.len()),
-        ("flywheel", 0)
+        (stored.addressee.as_str(), &stored.tags[..]),
+        ("flywheel", &["flywheel".to_string()][..])
     );
+    let mixed = post(
+        &world,
+        &[
+            "--from",
+            "surveyor",
+            "--to",
+            "flywheel",
+            "--tag",
+            "switchyard",
+            "--kind",
+            "post",
+            "--text",
+            "hi",
+        ],
+    )
+    .unwrap();
+    let stored = world.store.post(mixed.text.parse().unwrap()).unwrap();
+    assert_eq!(stored.tags, ["flywheel", "switchyard"]);
+}
+
+#[test]
+fn a_single_to_of_an_unbudgeted_role_on_a_root_is_refused() {
+    let mut world = World::new("single-budget");
+    world
+        .config
+        .roles
+        .get_or_insert_default()
+        .insert("flywheel".to_string(), crate::config::Role::default());
+    world.store = Store::open(&world.config.database, world.clock.clone())
+        .unwrap()
+        .with_routing(world.config.park_routing());
+    let refused = post(
+        &world,
+        &[
+            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
+        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(refused.contains("max_tokens_per_day"), "{refused}");
+}
+
+#[test]
+fn tag_on_an_answer_is_its_questions_writer() {
+    let world = World::new("tag-answer");
+    let q = post(
+        &world,
+        &[
+            "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "why?",
+        ],
+    )
+    .unwrap()
+    .text;
+    let wrong = post(
+        &world,
+        &[
+            "--from",
+            "flywheel",
+            "--kind",
+            "answer",
+            "--reply-to",
+            &q,
+            "--tag",
+            "owner",
+            "--text",
+            "because",
+        ],
+    )
+    .unwrap_err()
+    .to_string();
+    assert!(wrong.contains("question"), "{wrong}");
 }
 
 #[test]

@@ -1160,7 +1160,7 @@ fn a_question_post_is_scanned_for_plain_text_layout_too() {
 }
 
 #[test]
-fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds() {
+fn a_roles_post_to_a_role_with_no_budget_is_refused_and_the_owners_succeeds() {
     let mut world = World::new("unbudgeted");
     world
         .config
@@ -1180,12 +1180,9 @@ fn a_post_to_a_role_with_no_budget_says_so_on_stderr_and_succeeds() {
             ]
             .concat(),
         )
-        .unwrap();
-    assert_eq!(roles.code, 0);
-    assert_eq!(roles.text, "1");
-    assert_eq!(roles.notes.len(), 1, "{:?}", roles.notes);
-    assert!(roles.notes[0].starts_with("flywheel was not started"));
-    assert!(roles.notes[0].contains("max_tokens_per_day"));
+        .unwrap_err()
+        .to_string();
+    assert!(roles.contains("max_tokens_per_day"), "{roles}");
     let owners = world
         .yard(&[&["post", "--from", "owner", "--to", "flywheel"][..], &note].concat())
         .unwrap();

@@ -87,7 +87,8 @@ pub(super) fn post_command(
         major: *major,
         repos: config.repos.keys().cloned().collect(),
     });
-    let (addressee, tags, deprecated) = recipients(*kind, *reply_to, to, tags)?;
+    let (addressee, tags, deprecated) =
+        recipients(*kind, *reply_to, to, tags, &config.park_routing().roles)?;
     let tags = &tags;
     let new = NewPost {
         sender: from.clone(),
@@ -203,6 +204,7 @@ pub(super) fn recipients(
     reply_to: Option<i64>,
     to: &[String],
     tagged: &[String],
+    roles: &[String],
 ) -> Result<Recipients, CliError> {
     let deprecated = (!tagged.is_empty()).then(|| {
         "--tag is deprecated and will be refused in the next release: \
@@ -222,18 +224,35 @@ pub(super) fn recipients(
     }
     let (addressee, tags) = match kind {
         PostKind::Post if reply_to.is_some() => (None, names),
-        // `--tag` on an answer stays a tag, as it was.
-        PostKind::Answer => match to {
-            [] => (None, tagged.to_vec()),
-            [one] => (Some(one.clone()), tagged.to_vec()),
+        // On an answer `--to` is the question's writer, whether it came as
+        // `--to` or as the deprecated `--tag`.
+        PostKind::Answer => match names.as_slice() {
+            [] => (None, Vec::new()),
+            [one] => (Some(one.clone()), Vec::new()),
             _ => {
                 return Err(CliError::Usage(
                     "an answer goes to its question's writer: give one --to or none".into(),
                 ));
             }
         },
-        _ if to.len() > 1 => (names.first().cloned(), names),
-        _ => (to.first().cloned(), tagged.to_vec()),
+        // A root: every name is an addressee and a tag, except `all` and
+        // names that are no role or owner (a lane, which tags no one),
+        // which stay the addressee alone.
+        _ => {
+            let taggable = names
+                .iter()
+                .all(|name| name == "owner" || roles.contains(name));
+            let tags = if names.len() > 1
+                || (taggable
+                    && reply_to.is_none()
+                    && (kind != PostKind::Alert || names[0] == "owner"))
+            {
+                names.clone()
+            } else {
+                Vec::new()
+            };
+            (names.first().cloned(), tags)
+        }
     };
     Ok((addressee, tags, deprecated))
 }
