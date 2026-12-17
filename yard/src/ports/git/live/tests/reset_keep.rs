@@ -90,3 +90,21 @@ fn a_captured_head_is_fetched_though_the_branch_was_rewritten_since() {
     sandbox.git.reset_keep(&worktree, &after).unwrap();
     assert_eq!(sandbox.git.current_head(&worktree).unwrap(), after);
 }
+
+#[test]
+fn a_captured_head_already_held_is_used_though_the_branch_was_deleted() {
+    let sandbox = Sandbox::new();
+    let (worktree, before, after) = pushed_from_another_clone(&sandbox);
+    // The first check fetches the captured commit.
+    assert!(sandbox.git.is_ancestor(&worktree, &before, &after).unwrap());
+    let other = sandbox.root.join("other");
+    sandbox.run(
+        &other,
+        &["push", "--quiet", "origin", "--delete", "fix/thing"],
+    );
+
+    // The commit is held: the missing branch is not fetched, so not an error.
+    assert!(sandbox.git.is_ancestor(&worktree, &before, &after).unwrap());
+    sandbox.git.reset_keep(&worktree, &after).unwrap();
+    assert_eq!(sandbox.git.current_head(&worktree).unwrap(), after);
+}

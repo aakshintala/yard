@@ -489,22 +489,16 @@ fn a_commit_made_while_the_pr_head_is_fetched_is_not_reset_away() {
     let (ticket, _) = parked_pushed_from_outside(&world);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     world.git.leave_unchanged_for(2);
-    // The first check moves nothing; a commit lands while the second fetches.
-    world.git.move_head_on_ancestor(3, sha("c9"));
+    // A commit lands while the first check fetches.
+    world.git.move_head_on_ancestor(1, sha("c9"));
     adoption_refused(&world, ticket, "moved from c1 to c9");
     assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c9"));
 }
 
-/// The adoption fails after its record was written, saying `why`; the
-/// worktree is at `at`.
-fn adoption_recorded_but_not_moved(world: &World, ticket: TicketId, why: &str, at: &CommitSha) {
-    match adopt(world, ticket) {
-        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
-            assert!(reason.contains(why), "{reason}");
-            assert!(reason.contains("is recorded"), "{reason}");
-        }
-        other => panic!("expected a refusal, got {other:?}"),
-    }
+/// The adoption is refused at the move, saying `why`: the worktree is at
+/// `at`, nothing is recorded and the ticket is still parked.
+fn adoption_refused_at_the_move(world: &World, ticket: TicketId, why: &str, at: &CommitSha) {
+    adoption_refused(world, ticket, why);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     assert_eq!(&world.git.current_head(&worktree).unwrap(), at);
 }
@@ -516,18 +510,18 @@ fn an_edit_made_before_the_reset_is_not_overwritten() {
     // Clean at every read of `changed`, edited before the reset moves it.
     world.git.leave_unchanged_for(3);
     world.git.edit_before_reset_keep();
-    adoption_recorded_but_not_moved(&world, ticket, "overwritten", &sha("c1"));
+    adoption_refused_at_the_move(&world, ticket, "overwritten", &sha("c1"));
 }
 
 #[test]
 fn a_head_that_moves_before_the_reset_is_not_reset_away() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
-    // A commit lands after the check inside the transaction read the head
-    // and before the move reads it again.
+    // A commit lands after the check read the head and before the move
+    // reads it again.
     world.git.leave_unchanged_for(3);
-    world.git.move_head_on_changed(2, sha("c9"));
-    adoption_recorded_but_not_moved(&world, ticket, "moved from c1 to c9", &sha("c9"));
+    world.git.move_head_on_changed(1, sha("c9"));
+    adoption_refused_at_the_move(&world, ticket, "moved from c1 to c9", &sha("c9"));
 }
 
 #[test]
@@ -536,16 +530,48 @@ fn a_head_that_cannot_be_read_after_the_move_puts_the_worktree_back() {
     let (ticket, _) = parked_pushed_from_outside(&world);
     world.git.leave_unchanged_for(3);
     world.git.fail_head_after_reset_keep();
-    adoption_recorded_but_not_moved(&world, ticket, "not read after the move", &sha("c1"));
+    adoption_refused_at_the_move(&world, ticket, "not read after the move", &sha("c1"));
+}
+
+#[test]
+fn a_failing_move_leaves_the_ticket_parked_and_a_second_adopt_succeeds() {
+    let world = World::new();
+    let (ticket, pushed) = parked_pushed_from_outside(&world);
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    world.git.leave_unchanged_for(3);
+    world.git.edit_before_reset_keep();
+    adoption_refused_at_the_move(&world, ticket, "overwritten", &sha("c1"));
+    assert!(
+        !world
+            .store
+            .events(ticket)
+            .unwrap()
+            .iter()
+            .any(|e| e.name == "head.adopted")
+    );
+    // The hook is spent: the same adopt, run again, moves and records.
+    world.git.leave_unchanged_for(3);
+    adopt(&world, ticket).unwrap();
+    assert_eq!(world.git.current_head(&worktree).unwrap(), pushed);
+}
+
+#[test]
+fn a_record_refused_after_the_move_puts_the_worktree_back() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    // A commit lands after the move, while the transaction's check fetches.
+    world.git.leave_unchanged_for(3);
+    world.git.move_head_on_ancestor(3, sha("c9"));
+    adoption_refused_at_the_move(&world, ticket, "moved from c2 to c9", &sha("c1"));
 }
 
 #[test]
 fn a_worktree_edited_before_the_reset_is_not_moved() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
-    // Clean at both checks, dirty when the move reads it again.
-    world.git.leave_unchanged_for(2);
-    adoption_recorded_but_not_moved(&world, ticket, "uncommitted changes", &sha("c1"));
+    // Clean at the first check, dirty when the move reads it.
+    world.git.leave_unchanged_for(1);
+    adoption_refused_at_the_move(&world, ticket, "uncommitted changes", &sha("c1"));
 }
 
 #[test]

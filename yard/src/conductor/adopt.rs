@@ -15,14 +15,14 @@ use crate::types::{CommitSha, TicketId};
 /// Adopt the PR's head on GitHub as the ticket's pushed head and let the
 /// ticket run again. Allowed only when the last record is a `head_moved`
 /// park, the worktree is clean and is at that head, or is moved to it
-/// after the record is written (see [`check`] and [`move_worktree`]), and the head descends from the last pushed commit, or, with `rewritten`, does not: a
+/// before the record is written, while the ticket is parked (see [`check`] and [`move_worktree`]), and the head descends from the last pushed commit, or, with `rewritten`, does not: a
 /// branch whose history was rewritten after review. `rewritten` permits a
 /// rewrite and claims none: a head that descends adopts as without it, and
 /// `head.adopted` records `rewritten: false`. Appends `head.adopted` and
 /// `unparked` in one transaction and returns both rows; a condition that does
 /// not hold fails with [`StoreError::Refused`] naming it, and writes and moves
-/// nothing. If the move after the record fails, the record stands and the
-/// refusal says so.
+/// nothing. If the move fails the ticket stays parked and adopt can be run
+/// again; if the record is refused after the move, the worktree is put back.
 pub fn adopt(
     store: &Store,
     git: &dyn Git,
@@ -57,6 +57,9 @@ pub fn adopt(
         return Err(refused("the note is blank".to_string()));
     }
     let repo = store.ticket(ticket)?.repo;
+    // The worktree's host is asked first: a host that is down is reported
+    // before GitHub is read.
+    git.current_head(worktree)?;
     // GitHub's head is read once: every later step uses this commit, never
     // the branch name.
     let shown = github.fetch_pr(&repo, pr)?.head;
@@ -73,10 +76,16 @@ pub fn adopt(
     .to_row()
     .map_err(StoreError::Json)?;
     let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
+    // The worktree moves first, while the ticket is still parked and no lane
+    // writes it. If the move fails the ticket stays parked, so adopt can be
+    // run again.
+    if head != shown {
+        move_worktree(git, worktree, &head, &shown).map_err(refused)?;
+    }
     // The park read above must still be the last record: anything appended
     // since, an unpark or another pass's work, refuses the adoption.
     // The worktree is read again inside that transaction, so an edit or a
-    // commit since the first read refuses the adoption too.
+    // commit since the move refuses the adoption too.
     let unchanged = |rows: &[EventRow]| {
         match rows.last() {
             Some(row) if Some(row.seq) == last => {}
@@ -87,24 +96,29 @@ pub fn adopt(
             }
         }
         match check() {
-            Ok(again) if again.head == head && again.descends == descends => Ok(()),
+            Ok(again) if again.head == shown && again.descends == descends => Ok(()),
             Ok(again) => Err(format!(
-                "the worktree's head changed from {head} to {} while the adoption was checked",
+                "the worktree's head changed from {shown} to {} while the adoption was checked",
                 again.head
             )),
             Err(ConductorError::Store(StoreError::Refused { reason, .. })) => Err(reason),
             Err(other) => Err(other.to_string()),
         }
     };
-    let rows = store.append_events_if(ticket, unchanged, &[adopted, unparked])?;
-    if head != shown {
-        move_worktree(git, worktree, &head, &shown).map_err(|reason| {
-            refused(format!(
-                "the adoption is recorded, but the worktree was not moved to {shown}: {reason}"
-            ))
-        })?;
+    match store.append_events_if(ticket, unchanged, &[adopted, unparked]) {
+        Ok(rows) => Ok(rows),
+        Err(error) => {
+            // Nothing was recorded: put the worktree back where it was.
+            if head != shown
+                && let Err(e) = git.reset_keep(worktree, &head)
+            {
+                return Err(refused(format!(
+                    "{error}, and the worktree could not be put back at {head}: {e}"
+                )));
+            }
+            Err(error.into())
+        }
     }
-    Ok(rows)
 }
 
 /// Whether the record's last row, past any `park.moved`, is a `head_moved`
@@ -179,16 +193,14 @@ fn check(
     Ok(Checked { head, descends })
 }
 
-/// Move the worktree from `head` to `shown`, after the adoption is recorded.
+/// Move the worktree from `head` to `shown`, before the adoption is recorded.
 /// Right before the reset it reads the head and the worktree again and moves
 /// nothing if the head is not `head` or the worktree is not clean. The reset
 /// is `Git::reset_keep`, which also refuses where it would overwrite an edit.
 /// A commit or an edit in the instant between that recheck and the reset is
-/// accepted: the lane was parked, so no job writes the worktree, and the next
-/// pass sees the head. The `unparked` record is already written, so a pass
-/// may start the lane while this runs: that window is accepted too (D-914-1),
-/// and the recheck above refuses when a commit or an edit came first. If the head is not `shown` after the reset, the
-/// worktree is put back at `head`.
+/// accepted: the ticket is still parked, so no job writes the worktree. If
+/// the head is not `shown` after the reset, or cannot be read, the worktree
+/// is put back at `head`.
 fn move_worktree(
     git: &dyn Git,
     worktree: &Worktree,

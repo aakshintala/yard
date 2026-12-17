@@ -1605,3 +1605,7 @@
 1599 yard/src/worker/protocol.rs
 # t-914 adopt from another clone
 1914 yard/src/worker/runner.rs
+# t-914 adopt moves the worktree before it records
+1558 yard/src/ports/git/live/port.rs
+# t-914 adopt moves the worktree before it records
+1571 yard/tests/end_to_end/adoption_and_notes.rs
