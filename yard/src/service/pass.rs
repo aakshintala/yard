@@ -19,7 +19,9 @@ use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
 
 use gate::Gated;
+mod settings;
 use hold::HoldMerges;
+use settings::Settings;
 
 use super::*;
 
@@ -84,7 +86,8 @@ pub fn run_pass_on(
         pass: Some((ports.store, ticket)),
         red_main_holds: &red_main_holds,
     };
-    let repo = ports.store.ticket(ticket)?.repo;
+    let row = ports.store.ticket(ticket)?;
+    let repo = row.repo.clone();
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
         gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
@@ -128,6 +131,17 @@ pub fn run_pass_on(
         spend_factor: config.limits.spend_factor,
         paused: &paused,
     };
+    // The hosts this ticket may be marked for, as `yard ticket mark` reads
+    // them, for a diagnosis that names one (review-rounds.md, section 2c).
+    // They depend on which workers are connected and what each lists, which
+    // change during a pass, so they are read again on every use.
+    let hosts = Settings {
+        config,
+        live,
+        shared,
+        row: &row,
+    };
+    let read_hosts = || hosts.read();
     let started = Arc::new(config.clone());
     let now = Fresh::new(live, ports.store, started.clone());
     let fresh = || now.get();
@@ -142,6 +156,7 @@ pub fn run_pass_on(
         repo: repo.clone(),
         config: started.clone(),
         fresh: live.is_some().then_some(&fresh),
+        hosts: Some(&read_hosts),
     };
     conductor.run(ticket)
 }

@@ -47,6 +47,7 @@ channel "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 428 12 bg=#e0e0e0 ink=#808080
 channel-list "" 300 77 460 582 bg=#e0e0e0 ink=#202020
 - "2 Dec" 515 455 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 515 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 326 487 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 354 479 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 396 483 55 12 bg=#e0e0e0 ink=#806000
@@ -54,6 +55,7 @@ channel-list "" 300 77 460 582 bg=#e0e0e0 ink=#202020
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 354 503 390 40 bg=#e0e0e0 ink=#202020
 - "2 replies" 354 549 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 13:00" 426 549 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 605 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 316 579 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 326 587 8 12 bg=#e0e0e0 ink=#202020
 - "You" 354 579 24 20 bg=#e0e0e0 ink=#202020
@@ -73,11 +75,14 @@ thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 884 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 1133 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 1179 46 5 12 bg=#e0e0e0 ink=#806000
+thread-rail "" 1093 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1139 46 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 1151 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 760 76 440 560 bg=#e0e0e0 ink=#202020
 thread-top "" 776 -1736 408 16 empty
 - "Wed 2 Dec 2026" 936 -1708 88 12 empty
+- "Reply" 761 -1658 29 12 empty
 mark-owner "" 776 -1680 28 28 empty
 - "Y" 786 -1672 8 12 empty
 - "You" 814 -1680 24 20 empty
@@ -85,6 +90,7 @@ mark-owner "" 776 -1680 28 28 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 814 -1658 370 45 empty
 tick-10 "" 983 -1627 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 776 -1607 408 12 empty
+- "Reply" 799 -1132 29 12 empty
 - "Design" 814 -1579 43 20 empty
 - "11:14" 863 -1575 24 12 empty
 - "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 814 -1557 370 90 empty
@@ -94,6 +100,7 @@ tick-10 "" 983 -1627 8 8 empty label="Picked up by Surveyor, 11:10"
 - "PDF" 824 -692 35 22 empty
 - "rollout-plan.pdf" 869 -691 95 20 empty
 - "182.0 KB" 974 -687 46 12 empty
+- "Reply" 799 -618 29 12 empty
 mark-owner "" 776 -650 28 28 empty
 - "Y" 786 -642 8 12 empty
 - "You" 814 -650 24 20 empty
@@ -103,6 +110,7 @@ tick-13 "" 1031 -620 8 8 empty label="Picked up by Design, 11:21\nPicked up by S
 - "HTML" 824 -593 46 22 empty
 - "timeline.html" 880 -592 78 20 empty
 - "6.1 KB" 968 -588 31 12 empty
+- "Reply" 799 -343 29 12 empty
 - "Design" 814 -551 43 20 empty
 - "11:40" 863 -547 26 12 empty
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 814 -529 370 45 empty
@@ -128,13 +136,16 @@ tick-13 "" 1031 -620 8 8 empty label="Picked up by Design, 11:21\nPicked up by S
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 846 -237 338 22 empty
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 827 -190 1037 20 empty
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 814 -134 370 22 empty
+- "Reply" 799 -77 29 12 empty
 - "Flywheel" 814 -100 56 20 empty
 - "11:52" 876 -96 25 12 empty
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 814 -78 370 45 empty
+- "Reply" 799 13 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Switchyard" 814 -21 69 20 empty
 - "11:58" 889 -17 25 12 empty
 - "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 814 1 370 67 bg=#e0e0e0 ink=#202020
 - "Coordinator reviewed the change and is holding the merge for your answer." 776 74 408 12 bg=#e0e0e0 ink=#808080
+- "Reply" 799 352 29 12 bg=#e0e0e0 ink=#806000
 - "Design" 814 102 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 863 106 28 12 bg=#e0e0e0 ink=#808080
 question-18 "" 814 124 370 500 bg=#e0e0e0 ink=#202020
@@ -161,4 +172,4 @@ send "" 1136 746 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 - "open it" 877 -1296 45 23 empty label="open it"
 - "https://example.com/pull/118" 901 -134 190 23 empty label="https://example.com/pull/118"
 - "https://example.com/notes" 901 46 178 23 bg=#e0e0e0 ink=#606060 label="https://example.com/notes"
-- "#12" 1112 46 23 23 bg=#e0e0e0 ink=#e0e0e0 label="#12"
+- "#12" 1112 46 23 23 bg=#e0e0e0 ink=#202020 label="#12"

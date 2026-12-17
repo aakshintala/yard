@@ -127,6 +127,7 @@ impl World {
     fn try_run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Report, String> {
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
             store: &self.store,
             github: &self.github,
             jobs,
@@ -1260,6 +1261,7 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         })

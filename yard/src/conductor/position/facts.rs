@@ -84,6 +84,15 @@ pub struct Facts {
     /// The CI job that proves the fix: the diagnosis's `ci_job`, or the one
     /// a role named with `yard unpark --ci-job` since.
     pub ci_job: Option<String>,
+    /// The last diagnosis named a host whose local check proves the fix,
+    /// and the ticket could not be marked for it: why, as the `no_ci_job`
+    /// park at `diagnose` says it (review-rounds.md, section 2c).
+    pub host_refused: Option<String>,
+    /// The host the last diagnosis named and the ticket was marked for: its
+    /// local check is the proof, so the check runs only while the ticket is
+    /// still marked for it (review-rounds.md, section 2c). A role's
+    /// `--ci-job` or `--waive-proof` ends it.
+    pub proof_host: Option<String>,
     /// The newest commit on the branch: the build's, then each fix's or
     /// main merge's.
     pub head: Option<CommitSha>,
@@ -392,6 +401,9 @@ pub struct Facts {
     /// answer recorded: the request may have been taken, so it is not sent
     /// again.
     pub flake_asked: Option<CommitSha>,
+    /// The runs past their first attempt on `flake_asked` when it was asked:
+    /// only an attempt newer than these is the flake rerun.
+    pub flake_asked_runs: Option<Vec<RunAttempt>>,
 }
 
 /// A CI failure that stood on `commit` after wait_ci's own rerun.
