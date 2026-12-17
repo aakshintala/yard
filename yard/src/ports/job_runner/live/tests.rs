@@ -2707,12 +2707,9 @@ fn a_review_skips_an_entry_of_the_builds_family_and_takes_the_next() {
     let pick = JobRunner::pick(&runner, &spec).unwrap();
     let chosen = pick.chosen.unwrap();
     assert_eq!(
-        (chosen.model.as_str(), chosen.provider.as_str()),
-        ("b-1", "p-b")
+        (&*chosen.model, &*chosen.provider, chosen.harness.as_deref()),
+        ("b-1", "p-b", Some("claude"))
     );
-    // The pick names the harness that serves its entry, for the job's row
-    // (t-932).
-    assert_eq!(chosen.harness.as_deref(), Some("claude"));
     assert_eq!(
         pick.skipped,
         [("a-1".to_string(), "family a wrote the change".to_string())]
