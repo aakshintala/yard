@@ -526,13 +526,6 @@ impl Config {
             .and_then(|console| console.start_command.as_deref())
     }
 
-    /// `[console] idle_close_days`, or its default with no console.
-    pub fn idle_close_days(&self) -> u32 {
-        self.console
-            .as_ref()
-            .map_or_else(idle_close_days, |console| console.idle_close_days)
-    }
-
     /// The settings of role `name`: its table, or the defaults.
     pub fn role(&self, name: &str) -> Role {
         let table = self.roles.as_ref().and_then(|roles| roles.get(name));

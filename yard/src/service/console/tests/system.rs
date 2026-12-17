@@ -874,7 +874,7 @@ fn api_system_gives_the_run_the_hosts_their_waits_and_a_silent_role() {
         .new_post(&crate::store::NewPost {
             sender: "owner".to_string(),
             addressee: Some("surveyor".to_string()),
-            kind: crate::store::PostKind::Note,
+            kind: crate::store::PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "look at the lanes".to_string(),
@@ -1227,6 +1227,7 @@ fn api_system_gives_the_model_measures_of_the_last_7_days() {
         model: "b".to_string(),
         family: "f".to_string(),
         provider: "p2".to_string(),
+        harness: None,
     };
     world
         .store
