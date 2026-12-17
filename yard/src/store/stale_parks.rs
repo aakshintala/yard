@@ -302,6 +302,33 @@ mod tests {
         assert!(alerts(&store).is_empty(), "none again at 8 hours");
     }
 
+    /// A park thread of old stays usable (t-697): the taker's post in it
+    /// restarts the clock.
+    #[test]
+    fn a_post_from_the_taker_in_an_old_park_thread_restarts_the_clock() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let topic = store
+            .old_park_thread(id, "flywheel", &[], "parked")
+            .unwrap();
+        store.waiter_opened("flywheel", None).unwrap();
+        clock.advance(HOUR * 3);
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: Some(id),
+                reply_to: Some(topic),
+                body: "looking at the log".into(),
+            })
+            .unwrap();
+        clock.advance(HOUR);
+        assert!(alerts(&store).is_empty(), "the taker posted at 3 hours");
+        clock.advance(HOUR * 3);
+        assert_eq!(alerts(&store).len(), 1, "4 hours after its post");
+    }
+
     #[test]
     fn a_taker_with_no_waiter_is_reported_after_thirty_minutes() {
         let (store, clock) = store();
@@ -697,6 +724,29 @@ mod tests {
             .append_event(id, "note", &json!({"by": "flywheel"}))
             .unwrap();
         assert!(open_alert(&store, topic).is_none(), "the taker acted");
+        assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
+    }
+
+    #[test]
+    fn a_taker_post_in_an_old_park_threads_alert_millisecond_resolves_it() {
+        let (store, clock) = store();
+        let (id, _) = parked(&store);
+        let topic = store
+            .old_park_thread(id, "flywheel", &[], "parked")
+            .unwrap();
+        clock.advance(MINUTE * 30);
+        assert_eq!(alerts(&store).len(), 1, "the alert fired");
+        store
+            .new_post(&NewPost {
+                sender: "flywheel".into(),
+                addressee: None,
+                kind: PostKind::Post,
+                ticket: Some(id),
+                reply_to: Some(topic),
+                body: "looking at the log".into(),
+            })
+            .unwrap();
+        assert!(open_alert(&store, topic).is_none(), "the taker posted");
         assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
     }
 

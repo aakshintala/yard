@@ -624,6 +624,28 @@ impl Store {
                 YARDD,
             )?;
         }
+        // A park moved to a role: its notice is no thread's post, so the
+        // move wakes the new taker, on the stop it now holds.
+        if event.name == super::parks::PARK_MOVED
+            && let Some(taker) = event.payload["to"].as_str()
+            && self.activating(taker).is_some()
+        {
+            let stop: Option<i64> = self.conn.query_row(
+                "SELECT MAX(seq) FROM events
+                 WHERE ticket_id = ?1 AND name IN ('parked', 'spend.stopped')",
+                [event.ticket.0],
+                |row| row.get(0),
+            )?;
+            if let Some(seq) = stop {
+                self.queue_activation(
+                    taker,
+                    Subject::of(SubjectKind::Park, Some(seq)),
+                    Some(event.ticket),
+                    false,
+                    YARDD,
+                )?;
+            }
+        }
         for (role, activating) in &self.routing.activating {
             let woken = activating.wake_on.iter().any(|written| {
                 WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, Some(event), None))

@@ -3,11 +3,46 @@ use serde_json::json;
 use super::*;
 use crate::store::cards::Card;
 use crate::store::testing::{store, ticket};
-use crate::store::{NewPost, OWNER};
+use crate::store::{NewPost, OWNER, ParkRouting};
 
 fn park(store: &Store, id: TicketId, reason: &str, seen: &str) -> EventRow {
     let payload = json!({"step": "build", "reason": reason, "seen": seen, "logs": []});
     store.append_event(id, "parked", &payload).unwrap()
+}
+
+#[test]
+fn a_park_moved_to_an_activating_role_wakes_it_with_no_thread() {
+    let (store, _) = store();
+    let mut routing = ParkRouting::default();
+    routing.activating.insert(
+        "switchyard".to_string(),
+        crate::store::Activating {
+            wake_on: Vec::new(),
+            max_parallel: 4,
+            max_minutes: 60,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = store.with_routing(routing);
+    let id = ticket(&store, "Fix the socket path", &[]).id;
+    park(&store, id, "ci_failed", "ci red");
+    let woken = |store: &Store| -> i64 {
+        store
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM activations WHERE role = 'switchyard' AND subject_kind = 'park'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(woken(&store), 0, "a stop for another taker wakes it not");
+    store
+        .move_park(id, "switchyard", "flywheel", "a design call", || Ok(()))
+        .unwrap();
+    assert_eq!(woken(&store), 1, "the move wakes the new taker once");
 }
 
 #[test]

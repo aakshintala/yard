@@ -1598,3 +1598,7 @@
 1951 app/src/ui_tests.rs
 # t-697: Needs you lists the parks the owner takes, after the merge of main
 1955 yard/src/service/console/topics.rs
+# t-697: a moved park wakes its new taker, with its test
+1505 yard/src/store/parks/tests.rs
+# t-697: a park moved to a role wakes it
+1722 yard/src/store/activations.rs
