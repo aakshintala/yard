@@ -217,6 +217,8 @@ pub struct State {
     spare_zoom: StageZoom,
     /// The swipe Needs you's rows bind to while no Needs you is drawn.
     spare_swipe: rune_kit::SwipeState<u64>,
+    /// Needs you's Dismiss writes: kept here so a write outlives the screen that sent it.
+    dismissals: needs::Writes,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -299,6 +301,7 @@ impl State {
             measure: None,
             spare_zoom: StageZoom::default(),
             spare_swipe: Default::default(),
+            dismissals: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,

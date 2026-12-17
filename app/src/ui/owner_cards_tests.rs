@@ -229,6 +229,39 @@ fn a_dismiss_out_reads_dismissing_and_a_second_tap_sends_nothing() {
     assert_eq!(sent(&fake, "/api/needs-you/dismiss").len(), 1);
 }
 
+/// The thread as the console writes it once the owner dismissed it.
+fn dismissed_event(t: &mut Value) {
+    let mut event = t["posts"][0].clone();
+    event["id"] = 99.into();
+    event["sender"] = "owner".into();
+    event["kind"] = "event".into();
+    event["text"] = DISMISSED.into();
+    t["posts"].as_array_mut().unwrap().push(event);
+}
+
+#[test]
+fn a_read_that_shows_the_dismissal_before_the_write_answers_keeps_dismissing_and_a_refusal() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, TALL);
+    fake.hold_writes();
+    rt.click("dismiss-60");
+    until(&mut rt, |_| {
+        sent(&fake, "/api/needs-you/dismiss").len() == 1
+    });
+    serve(&fake, dismissed_event);
+    rt.update(|st, _| super::super::thread::refresh(st, 60));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if !t.reading),
+    );
+    assert!(shows(&rt, "Dismissing"), "{:?}", texts(&rt));
+    assert!(!shows(&rt, "Dismissed"), "yardd has not answered");
+    fake.answer_writes(400, r#"{"ok":false,"error":"down"}"#);
+    fake.release_writes();
+    until(&mut rt, settled);
+    assert!(shows(&rt, "Not sent"), "{:?}", texts(&rt));
+}
+
 #[test]
 fn ask_a_role_opens_its_page_with_the_cards_first_line_quoted() {
     let fake = Arc::new(Fake::console());

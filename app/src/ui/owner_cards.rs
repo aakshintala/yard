@@ -112,10 +112,13 @@ pub(super) fn header(t: &Thread, p: &Post, k: &Kit) -> Option<El> {
             .color(c)
             .key(key.clone())
     };
-    if dismissed(th) || t.owner.dismiss == Header::Done {
+    // A write out or refused outranks what a read of the thread shows: the event can land in
+    // the thread before the write's answer does, and the answer may be a refusal.
+    let pending = matches!(t.owner.dismiss, Header::Sending | Header::Failed(_));
+    if !pending && (dismissed(th) || t.owner.dismiss == Header::Done) {
         return Some(words("Dismissed", k.c.text_faint));
     }
-    if !owed(th) {
+    if !pending && !owed(th) {
         return None;
     }
     let id = th.id;

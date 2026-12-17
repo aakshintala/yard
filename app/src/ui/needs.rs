@@ -38,13 +38,11 @@ impl Needs {
     }
 }
 
-/// Needs you's Dismiss: the row swiped open, Select's chosen rows, the write out and what it
-/// came to.
-#[derive(Default)]
-pub struct Dismissing {
-    /// Select is on: circles on the alerts' rows, and the bar with "Dismiss <n>".
-    selecting: bool,
-    chosen: Vec<u64>,
+/// The writes of Needs you's Dismiss, kept in `State` so they outlive the screen that sent
+/// them: leaving Needs you and opening it again finds the write still out, and its answer lands.
+/// Each screen draws its own copy of them (`Dismissing::writes`), made by [`sync`].
+#[derive(Default, Clone, PartialEq)]
+pub struct Writes {
     /// The topics whose write is out, and whether Select's bar sent it.
     sending: Vec<u64>,
     batch: bool,
@@ -54,20 +52,48 @@ pub struct Dismissing {
     left: Vec<u64>,
     /// Each swiped row's refusal, under its title until the next action on that row.
     row_lines: Vec<(u64, String)>,
-    /// The rows of a write out or showing "Dismissed", as drawn when it was sent, with their
-    /// place in the list: a read that lands in between no longer holds them, and they stay.
+    /// The rows of a write out, showing "Dismissed" or chosen in Select, as drawn when sent, with
+    /// their place in the list: a read that lands in between no longer holds them, and they stay
+    /// until none of those is true.
     held: Vec<(usize, Owed)>,
+}
+
+/// Needs you's Dismiss on one screen: the row swiped open, Select's chosen rows and bar, and the
+/// writes as they were at the last [`sync`].
+#[derive(Default)]
+pub struct Dismissing {
+    /// Select is on: circles on the alerts' rows, and the bar with "Dismiss <n>".
+    selecting: bool,
+    chosen: Vec<u64>,
     /// Select's refusal, over the bar's buttons.
     bar_line: Option<String>,
     /// The row swiped open.
     swipe: SwipeState<u64>,
     /// The row a trackpad's sideways gesture is over, and how far it has moved.
     wheel: Option<(u64, f32)>,
+    writes: Writes,
+}
+
+/// Gives every Needs you drawn the writes `State` holds.
+pub(super) fn sync(st: &mut State) {
+    let writes = &st.dismissals;
+    for (_, s) in &mut st.screens {
+        let d = match s {
+            Screen::Needs(n) => &mut n.dismiss,
+            Screen::Home(h) => &mut h.dismiss,
+            _ => continue,
+        };
+        if d.writes != *writes {
+            d.writes = writes.clone();
+        }
+    }
 }
 
 /// Home's read has landed: an open Needs you list shows it, and forgets the rows that left.
 pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
     let held = |id: &u64| owed.iter().any(|t| t.id == *id);
+    st.dismissals.left.retain(held);
+    let sending = st.dismissals.sending.clone();
     for (_, s) in &mut st.screens {
         let d = match s {
             Screen::Needs(n) => {
@@ -78,10 +104,9 @@ pub(super) fn land(st: &mut State, owed: &[Owed], nav: &Nav) {
             Screen::Home(h) => &mut h.dismiss,
             _ => continue,
         };
-        d.left.retain(held);
-        let sending = d.sending.clone();
         d.chosen.retain(|id| held(id) || sending.contains(id));
     }
+    sync(st);
 }
 
 /// Answers a role recorded in the owner's name wait in Settings > Answers, where the confirm card is
@@ -158,90 +183,119 @@ fn swipe(st: &mut State) -> &mut SwipeState<u64> {
 }
 
 /// Dismisses `topics` in one write. Each row shows "Dismissing…" while it is out (on the bar
-/// when Select sent it), "Dismissed" once yardd takes it, or the refusal. The answer lands on
-/// the screen that sent it.
+/// when Select sent it), "Dismissed" once yardd takes it, or the refusal. The write and its
+/// answer are `State`'s, so the answer lands whichever Needs you is drawn by then.
 fn dismiss(st: &mut State, topics: Vec<u64>, batch: bool) {
     let Some(screen) = dismissing_id(st) else {
         return;
     };
-    let owed = owed_on(st, screen);
-    let Some(d) = dismissing_at(st, screen).filter(|d| d.sending.is_empty()) else {
-        return;
-    };
-    if topics.is_empty() {
+    if topics.is_empty() || !idle(st) {
         return;
     }
-    d.sending = topics.clone();
-    d.batch = batch;
-    d.bar_line = None;
-    d.row_lines.retain(|(id, _)| !topics.contains(id));
-    d.held = owed
-        .into_iter()
-        .enumerate()
-        .filter(|(_, t)| topics.contains(&t.id))
-        .collect();
+    let owed = owed_on(st, screen);
+    let w = &mut st.dismissals;
+    let on_screen = drawn(&owed, &w.held);
+    w.sending = topics.clone();
+    w.batch = batch;
+    w.row_lines.retain(|(id, _)| !topics.contains(id));
+    for (at, t) in on_screen.into_iter().enumerate() {
+        if topics.contains(&t.id) && !w.held.iter().any(|(_, h)| h.id == t.id) {
+            w.held.push((at, t));
+        }
+    }
+    if let Some(d) = dismissing_at(st, screen) {
+        d.bar_line = None;
+    }
     let land: Land = Arc::new(move |st, answer| {
         let until = st.clock + SHOWN;
-        let Some(d) = dismissing_at(st, screen) else {
-            return;
-        };
-        let sent = std::mem::take(&mut d.sending);
+        let w = &mut st.dismissals;
+        let sent = std::mem::take(&mut w.sending);
         match answer {
             Ok(_) => {
-                d.chosen.retain(|id| !sent.contains(id));
-                d.shown.extend(sent.iter().map(|id| (*id, until)));
+                w.shown.extend(sent.iter().map(|id| (*id, until)));
+                for (_, s) in &mut st.screens {
+                    if let Screen::Needs(Needs { dismiss: d, .. })
+                    | Screen::Home(Home { dismiss: d, .. }) = s
+                    {
+                        d.chosen.retain(|id| !sent.contains(id));
+                    }
+                }
             }
-            Err(e) if d.batch => d.bar_line = Some(e.line()),
-            Err(e) => d.row_lines.extend(sent.first().map(|id| (*id, e.line()))),
+            // Select's bar is gone with its screen: its rows read "Dismiss" again.
+            Err(e) if w.batch => {
+                if let Some(d) = dismissing_at(st, screen) {
+                    d.bar_line = Some(e.line());
+                }
+            }
+            Err(e) => w.row_lines.extend(sent.first().map(|id| (*id, e.line()))),
         }
+        sync(st);
     });
+    sync(st);
     owner_cards::send(st, topics, land, false);
 }
 
 /// Each frame: a row whose second of "Dismissed" is over leaves, Select ends once none is left
 /// showing, and Home reads again so the list follows yardd.
 pub(super) fn tick(st: &mut State, now: f64, tx: &mut Tx) -> bool {
-    let mut left = false;
-    for (_, s) in &mut st.screens {
-        let d = match s {
-            Screen::Needs(n) => &mut n.dismiss,
-            Screen::Home(h) => &mut h.dismiss,
-            _ => continue,
-        };
-        let held = d.shown.len();
-        let (over, on): (Vec<_>, Vec<_>) = d.shown.iter().partition(|(_, at)| *at <= now);
-        d.left.extend(over.iter().map(|(id, _)| *id));
-        d.shown = on;
-        let (sending, shown) = (&d.sending, &d.shown);
-        d.held
-            .retain(|(_, t)| sending.contains(&t.id) || shown.iter().any(|(s, _)| *s == t.id));
-        if d.shown.len() == held {
-            if let Some(at) = d.shown.iter().map(|(_, at)| *at).reduce(f64::min) {
-                tx.wake_at(at);
+    let chosen: Vec<u64> = st
+        .screens
+        .iter()
+        .flat_map(|(_, s)| match s {
+            Screen::Needs(n) => n.dismiss.chosen.clone(),
+            Screen::Home(h) => h.dismiss.chosen.clone(),
+            _ => Vec::new(),
+        })
+        .collect();
+    let w = &mut st.dismissals;
+    let before = w.shown.len();
+    let (over, on): (Vec<_>, Vec<_>) = std::mem::take(&mut w.shown)
+        .into_iter()
+        .partition(|(_, at)| *at <= now);
+    w.left.extend(over.iter().map(|(id, _)| *id));
+    w.shown = on;
+    let (sending, shown) = (&w.sending, &w.shown);
+    w.held.retain(|(_, t)| {
+        sending.contains(&t.id) || chosen.contains(&t.id) || shown.iter().any(|(s, _)| *s == t.id)
+    });
+    // The next row's second is still running when an earlier one ends.
+    if let Some(at) = w.shown.iter().map(|(_, at)| *at).reduce(f64::min) {
+        tx.wake_at(at);
+    }
+    let left = w.shown.len() != before;
+    if left && w.shown.is_empty() && w.sending.is_empty() {
+        for (_, s) in &mut st.screens {
+            if let Screen::Needs(Needs { dismiss: d, .. }) | Screen::Home(Home { dismiss: d, .. }) = s
+            {
+                d.selecting = false;
+                d.bar_line = None;
             }
-            continue;
-        }
-        left = true;
-        if d.shown.is_empty() && d.sending.is_empty() {
-            d.selecting = false;
-            d.bar_line = None;
         }
     }
+    sync(st);
     if left {
         home::refresh(st);
     }
     left
 }
 
+/// No write is out.
+fn idle(st: &State) -> bool {
+    st.dismissals.sending.is_empty()
+}
+
 /// A write is out: Select's mode and its choice stay as they are until it answers, so a refusal
 /// leaves the same rows to retry (D-843-1 (3)).
 fn locked(d: &Dismissing) -> bool {
-    !d.sending.is_empty()
+    !d.writes.sending.is_empty()
 }
 
 fn select(on: bool) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
-        let Some(d) = dismissing(st).filter(|d| !locked(d)) else {
+        if !idle(st) {
+            return;
+        }
+        let Some(d) = dismissing(st) else {
             return;
         };
         d.selecting = on;
@@ -252,7 +306,10 @@ fn select(on: bool) -> impl Fn(&mut State) + 'static {
 }
 
 fn choose(st: &mut State, id: u64) {
-    let Some(d) = dismissing(st).filter(|d| !locked(d)) else {
+    if !idle(st) {
+        return;
+    }
+    let Some(d) = dismissing(st) else {
         return;
     };
     match d.chosen.iter().position(|c| *c == id) {
@@ -263,19 +320,23 @@ fn choose(st: &mut State, id: u64) {
 
 /// The rows Select can choose: the alerts that have not left or been dismissed.
 fn choosable(owed: &[Owed], d: &Dismissing) -> Vec<u64> {
-    owed.iter()
+    drawn(owed, &d.writes.held)
+        .iter()
         .filter(|t| t.alert() && !gone(d, t.id))
         .map(|t| t.id)
         .collect()
 }
 
 fn gone(d: &Dismissing, id: u64) -> bool {
-    d.left.contains(&id) || d.shown.iter().any(|(s, _)| *s == id)
+    d.writes.left.contains(&id) || d.writes.shown.iter().any(|(s, _)| *s == id)
 }
 
 fn select_all(owed: Vec<u64>) -> impl Fn(&mut State) + 'static {
     move |st: &mut State| {
-        if let Some(d) = dismissing(st).filter(|d| !locked(d)) {
+        if !idle(st) {
+            return;
+        }
+        if let Some(d) = dismissing(st) {
             d.chosen = owed.clone();
         }
     }
@@ -298,13 +359,14 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent) -> bool {
         return false;
     };
     let sideways = ev.dx.abs() > ev.dy.abs();
-    match (ev.phase, &mut d.wheel) {
+    let mut opened = false;
+    let handled = match (ev.phase, &mut d.wheel) {
         (GesturePhase::Ended, _) => {
             let Some((_, moved)) = d.wheel.take().filter(|(row, _)| *row == id) else {
                 return false;
             };
             if moved <= -REVEAL {
-                d.row_lines.retain(|(row, _)| *row != id);
+                opened = true;
                 let width = d.swipe.config().action_width;
                 let side = SwipeSide::Trailing;
                 drop(d.swipe.step(SwipeEvent::Open { id, side, width }));
@@ -325,7 +387,12 @@ fn wheel(st: &mut State, id: u64, ev: WheelEvent) -> bool {
             d.wheel = None;
             false
         }
+    };
+    if opened {
+        st.dismissals.row_lines.retain(|(row, _)| *row != id);
+        sync(st);
     }
+    handled
 }
 
 /// Select's circle: empty, or filled with a tick when chosen.
@@ -345,10 +412,10 @@ fn circle(on: bool, k: &Kit) -> El {
 /// and any other dimmed and inert (D-843-1 (4)); "Dismissed" for its second once yardd took it.
 fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
     let id = t.id;
-    if d.left.contains(&id) {
+    if d.writes.left.contains(&id) {
         return None;
     }
-    if d.shown.iter().any(|(s, _)| *s == id) {
+    if d.writes.shown.iter().any(|(s, _)| *s == id) {
         return Some(
             row()
                 .key(format!("dismissed-{id}"))
@@ -383,8 +450,9 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
         return Some(home::owed_row(t, nav, k));
     }
     let line = match () {
-        _ if d.sending.contains(&id) => Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint)),
+        _ if d.writes.sending.contains(&id) => Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint)),
         _ => d
+            .writes
             .row_lines
             .iter()
             .find(|(row, _)| *row == id)
@@ -408,7 +476,7 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
         .trailing(
             SwipeAction::new("dismiss", "Dismiss")
                 .danger()
-                .disabled(!d.sending.is_empty())
+                .disabled(locked(d))
                 .on_trigger(move |st: &mut State| dismiss(st, vec![id], false)),
         )
         .context_menu(false)
@@ -418,18 +486,23 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
     )
 }
 
-/// The rows to draw: the read's, and the ones a write took that a read since no longer holds,
-/// where they were, until their "Dismissed" is over.
-fn drawn(owed: &[Owed], d: &Dismissing) -> Vec<Owed> {
+/// The rows to draw: the read's, and the ones a write took or Select chose that a read since no
+/// longer holds, where they were, until their "Dismissed" is over.
+fn drawn(owed: &[Owed], held: &[(usize, Owed)]) -> Vec<Owed> {
     let mut out = owed.to_vec();
-    for (at, t) in d.held.iter().filter(|(_, t)| !owed.iter().any(|o| o.id == t.id)) {
+    let mut gone: Vec<_> = held
+        .iter()
+        .filter(|(_, t)| !owed.iter().any(|o| o.id == t.id))
+        .collect();
+    gone.sort_by_key(|(at, _)| *at);
+    for (at, t) in gone {
         out.insert((*at).min(out.len()), t.clone());
     }
     out
 }
 
 fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
-    let owed = &drawn(owed, d);
+    let owed = &drawn(owed, &d.writes.held);
     let mut rows = col().w_full().pb(16.0);
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
@@ -458,7 +531,7 @@ fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
 fn bar(owed: &[Owed], d: &Dismissing, phone: bool, k: &Kit) -> El {
     let all = choosable(owed, d);
     let n = d.chosen.iter().filter(|c| all.contains(c)).count();
-    let busy = d.batch && !d.sending.is_empty();
+    let busy = d.writes.batch && locked(d);
     let label = match n {
         _ if busy => "Dismissing\u{2026}".to_owned(),
         0 => "Dismiss".to_owned(),

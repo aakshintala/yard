@@ -90,11 +90,7 @@ fn landed(rt: &mut Runtime<State>, fake: &Fake, n: usize) {
 }
 
 fn sending(st: &State) -> bool {
-    st.screens.iter().any(|(_, s)| match s {
-        Screen::Needs(n) => !n.dismiss.sending.is_empty(),
-        Screen::Home(h) => !h.dismiss.sending.is_empty(),
-        _ => false,
-    })
+    !st.dismissals.sending.is_empty()
 }
 
 fn open_row(st: &State) -> Option<u64> {
@@ -203,11 +199,8 @@ fn a_refused_swipe_closes_and_says_so_under_the_title() {
 /// Moves when the rows showing "Dismissed" leave to clock time `at`.
 fn shown_until(rt: &mut Runtime<State>, at: f64) {
     rt.update(move |st, _| {
-        for (_, s) in &mut st.screens {
-            if let Screen::Needs(Needs { dismiss: d, .. }) | Screen::Home(Home { dismiss: d, .. }) = s {
-                d.shown.iter_mut().for_each(|(_, t)| *t = at);
-            }
-        }
+        st.dismissals.shown.iter_mut().for_each(|(_, t)| *t = at);
+        sync(st);
     });
 }
 
@@ -388,6 +381,9 @@ fn a_read_landing_while_a_batch_is_out_keeps_its_choice_for_a_retry() {
     fake.answer_writes(400, r#"{"ok":false,"error":"down"}"#);
     fake.release_writes();
     landed(&mut rt, &fake, 1);
+    // The refusal is not the row's end: a frame later it is still drawn, chosen and counted.
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "select-215") && said(&rt, "Dismiss 2"), "{:?}", texts(&rt));
     fake.answer_writes(200, OK);
     click(&mut rt, "dismiss-chosen");
     landed(&mut rt, &fake, 2);
@@ -412,4 +408,112 @@ fn a_failed_swipe_keeps_its_line_when_another_row_is_swiped_and_fails() {
     click(&mut rt, "swipe-215-action-dismiss");
     landed(&mut rt, &fake, 3);
     assert!(has(&rt, "row-line-216"));
+}
+
+/// Back to Home and into Needs you again, as the phone's "<n> more" does.
+fn leave_and_return(rt: &mut Runtime<State>) {
+    rt.update(|st, _| super::super::back(st));
+    rt.settle_all();
+    rt.frame(1.0 / 60.0);
+    until(rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Needs(_))));
+    rt.update(|st, _| home::open_needs(st));
+    until(rt, settled);
+    assert!(has(rt, "needs-list"), "{:?}", texts(rt));
+}
+
+#[test]
+fn a_swipe_out_when_needs_you_is_left_and_opened_again_still_reads_dismissing_then_dismissed() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    swipe_left(&mut rt, 215);
+    fake.hold_writes();
+    click(&mut rt, "swipe-215-action-dismiss");
+    out(&mut rt, &fake, 1);
+    leave_and_return(&mut rt);
+    assert!(said(&rt, "Dismissing\u{2026}"), "{:?}", texts(&rt));
+    // The new screen cannot send the same topic again.
+    rt.update(|st, _| dismiss(st, vec![215], false));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(sent(&fake).len(), 1);
+    fake.answer_writes(200, OK);
+    fake.release_writes();
+    landed(&mut rt, &fake, 1);
+    assert!(has(&rt, "dismissed-215"), "{:?}", texts(&rt));
+    // It leaves after its second, and Home reads again.
+    shown_until(&mut rt, 0.0);
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "dismissed-215") && !has(&rt, "owed-215"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn a_refusal_that_lands_after_needs_you_was_left_shows_under_the_row_when_opened_again() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    swipe_left(&mut rt, 215);
+    fake.hold_writes();
+    click(&mut rt, "swipe-215-action-dismiss");
+    out(&mut rt, &fake, 1);
+    leave_and_return(&mut rt);
+    fake.answer_writes(400, r#"{"ok":false,"error":"topic 215 is not an alert"}"#);
+    fake.release_writes();
+    landed(&mut rt, &fake, 1);
+    assert!(has(&rt, "row-line-215") && has(&rt, "swipe-215"), "{:?}", texts(&rt));
+    assert!(texts(&rt).iter().any(|t| t.starts_with("Not sent")));
+}
+
+#[test]
+fn a_second_swipe_keeps_the_first_row_showing_dismissed() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.answer_writes(200, OK);
+    swipe_left(&mut rt, 215);
+    click(&mut rt, "swipe-215-action-dismiss");
+    landed(&mut rt, &fake, 1);
+    // yardd's next read no longer lists 215, and its second has not run out.
+    without_215(&fake);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, |st| !listed(st, 215));
+    shown_until(&mut rt, f64::MAX);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "dismissed-215"), "{:?}", texts(&rt));
+    swipe_left(&mut rt, 216);
+    click(&mut rt, "swipe-216-action-dismiss");
+    landed(&mut rt, &fake, 2);
+    assert!(has(&rt, "dismissed-215") && has(&rt, "dismissed-216"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn each_dismissed_row_leaves_after_its_own_second() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    fake.answer_writes(200, OK);
+    swipe_left(&mut rt, 215);
+    click(&mut rt, "swipe-215-action-dismiss");
+    landed(&mut rt, &fake, 1);
+    rt.frame(0.5);
+    swipe_left(&mut rt, 216);
+    click(&mut rt, "swipe-216-action-dismiss");
+    landed(&mut rt, &fake, 2);
+    // The first second is over, the second row's is not: it is woken for, not left on screen.
+    rt.frame(0.7);
+    assert!(!has(&rt, "dismissed-215") && has(&rt, "dismissed-216"), "{:?}", texts(&rt));
+    let wake = rt.next_wake().expect("the second row's end is waited for");
+    assert!(wake.as_secs_f64() <= 0.35, "{wake:?}");
+    rt.frame(0.4);
+    assert!(!has(&rt, "dismissed-216"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn the_tick_that_ends_one_dismissed_second_asks_for_the_next() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    let now = read(&mut rt, |st| st.clock);
+    // The frame's own tick ends 215's second; 216's is 130 ms off, sooner than any other wake.
+    rt.update(move |st, _| {
+        st.dismissals.shown = vec![(215, now), (216, now + 0.13)];
+        sync(st);
+    });
+    rt.frame(1.0 / 60.0);
+    let wake = rt.next_wake().expect("216's end is waited for");
+    assert!(wake.as_millis() <= 130, "{wake:?}");
 }

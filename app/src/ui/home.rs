@@ -460,7 +460,7 @@ pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &K
     ]
 }
 
-fn open_needs(st: &mut State) {
+pub(super) fn open_needs(st: &mut State) {
     let Some(Home {
         read: Read::Ready(lists),
         ..
