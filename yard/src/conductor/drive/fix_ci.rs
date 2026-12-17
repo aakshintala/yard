@@ -330,15 +330,16 @@ impl Conductor<'_> {
         }
         let round = round.to_string();
         let commit = failure.commit.to_string();
+        let rerun = rerun.to_string();
         let text = self
-            .config()
-            .briefs
+            .settings()
+            .briefs()
             .fill(
                 FIX_CI_BRIEF,
                 &[
                     ("commit", &commit),
                     ("round", &round),
-                    ("rerun", rerun),
+                    ("rerun", &rerun),
                     ("cause_first", &cause_first),
                     ("logs", &log_text),
                     ("earlier", &earlier),

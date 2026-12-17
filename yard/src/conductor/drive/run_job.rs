@@ -152,7 +152,7 @@ impl Conductor<'_> {
                         .and_then(|node| node.form.clone()),
                 };
                 match named {
-                    Some(form) if self.config.pipelines.loaded.forms.contains_key(&form) => {
+                    Some(form) if self.started().pipelines().loaded.forms.contains_key(&form) => {
                         let node = format!("{}{form}", crate::store::CONFIGURED_FORM);
                         self.store.set_job_node(job.id, &node)?;
                     }
@@ -235,7 +235,7 @@ impl Conductor<'_> {
         // Wait in slices of half the lease, renewing the claim between them.
         // The merge lock is kept by its own keeper, not renewed here.
         let state = loop {
-            let (holder, lease) = (&self.config().holder, self.config().lease);
+            let (holder, lease) = (&self.holder, self.settings().lease());
             let waited = match self.jobs.wait_for(&handle, lease / 2) {
                 Ok(waited) => waited,
                 // The host registered again without the job and yardd ended
@@ -395,7 +395,7 @@ impl Conductor<'_> {
                 .and_then(|worktree| self.git.current_head(&worktree).ok())
                 .map_or_else(|| "unknown".to_string(), |head| head.0);
             let about = Evidence {
-                host: &self.config().host,
+                host: &self.host,
                 job: Some(job),
                 model,
                 head,
@@ -507,8 +507,8 @@ impl Conductor<'_> {
         provider: &str,
     ) -> Option<String> {
         let model = row.model.as_deref()?;
-        self.config
-            .models
+        self.started()
+            .models()
             .of(spec.models.unwrap_or(row.kind))?
             .get(row.tier?)
             .iter()
@@ -536,7 +536,7 @@ impl Conductor<'_> {
         let Some(provider) = row.provider.clone() else {
             return Ok(false);
         };
-        let quota = &self.config().quota;
+        let quota = &self.settings().quota();
         // The job's text, and the harness's own error output: a builtin
         // harness writes its limit message to the second alone. A file never
         // written is no output; one that cannot be read is an error, not a
@@ -885,7 +885,7 @@ impl Conductor<'_> {
             .iter()
             .any(|row| row.id == job && row.log.as_deref() == Some(crate::store::LOST_ON_REGISTER));
         match lost {
-            true => Halt::Wait(step, Wait::HostDown(self.config().host.clone())),
+            true => Halt::Wait(step, Wait::HostDown(self.host.clone())),
             false => self.lost_or(step, spec, job, key, error),
         }
     }
@@ -940,7 +940,7 @@ impl Conductor<'_> {
         if let Err(stop) = self.jobs.stop(key) {
             eprintln!("yardd: stopping lost job {key}: {stop}");
         }
-        Halt::Wait(step, Wait::HostDown(self.config().host.clone()))
+        Halt::Wait(step, Wait::HostDown(self.host.clone()))
     }
 
     /// Record that `job`, whose job `key` was just stopped, failed with `log`,

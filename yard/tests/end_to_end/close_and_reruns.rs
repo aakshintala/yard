@@ -422,7 +422,7 @@ fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
+    conductor.repo_mut().rerun_failed_checks = false;
     conductor.run(ticket).unwrap();
     // No rerun, but yardd's own CI fix round still runs (t-847).
     conductor.run(ticket).unwrap();
@@ -455,7 +455,7 @@ fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() 
         .git
         .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
+    conductor.repo_mut().rerun_failed_checks = false;
     let mut seen = Vec::new();
     for _ in 0..6 {
         let outcome = conductor.run(ticket).unwrap().outcome;
@@ -515,7 +515,7 @@ fn conductor_with<'a>(
 ) -> Conductor<'a> {
     let mut conductor = world.conductor("lane-a");
     conductor.github = github;
-    conductor.config.required_checks = required.iter().map(|name| name.to_string()).collect();
+    conductor.repo_mut().required_checks = required.iter().map(|name| name.to_string()).collect();
     conductor
 }
 
@@ -1112,7 +1112,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     // GitHub answers again. Checks still run, short of the CI limit.
     for ticket in &tickets {
         let mut conductor = world.conductor("lane-a");
-        conductor.config.waits.ci_minutes = 24 * 60;
+        conductor.config_mut().waits.ci_minutes = 24 * 60;
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
@@ -1163,7 +1163,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     assert_eq!(world.store.open_conditions().unwrap().len(), 2);
     // GitHub answers one ticket's pass; the other has not run again.
     let mut conductor = world.conductor("lane-a");
-    conductor.config.waits.ci_minutes = 24 * 60;
+    conductor.config_mut().waits.ci_minutes = 24 * 60;
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
