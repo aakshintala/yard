@@ -1497,3 +1497,9 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-938: the reply box is the Mac's rich box: its edit, the kept draft's pills (the box's own code is in mac_box.rs, rich.rs and mention.rs), and a post's `@role` drawn as a pill; under the 3000 cap (D-938-2)
+2993 app/src/ui/thread.rs
+# t-938: the new-thread box is the Mac's rich box, its edit and paste hook reach the channel's field (D-938-2)
+2346 app/src/ui/channel.rs
+# t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
+1926 app/src/ui_tests.rs

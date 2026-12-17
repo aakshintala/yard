@@ -14,6 +14,32 @@ use super::{Device, State, channel, icons, thread};
 /// The prefs key that keeps whether the formatting row is shown.
 const FORMATTING: &str = "box:formatting";
 
+/// The pills of a kept draft, kept beside it with the Markdown they belong to (app.md, The box on
+/// the Mac): a name pasted as text and a pick are the same Markdown.
+type Kept = (String, Vec<(usize, usize, String)>);
+
+/// Keeps the pills of the draft at `key`, whose Markdown is `words`, or drops them.
+pub(super) fn keep_pills(
+    st: &mut State,
+    key: &str,
+    words: &str,
+    pills: Vec<(usize, usize, String)>,
+) {
+    let key = format!("{key}:pills");
+    if pills.is_empty() {
+        st.unset(&key);
+    } else {
+        st.put(&key, &(words, pills));
+    }
+}
+
+/// The draft kept at `key` as `words`: the Mac's box with the pills kept for those words.
+pub(super) fn restore(st: &State, key: &str, words: &str, phone: bool) -> TextEdit {
+    let kept = st.prefs.get::<Kept>(&format!("{key}:pills"));
+    let pills = kept.filter(|(w, _)| w == words).map(|(_, p)| p);
+    rich::restore_pills(words, phone, pills.as_deref().unwrap_or_default())
+}
+
 /// The box's icons are this many points square, in an `icons::TARGET` point square.
 const SIZE: f32 = 16.0;
 
@@ -301,14 +327,17 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     }
     // Command-Shift-V is not Rune's paste: the field never sees it. The box asks for the
-    // clipboard itself and takes what arrives as plain text (`paste`).
-    st.plain = None;
+    // clipboard itself and takes what arrives as plain text (`paste`). Other keys that come
+    // before the clipboard's answer leave it armed; an ordinary Command-V disarms it.
     let m = ev.mods;
     let v = match &ev.key {
         Key::Command(c) => c.eq_ignore_ascii_case(&'v'),
         Key::Text(t) => t.eq_ignore_ascii_case("v"),
         _ => false,
     };
+    if v && m.cmd && !m.shift {
+        st.plain = None;
+    }
     if v && m.cmd && m.shift && !m.alt && !m.ctrl {
         st.plain = Some(to);
         tx.request_paste();
@@ -900,6 +929,61 @@ mod tests {
     }
 
     #[test]
+    fn a_key_before_the_clipboard_answers_leaves_command_shift_v_plain() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "a ");
+        let both = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        chord(&mut rt, Key::Text("v".into()), both);
+        let asked = rt.take_paste_requests();
+        assert_eq!(asked.len(), 1);
+        // A slow clipboard: Rune holds keys behind the read for half a second, then lets them
+        // through, and the reply comes after them.
+        press(&mut rt, Key::Text("b".into()));
+        rt.frame(0.6);
+        assert_eq!(
+            rt.state.plain,
+            Some(Target::Reply(10)),
+            "the key leaves it armed"
+        );
+        assert!(rt.complete_paste(asked[0].id, Some(ClipboardContent::new("**x**"))));
+        frame(&mut rt);
+        assert_eq!(thread::draft(&mut rt.state, 10).text, "a b**x**");
+        assert_eq!(markdown(&mut rt), "a b\\*\\*x\\*\\*");
+        // An ordinary Command-V in between disarms it: the paste after it is read as Markdown.
+        chord(&mut rt, Key::Text("v".into()), both);
+        let _ = rt.take_paste_requests();
+        let cmd = Mods {
+            cmd: true,
+            ..Mods::default()
+        };
+        chord(&mut rt, Key::Text("v".into()), cmd);
+        assert_eq!(rt.state.plain, None);
+    }
+
+    #[test]
+    fn markdown_pasted_into_an_untouched_new_thread_box_is_formatting() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
+        // The box as a fresh draft leaves it: a plain edit. The field makes it rich as it draws,
+        // before any paste reaches it (`channel::edit`), so Markdown pasted first is formatting.
+        rt.update(|st, _| *channel::draft(st).unwrap() = TextEdit::new(""));
+        rt.click("compose-text");
+        rt.paste_content(ClipboardContent::new("**bold**"));
+        frame(&mut rt);
+        let edit = channel::draft(&mut rt.state).unwrap();
+        assert_eq!(
+            edit.text, "bold",
+            "the asterisks are the formatting, not text"
+        );
+        assert_eq!(rich::to_markdown(edit), "**bold**");
+    }
+
+    #[test]
     fn a_pasted_role_name_stays_text_and_tags_nobody() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, 10);
@@ -911,6 +995,52 @@ mod tests {
             format!("ask @{role} please")
         );
         assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
+    }
+
+    /// Closes thread 10 and opens it again, as leaving the thread and coming back does, with
+    /// Home's nav unread when `nav_gone`.
+    fn reopen(rt: &mut Runtime<State>, nav_gone: bool) {
+        rt.update(|st, _| crate::ui::back(st));
+        frame(rt);
+        rt.update(|st, _| {
+            if nav_gone {
+                for (_, s) in st.screens.iter_mut() {
+                    if let crate::ui::Screen::Home(h) = s {
+                        h.read = home::Read::Loading;
+                    }
+                }
+            }
+            thread::open(st, KEPT.into(), 10, "Again".into());
+        });
+        frame(rt);
+        assert_eq!(home::nav(&mut rt.state).is_none(), nav_gone);
+    }
+
+    #[test]
+    fn a_pasted_role_name_is_text_again_when_the_thread_is_reopened() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let role = roles_of(&mut rt)[0].clone();
+        type_reply(&mut rt, "ask ");
+        paste_in(&mut rt, ClipboardContent::new(format!("@{role} please")));
+        reopen(&mut rt, false);
+        assert_eq!(markdown(&mut rt), format!("ask @{role} please"));
+        assert!(rich::tags(thread::draft(&mut rt.state, 10)).is_empty());
+    }
+
+    #[test]
+    fn a_picked_role_is_a_pill_again_when_the_thread_is_reopened_with_no_nav() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let role = roles_of(&mut rt)[0].clone();
+        type_reply(&mut rt, "hi @");
+        press(&mut rt, Key::Enter);
+        let picked = rich::tags(thread::draft(&mut rt.state, 10));
+        assert_eq!(picked.len(), 1, "{picked:?}");
+        type_reply(&mut rt, &format!("and @{role}"));
+        reopen(&mut rt, true);
+        assert_eq!(rich::tags(thread::draft(&mut rt.state, 10)), picked);
+        assert_eq!(markdown(&mut rt), format!("hi @{} and @{role}", picked[0]));
     }
 
     #[test]

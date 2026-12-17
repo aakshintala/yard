@@ -299,11 +299,9 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         return;
     }
     let nav = home::nav(st).cloned();
-    let kept = st
-        .prefs
-        .get::<String>(&draft_key(&origin, id))
-        .unwrap_or_default();
-    let draft = rich::restore(&kept, &roles(nav.as_ref()), st.device.phone);
+    let key = draft_key(&origin, id);
+    let kept = st.prefs.get::<String>(&key).unwrap_or_default();
+    let draft = mac_box::restore(st, &key, &kept, st.device.phone);
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
     // A send of this thread still on its way from another screen: Send is held until it answers.
     let sending = unsure
@@ -975,7 +973,8 @@ pub(super) fn keep_draft(st: &mut State, id: u64) {
     }
     t.before = t.draft.text.clone();
     let words = rich::to_markdown(&t.draft);
-    let key = draft_key(&t.origin, id);
+    let (key, pills) = (draft_key(&t.origin, id), rich::pills(&t.draft));
+    mac_box::keep_pills(st, &key, &words, pills);
     if words.is_empty() {
         st.unset(&key);
     } else {

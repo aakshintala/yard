@@ -43,6 +43,41 @@ pub fn restore(md: &str, roles: &[String], phone: bool) -> TextEdit {
     }
 }
 
+/// Where the box's pills stand: the byte range in its text and the role each names. A draft is
+/// kept as Markdown, where a pill and a pasted `@role` read the same, so the pills are kept
+/// beside it (app.md, The box on the Mac).
+pub fn pills(edit: &TextEdit) -> Vec<(usize, usize, String)> {
+    let marks = if edit.is_rich() { edit.marks() } else { &[] };
+    marks
+        .iter()
+        .filter_map(|m| match &m.mark {
+            Mark::Pill(id) => Some((m.start, m.end, id.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// [`restore`] with no `@name` a pill, then a pill where `pills` kept one and the text still
+/// names that role. A name pasted as text tags nobody, and a pick keeps its tag with no nav.
+pub fn restore_pills(md: &str, phone: bool, pills: &[(usize, usize, String)]) -> TextEdit {
+    let mut edit = restore(md, &[], phone);
+    if phone || pills.is_empty() {
+        return edit;
+    }
+    let mut marks = edit.marks().to_vec();
+    for (a, b, id) in pills {
+        if edit
+            .text
+            .get(*a..*b)
+            .is_some_and(|t| t.strip_prefix('@') == Some(id))
+        {
+            marks.push(MarkRange::new(*a..*b, Mark::Pill(id.clone())));
+        }
+    }
+    edit.set_marks(marks);
+    edit
+}
+
 fn block_at(edit: &TextEdit, i: usize) -> Block {
     edit.blocks().get(i).copied().unwrap_or(Block::Paragraph)
 }
