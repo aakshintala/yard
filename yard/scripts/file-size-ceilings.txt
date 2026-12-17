@@ -503,6 +503,8 @@
 1405 yard/src/store/parks.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 1405 yard/src/store/parks.rs
+# t-942: parks() and park_at() share one query, so the stale-park pass reads one park under the write lock
+1420 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
 859 yard/src/store/posts.rs
