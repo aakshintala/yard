@@ -470,6 +470,36 @@ impl Store {
         Ok(roots)
     }
 
+    /// The tickets filed by an activation that a thread started
+    /// (console-api.md, `refs[]`, `made_here`), ascending: one whose subject
+    /// is a post or topic among `posts`, or a park event of ticket `parked`
+    /// (each with the seq, for the caller to match to its park thread).
+    pub fn tickets_filed_from(
+        &self,
+        posts: &[i64],
+        parked: Option<TicketId>,
+    ) -> Result<Vec<(TicketId, Option<i64>)>, StoreError> {
+        // `subject_id` is text: `4`, or `E-9` for a `due` subject.
+        let posts: Vec<String> = posts.iter().map(ToString::to_string).collect();
+        let posts = serde_json::to_string(&posts)?;
+        let rows = self
+            .conn
+            .prepare(
+                "SELECT t.id, CASE a.subject_kind WHEN 'park' THEN CAST(a.subject_id AS INTEGER) END
+                 FROM tickets t JOIN activations a ON a.id = t.activation
+                 WHERE (a.subject_kind IN ('post', 'topic')
+                        AND a.subject_id IN (SELECT value FROM json_each(?1)))
+                    OR (a.subject_kind = 'park' AND ?2 IS NOT NULL
+                        AND a.subject_id IN (SELECT CAST(seq AS TEXT) FROM events WHERE ticket_id = ?2))
+                 ORDER BY t.id",
+            )?
+            .query_map(params![posts, parked.map(|t| t.0)], |row| {
+                Ok((TicketId(row.get(0)?), row.get(1)?))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(rows)
+    }
+
     /// The topic any of its posts is in.
     pub fn topic(&self, id: i64) -> Result<Topic, StoreError> {
         let root = self.topic_root(id)?;
