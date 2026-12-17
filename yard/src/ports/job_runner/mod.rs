@@ -12,6 +12,7 @@ pub mod pin;
 pub mod reading;
 pub mod remote;
 pub mod slots;
+pub mod split;
 pub mod supervise;
 pub mod test_report;
 
@@ -20,6 +21,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+pub use split::{ARCHIVE, CheckSplit, SOURCE};
 
 use super::PortError;
 use crate::store::{Cause, Finding, TicketKind};

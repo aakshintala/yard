@@ -24,8 +24,21 @@ impl Generated {
 pub struct Repo {
     /// The branch lanes merge in and PRs are opened against.
     pub base_branch: String,
-    /// The bare local check, run as a shell command in the worktree.
+    /// The bare local check, run as a shell command in the worktree. Unset
+    /// in a repo that splits its check into `check_build` and `check_test`;
+    /// one of the two forms is required (ci-throughput.md section 5).
+    #[serde(default)]
     pub check: String,
+    /// The build half of a split check: it builds and ends in an archive of
+    /// the test binaries at `{archive}`. Set with `check_test`, in place of
+    /// `check`.
+    #[serde(default)]
+    pub check_build: Option<String>,
+    /// The test half of a split check: it runs the tests from the archive at
+    /// `{archive}` against the checkout at `{source}`, after `check_build`
+    /// passed, under a timeout of its own.
+    #[serde(default)]
+    pub check_test: Option<String>,
     /// Optional: a shell command that runs the tests named in its arguments,
     /// as a failed check's failing tests run again on the base branch: the
     /// runner calls it as `sh -c '<check_tests> "$@"' sh <name>...`. Unset,
@@ -1090,6 +1103,52 @@ fn at_least_one_minute<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 }
 
 impl Repo {
+    /// The repo's split check, when it sets `check_build` and `check_test`.
+    pub fn check_split(&self) -> Option<crate::ports::job_runner::CheckSplit> {
+        Some(crate::ports::job_runner::CheckSplit {
+            build: self.check_build.clone()?,
+            test: self.check_test.clone()?,
+        })
+    }
+
+    /// The check as one line: `check`, or for a split check its two
+    /// commands joined by `&&`. It keys the check's receipt and is what a
+    /// reader is shown; a split check's runner runs the two apart.
+    pub fn check_line(&self) -> String {
+        match self.check_split() {
+            Some(split) => split.line(),
+            None => self.check.clone(),
+        }
+    }
+
+    /// Refuses a repo that sets neither form of the check, both, or one
+    /// half of a split check, or a half that does not name `{archive}`.
+    pub fn check_form(&self) -> Result<(), String> {
+        let set = !self.check.trim().is_empty();
+        match (&self.check_build, &self.check_test) {
+            (None, None) if set => Ok(()),
+            (None, None) => {
+                Err("sets no check: set `check`, or `check_build` and `check_test`".to_string())
+            }
+            (Some(_), Some(_)) if set => Err(
+                "sets `check` and `check_build` with `check_test`: a split check sets only the two"
+                    .to_string(),
+            ),
+            (Some(build), Some(test)) => {
+                for (key, command) in [("check_build", build), ("check_test", test)] {
+                    if !command.contains(crate::ports::job_runner::ARCHIVE) {
+                        return Err(format!(
+                            "`{key}` does not name {{archive}}, where the test binaries' archive is"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            (Some(_), None) => Err("sets `check_build` without `check_test`".to_string()),
+            (None, Some(_)) => Err("sets `check_test` without `check_build`".to_string()),
+        }
+    }
+
     /// The table of a repo the config does not name: `main` its base
     /// branch, a check that fails, and every other key its default.
     #[allow(clippy::expect_used)] // a fixed table, parsed by a test
@@ -1152,6 +1211,8 @@ impl Repo {
         }
         let commands = [
             Some(&self.check),
+            self.check_build.as_ref(),
+            self.check_test.as_ref(),
             self.check_tests.as_ref(),
             self.format.as_ref(),
             self.merge_check.as_ref(),
