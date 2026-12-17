@@ -770,46 +770,37 @@ impl LiveJobRunner {
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A rerun that passed leaves none failed: each test it ran by
-    /// name is flaky, and one that ran the whole check names none (the
-    /// conductor records that as the check's own flake). A rerun that failed
-    /// as a run leaves flaky each test of the check that its log shows passing
-    /// (its own `test <name> ... ok` line): a test it never reached, because
-    /// an earlier command failed first, is not shown to pass, and stays
-    /// failed. With `test_report` set, the rerun's report says which passed;
-    /// one with no readable report shows none passing. A rerun
-    /// that ended some other way (lost, timed out, stopped) leaves them all
-    /// failed. A test the rerun names failed that the first run did not goes
-    /// on beside the first run's unresolved ones. When every test is flaky
-    /// yet the rerun failed, what the rerun itself names failed goes on.
+    /// names. A test is flaky only when its rerun names it as passing
+    /// ([`LiveJobRunner::passed_in`]); a count of passes never stands in for
+    /// names, and a name the rerun does not report stays failed, whatever
+    /// the rerun's exit, whole check or not. Only when the first run named
+    /// no test does a rerun that exited 0 name none (the conductor records
+    /// that as the check's own flake). A
+    /// rerun that ended some way other than passing or failing (lost, timed
+    /// out, stopped) leaves them all failed. A test the rerun names failed
+    /// that the first run did not goes on beside the first run's unresolved
+    /// ones. When every test is flaky yet the rerun failed, what the rerun
+    /// itself names failed goes on.
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
         let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
             return Ok((first, Vec::new()));
         };
-        if again.trim() == "0" {
-            // With a report, only a test it shows passing is flaky.
-            let report = self.report(&rerun);
-            let pass = |t: &String| report.as_ref().is_none_or(|r| r.passes(t));
-            return Ok(match self.rerun_names(key)? {
-                Some(_) => (Vec::new(), first.into_iter().filter(pass).collect()),
-                None => (Vec::new(), Vec::new()),
-            });
+        let passed = again.trim() == "0";
+        // The first run named no test, so there is no name to check: a clean
+        // whole-check rerun is the check's own flake.
+        if passed && first.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
         }
-        if CheckEnd::of(&again) != CheckEnd::Failed {
+        if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok((first, Vec::new()));
         }
+        let (flaky, still) = self.passed_in(&rerun, passed, first)?;
+        if passed {
+            return Ok((still, flaky));
+        }
         let named = self.check_failed(&rerun)?;
-        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-        let report = self.report(&rerun);
-        let (flaky, still): (Vec<String>, Vec<String>) = first.into_iter().partition(|test| {
-            !named.contains(test)
-                && match &report {
-                    Some(report) => report.passes(test),
-                    None => passes_in(&log, test),
-                }
-        });
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -820,6 +811,44 @@ impl LiveJobRunner {
             .filter(|test| !still.contains(test))
             .collect();
         Ok((still.into_iter().chain(fresh).collect(), flaky))
+    }
+
+    /// Split `tests`, the failed tests of a check, by what its rerun under
+    /// `rerun` shows: `(passed, still failed)`. A test passed only when the
+    /// rerun names it so, and not as failed:
+    /// - with `test_report`, the rerun's report lists it passed, a name with
+    ///   a space as any other (a missing or unreadable report passes none);
+    /// - else a console test (a name with a space): the whole console suite
+    ///   reruns, so it passed when the rerun exited 0 (`exited_ok`) and its
+    ///   log names no failure of it;
+    /// - else the rerun's log has a line the repo's `passed_test_pattern`
+    ///   reads it from (default: libtest's `test <name> ... ok`).
+    pub(super) fn passed_in(
+        &self,
+        rerun: &str,
+        exited_ok: bool,
+        tests: Vec<String>,
+    ) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let failed_again = self.check_failed(rerun)?;
+        let report = self.report(rerun);
+        let log = read(&self.dir(rerun).join("stdout"))?.unwrap_or_default();
+        let named = match &self.config.passed_test_pattern {
+            Some(patterns) => patterns
+                .compile_for("passed_test_pattern")
+                .map_err(failed)?
+                .failed_tests(&log),
+            None => libtest_passed(&log),
+        };
+        Ok(tests.into_iter().partition(|test| {
+            !failed_again.contains(test)
+                && if let Some(report) = &report {
+                    report.passes(test)
+                } else if test.contains(' ') {
+                    exited_ok
+                } else {
+                    named.contains(test)
+                }
+        }))
     }
 
     /// The tests a failed check's rerun runs by name, or `None` when it runs
@@ -1063,6 +1092,10 @@ impl LiveJobRunner {
             return self.drop_base(key, base);
         }
         if !dir.join("lock").exists() {
+            // The base run uses the branch's own copy of the rerun script
+            // its command runs, so a change to the script governs the base
+            // run too (D-864-11).
+            overlay_check_files(tests, &self.lane(key)?, &checkout)?;
             let script = format!("{tests} \"$@\"");
             let mut shell = vec!["-c".to_string(), script, "sh".to_string()];
             shell.extend(names.iter().cloned());
@@ -1143,6 +1176,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            passed_test_pattern: config.passed_test_pattern.clone(),
             cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
             test_report: config.test_report.clone(),
@@ -1160,6 +1194,70 @@ fn write_exit(dir: &Path, exit: &Path, ended: &str) -> Result<(), PortError> {
         Err(_) if !dir.is_dir() => Ok(()),
         written => written.map_err(io_failed(exit)),
     }
+}
+
+/// The rerun script a `check_tests` command runs: its first word when that is
+/// a path (`scripts/rerun.sh`), or the first word after a shell and its
+/// options (`bash scripts/rerun.sh`). A program (`cargo`) or a shell given its
+/// command with `-c` names none, and a file only an argument names (`cargo
+/// test --manifest-path Cargo.toml`) is not the script.
+pub(super) fn rerun_script(tests: &str) -> Option<&str> {
+    let mut words = tests.split_whitespace();
+    let first = words.next()?;
+    if first.contains('/') {
+        return Some(first);
+    }
+    if !matches!(first, "sh" | "bash" | "zsh" | "dash") {
+        return None;
+    }
+    let mut words = words.skip_while(|word| word.starts_with('-') && *word != "-c");
+    words.next().filter(|word| !word.starts_with('-'))
+}
+
+/// Copy the rerun script of the `check_tests` command from the lane onto the
+/// same path in the base `checkout`, so the base run runs the branch's copy of
+/// it, not the base branch's older one. Nothing else the command names is
+/// copied: a manifest or a config the branch changed would change which tests
+/// the base run builds and runs. A script that is not a plain relative file in
+/// the lane (an absolute path, a path with `..`) is left alone.
+pub(super) fn overlay_check_files(
+    tests: &str,
+    lane: &Path,
+    checkout: &Path,
+) -> Result<(), PortError> {
+    let Some(script) = rerun_script(tests) else {
+        return Ok(());
+    };
+    let path = Path::new(script);
+    let plain = path
+        .components()
+        .all(|part| matches!(part, std::path::Component::Normal(_)));
+    let from = lane.join(path);
+    let is_file = fs::symlink_metadata(&from).is_ok_and(|meta| meta.is_file());
+    if !plain || !is_file {
+        return Ok(());
+    }
+    // Walk the destination one part at a time, so the copy never goes
+    // through a symlink the base checkout holds (a directory of the script's
+    // path that points outside it): such a script is left alone. A symlink at
+    // the script itself is replaced, not written through.
+    let mut to = checkout.to_path_buf();
+    let parts: Vec<_> = path.components().collect();
+    for (at, part) in parts.iter().enumerate() {
+        to.push(part);
+        let last = at + 1 == parts.len();
+        match fs::symlink_metadata(&to) {
+            Ok(meta) if meta.is_symlink() && last => {
+                fs::remove_file(&to).map_err(io_failed(&to))?;
+            }
+            Ok(meta) if meta.is_symlink() => return Ok(()),
+            Ok(_) => {}
+            Err(_) if !last => fs::create_dir(&to).map_err(io_failed(&to))?,
+            Err(_) => {}
+        }
+    }
+    fs::copy(&from, &to).map_err(io_failed(&to))?;
+    Ok(())
 }
 
 #[cfg(test)]
