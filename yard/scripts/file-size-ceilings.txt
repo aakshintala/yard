@@ -1507,3 +1507,5 @@
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
+# t-937: the slug general is reserved for General (D-937-2), after merging main
+2001 yard/docs/design/console-api.md
