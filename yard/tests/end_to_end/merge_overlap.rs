@@ -112,16 +112,29 @@ fn a_conflict_in_a_file_the_ticket_ahead_changes_waits_for_it_then_repairs_once(
     assert_eq!(world.record(b).len(), before);
     assert!(!world.git.merging());
 
-    // A merges: B's wait ends and B repairs, once.
-    append(
-        &world,
-        a,
-        &Event::Merged {
-            pr: PrNumber(1),
-            commit: sha("main1"),
-        },
+    // A merges for real: green, main already in its branch.
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed(&world, a), CheckState::Passed),
+        )
+        .unwrap();
+    world.git.set_merge_main(MergeMain::UpToDate);
+    run_at(&world, a);
+    assert!(
+        world
+            .store
+            .events(a)
+            .unwrap()
+            .iter()
+            .any(|row| row.name == "merge.done"),
+        "A did not merge"
     );
-    let report = world.run(b);
+
+    // B's wait ends and B repairs, once.
+    conflicting(&world, b, 2, &["src/widget.rs"]);
+    let report = run_at(&world, b);
     assert!(overlap_detail(&report).is_none(), "{report:?}");
     assert_eq!(done_reasons(&world, b), ["merged"]);
     assert_eq!(times(&world, b, "merge.repair_started"), 1);
