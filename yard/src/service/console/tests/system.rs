@@ -1222,6 +1222,7 @@ fn api_system_gives_each_repo_and_hosts_build_measures() {
         until_ms,
         claim_by_ms: None,
         guard_pid: None,
+        started_ms: None,
     };
     let store = &world.store;
     store.keep_slot_hold(&hold("check", None)).unwrap();

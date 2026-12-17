@@ -38,6 +38,7 @@ fn build(
             until_ms: job.then_some(i64::MAX),
             claim_by_ms: job.then_some(i64::MAX),
             guard_pid: None,
+            started_ms: None,
         })
         .unwrap();
     if job {
@@ -217,6 +218,7 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
             until_ms: None,
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         })
         .unwrap();
     clock.advance(Duration::from_secs(7 * 60));
@@ -248,6 +250,7 @@ fn hold(
         until_ms,
         claim_by_ms,
         guard_pid: None,
+        started_ms: None,
     }
 }
 

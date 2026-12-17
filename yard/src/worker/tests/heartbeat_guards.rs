@@ -59,6 +59,46 @@ fn a_heartbeat_names_the_guards_the_runner_finds_running_now() {
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A guard that lives on after its command's group is empty is not named
+/// (D-848-4): yardd frees its hold at the next tick. One copying the build
+/// back is, and a command that runs is, whatever its guard.
+#[test]
+fn a_heartbeat_does_not_name_a_live_guard_whose_command_is_over() {
+    use crate::ports::job_runner::slots::{mark_guard, mark_guard_copying};
+    use std::os::unix::process::CommandExt;
+    let dir = temp_dir("heartbeat-guards-command");
+    let me = std::process::id();
+    // A group id past any real one is a command that has exited.
+    let gone = i32::MAX as u32;
+    let mut command = crate::testing::command("sh")
+        .args(["-c", "exec cat > /dev/null"])
+        .stdin(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = command.id();
+    let (_worker, theirs, mut yardd) = beating(&dir, |_| {});
+    mark_guard(&theirs, "job.slot.1-1", &[me, gone]).unwrap();
+    mark_guard_copying(&theirs, "job.slot.1-2", &[me, gone]).unwrap();
+    mark_guard(&theirs, "job.slot.1-3", &[999_999_999, group]).unwrap();
+    let guards = yardd.until(
+        "a heartbeat naming the command's guard",
+        |line| match line {
+            Message::Heartbeat {
+                guards: Some(guards),
+                ..
+            } if guards.contains(&"job.slot.1-3".to_string()) => Some(guards),
+            _ => None,
+        },
+    );
+    assert!(!guards.contains(&"job.slot.1-1".to_string()), "{guards:?}");
+    assert!(guards.contains(&"job.slot.1-2".to_string()), "{guards:?}");
+    drop(command.stdin.take());
+    command.wait().unwrap();
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// A runner that cannot say which guards run is not one with none: its
 /// heartbeats name no guards (`None`, not an empty list), so yardd drops no
 /// hold on them.
@@ -80,6 +120,56 @@ fn a_heartbeat_names_no_guards_when_the_runner_cannot_say() {
         });
         assert_eq!(guards, None);
     }
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// yardd's `expire` call (t-848, D-848-1) kills the command's group on the
+/// runner's host and, with a survivor it cannot remove, sets the slot's
+/// directory aside and names the survivor in the reply. A worker host's hold
+/// is expired by this call, not by dropping the row.
+#[test]
+fn an_expire_call_sets_aside_a_survivors_directory_on_the_runner() {
+    use crate::ports::job_runner::slots::{self as slots, Expired, SlotPaths};
+    use std::os::unix::process::CommandExt;
+    let dir = temp_dir("expire-call");
+    let (_worker, theirs, mut yardd) = beating(&dir, |_| {});
+    let mut paths = SlotPaths::new(&theirs, Path::new("example/widgets"), 1);
+    paths.make(None).unwrap();
+    fs::write(paths.slot_dir.join("old"), "built").unwrap();
+    // A zombie in its own group: it stays in the group, and no signal
+    // removes it, until the test reaps it.
+    let mut survivor = crate::testing::command("true")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let group = survivor.id();
+    slots::mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
+    let reply = yardd.call(
+        Message::Cache {
+            id: 1,
+            call: protocol::CacheCall::Expire {
+                repo: "example/widgets".to_string(),
+                slot: 1,
+                group: Some(group),
+                job: "t-1-build-1".to_string(),
+                started_ms: None,
+            },
+        },
+        1,
+    );
+    let Message::Reply { ok, .. } = reply else {
+        panic!("{reply:?}");
+    };
+    let left: Expired = serde_json::from_value(ok).unwrap();
+    let aside = paths
+        .cache
+        .join(format!("slot-1.expired-t-1-build-1-{group}"));
+    assert_eq!(left.set_aside, Some(aside.clone()));
+    assert!(left.survivors.contains(&i64::from(group)), "{left:?}");
+    assert!(aside.join("old").exists());
+    assert!(!paths.slot_dir.exists());
+    survivor.wait().unwrap();
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }
