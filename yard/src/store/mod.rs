@@ -38,7 +38,7 @@ mod files;
 mod finding_causes;
 pub use finding_causes::{CauseReason, CauseSet};
 mod filings;
-pub use filings::{FLAKY_TITLE, FlakeLine, TRIAGE_ASKED};
+pub use filings::{FLAKY_TITLE, FlakeLine, Quarantine, TRIAGE_ASKED};
 mod flakes;
 mod github_calls;
 mod guard;

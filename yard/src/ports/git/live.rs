@@ -15,7 +15,7 @@ use std::thread;
 use std::time::Duration;
 
 use super::{
-    FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, RENUMBER_MESSAGE,
+    DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, RENUMBER_MESSAGE,
     Remerged, Renumber, Renumbered, Resolution, Start, Undone, WIP_SUBJECT, WIP_TRAILER,
     WorkflowFile, WorkflowFiles, Worktree, WorktreeState, closed_ref, migrations, wip_ref,
 };

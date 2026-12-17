@@ -1553,6 +1553,8 @@
 # t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the live port at its merged size
 # t-955: grew 1537 -> 1588 lines
 1588 yard/src/ports/git/live/port.rs
+# t-978: grew 1537 -> 1557 lines
+1557 yard/src/ports/git/live/port.rs
 # t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the protocol file at its merged size
 # t-955: grew 1614 -> 1619 lines
 # t-955: grew 1597 -> 1598 lines
@@ -1586,11 +1588,15 @@
 1593 yard/src/worker/protocol.rs
 # t-864: its runner literal names passed_test_pattern
 # t-446: an order's test fixture names the new thread_env, the check_env entries that keep the host's test_threads off a model job
-1593 yard/src/worker/protocol.rs
+# t-978: grew 1593 -> 1604 lines
+# t-978: grew 1604 -> 1605 lines
+1605 yard/src/worker/protocol.rs
 # t-446: the worker adds its own check_env entries naming RUST_TEST_THREADS to a model job's order
 # t-446: merge of main, and the worker's test-threads entries kept in order after the repo's (1911 lines)
 # t-955: grew 1911 -> 1914 lines
 1914 yard/src/worker/runner.rs
+# t-978: grew 1911 -> 1919 lines
+1919 yard/src/worker/runner.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
@@ -1618,6 +1624,9 @@
 # t-955: grew 1836 -> 1856 lines
 # t-955: grew 1856 -> 1862 lines
 1862 yard/src/ports/git/fake.rs
+# t-978: grew 1836 -> 1884 lines
+# t-978: grew 1884 -> 1924 lines
+1924 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
 # t-955: grew 2903 -> 2904 lines
 # t-955: grew 2904 -> 2905 lines
@@ -1680,5 +1689,13 @@
 # t-955 adds the slicing rule
 2002 yard/docs/design/console-api.md
 2001 yard/docs/design/console-api.md
+# t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
+1768 yard/src/cli/slot_run.rs
+# t-978: grew 1500 -> 1502 lines
+1502 yard/tests/end_to_end.rs
+# t-978: grew 1546 -> 1584 lines: the git port reads a directory of main (`files_in`)
+1584 yard/src/ports/git/live/plumbing.rs
+# t-978: grew 1504 -> 1506 lines
+1506 yard/tests/end_to_end.rs
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs

@@ -657,7 +657,13 @@ pub const WORKFLOW_PATH: &str = ".github/workflows";
 /// head that changes one is held as a workflow change is, for a repo that
 /// sets `ci_verdict`. Each is a prefix (`paths_under`), so the quarantine
 /// directory holds every entry file in it.
-pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine"];
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_DIR];
+
+/// The quarantine directory: one file per flaky test CI and the local check
+/// skip, named by the test's full name, whose first line is the ticket that
+/// fixes it. The conductor reads main's copy before it files a flake ticket
+/// (t-978).
+pub const QUARANTINE_DIR: &str = "yard/scripts/quarantine";
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
