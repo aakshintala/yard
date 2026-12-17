@@ -504,7 +504,8 @@
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 1400 yard/src/store/parks.rs
 # t-942: parks() and park_at() share one query, so the stale-park pass reads one park under the write lock
-1400 yard/src/store/parks.rs
+# t-697: the merge of main keeps main's stale-park pass beside the notice model (a park opens no thread)
+1487 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
 859 yard/src/store/posts.rs
@@ -1506,6 +1507,8 @@
 # t-697: grew 1499 -> 1528 lines: the repeated-conflict notice to the coordinator lists each repair's files
 # t-697: its tests grew one more line (1528 -> 1529)
 1529 yard/tests/end_to_end/merge_conflicts.rs
+# t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
+1470 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
