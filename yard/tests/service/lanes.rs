@@ -159,6 +159,33 @@ fn status_names_a_merge_waiting_on_a_second_review() {
     );
 }
 
+/// `yard status` names each ticket whose conflict waits for an overlapping
+/// ticket ahead, and what it waits for (conductor-holes.md section 4).
+#[test]
+fn status_names_a_conflict_waiting_on_an_overlapping_ticket() {
+    let mut world = World::new("overlap-status");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .cause("overlap")
+        .detail("waits for t-9 (src/widget.rs)");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["overlap"][0]["ticket"], json!(a));
+    assert_eq!(
+        status.value["overlap"][0]["detail"],
+        json!("waits for t-9 (src/widget.rs)")
+    );
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on an overlapping ticket ahead: {a}: waits for t-9 (src/widget.rs)\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
 /// `yard status` lists every parked ticket with its reason, taker and age
 /// under `parks`; `yard park move` hands one to another role; `yard ticket
 /// new` records the filer, which takes a `questions` park.

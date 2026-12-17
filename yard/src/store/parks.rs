@@ -1287,16 +1287,31 @@ impl Store {
     /// Every parked ticket: one per open `park` topic, with the reason and
     /// time of the ticket's last park and the topic's addressee as taker.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
+        self.parks_where("1", params![])
+    }
+
+    /// The park whose topic is `topic`, if that topic is still open: one
+    /// keyed read, not a scan of every park.
+    pub(crate) fn park_at(&self, topic: i64) -> Result<Option<Park>, StoreError> {
+        Ok(self.parks_where("r.id = ?1", params![topic])?.pop())
+    }
+
+    /// The parks of the open `park` topics whose root `r` matches `filter`.
+    fn parks_where(
+        &self,
+        filter: &str,
+        values: impl rusqlite::Params,
+    ) -> Result<Vec<Park>, StoreError> {
         let roots: Vec<Post> = self
             .conn
             .prepare(&format!(
                 "SELECT {COLUMNS} FROM posts r
-                 WHERE r.kind = 'park'
+                 WHERE r.kind = 'park' AND ({filter})
                    AND NOT EXISTS (SELECT 1 FROM posts c
                                    WHERE c.topic = r.id AND {CLOSES})
                  ORDER BY r.ticket, r.id"
             ))?
-            .query_map(params![], row_post)?
+            .query_map(values, row_post)?
             .collect::<Result<_, _>>()?;
         let mut parks = Vec::new();
         for root in roots {

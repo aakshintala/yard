@@ -84,6 +84,7 @@ pub fn live_ports(
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        overlap_wait_minutes: 240,
         pipeline: None,
         ticket_template: None,
         pr_template: None,
