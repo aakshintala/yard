@@ -1163,7 +1163,7 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     };
     let mut main = col().grow(1.0).min_w(0.0).gap(2.0);
     if !grouped {
-        let head = row()
+        let mut head = row()
             .gap(6.0)
             .center_y()
             .child(
@@ -1172,6 +1172,9 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                     .color(k.c.text_base),
             )
             .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
+        if let Some(dismiss) = super::owner_cards::header(t, p, k) {
+            head = head.w_full().child(el().grow(1.0)).child(dismiss);
+        }
         main = main.child(head);
     }
     let (mut said, ticked) = match (&t.read, &p.question, &p.permission) {
