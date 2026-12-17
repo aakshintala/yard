@@ -1,3 +1,10 @@
+//! The `yard` command's subcommand enums and argument structs that are not a
+//! ticket's or a post's (those are in `ticket_args.rs`): what clap parses, and
+//! the JSON each is serialized to when the client sends it to `yardd`.
+//!
+//! Edit it for: A new subcommand or flag; its handler goes in the file for its
+//! command.
+
 use super::*;
 
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]

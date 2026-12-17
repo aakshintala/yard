@@ -2,6 +2,10 @@
 //!
 //! Each table group has its own file with its row types and its `impl Store`
 //! block. The schema lives in `migrations/`, applied in name order at open.
+//!
+//! Edit it for: A schema change: add one file to `migrations/` and nothing
+//! else. `build.rs` lists them in name order at compile time, so there is no
+//! list to edit (see the Migrations section of `docs/contracts.md`).
 
 mod activations;
 pub mod alerts;

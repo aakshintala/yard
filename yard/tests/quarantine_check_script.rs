@@ -1,12 +1,13 @@
-//! `scripts/quarantine-check.sh` (t-897): a branch fails when its
-//! quarantine.txt has a line main's history removed.
+//! `scripts/quarantine-check.sh` (t-897, t-969): a branch fails when it has
+//! a quarantine entry file whose path main's history deleted.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
+const DIR: &str = "yard/scripts/quarantine";
 
 fn git(root: &Path, args: &[&str]) {
     let output = hermetic::command("git")
@@ -27,110 +28,114 @@ fn head(root: &Path) -> String {
     String::from_utf8(output.stdout).unwrap().trim()[..12].to_string()
 }
 
-fn write(root: &Path, text: &str) {
-    let full = root.join("yard/scripts/quarantine.txt");
-    std::fs::create_dir_all(full.parent().unwrap()).unwrap();
-    std::fs::write(full, text).unwrap();
+fn add(root: &Path, name: &str, ticket: &str) {
+    let dir = root.join(DIR);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(name), format!("{ticket}\n")).unwrap();
 }
 
-#[test]
-fn a_branch_that_brings_back_a_line_main_removed_fails() {
-    let root = hermetic::temp_path("quarantine-check-bring-back");
+fn remove(root: &Path, name: &str) {
+    std::fs::remove_file(root.join(DIR).join(name)).unwrap();
+}
+
+fn commit(root: &Path, message: &str) {
+    git(root, &["add", "-A"]);
+    git(root, &["commit", "-qm", message]);
+}
+
+/// A repo whose main has entries `a::b` and `c::d`.
+fn repo(name: &str) -> PathBuf {
+    let root = hermetic::temp_path(name);
     let _ = std::fs::remove_dir_all(&root);
     std::fs::create_dir_all(&root).unwrap();
     git(&root, &["init", "-q", "-b", "main"]);
-    write(&root, "a::b t-1\nc::d t-2\n");
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-qm", "base"]);
+    add(&root, "a::b", "t-1");
+    add(&root, "c::d", "t-2");
+    std::fs::write(root.join(DIR).join("README"), "the rule\n").unwrap();
+    commit(&root, "base");
+    root
+}
+
+fn check(root: &Path, env: (&str, &str)) -> (bool, String) {
+    let out = hermetic::command("bash")
+        .arg(Path::new(CRATE).join("scripts/quarantine-check.sh"))
+        .arg(root)
+        .env(env.0, env.1)
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
+    (out.status.success(), text)
+}
+
+#[test]
+fn a_branch_that_recreates_an_entry_main_deleted_fails() {
+    let root = repo("quarantine-check-bring-back");
     git(&root, &["checkout", "-qb", "branch"]);
-    write(&root, "a::b t-1\nc::d t-2\ne::f t-3\n");
-    git(&root, &["commit", "-qam", "branch adds"]);
     git(&root, &["checkout", "-q", "main"]);
-    write(&root, "c::d t-2\n");
-    git(&root, &["commit", "-qam", "main removes a::b"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
     let removed_by = head(&root);
     git(&root, &["checkout", "-q", "branch"]);
-    git(
-        &root,
-        &[
-            "merge",
-            "-q",
-            "-s",
-            "ours",
-            "main",
-            "-m",
-            "merge main, keep ours",
-        ],
-    );
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+    add(&root, "a::b", "t-1");
+    commit(&root, "branch recreates a::b");
 
-    let out = hermetic::command("bash")
-        .arg(Path::new(CRATE).join("scripts/quarantine-check.sh"))
-        .arg(&root)
-        .env("FILE_SIZE_BASE", "main")
-        .output()
-        .unwrap();
-    let text =
-        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "should fail: {text}");
-    assert!(text.contains("a::b t-1"), "names the line: {text}");
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(!ok, "should fail: {text}");
+    assert!(
+        text.contains(&format!("{DIR}/a::b")),
+        "names the entry: {text}"
+    );
     assert!(
         text.contains(&removed_by),
-        "names the removing commit {removed_by}: {text}"
+        "names the deleting commit {removed_by}: {text}"
     );
 }
 
 #[test]
-fn a_branch_adding_a_brand_new_line_passes() {
-    let root = hermetic::temp_path("quarantine-check-new-line");
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    write(&root, "a::b t-1\nc::d t-2\n");
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-qm", "base"]);
-    write(&root, "c::d t-2\n");
-    git(&root, &["commit", "-qam", "main removes a::b"]);
+fn a_branch_adding_a_brand_new_entry_passes() {
+    let root = repo("quarantine-check-new-entry");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
     git(&root, &["checkout", "-qb", "branch"]);
-    write(&root, "c::d t-2\ne::f t-3\n");
-    git(&root, &["commit", "-qam", "branch adds e::f"]);
+    add(&root, "e::f", "t-3");
+    commit(&root, "branch adds e::f");
 
-    let out = hermetic::command("bash")
-        .arg(Path::new(CRATE).join("scripts/quarantine-check.sh"))
-        .arg(&root)
-        .env("FILE_SIZE_BASE", "main")
-        .output()
-        .unwrap();
-    let text =
-        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "should pass: {text}");
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(ok, "should pass: {text}");
 }
 
 #[test]
-fn on_main_a_brought_back_line_only_warns() {
-    let root = hermetic::temp_path("quarantine-check-main-warns");
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root).unwrap();
-    git(&root, &["init", "-q", "-b", "main"]);
-    write(&root, "a::b t-1\nc::d t-2\n");
-    git(&root, &["add", "-A"]);
-    git(&root, &["commit", "-qm", "base"]);
-    write(&root, "c::d t-2\n");
-    git(&root, &["commit", "-qam", "main removes a::b"]);
-    let removed_by = head(&root);
-    write(&root, "a::b t-1\nc::d t-2\n");
-    git(&root, &["commit", "-qam", "a squash brings a::b back"]);
+fn a_branch_cut_before_a_removal_that_merges_it_passes() {
+    let root = repo("quarantine-check-merges-removal");
+    git(&root, &["checkout", "-qb", "branch"]);
+    add(&root, "e::f", "t-3");
+    commit(&root, "branch adds e::f");
+    git(&root, &["checkout", "-q", "main"]);
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    git(&root, &["checkout", "-q", "branch"]);
+    git(&root, &["merge", "-q", "main", "-m", "merge main"]);
+    assert!(!root.join(DIR).join("a::b").exists());
 
-    let out = hermetic::command("bash")
-        .arg(Path::new(CRATE).join("scripts/quarantine-check.sh"))
-        .arg(&root)
-        .env("FILE_SIZE_MODE", "main")
-        .output()
-        .unwrap();
-    let text =
-        String::from_utf8_lossy(&out.stdout).to_string() + &String::from_utf8_lossy(&out.stderr);
-    assert!(out.status.success(), "should only warn: {text}");
+    let (ok, text) = check(&root, ("FILE_SIZE_BASE", "main"));
+    assert!(ok, "should pass: {text}");
+}
+
+#[test]
+fn on_main_a_brought_back_entry_only_warns() {
+    let root = repo("quarantine-check-main-warns");
+    remove(&root, "a::b");
+    commit(&root, "main removes a::b");
+    let removed_by = head(&root);
+    add(&root, "a::b", "t-1");
+    commit(&root, "a squash brings a::b back");
+
+    let (ok, text) = check(&root, ("FILE_SIZE_MODE", "main"));
+    assert!(ok, "should only warn: {text}");
     assert!(
-        text.contains("warning") && text.contains("a::b t-1") && text.contains(&removed_by),
+        text.contains("warning") && text.contains("a::b") && text.contains(&removed_by),
         "{text}"
     );
 }
@@ -180,16 +185,19 @@ fn declares_test(path: &Path, text: &str, name: &str) -> bool {
         Some(i) => comps[i + 1..].to_vec(),
         None => Vec::new(),
     };
-    if matches!(base.last().map(String::as_str), Some("mod" | "lib" | "main")) {
+    if matches!(
+        base.last().map(String::as_str),
+        Some("mod" | "lib" | "main")
+    ) {
         base.pop();
     }
     // `x_tests.rs` is either module `x_tests` or, by `#[path]`, `x::tests`.
     let mut alt = base.clone();
-    if let Some(last) = alt.last_mut() {
-        if let Some(stem) = last.strip_suffix("_tests") {
-            *last = stem.to_string();
-            alt.push("tests".to_string());
-        }
+    if let Some(last) = alt.last_mut()
+        && let Some(stem) = last.strip_suffix("_tests")
+    {
+        *last = stem.to_string();
+        alt.push("tests".to_string());
     }
     let segs: Vec<&str> = module.split("::").filter(|s| !s.is_empty()).collect();
     [base, alt].iter().any(|base| {
@@ -222,17 +230,20 @@ fn every_quarantined_line_names_a_test_in_the_repo() {
         .into_iter()
         .filter_map(|f| std::fs::read_to_string(&f).ok().map(|s| (f, s)))
         .collect();
-    let list = std::fs::read_to_string(Path::new(CRATE).join("scripts/quarantine.txt")).unwrap();
-    let missing: Vec<&str> = list
-        .lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .filter_map(|l| l.split_whitespace().next())
+    let names: Vec<String> = std::fs::read_dir(Path::new(CRATE).join("scripts/quarantine"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .filter(|n| n != "README")
+        .collect();
+    let missing: Vec<&str> = names
+        .iter()
+        .map(String::as_str)
         .filter(|name| !sources.iter().any(|(p, s)| declares_test(p, s, name)))
         .collect();
     assert!(
         missing.is_empty(),
-        "quarantine.txt names tests no file declares: {missing:?}"
+        "scripts/quarantine names tests no file declares: {missing:?}"
     );
 }
 
@@ -247,7 +258,11 @@ fn a_quarantine_name_with_the_wrong_module_or_a_non_test_fn_is_refused() {
     assert!(!declares_test(path, text, "ui::owner_cards::tests::gone"));
     // Reordered, repeated or extra segments are not the registered name.
     assert!(!declares_test(path, text, "owner_cards::ui::tests::here"));
-    assert!(!declares_test(path, text, "ui::owner_cards::owner_cards::tests::here"));
+    assert!(!declares_test(
+        path,
+        text,
+        "ui::owner_cards::owner_cards::tests::here"
+    ));
     assert!(!declares_test(path, text, "ui::owner_cards::here"));
     assert!(!declares_test(path, text, "owner_cards::tests::here"));
 }

@@ -167,6 +167,6 @@ Rejected: a key that carries a ruling per model, passed by `yardd`. It is code f
 |---|---|
 | contracts.md Rules | The rule's paragraph and the four classes |
 | contracts.md Config | `[[models.pool]]`; `[limits]` (`pass_errors`, `no_progress`, `merge_refusals`, `spend_factor`, `saved_work_days`, `git_timeout_secs`, `github_timeout_secs`); `[console] stuck_minutes`; a key in force is the set value, else the file's |
-| contracts.md Events | `setting.changed`, `setting.ignored`, `config.reloaded` |
+| `src/conductor/event.rs` | `setting.changed`, `setting.ignored`, `config.reloaded` |
 | contracts.md CLI | `yard set`, `yard settings`, `yard config reload` |
 | identities.md section 1 | Rows: `set`, `settings` for roles and admin; `config reload` for admin |

@@ -2,6 +2,11 @@
 //! and commitments (`docs/design/roles.md`, sections 3 and 6): earlier
 //! activations, tickets joined by a blocker edge, decision times and the
 //! factory's state.
+//!
+//! Holds: The facts the brief's parts are read from.
+//!
+//! Edit it for: A fact a brief part needs (`docs/design/roles.md`, sections 3
+//! and 6).
 
 use std::collections::BTreeMap;
 
