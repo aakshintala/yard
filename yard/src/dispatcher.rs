@@ -252,6 +252,7 @@ impl Dispatcher {
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
     /// the next tick runs as usual.
     pub fn run(mut self) {
+        hold_first_tick();
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
@@ -423,6 +424,20 @@ impl Dispatcher {
         self.read_guards();
         backup?;
         Ok(launched?)
+    }
+}
+
+/// The restart suite's hold (t-934): when `YARD_TEST_HOLD_FIRST_TICK` names a
+/// path, write it and wait here, before the first tick, until the suite
+/// kills yardd, so a kill lands before the first tick by the suite's signal
+/// and not by timing. Never set outside tests/restarts.rs.
+fn hold_first_tick() {
+    let Some(mark) = std::env::var_os("YARD_TEST_HOLD_FIRST_TICK") else {
+        return;
+    };
+    let _ = std::fs::write(mark, "");
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

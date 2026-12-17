@@ -329,13 +329,8 @@ pub(crate) mod tests {
         let live = live(&path);
         let server = server(&live);
         let pass = |live: &Live| {
-            super::super::pass::conductor_config(
-                &live.get(),
-                "example/widgets",
-                "test-host",
-                "lane-a",
-            )
-            .rerun_failed_checks
+            crate::conductor::settings::Settings::new(live.get(), "example/widgets")
+                .rerun_failed_checks()
         };
         assert!(pass(&live));
         write(&dir, |text| {

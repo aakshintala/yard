@@ -885,7 +885,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
-    conductor.config.deep_paths = vec!["yard/src/store".to_string()];
+    conductor.repo_mut().deep_paths = vec!["yard/src/store".to_string()];
 
     drive_with(&world, &conductor, ticket);
 

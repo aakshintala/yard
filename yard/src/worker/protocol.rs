@@ -259,6 +259,11 @@ pub enum GitCall {
         worktree: Worktree,
         to: CommitSha,
     },
+    /// [`crate::ports::git::Git::reset_keep`].
+    ResetKeep {
+        worktree: Worktree,
+        to: CommitSha,
+    },
     /// [`crate::ports::git::Git::stray_paths`]: the paths a discard would
     /// remove; the reply is the list.
     StrayPaths {
@@ -367,6 +372,15 @@ pub enum GitCall {
         path: String,
         quotes: Vec<String>,
     },
+    MainDir {
+        worktree: Worktree,
+        dir: String,
+    },
+    DirAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        dir: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -451,6 +465,7 @@ impl GitCall {
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::ResetKeep { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
             | GitCall::MoveBranch { worktree, .. }
@@ -475,6 +490,8 @@ impl GitCall {
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::MainDir { worktree, .. }
+            | GitCall::DirAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }

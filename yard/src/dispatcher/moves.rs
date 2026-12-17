@@ -61,7 +61,9 @@ impl Dispatcher {
                 continue;
             };
             let id = wait.ticket;
-            if !self.may_move(id, from)? {
+            // A repo paused on its own starts nothing either.
+            let repo = self.store.ticket(id)?.repo;
+            if self.shared.lock().launch_paused(&repo) || !self.may_move(id, from)? {
                 continue;
             }
             // Before any host is looked for: a ticket whose move would give

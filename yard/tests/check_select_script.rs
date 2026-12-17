@@ -84,7 +84,7 @@ fn docs_and_lists_choose_nothing() {
         "yard/docs/design/pipeline.md",
         "README.md",
         "yard/AGENTS.md",
-        "yard/scripts/quarantine/a::tests::b",
+        "yard/scripts/quarantine/yard/a::tests::b",
         "yard/scripts/quarantine/README",
         "yard/scripts/file-size-ceilings.txt",
     ] {
@@ -192,4 +192,39 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
         "{text}"
     );
     assert!(!text.contains("would run lib-tests"), "{text}");
+}
+
+/// F-4428: a quarantine entry straight in `quarantine/` makes
+/// quarantine-skips.sh fail; the local check fails with it, and does not go on
+/// with an empty skip list that would run every quarantined test.
+#[test]
+fn an_entry_outside_a_workspace_folder_fails_the_local_check() {
+    let root = hermetic::temp_path("local-check-legacy-entry");
+    let _ = std::fs::remove_dir_all(&root);
+    let scripts = root.join("yard/scripts");
+    std::fs::create_dir_all(scripts.join("quarantine/yard")).unwrap();
+    std::fs::create_dir_all(scripts.join("quarantine/app")).unwrap();
+    for script in ["local-check.sh", "check-select.sh", "quarantine-skips.sh"] {
+        std::fs::copy(
+            Path::new(CRATE).join("scripts").join(script),
+            scripts.join(script),
+        )
+        .unwrap();
+    }
+    let run = |root: &Path| {
+        hermetic::command("bash")
+            .arg(root.join("yard/scripts/local-check.sh"))
+            .args(["--dry-run", "yard/src/conductor/mod.rs"])
+            .output()
+            .unwrap()
+    };
+    let out = run(&root);
+    assert!(out.status.success(), "{out:?}");
+
+    std::fs::write(scripts.join("quarantine/old::tests::flaky"), "t-5\n").unwrap();
+    let out = run(&root);
+    assert!(!out.status.success(), "{out:?}");
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("old::tests::flaky"), "{text}");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("would run tests"));
 }
