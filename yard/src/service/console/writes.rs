@@ -34,6 +34,10 @@ pub enum Target {
     Unsubscribe(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
+    /// `POST /api/seen?in=<channel>`: Mark all read. [`Target::of`] reads
+    /// only the path, so it names an empty channel; the route fills it from
+    /// the query.
+    SeenIn(String),
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
@@ -91,6 +95,7 @@ impl Target {
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
             "settings" => return Some(Target::Settings),
+            "seen" => return Some(Target::SeenIn(String::new())),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
@@ -688,6 +693,21 @@ pub fn run(
             }
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
+        }
+        Target::SeenIn(name) => {
+            // The body is none; an empty object is taken too.
+            if !body.iter().all(u8::is_ascii_whitespace) {
+                let Nothing {} = parse(body)?;
+            }
+            let channel = super::topics::channel::Channel::of(name);
+            let Some(marked) = super::topics::channel::mark(store, roles, channel)? else {
+                return Err(Refusal::new(
+                    404,
+                    format!("no channel or role is named {name}"),
+                ));
+            };
+            let text = format!("Marked {marked} threads read");
+            Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
         }
         Target::Reply(id) => reply_write(store, id, body),
         Target::Answer(id) => answer_write(store, id, body, signed),
