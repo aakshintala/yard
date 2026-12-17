@@ -204,15 +204,25 @@ impl Dispatcher {
     /// Sync each repo's issues and tickets, polling the issues every
     /// `[github] issue_poll_secs` (`docs/design/move.md`, section 5). A
     /// poll that fails is tried again when the next one is due. While
-    /// launching is paused nothing is polled, so no ticket is made from an
+    /// launching is paused, globally or for the repo, nothing is polled there, so no ticket is made from an
     /// issue before the switch's import maps it (INSTALL.md, "The switch");
     /// the first poll after a resume reads what changed since the last.
     pub(super) fn sync_issues(&mut self) {
         let every = Duration::from_secs(self.config.github.issue_poll_secs);
         let now = self.clock.monotonic();
-        let paused = self.shared.lock().paused;
+        // A repo paused on its own is not polled either; others are
+        // (settings.md, "A pause for one repo").
+        let state = self.shared.lock();
+        let paused: BTreeSet<String> = self
+            .config
+            .repos
+            .keys()
+            .filter(|repo| state.launch_paused(repo))
+            .cloned()
+            .collect();
+        drop(state);
         for repo in self.config.repos.keys() {
-            let poll = !paused
+            let poll = !paused.contains(repo)
                 && self
                     .last_poll
                     .get(repo)

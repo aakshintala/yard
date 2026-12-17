@@ -114,6 +114,7 @@
     "reason": null,
     "since": null
   },
+  "paused_repos": [],
   "merging": {
     "now": 1,
     "waiting": 2

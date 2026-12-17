@@ -500,6 +500,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
 | `launching.since` | ms or null | When launching was paused; `null` while it is on. A second pause while paused keeps it. Lost on a restart, as the pause is | memory (pause state) |
+| `paused_repos[]` | object[] | `{repo, by, since, reason}`, one per repo whose launching is paused on its own (settings.md (A pause for one repo)), by repo name; `[]` when none. Read only: no button sets or lifts it, and `launching` and `system.state` stay the global pause's | store `repo_pauses` |
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
 | `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |

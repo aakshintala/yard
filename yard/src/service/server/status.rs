@@ -539,6 +539,7 @@ pub fn status(
         "host": config.service.host,
         "paused": state.paused,
         "pause_reason": state.pause_reason,
+        "paused_repos": state.paused_repos_json(),
         "red": state.red,
         "red_merges_not_held": red_not_held,
         "release": releases.iter().map(|(_, value, _)| value).collect::<Vec<_>>(),
@@ -592,6 +593,20 @@ pub fn status(
         true => "none".to_string(),
         false => items.join(", "),
     };
+    // Each repo paused on its own, apart from the global pause
+    // (settings.md, "A pause for one repo").
+    let now = store.now();
+    for (repo, pause) in &state.paused_repos {
+        let minutes = (now.0 - pause.since.0).max(0) / 60_000;
+        text += &format!(
+            "\nlaunching for {repo}: paused by {} {} ago",
+            pause.by,
+            age(minutes)
+        );
+        if let Some(reason) = &pause.reason {
+            text += &format!(": {reason}");
+        }
+    }
     text += &format!("\nred main, merges held: {}", list(red_held));
     let mut repo_lines: std::collections::BTreeMap<&str, Vec<&str>> = Default::default();
     for repo in &red_not_held {
@@ -653,7 +668,6 @@ pub fn status(
     for (step, count) in &at_zero {
         text += &format!("\njobs_at_zero: {step}\t{count}");
     }
-    let now = store.now();
     for park in &parks {
         let minutes = (now.0 - park.since.0).max(0) / 60_000;
         text += &format!(

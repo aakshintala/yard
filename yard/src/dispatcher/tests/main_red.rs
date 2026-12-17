@@ -49,7 +49,18 @@ impl Lanes for Main {
 
 /// Records each repo's `sync_issues` call and whether it polled.
 struct Syncing {
-    calls: Mutex<Vec<bool>>,
+    calls: Mutex<Vec<(String, bool)>>,
+}
+
+impl Syncing {
+    fn polls(&self) -> Vec<bool> {
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, poll)| *poll)
+            .collect()
+    }
 }
 
 impl Lanes for Syncing {
@@ -61,8 +72,8 @@ impl Lanes for Syncing {
         Ok(BaseCi::Green)
     }
 
-    fn sync_issues(&self, _: &str, poll: bool) -> Result<(), ConductorError> {
-        self.calls.lock().unwrap().push(poll);
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        self.calls.lock().unwrap().push((repo.to_string(), poll));
         Ok(())
     }
 
@@ -95,11 +106,55 @@ fn no_issue_is_polled_while_launching_is_paused() {
     dispatcher.tick().unwrap();
     fake.advance(Duration::from_secs(config.github.issue_poll_secs + 1));
     dispatcher.tick().unwrap();
-    assert_eq!(*lanes.calls.lock().unwrap(), [false, false]);
+    assert_eq!(lanes.polls(), [false, false]);
     // A resume lets the first tick poll, as the first tick of a start does.
     shared.lock().paused = false;
     dispatcher.tick().unwrap();
-    assert_eq!(lanes.calls.lock().unwrap().last(), Some(&true));
+    assert_eq!(lanes.polls().last(), Some(&true));
+}
+
+/// A repo paused on its own (settings.md, "A pause for one repo") imports
+/// no issue while another repo's are polled; its resume polls it.
+#[test]
+fn a_paused_repo_imports_no_issue_while_another_repo_does() {
+    let (mut config, _dir) = config("paused-repo-poll");
+    let other = config.repos.values().next().unwrap().clone();
+    config.repos.insert("example/other".to_string(), other);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let lanes = Arc::new(Syncing {
+        calls: Mutex::new(Vec::new()),
+    });
+    let shared = Arc::new(Shared::new(1));
+    shared.lock().paused_repos.insert(
+        "example/other".to_string(),
+        crate::store::Pause {
+            by: "owner".to_string(),
+            reason: None,
+            since: Timestamp(1_000),
+        },
+    );
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    let polled = |repo: &str| -> Vec<bool> {
+        let calls = lanes.calls.lock().unwrap();
+        calls
+            .iter()
+            .filter(|(on, _)| on == repo)
+            .map(|(_, poll)| *poll)
+            .collect()
+    };
+    let own = config
+        .repos
+        .keys()
+        .find(|repo| *repo != "example/other")
+        .unwrap();
+    assert_eq!(polled(own), [true]);
+    assert_eq!(polled("example/other"), [false]);
+    shared.lock().paused_repos.clear();
+    dispatcher.tick().unwrap();
+    assert_eq!(polled("example/other"), [false, true]);
 }
 
 /// A dispatcher over `config` whose main reads as `main` says, and the

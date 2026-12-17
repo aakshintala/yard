@@ -1413,6 +1413,7 @@ impl Console {
                 "reason": state.pause_reason,
                 "since": state.paused_since.map(|at| at.0),
             },
+            "paused_repos": state.paused_repos_json(),
             "merging": tickets::merging(&store)?,
             "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
             "waiting": tickets::waiting(&store)?,

@@ -1,5 +1,6 @@
 //! Pause: launching's pause as stored, so a restarted `yardd` is still
-//! paused (`docs/design/settings.md`, "Pause outlives a restart").
+//! paused (`docs/design/settings.md`, "Pause outlives a restart"), and
+//! each repo's own pause beside it ("A pause for one repo").
 
 use rusqlite::{OptionalExtension, params};
 
@@ -49,6 +50,41 @@ impl Store {
             .optional()?;
         Ok(pause)
     }
+
+    /// Store `pause` for `repo`, replacing any pause of that repo.
+    pub fn set_repo_pause(&self, repo: &str, pause: &Pause) -> Result<(), StoreError> {
+        self.conn.execute(
+            "INSERT INTO repo_pauses (repo, paused_by, reason, since) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (repo) DO UPDATE SET paused_by = ?2, reason = ?3, since = ?4",
+            params![repo, pause.by, pause.reason, pause.since.0],
+        )?;
+        Ok(())
+    }
+
+    /// Forget `repo`'s stored pause, if it has one.
+    pub fn clear_repo_pause(&self, repo: &str) -> Result<(), StoreError> {
+        self.conn
+            .execute("DELETE FROM repo_pauses WHERE repo = ?1", params![repo])?;
+        Ok(())
+    }
+
+    /// Each paused repo with its stored pause, by repo name.
+    pub fn repo_pauses(&self) -> Result<std::collections::BTreeMap<String, Pause>, StoreError> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT repo, paused_by, reason, since FROM repo_pauses")?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                Pause {
+                    by: row.get(1)?,
+                    reason: row.get(2)?,
+                    since: Timestamp(row.get(3)?),
+                },
+            ))
+        })?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
 }
 
 #[cfg(test)]
@@ -76,5 +112,32 @@ mod tests {
         assert_eq!(store.pause().unwrap(), Some(second));
         store.clear_pause().unwrap();
         assert_eq!(store.pause().unwrap(), None);
+    }
+
+    #[test]
+    fn a_repo_pause_is_kept_per_repo_beside_the_global_one() {
+        let (store, _) = store();
+        assert!(store.repo_pauses().unwrap().is_empty());
+        let pause = |by: &str, reason: Option<&str>| Pause {
+            by: by.to_string(),
+            reason: reason.map(str::to_string),
+            since: Timestamp(7),
+        };
+        store
+            .set_repo_pause("acme/a", &pause("owner", Some("backing out")))
+            .unwrap();
+        store
+            .set_repo_pause("acme/b", &pause("admin", None))
+            .unwrap();
+        store
+            .set_repo_pause("acme/a", &pause("flywheel", Some("again")))
+            .unwrap();
+        let held = store.repo_pauses().unwrap();
+        assert_eq!(held.len(), 2);
+        assert_eq!(held["acme/a"], pause("flywheel", Some("again")));
+        assert_eq!(store.pause().unwrap(), None);
+        store.clear_repo_pause("acme/a").unwrap();
+        let held = store.repo_pauses().unwrap();
+        assert_eq!(held.keys().collect::<Vec<_>>(), ["acme/b"]);
     }
 }
