@@ -5,7 +5,7 @@ home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 579 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 574 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 3"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "3" 277 121 7 12 bg=#e0e0e0 ink=#806000
@@ -39,8 +39,8 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 - "Reports" 16 727 268 20 empty
-side-settings "" 8 692 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "⚙" 20 694 9 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 settings "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 - "Settings" 316 42 768 21 bg=#e0e0e0 ink=#202020
@@ -52,27 +52,29 @@ settings-list "" 300 76 800 603 bg=#e0e0e0 ink=#202020
 - "Last used 2 Dec 13:43" 941 162 115 12 bg=#e0e0e0 ink=#606060
 - "Add a device" 316 198 740 20 bg=#e0e0e0 ink=#202020
 - "What you see" 300 228 800 32 bg=#e0e0e0 ink=#808080
-- "Notifications" 316 270 740 20 bg=#e0e0e0 ink=#202020
-- "Hidden channels" 316 310 740 20 bg=#e0e0e0 ink=#202020
-settings-picture "" 300 340 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
-- "Your picture" 316 350 740 20 bg=#e0e0e0 ink=#202020
-- "How Yard runs" 300 380 800 32 bg=#e0e0e0 ink=#808080
-- "Models" 316 422 681 20 bg=#e0e0e0 ink=#202020
-- "5 settings" 1005 426 51 12 bg=#e0e0e0 ink=#606060
-- "Limits and timeouts" 316 462 676 20 bg=#e0e0e0 ink=#202020
-- "16 settings" 1000 466 56 12 bg=#e0e0e0 ink=#606060
-- "Files" 316 502 611 20 bg=#e0e0e0 ink=#202020
-- "240 MB of 4.7 GB used" 935 506 121 12 bg=#e0e0e0 ink=#606060
-- "Roles" 316 542 740 20 bg=#e0e0e0 ink=#202020
-- "The record" 300 572 800 32 bg=#e0e0e0 ink=#808080
-- "Answers recorded for you" 316 614 725 20 bg=#e0e0e0 ink=#202020
-- "4" 1049 618 7 12 bg=#e0e0e0 ink=#606060
-- "Backups" 316 654 645 20 bg=#e0e0e0 ink=#202020
-- "Last 2 Dec 14:00" 969 658 87 12 bg=#e0e0e0 ink=#606060
-- "Stopping things" 300 684 800 32 bg=#e0e0e0 ink=#202020
-- "Restart a role" 316 726 740 20 empty
-- "Stop a lane" 316 766 740 20 empty
-- "Restart the workers" 316 806 740 20 empty
+- "Text size" 316 270 703 20 bg=#e0e0e0 ink=#202020
+- "100%" 1027 274 29 12 bg=#e0e0e0 ink=#606060
+- "Notifications" 316 310 740 20 bg=#e0e0e0 ink=#202020
+- "Hidden channels" 316 350 740 20 bg=#e0e0e0 ink=#202020
+settings-picture "" 300 380 800 40 bg=#e0e0e0 ink=#202020 label="Your picture"
+- "Your picture" 316 390 740 20 bg=#e0e0e0 ink=#202020
+- "How Yard runs" 300 420 800 32 bg=#e0e0e0 ink=#808080
+- "Models" 316 462 681 20 bg=#e0e0e0 ink=#202020
+- "5 settings" 1005 466 51 12 bg=#e0e0e0 ink=#606060
+- "Limits and timeouts" 316 502 676 20 bg=#e0e0e0 ink=#202020
+- "16 settings" 1000 506 56 12 bg=#e0e0e0 ink=#606060
+- "Files" 316 542 611 20 bg=#e0e0e0 ink=#202020
+- "240 MB of 4.7 GB used" 935 546 121 12 bg=#e0e0e0 ink=#606060
+- "Roles" 316 582 740 20 bg=#e0e0e0 ink=#202020
+- "The record" 300 612 800 32 bg=#e0e0e0 ink=#808080
+- "Answers recorded for you" 316 654 725 20 bg=#e0e0e0 ink=#202020
+- "4" 1049 658 7 12 bg=#e0e0e0 ink=#606060
+- "Backups" 316 694 645 20 bg=#e0e0e0 ink=#202020
+- "Last 2 Dec 14:00" 969 698 87 12 bg=#e0e0e0 ink=#202020
+- "Stopping things" 300 724 800 32 empty
+- "Restart a role" 316 766 740 20 empty
+- "Stop a lane" 316 806 740 20 empty
+- "Restart the workers" 316 846 740 20 empty
 settings-foot "" 300 680 800 40 bg=#e0e0e0 ink=#202020
 settings-version "" 316 688 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 328 690 61 20 bg=#e0e0e0 ink=#202020

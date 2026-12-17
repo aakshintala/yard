@@ -379,7 +379,7 @@ fn a_role_post_with_a_file_through_the_socket_stores_the_file() {
             "--to",
             "owner",
             "--kind",
-            "note",
+            "post",
             "--text",
             "x",
             "--file",

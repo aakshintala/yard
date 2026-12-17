@@ -7,7 +7,8 @@
 use rune::Runtime;
 
 use crate::access_walk::unnamed;
-use crate::ui::State;
+use crate::ui::{State, text_size};
+use crate::ui_tests::read;
 
 /// The device's text sizes the screens are drawn at: the default, iPhone's largest size before
 /// the accessibility sizes (XXXL, 23 over 17 points), and the largest the kit draws (Rune's
@@ -27,25 +28,42 @@ pub(crate) fn check(rt: &mut Runtime<State>, name: &str) {
     // A line the screen cuts short with "…" at the default size is meant to be: only a line the
     // larger text cuts is a defect.
     let mut meant_cut = None;
-    for scale in SIZES {
-        rt.set_system_text_scale(scale);
-        settle(rt);
-        let seen = through(rt, meant_cut.as_deref());
-        if meant_cut.is_none() {
-            meant_cut = Some(seen.cut);
-        }
-        let clipped = seen.lines;
-        if !clipped.is_empty() {
-            rt.set_system_text_scale(1.0);
+    // The Mac's screens are drawn again at its first step of the app's own text size, 115%.
+    let (phone, drawn) = read(rt, |st| (st.device.phone, st.text_size));
+    let steps: &[u32] = if phone {
+        &[drawn]
+    } else {
+        &[drawn, text_size::first(false)]
+    };
+    for &step in steps {
+        set_step(rt, step);
+        for scale in SIZES {
+            rt.set_system_text_scale(scale);
             settle(rt);
-            panic!(
-                "{name} at text size {scale}: clipped:\n{}",
-                clipped.join("\n")
-            );
+            let seen = through(rt, meant_cut.as_deref());
+            if meant_cut.is_none() {
+                meant_cut = Some(seen.cut);
+            }
+            let clipped = seen.lines;
+            if !clipped.is_empty() {
+                set_step(rt, drawn);
+                rt.set_system_text_scale(1.0);
+                settle(rt);
+                panic!(
+                    "{name} at text size {scale} and the app's {step}%: clipped:\n{}",
+                    clipped.join("\n")
+                );
+            }
         }
     }
+    set_step(rt, drawn);
     rt.set_system_text_scale(1.0);
     settle(rt);
+}
+
+/// Draws at the app's own text size `step`, kept nowhere.
+fn set_step(rt: &mut Runtime<State>, step: u32) {
+    rt.update(move |st, _| st.text_size = step);
 }
 
 fn settle<S: 'static>(rt: &mut Runtime<S>) {

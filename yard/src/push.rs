@@ -397,10 +397,8 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
         // headline and no thread. Any other post in no thread is not the
         // owner's.
         Err(StoreError::NotInTopic(_)) if post.kind == PostKind::Alert && to_owner => {
-            let title = post
-                .headline
-                .as_deref()
-                .unwrap_or_else(|| post.body.lines().next().unwrap_or(""));
+            let title = post.headline();
+            let title = title.as_str();
             return Ok(Some(Notice::in_thread(
                 Why::Alert,
                 &post.sender,
@@ -1039,11 +1037,7 @@ fn record_notice(store: &Store, answer: &SessionAnswer) -> Result<Option<Notice>
         return Ok(Some(Notice::in_thread(Why::NeedsYou, role, &title, None)));
     };
     let topic = store.topic(thread)?;
-    let title = topic
-        .stored_title
-        .clone()
-        .or_else(|| topic.root.headline.clone())
-        .unwrap_or_else(|| topic.title());
+    let title = topic.stored_title.clone().unwrap_or_else(|| topic.title());
     Ok(Some(Notice::in_thread(
         Why::NeedsYou,
         role,

@@ -5,7 +5,7 @@ home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
 side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
 - "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
 - "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 109 300 659 bg=#e0e0e0 ink=#202020
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
 needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 3"
 - "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
 - "3" 277 121 7 12 bg=#e0e0e0 ink=#806000
@@ -39,8 +39,8 @@ home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
 - "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
 home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
-side-settings "" 8 772 33 24 bg=#e0e0e0 ink=#202020 label="Settings"
-- "⚙" 20 774 9 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 668 12 bg=#e0e0e0 ink=#202020

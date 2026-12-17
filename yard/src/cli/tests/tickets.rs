@@ -108,22 +108,13 @@ fn the_shipped_pr_body_carries_no_decision_and_no_note() {
 fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     use crate::types::PrNumber;
 
-    let world = listing_decisions(parked_on_failed("unpark-note-open", JobKind::Review));
+    let world = listing_decisions(parked_after_the_pr_opens("unpark-note-open"));
     assert_eq!(world.github.opened().len(), 1);
     assert!(!world.github.opened()[0].body.contains(NOTE));
     assert!(world.github.bodies().is_empty());
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
 
-    // The review finds one thing; its fix is pushed.
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("off by one".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
     let bodies = world.github.bodies();
@@ -144,21 +135,13 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
 fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     use crate::store::DecisionKind;
 
-    let world = listing_decisions(parked_on_failed("owner-note-open", JobKind::Review));
+    let world = listing_decisions(parked_after_the_pr_opens("owner-note-open"));
     let owner = Some("owner");
     let store = &world.store;
     store
         .record_decision(TicketId(1), DecisionKind::Owner, NOTE, None, owner, None)
         .unwrap();
     store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("off by one".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
     let bodies = world.github.bodies();
@@ -174,7 +157,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
         .jobs
         .started()
         .into_iter()
-        .filter(|spec| spec.kind == JobKind::Review)
+        .filter(|spec| spec.kind == JobKind::Fix)
         .collect();
     let brief = &builds.last().unwrap().brief;
     assert!(
@@ -187,17 +170,9 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
 /// would show the PR read a head the record lacks and park the lane.
 #[test]
 fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
-    let world = listing_decisions(parked_on_failed("unpark-note-body-fails", JobKind::Review));
+    let world = listing_decisions(parked_after_the_pr_opens("unpark-note-body-fails"));
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("off by one".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
     let pushes = world.git.pushed().len();
     let pushed_events = |world: &World| {
         let record = world.store.events(TicketId(1)).unwrap();
@@ -1566,7 +1541,7 @@ done = "check"
 
 [pipeline.default.check]
 type = "check"
-pass = "publish"
+pass = "review"
 fail = "repair"
 
 [pipeline.default.repair]
@@ -1575,18 +1550,10 @@ brief = "repair"
 limit = { park = 2, reason = "job_failed" }
 done = "check"
 
-[pipeline.default.publish]
-type = "publish"
-done = "wait_ci"
-
-[pipeline.default.wait_ci]
-type = "wait_ci"
-pass = "review"
-
 [pipeline.default.review]
 type = "review"
 kind = "code"
-approved = "merge"
+approved = "publish"
 findings = "fix"
 
 [pipeline.default.fix]
@@ -1594,6 +1561,14 @@ type = "job"
 brief = "fix"
 limit = { alert = 4, park = 6, reason = "round_limit" }
 done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "merge"
 
 [pipeline.default.merge]
 type = "merge"
@@ -1655,15 +1630,14 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
         .split("[pipeline.default.review]")
         .next()
         .unwrap()
-        .replace("pass = \"review\"", "pass = \"merge\"")
-        + "[pipeline.default.merge]\ntype = \"merge\"\n";
+        .replace("pass = \"review\"", "pass = \"publish\"")
+        + &ONE_REVIEW[ONE_REVIEW.find("[pipeline.default.publish]").unwrap()..];
     std::fs::write(&file, no_review).unwrap();
     let refused = world
         .yard(&["pipeline", "check", path])
         .unwrap_err()
         .to_string();
     assert!(refused.contains("no review node"), "{refused}");
-    assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
 }
 
 /// t-530: a file that renames the build node, its brief kept, would park
@@ -2026,24 +2000,17 @@ fn a_direct_run_stops_before_a_review_and_leaves_the_ticket_for_yardd() {
 fn run_prints_a_wait_and_exits_ten() {
     let world = World::new("run-wait");
     world.new_ticket("Work", &[]);
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![(
-            "The widget drops its fourth item.".to_string(),
-            Cause::Implementation,
-        )],
-        notes: Vec::new(),
-    };
     world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
+        .github
+        .open_with(crate::ports::github::CheckState::Pending);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     let wait = world.yard(&args).unwrap();
     assert_eq!(wait.code, EXIT_WAIT);
     assert_eq!(wait.value["outcome"], "wait");
     assert_eq!(wait.value["step"], "wait_ci");
     assert!(
-        wait.text.starts_with("wait at wait_ci: GitHub shows head "),
+        wait.text
+            .starts_with("wait at wait_ci: checks are still running"),
         "{}",
         wait.text
     );

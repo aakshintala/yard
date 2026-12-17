@@ -814,13 +814,13 @@ fn not_ready(home: &Home, k: &Kit) -> Option<El> {
 }
 
 /// The list under the header, which scrolls; a pull past its top reads again.
-fn list(home: &Home, body: El) -> El {
+fn list(home: &Home, body: El, least: f32) -> El {
     let pull = Rc::clone(&home.pull);
     col()
         .key("home-list")
         .w_full()
         .grow(1.0)
-        .min_h(0.0)
+        .min_h(least)
         .scroll(ScrollSpec::default())
         .on_scroll_offset(move |at: ScrollPos| pull.set(at.offset[1]))
         .on_layout(|st: &mut State, r: [f32; 4]| {
@@ -919,14 +919,20 @@ fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
         .child(reports)
 }
 
+/// The side of the "+": 52 points, or its line when the text is larger than that.
+fn new_thread_side(k: &Kit) -> f32 {
+    52.0_f32.max(k.ty.body_medium.line_height.ceil())
+}
+
 /// New thread under 900 points: a round 52 point "+" floating above the bar at the right, on
 /// home only (console-api.md, "A new thread"). It opens a stub until its screen is built.
 fn new_thread(k: &Kit) -> El {
+    let side = new_thread_side(k);
     col()
         .key("home-new")
-        .w(52.0)
-        .h(52.0)
-        .radius(26.0)
+        .w(side)
+        .h(side)
+        .radius(side / 2.0)
         .items_center()
         .justify_center()
         .fill(k.c.bg_base)
@@ -966,7 +972,7 @@ fn warning(device: &Device, k: &Kit) -> Option<El> {
 pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
     let health = health_of(home);
     // The foot keeps the last row clear of the bar and of the "+" floating over the list.
-    let foot = super::bar::CLEAR + 16.0 + 52.0 + 8.0;
+    let foot = super::bar::CLEAR + 16.0 + new_thread_side(k) + 8.0;
     let body = match (not_ready(home, k), &home.read) {
         (None, Read::Ready(lists)) => col()
             .w_full()
@@ -992,7 +998,7 @@ pub fn view(home: &Home, k: &Kit, _back: bool, device: &Device) -> El {
         .w_full()
         .h_full()
         .children(warning(device, k))
-        .child(list(home, body))
+        .child(list(home, body, 0.0))
         .children(home.pill.then(|| yard_pill(k)))
         .child(new_thread(k))
 }
@@ -1087,24 +1093,34 @@ pub fn column(home: &Home, k: &Kit, device: &Device) -> El {
         (Some(note), _) => note,
         _ => unreachable!("not_ready covers the other reads"),
     };
+    // The column is as tall as the window, and taller when the larger text gives the header, the
+    // warning, a few rows and the foot more than that: it then scrolls as a whole.
+    let column = col()
+        .w_full()
+        .min_h_frac(1.0)
+        .child(header(home, false, k))
+        .child(search_capsule(k))
+        .children(warning(device, k))
+        .child(list(home, body, 3.0 * (k.ty.ui.line_height + 16.0)))
+        .child(
+            col()
+                .w_full()
+                .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+                .child(
+                    press_row(
+                        "side-settings".into(),
+                        "Settings".into(),
+                        super::settings::open,
+                    )
+                    .child(text("Settings").font(k.ty.ui).color(k.c.text_base)),
+                ),
+        );
     col()
         .key("home")
         .h_full()
         .fill(k.c.bg_base)
-        .child(header(home, false, k))
-        .child(search_capsule(k))
-        .children(warning(device, k))
-        .child(list(home, body))
-        .child(
-            row().w_full().px(8.0).py(4.0).child(
-                Button::new("⚙")
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(super::settings::open)
-                    .build(k)
-                    .label("Settings")
-                    .key("side-settings"),
-            ),
-        )
+        .scroll(ScrollSpec::default())
+        .child(column)
 }
 
 #[cfg(test)]
@@ -1176,6 +1192,8 @@ mod tests {
         rt.click("channel-eval");
         rt.frame(1.0 / 60.0);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("work:eval"));
+        rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-system"));
+        rt.frame(1.0 / 60.0);
         rt.click("home-system");
         rt.frame(1.0 / 60.0);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
