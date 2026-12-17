@@ -75,14 +75,22 @@ pub(super) fn follow(t: &mut Thread, before: &str) {
     };
 }
 
-/// Keeps the draft after text was put in as it stands (a paste): the list follows the change,
-/// but nothing in the text is read as typed.
+/// Keeps the draft after text was put in as it stands (a paste): the list closes, and nothing in
+/// the text is read as typed.
 pub(in crate::ui) fn pasted(st: &mut State, id: u64) {
+    close(st, id);
     if let Some(t) = find(st, id) {
-        follow(t, &t.before.clone());
         t.before = t.draft.text.clone();
     }
     keep_draft(st, id);
+}
+
+/// Closes the list. Text put in by a paste is not typed, even one character of it, so a name it
+/// joins is not one typed from the `@`.
+pub(in crate::ui) fn close(st: &mut State, id: u64) {
+    if let Some(t) = find(st, id) {
+        t.mention = None;
+    }
 }
 
 /// The @ control: types `@` and opens the list.

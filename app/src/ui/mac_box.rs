@@ -418,6 +418,10 @@ pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
     if st.device.phone || c.text().is_empty() {
         return false;
     }
+    if let Target::Reply(id) = to {
+        // Rune inserts a plain paste itself, so the list closes before either way.
+        thread::mention::close(st, id);
+    }
     let Some(edit) = edit(st, to) else {
         return false;
     };
@@ -990,6 +994,33 @@ mod tests {
         type_reply(&mut rt, " ");
         let edit = thread::draft(&mut rt.state, 10);
         assert_eq!(edit.text, "hi @surveyor @flywheel ");
+        assert!(rich::tags(edit).is_empty());
+        assert!(rich::pills(edit).is_empty());
+    }
+
+    /// A paste into the name of an open list, even one character, makes a name that was not all
+    /// typed: the rest typed after it and a space leave text, not a pill.
+    #[test]
+    fn a_name_part_pasted_into_an_open_list_is_text_when_a_space_follows() {
+        let (mut rt, clip) = with_clipboard();
+        type_reply(&mut rt, "@");
+        plain_paste(&mut rt, &clip, "s");
+        for c in "urveyor ".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "@surveyor ");
+        assert!(rich::tags(edit).is_empty());
+        assert!(rich::pills(edit).is_empty());
+        select_all(&mut rt);
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Text("@".into()));
+        paste_in(&mut rt, ClipboardContent::new("s"));
+        for c in "urveyor ".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let edit = thread::draft(&mut rt.state, 10);
+        assert_eq!(edit.text, "@surveyor ");
         assert!(rich::tags(edit).is_empty());
         assert!(rich::pills(edit).is_empty());
     }
