@@ -1488,7 +1488,7 @@
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
-1925 app/src/ui_tests.rs
+1922 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1553 yard/src/ports/job_runner/remote.rs
 # t-937: the channel read's and a role's page's unread field rows, and /api/seen's marked rule (D-937-1)
@@ -1499,6 +1499,8 @@
 1925 yard/src/service/console/topics.rs
 # t-937: the fixture-shape test holds the all-threads list and a channel read apart, since only a channel read carries unread {count, oldest}; it stays beside the shape test it extends
 2808 yard/src/service/console/tests/threads.rs
+# t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
+1583 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 1836 yard/src/ports/git/fake.rs
 # t-948: the conductor config literal gains overlap_wait
