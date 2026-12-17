@@ -245,6 +245,9 @@ pub struct Channel {
     marked: u64,
     /// A tell of the newest standing post is out.
     marking: bool,
+    /// Home's nav landed with a post of the conversation counted unread that is yet to be marked
+    /// seen, and the role's count was held at what was drawn ([`direct::hold`]).
+    held: bool,
     /// The newest message as last laid out: its id and place in window points.
     foot: Option<(u64, [f32; 4])>,
 }
@@ -289,6 +292,7 @@ impl Channel {
             messages: Vec::new(),
             marked: 0,
             marking: false,
+            held: false,
             foot: None,
         }
     }
@@ -599,6 +603,9 @@ fn landed(
         // A read again that fails keeps what is drawn.
         (Err(_), None) if matches!(c.read, Read::Ready) => {}
         (Err(_), None) => c.read = Read::Failed,
+    }
+    if before.is_none() {
+        direct::settled(st);
     }
 }
 
