@@ -1152,7 +1152,7 @@ impl Store {
             self.new_post(&super::NewPost {
                 sender: super::commitments::YARDD.to_string(),
                 addressee: Some(OWNER.to_string()),
-                kind: super::PostKind::Report,
+                kind: super::PostKind::Post,
                 ticket: Some(id),
                 reply_to: None,
                 body: format!(

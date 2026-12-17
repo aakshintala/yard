@@ -772,13 +772,22 @@ fn a_ruling_on_a_ci_failed_park_runs_a_fix_in_place_of_the_rerun() {
     let failed = pr_read("c1", PrState::Open, &[CheckState::Failed]);
     let mut bare = events.clone();
     bare.push(unparked(None));
-    assert_eq!(at(&bare, Some(&failed)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&bare, Some(&failed)),
+        Position::Run(Step::RerunCi)
+    );
 
     events.push(unparked(Some("D-1-1")));
-    assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Fix));
+    assert_eq!(
+        at_published(&events, Some(&failed)),
+        Position::Run(Step::Fix)
+    );
     // With no failed check on the read, the CI wait judges it as usual.
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::WaitCi)
+    );
 
     // CI passing ends the debt: a later failure reruns.
     let mut passed = events.clone();
@@ -800,7 +809,10 @@ fn a_ruling_on_a_ci_failed_park_runs_a_fix_in_place_of_the_rerun() {
     let facts = Facts::fold(&events);
     assert_eq!(facts.fix_owed, None);
     assert_eq!(facts.fix_base, Some(sha("c1")));
-    assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Check));
+    assert_eq!(
+        at_published(&events, Some(&failed)),
+        Position::Run(Step::Check)
+    );
 }
 
 #[test]
@@ -824,7 +836,7 @@ fn a_ci_fix_on_an_imported_ticket_counts_the_rounds_before_yard() {
         kind: TicketKind::Task,
         diagnose_first: false,
         rounds_before,
-        pipeline: Pipeline::default_pipeline(),
+        pipeline: publish_first(),
         limits: Limits::DEFAULT,
     };
 
@@ -860,7 +872,10 @@ fn a_ci_fix_on_an_unverified_fix_keeps_that_fix_for_the_verify() {
     events.push(parked(Step::WaitCi, ParkReason::CiFailed));
     events.push(unparked(Some("D-1-1")));
     let failed = pr_read("f1", PrState::Open, &[CheckState::Failed]);
-    assert_eq!(at(&events, Some(&failed)), Position::Run(Step::Fix));
+    assert_eq!(
+        at_published(&events, Some(&failed)),
+        Position::Run(Step::Fix)
+    );
     events.push(Event::Fixed {
         job: JobId(5),
         commit: sha("f2"),
@@ -1180,4 +1195,70 @@ fn an_unpark_with_every_finding_settled_and_a_green_head_goes_on_to_merge() {
     });
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+}
+
+#[test]
+fn a_claims_fix_after_a_place_at_fix_goes_to_verify_not_another_fix() {
+    // The behaviour review raised findings 1 and 2; the ticket was placed at
+    // fix; a fix then ended with claims and no commit, at the same head.
+    let mut events = up_to_review(&[]);
+    events.pop();
+    events.push(review(ReviewKind::Behaviour, &[1, 2]));
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "coordinator".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    events.push(claims_only_fix(1, &[(1, "a"), (2, "b")]));
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+}
+
+#[test]
+fn a_claims_fix_after_both_reviews_approve_the_unchanged_head_goes_to_verify() {
+    // Findings 1 and 2 were raised on c1. A fix committed f1 and shipped it;
+    // code review and behaviour review both approved f1 with no new finding,
+    // yet 1 and 2 stay open. A fix then ended with claims and no new commit.
+    let mut events = up_to_review(&[1, 2]);
+    events.push(Event::Fixed {
+        job: JobId(4),
+        commit: sha("f1"),
+        round: 1,
+        report: None,
+        findings: Vec::new(),
+        unclaimed: Vec::new(),
+        claims: Vec::new(),
+        evidence_notes: Vec::new(),
+        node: None,
+    });
+    events.extend(shipped("f1"));
+    for kind in [ReviewKind::Code, ReviewKind::Behaviour] {
+        let mut approved = review(kind, &[]);
+        if let Event::Reviewed { commit, .. } = &mut approved {
+            *commit = sha("f1");
+        }
+        events.push(approved);
+    }
+    let mut claims = claims_only_fix(2, &[(1, "a"), (2, "b")]);
+    if let Event::Fixed { commit, .. } = &mut claims {
+        *commit = sha("f1");
+    }
+    events.push(claims);
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
+}
+
+#[test]
+fn two_same_claims_fixes_after_a_place_at_fix_go_to_verify_not_a_third_fix() {
+    // Two fixes in a row end with the same claims at the same head: the
+    // next job is the verify, never a third fix.
+    let mut events = up_to_review(&[]);
+    events.pop();
+    events.push(review(ReviewKind::Behaviour, &[1, 2]));
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "coordinator".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    events.push(claims_only_fix(1, &[(1, "a"), (2, "b")]));
+    events.push(claims_only_fix(2, &[(1, "a"), (2, "b")]));
+    assert_eq!(at(&events, None), Position::Run(Step::Verify));
 }

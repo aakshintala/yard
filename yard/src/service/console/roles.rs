@@ -11,7 +11,7 @@ use crate::store::{CommitmentState, Post, PostKind, RoleStatus, Store, StoreErro
 use crate::types::{TicketId, Timestamp};
 
 /// The kinds a role sheet lists.
-const SHEET_KINDS: [PostKind; 3] = [PostKind::Decision, PostKind::Alert, PostKind::Report];
+const SHEET_KINDS: [PostKind; 2] = [PostKind::Decision, PostKind::Alert];
 
 fn head(name: &str, status: Option<&RoleStatus>) -> Value {
     json!({

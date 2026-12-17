@@ -362,7 +362,7 @@ fn a_takers_post_in_the_park_topic_resolves_the_stale_alert_in_needs_you() {
         let post = NewPost {
             sender: "flywheel".into(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: Some(id),
             reply_to: Some(topic),
             body: "looking at the log".into(),

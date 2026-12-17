@@ -34,7 +34,7 @@
       "card_answer": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "flywheel wants to run Bash",
       "id": 104,
       "kind": "permission",
       "permission": {
@@ -71,7 +71,7 @@
       "card_answer": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Not answered",
       "id": 105,
       "kind": "closed",
       "picked_up": [],
@@ -87,6 +87,7 @@
     }
   ],
   "question": null,
+  "refs": [],
   "reading": [],
   "repliers": [],
   "replies": 1,
