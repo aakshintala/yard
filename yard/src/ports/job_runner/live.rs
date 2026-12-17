@@ -301,6 +301,9 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: regexes whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `passed_test_pattern`: regexes whose first group names a
+    /// passing test in a rerun's log. `None`: libtest's `... ok` line.
+    pub passed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed before
     /// the next build in it. `None`: no cap.
     pub cache_max_gb: Option<u64>,
@@ -668,6 +671,9 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `passed_test_pattern`. Absent: libtest's `... ok` line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed
     /// before the next build in it. Absent: no cap.
     #[serde(default)]
@@ -702,6 +708,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.passed_test_pattern = check.passed_test_pattern.clone();
         self.cache_max_gb = check.cache_max_gb;
         self.running_test_pattern = check.running_test_pattern.clone();
         self.test_report = check.test_report.clone();
@@ -1081,22 +1088,24 @@ thread_local! {
     pub(crate) static ALIVE_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether `log` shows `test` passing: its own libtest line
-/// `test <test> ... ok`, with or without the timestamp prefix. A name in a
-/// failure message, a longer name or a runner that prints no pass line shows
-/// nothing.
-fn passes_in(log: &str, test: &str) -> bool {
-    let line = format!("test {test} ... ok");
-    log.lines().any(|text| {
-        text.trim_end()
-            .strip_suffix(line.as_str())
-            .is_some_and(|head| {
-                !head
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            })
-    })
+/// The tests `log` shows passing in libtest's own words,
+/// `test <name> ... ok`, with or without the timestamp prefix GitHub puts on
+/// each line. A name in a failure message, or in a runner's own format
+/// (the repo's `passed_test_pattern` reads those), shows nothing.
+fn libtest_passed(log: &str) -> Vec<String> {
+    // The pattern is a constant; if it ever failed to compile, no test would pass.
+    let Ok(line) = regex::Regex::new(r"(?:^|[^A-Za-z0-9_])test (\S+) \.\.\. ok\s*$") else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for text in log.lines() {
+        if let Some(name) = line.captures(text).and_then(|found| found.get(1))
+            && !names.iter().any(|known| known == name.as_str())
+        {
+            names.push(name.as_str().to_string());
+        }
+    }
+    names
 }
 
 /// The key of a failed check's rerun.
