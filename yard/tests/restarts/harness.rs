@@ -30,6 +30,8 @@ pub struct Yard {
     /// The config text without its `[console]` listen address.
     text: String,
     listen: String,
+    /// Every address a start tried, in order.
+    pub tried: Vec<String>,
     url: String,
     daemon: Option<Child>,
     /// Where the log of the current start begins, in bytes.
@@ -171,6 +173,7 @@ impl Yard {
             root,
             config,
             text,
+            tried: vec![listen.clone()],
             listen,
             url,
             daemon: None,
@@ -204,15 +207,17 @@ impl Yard {
 
     /// [`Yard::start`] with `env` set on yardd.
     ///
-    /// The address is picked just before yardd binds it, and a port another
-    /// process took in between makes yardd exit at start: the start then
-    /// picks a new address and tries again.
+    /// The address is picked by bind-and-drop, so another process may take it
+    /// before yardd binds it. A start whose yardd exits, or whose yardd does
+    /// not log that it listens on the address, picks a new address and
+    /// starts again, up to 5 tries; then it fails naming the addresses tried.
     pub fn start_with(&mut self, env: &[(&str, &std::path::Path)]) {
         assert!(self.daemon.is_none(), "yardd already runs");
         let mut last = String::new();
         for attempt in 0..5 {
             if attempt > 0 {
                 self.listen = free_address();
+                self.tried.push(self.listen.clone());
                 (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
             }
             match self.try_start(env) {
@@ -220,11 +225,14 @@ impl Yard {
                 Err(why) => last = why,
             }
         }
-        panic!("yardd did not start in 5 tries: {last}");
+        panic!(
+            "yardd did not start in 5 tries, on {:?}: {last}",
+            self.tried
+        );
     }
 
     /// One start of yardd on the current address; the error is why it did
-    /// not come up.
+    /// not come up on it.
     fn try_start(&mut self, env: &[(&str, &std::path::Path)]) -> Result<(), String> {
         let log = fs::OpenOptions::new()
             .create(true)
@@ -245,22 +253,18 @@ impl Yard {
             .unwrap();
         self.daemon = Some(child);
         let deadline = Instant::now() + Duration::from_secs(60);
-        let mut connected = false;
+        let line = format!("yardd: console listening on {}", self.listen);
         loop {
             if let Some(status) = self.daemon.as_mut().unwrap().try_wait().unwrap() {
                 self.daemon = None;
                 return Err(format!("yardd exited at start ({status}):\n{}", self.log()));
             }
-            if connected {
-                // Someone else's service on the port answers as well as
-                // yardd does: yardd still running a moment after the first
-                // answer means it holds the port.
+            // This yardd's own line says it holds the address: an answer
+            // from another service on it does not count.
+            if self.log_since_start().contains(&line)
+                && std::net::TcpStream::connect(&self.listen).is_ok()
+            {
                 return Ok(());
-            }
-            if std::net::TcpStream::connect(&self.listen).is_ok() {
-                connected = true;
-                std::thread::sleep(Duration::from_millis(200));
-                continue;
             }
             assert!(Instant::now() < deadline, "yardd's API never listened");
             std::thread::sleep(Duration::from_millis(50));
@@ -272,6 +276,11 @@ impl Yard {
         let mut child = self.daemon.take().expect("yardd is not running");
         let _ = child.kill();
         let _ = child.wait();
+    }
+
+    /// The address yardd's console listens on.
+    pub fn listen(&self) -> &str {
+        &self.listen
     }
 
     /// Whether yardd still runs; a case asserts it did not exit by itself.
@@ -401,6 +410,14 @@ impl Yard {
     }
 
     /// yardd's whole log, every start's.
+    /// The log of the current start only.
+    fn log_since_start(&self) -> String {
+        let log = self.log();
+        log.get(self.started_at as usize..)
+            .unwrap_or_default()
+            .to_string()
+    }
+
     pub fn log(&self) -> String {
         fs::read_to_string(self.log_path()).unwrap_or_default()
     }

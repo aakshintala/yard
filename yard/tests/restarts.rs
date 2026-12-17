@@ -208,6 +208,26 @@ fn t848_a_build_killed_while_yardd_is_down_frees_its_slot_after_the_restart() {
     second_build_gets_the_slot(&yard, Duration::from_secs(60));
 }
 
+/// A port taken between its choice and yardd's bind does not fail the
+/// start: the harness picks another and starts again (D-934-3).
+#[test]
+fn a_start_whose_port_is_taken_tries_another() {
+    let mut yard = Yard::new("port-taken", 1, |text| text);
+    let first = yard.listen().to_string();
+    let _squatter = std::net::TcpListener::bind(&first).unwrap();
+    yard.start();
+    assert!(yard.alive());
+    assert!(yard.tried.len() >= 2, "{:?}", yard.tried);
+    assert_eq!(yard.tried[0], first);
+    assert_ne!(yard.listen(), first, "{:?}", yard.tried);
+    assert!(
+        yard.log()
+            .contains(&format!("console listening on {}", yard.listen())),
+        "{}",
+        yard.log()
+    );
+}
+
 /// A build that holds one of two slots across a restart keeps its slot's
 /// number: a second build gets the other slot, never the first's directory.
 #[test]
