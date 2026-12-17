@@ -669,6 +669,11 @@ impl Pipeline {
             // check step runs the repair.
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
+            // The walk came round to a fix whose claims no verify has read
+            // yet: the verify judges them, not another fix (D-921-1). A walk
+            // placed at the fix reaches its review on a first visit, so the
+            // review's own verify arm never holds (t-921).
+            NodeType::Job(Brief::Fix) if facts.fix_unverified => State::Run(Step::Verify),
             // A walk placed here starts here: once a fix has ended since
             // the placement, its first visit is done and the walk goes on
             // to the check (t-898).
