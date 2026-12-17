@@ -569,7 +569,7 @@ pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use rune::{ClipboardContent, Key, KeyEvent, Mods, Runtime};
@@ -577,8 +577,9 @@ mod tests {
     use super::super::thread::tests::opened;
     use super::*;
     use crate::fixtures::Fake;
+    use crate::ui::attach::Attached;
     use crate::ui::home;
-    use crate::ui_tests::{KEPT, MAC, has, press, texts};
+    use crate::ui_tests::{KEPT, MAC, has, placeholder, press, texts};
 
     fn frame(rt: &mut Runtime<State>) {
         rt.frame(1.0 / 60.0);
@@ -822,6 +823,134 @@ mod tests {
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap()["tags"].clone()
             })
             .collect()
+    }
+
+    /// Whether the field keyed `key`, whose edit is `edit`, draws its placeholder: Rune paints it
+    /// while the edit's text is empty, with no preedit, and the placeholder passed is not empty.
+    pub(crate) fn drawn(
+        rt: &mut Runtime<State>,
+        key: &str,
+        edit: fn(&mut State) -> &mut TextEdit,
+    ) -> bool {
+        let e = edit(&mut rt.state);
+        let empty = e.text.is_empty() && e.preedit().is_none();
+        empty && placeholder(rt, key).is_some_and(|p| !p.is_empty())
+    }
+
+    fn reply(st: &mut State) -> &mut TextEdit {
+        thread::draft(st, 10)
+    }
+
+    fn new_thread(st: &mut State) -> &mut TextEdit {
+        channel::draft(st).unwrap()
+    }
+
+    #[test]
+    fn the_placeholder_shows_only_while_the_reply_box_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", reply);
+        assert!(shown(&mut rt), "empty box shows it");
+        rt.click("reply");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
+        frame(&mut rt);
+        assert!(
+            !shown(&mut rt),
+            "a list mark with no text still draws the placeholder"
+        );
+        rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 10)));
+        frame(&mut rt);
+        assert!(
+            !shown(&mut rt),
+            "a quote mark with no text still draws the placeholder"
+        );
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 10)));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the mark taken off");
+    }
+
+    #[test]
+    fn the_reply_placeholder_goes_on_text_a_pill_or_a_file_and_comes_back_emptied_or_sent() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", reply);
+        let empty = |rt: &mut Runtime<State>| {
+            select_all(rt);
+            press(rt, Key::Backspace);
+            frame(rt);
+        };
+        type_reply(&mut rt, "x");
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        paste_in(&mut rt, ClipboardContent::new("pasted"));
+        assert!(!shown(&mut rt), "a pasted text");
+        empty(&mut rt);
+        assert!(shown(&mut rt));
+        press(&mut rt, Key::Text("@".into()));
+        press(&mut rt, Key::Enter);
+        assert_eq!(
+            rich::tags(thread::draft(&mut rt.state, 10)).len(),
+            1,
+            "a pill"
+        );
+        assert!(!shown(&mut rt), "an inserted pill");
+        empty(&mut rt);
+        assert!(shown(&mut rt));
+        rt.update(|st, _| {
+            thread::files(st, 10)
+                .unwrap()
+                .1
+                .push(Attached::held("a.txt"))
+        });
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| thread::files(st, 10).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        rt.click("reply");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt));
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        press(&mut rt, Key::Enter);
+        crate::ui_tests::until(&mut rt, |_| !sent_tags(&fake).is_empty());
+        crate::ui_tests::until(&mut rt, sent);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
+    }
+
+    /// Whether thread 10's reply went and emptied the box.
+    pub(crate) fn sent(st: &State) -> bool {
+        matches!(st.top(), crate::ui::Screen::Thread(t) if !t.sending && t.draft.text.is_empty())
+    }
+
+    #[test]
+    fn the_new_thread_placeholder_shows_only_while_its_box_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", new_thread);
+        assert!(shown(&mut rt), "empty box shows it");
+        rt.click("compose-text");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Numbered.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a list mark with no text");
+        rt.update(|st, _| Format::Numbered.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the mark taken off");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        rt.update(|st, _| channel::files(st).unwrap().1.push(Attached::held("a.txt")));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
     }
 
     #[test]

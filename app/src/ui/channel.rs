@@ -971,7 +971,7 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     }
     let (sending, checking) = (c.sending, c.checking());
     let field = mac_box::area(
-        compose::area(&c.draft, sending, &c.draft.empty_text(), hooks),
+        compose::area(&c.draft, sending, &c.draft.placeholder(&c.files), hooks),
         Target::NewThread,
         1,
         device,

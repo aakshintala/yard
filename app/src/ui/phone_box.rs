@@ -312,7 +312,7 @@ pub fn channel(
 ) -> El {
     let to = Target::NewThread;
     // The new-thread box keeps its empty text, which names where the thread starts.
-    let field = compose::area(&c.draft, c.sending, &c.draft.empty_text(), hooks);
+    let field = compose::area(&c.draft, c.sending, &c.draft.placeholder(&c.files), hooks);
     let field = area(field, to, device).build(k).key("compose-text");
     let full = !c.draft.edit.text.trim().is_empty() || !c.files.is_empty();
     let parts = Parts {
@@ -343,6 +343,8 @@ pub(crate) mod tests {
     use rune::{ElementInfo, Key, Runtime};
 
     use super::super::Screen;
+    use super::super::attach::Attached;
+    use super::super::mac_box::tests::{drawn, sent};
     use super::super::thread::tests::opened;
     use super::*;
     use crate::fixtures::Fake;
@@ -687,6 +689,69 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(has(&rt, "phone-controls") && !has(&rt, "home-bar"));
         assert!(info(&rt, "compose-send").disabled);
+    }
+
+    #[test]
+    fn the_reply_placeholder_shows_only_while_the_box_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        frame(&mut rt);
+        fn reply(st: &mut State) -> &mut rune::TextEdit {
+            super::super::thread::draft(st, 10)
+        }
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", reply);
+        assert!(shown(&mut rt), "empty box shows it");
+        focus(&mut rt);
+        press(&mut rt, Key::Text("x".into()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        paste(&mut rt, "pasted");
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| *super::super::thread::draft(st, 10) = rune::TextEdit::new(""));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        let held = || Attached::held("a.txt");
+        rt.update(move |st, _| super::super::thread::files(st, 10).unwrap().1.push(held()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| super::super::thread::files(st, 10).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        focus(&mut rt);
+        press(&mut rt, Key::Text("x".into()));
+        frame(&mut rt);
+        assert!(has(&rt, "send"), "x is in the box");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        rt.click("send");
+        until(&mut rt, sent);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
+    }
+
+    #[test]
+    fn the_new_thread_placeholder_shows_only_while_its_box_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui::channel::tests::opened(&fake, PHONE, "channel-identities");
+        fn draft(st: &mut State) -> &mut rune::TextEdit {
+            super::super::channel::draft(st).unwrap()
+        }
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", draft);
+        assert!(shown(&mut rt), "empty box shows it");
+        rt.click("compose-text");
+        frame(&mut rt);
+        frame(&mut rt);
+        paste(&mut rt, "pasted");
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| *super::super::channel::draft(st).unwrap() = rune::TextEdit::new(""));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        let held = || Attached::held("a.txt");
+        rt.update(move |st, _| super::super::channel::files(st).unwrap().1.push(held()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
     }
 
     #[test]
