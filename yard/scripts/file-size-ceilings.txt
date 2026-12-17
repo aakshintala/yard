@@ -2237,3 +2237,13 @@
 1555 yard/tests/end_to_end.rs
 # t-917: merge of main; each Conductor literal names the others field
 1595 yard/tests/end_to_end/adoption_and_notes.rs
+# t-917: the host check's scratch checkout is a Git port call, so the fake records it
+2024 yard/src/ports/git/fake.rs
+# t-917: the scratch checkout's path and branch beside the ticket's
+1597 yard/src/ports/git/live/plumbing.rs
+# t-917: the live scratch checkout, and its removal with the ticket's worktree
+1650 yard/src/ports/git/live/port.rs
+# t-917: the ScratchCheckout call of the worker wire
+1650 yard/src/worker/protocol.rs
+# t-917: the worker's handler of the ScratchCheckout call
+1948 yard/src/worker/runner.rs

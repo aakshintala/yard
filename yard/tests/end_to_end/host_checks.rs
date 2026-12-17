@@ -111,9 +111,10 @@ fn an_app_change_built_on_linux_runs_the_host_check_on_the_mac_before_the_merge(
         format!("{command:?}").contains("cd app && cargo test"),
         "{command:?}"
     );
-    // The check ran on the mac's checkout of the ticket's branch, and not
-    // among the ticket's own host's jobs.
-    assert_eq!(mac.git.started_on().len(), 1);
+    // The check ran on a scratch checkout of the pushed head on the mac, and
+    // not among the ticket's own host's jobs.
+    let pushed = world.git.pushed().last().unwrap().clone();
+    assert_eq!(mac.git.scratched(), [pushed]);
     assert!(
         jobs_of(&world, JobKind::Check)
             .iter()
@@ -158,37 +159,90 @@ fn the_host_check_runs_during_the_ci_wait_and_the_merge_takes_its_receipt() {
     assert_eq!(mac.checks().len(), 1, "run again at the merge");
 }
 
-/// A failed host check stops the merge and parks `ci_failed`, as a failed
-/// check reads, naming the check, the host and its output.
-#[test]
-fn a_failed_host_check_stops_the_merge_and_parks_ci_failed() {
-    let world = World::new();
+/// The mac as `[hosts]` lists it, so a ticket can be marked for it.
+fn mac_facts(why: Option<&str>) -> yard::conductor::HostFacts {
+    yard::conductor::HostFacts {
+        marks: [("mac".to_string(), why.map(str::to_string))].into(),
+        kinds: Default::default(),
+    }
+}
+
+fn failing_mac() -> Mac {
     let mac = Mac::new();
-    world.git.set_changed_paths(&["Cargo.lock"]);
     mac.jobs.script_text(
         JobKind::Check,
         JobState::Failed,
         local_failure(&["app::opens_the_board"], &[]),
         "error[E0425]: cannot find value `board` in this scope",
     );
-    let ticket = world.ticket(TicketKind::Task, &[]);
+    mac
+}
 
-    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+/// A failed host check stops the merge and reads as a failed local check
+/// (`check.failed` on the pushed head); the ticket is marked and moved to the
+/// check's host, so the fix round runs there (t-823).
+#[test]
+fn a_failed_host_check_records_a_failed_check_and_moves_the_fix_round_to_the_mac() {
+    let world = World::new();
+    let mac = failing_mac();
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let facts = mac_facts(None);
+    let read = || facts.clone();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.hosts = Some(&read);
+
+    let outcome = conductor.run(ticket).unwrap().outcome;
+
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::Build,
+            on: Wait::Marked("mac".to_string()),
+        }
+    );
+    let record = world.record(ticket);
+    assert!(record.contains(&"check.failed".to_string()), "{record:?}");
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    assert!(!record.contains(&"merge.done".to_string()));
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().find(|e| e.name == "check.failed").unwrap();
+    let pushed = world.git.pushed().last().unwrap().clone();
+    assert_eq!(failed.payload["commit"], pushed.to_string());
+    assert_eq!(yard::dispatcher::placed(&events), Some("mac"));
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("mac")
+    );
+    assert!(world.github.squashes().is_empty());
+}
+
+/// A ticket that cannot be marked for the host parks `ci_failed`, naming the
+/// check, the host, its output and why it was not marked.
+#[test]
+fn a_failed_host_check_that_cannot_mark_the_mac_parks_ci_failed() {
+    let world = World::new();
+    let mac = failing_mac();
+    world.git.set_changed_paths(&["Cargo.lock"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let facts = mac_facts(Some("it is draining"));
+    let read = || facts.clone();
+    let mut conductor = checked_on(&world, &mac, "test-host");
+    conductor.hosts = Some(&read);
+
+    let outcome = drive_with(&world, &conductor, ticket);
 
     let Outcome::Park(report) = outcome else {
         panic!("expected a park, got {outcome:?}");
     };
     assert_eq!(report.reason, ParkReason::CiFailed);
-    assert!(
-        report.seen.contains("the host check macos failed on mac"),
-        "{}",
-        report.seen
-    );
-    assert!(
-        report.seen.contains("cannot find value `board`"),
-        "{}",
-        report.seen
-    );
+    for text in [
+        "the host check macos failed on mac",
+        "cannot find value `board`",
+        "it is draining",
+    ] {
+        assert!(report.seen.contains(text), "{text}: {}", report.seen);
+    }
     assert!(!world.record(ticket).contains(&"merge.done".to_string()));
     assert!(world.github.squashes().is_empty());
 }
@@ -301,11 +355,11 @@ fn a_pass_with_no_other_hosts_does_not_merge_past_a_host_check() {
     assert!(world.github.squashes().is_empty());
 }
 
-/// The mac's worktree of the ticket may hold work an earlier stay left:
-/// the check saves it to the wip ref and clears stray files before it
-/// resets to the pushed head.
+/// The check runs in a scratch checkout of the pushed head: the mac's
+/// worktree of the ticket, with whatever an earlier job left in it, is not
+/// used, saved, cleaned or reset.
 #[test]
-fn the_host_check_saves_work_left_in_the_mac_worktree_before_it_resets() {
+fn the_host_check_leaves_the_mac_worktree_of_the_ticket_alone() {
     let world = World::new();
     let mac = Mac::new();
     mac.git.track_changes();
@@ -317,9 +371,30 @@ fn the_host_check_saves_work_left_in_the_mac_worktree_before_it_resets() {
     let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
 
     assert_eq!(outcome, Outcome::Done);
-    assert!(!mac.git.wip_saves().is_empty());
-    assert_eq!(mac.git.discards().len(), 1);
+    assert_eq!(mac.git.scratched().len(), 1);
+    assert!(mac.git.started_on().is_empty());
+    // The job's own wip save is of the scratch checkout, whose branch and
+    // wip ref are the check's (`-check`), never the ticket's.
+    assert!(mac.git.discards().is_empty());
     assert_eq!(mac.checks().len(), 1);
+}
+
+/// A mac that does not have the pushed head cannot check it: `environment`.
+#[test]
+fn a_mac_without_the_pushed_head_parks_environment() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.git.lose_scratch();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    let Outcome::Park(report) = outcome else {
+        panic!("expected a park, got {outcome:?}");
+    };
+    assert_eq!(report.reason, ParkReason::Environment);
+    assert!(mac.checks().is_empty());
 }
 
 /// The receipt keys on the base: a new base runs the check again, and one

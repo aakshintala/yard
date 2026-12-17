@@ -1373,7 +1373,7 @@ impl Runner {
                 Some(_) if call.makes_worktree() && removed_only => {
                     fs::remove_file(&closed).map_err(|e| git_failed(e.to_string()))?;
                 }
-                Some(_) if !call.cleanup() => {
+                Some(_) if !call.cleanup() && !call.scratch() => {
                     return Err(git_failed(format!("git for {name}: {name} is closed")));
                 }
                 _ => {}
@@ -1572,6 +1572,9 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
+                GitCall::ScratchCheckout { repo, commit } => json(serde_json::to_value(
+                    git.scratch_checkout(&repo, ticket, &commit)?,
+                )),
                 GitCall::ClearBuild { repo, paths } => json(serde_json::to_value(
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),

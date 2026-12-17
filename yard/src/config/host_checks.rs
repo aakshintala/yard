@@ -73,6 +73,35 @@ mod tests {
         set
     }
 
+    /// The yard repo's own host check, as the example file gives it
+    /// commented, loads and applies to an app change, the Rune pin and the
+    /// lockfile, built elsewhere, and not to a change outside them.
+    #[test]
+    fn the_example_host_check_for_yards_own_repo_loads() {
+        let line = include_str!("../../yard.example.toml")
+            .lines()
+            .find_map(|line| line.strip_prefix("#   host_checks = "))
+            .expect("the example's host_checks line");
+        let config = Config::parse(&with(line), Path::new("")).unwrap();
+        let check = &config.repos["example/widgets"].host_checks[0];
+        assert_eq!(check.host, "mac");
+        assert!(
+            check.command.contains("aarch64-apple-ios"),
+            "{}",
+            check.command
+        );
+        assert!(
+            check.command.contains("cargo nextest run"),
+            "{}",
+            check.command
+        );
+        for path in ["app/src/ui.rs", "app/Cargo.toml", "Cargo.lock"] {
+            assert!(check.applies("linux-a", &[path.to_string()]), "{path}");
+        }
+        assert!(!check.applies("linux-a", &["yard/src/lib.rs".to_string()]));
+        assert!(!check.applies("mac", &["app/src/ui.rs".to_string()]));
+    }
+
     /// A repo's `host_checks` load from yard.toml, none by default, and a
     /// check applies to a ticket built elsewhere whose diff a glob matches.
     #[test]
