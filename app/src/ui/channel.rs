@@ -335,6 +335,19 @@ fn find(st: &mut State) -> Option<&mut Channel> {
         })
 }
 
+/// Where the open channel's list is, when it has been laid out.
+pub(super) fn view_of(st: &mut State) -> Option<[f32; 4]> {
+    find(st).and_then(|c| c.view)
+}
+
+/// A channel that takes the place of another in the same column is laid out at the same rect, so
+/// Rune does not report it again: it starts with the rect the one it replaced had.
+pub(super) fn set_view(st: &mut State, view: [f32; 4]) {
+    if let Some(c) = find(st) {
+        c.view.get_or_insert(view);
+    }
+}
+
 /// Where the open channel's list is and how far it scrolls, `[offset, max]` (`0` max when no taller
 /// than its view), once its threads are read and it is laid out with them, and whether older
 /// threads are yet to be read.
@@ -822,7 +835,8 @@ fn left(
 
 fn list(c: &Channel, k: &Kit) -> El {
     let nav = c.nav.as_ref();
-    let mut rows = col().w_full().grow(1.0).justify_end().pb(8.0).child(
+    // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
+    let mut rows = col().w_full().max_w(CHAT).grow(1.0).justify_end().pb(8.0).child(
         // The top of the list: once it is on screen, the page of older threads is read.
         el().key("channel-top").w_full().h(1.0).on_layout(
             |st: &mut State, [_, y, _, _]: [f32; 4]| {
@@ -905,6 +919,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .items_center()
         .scroll(ScrollSpec::stick_bottom())
         .on_scroll_offset(move |at: ScrollPos| reach.set(Some([at.offset[1], at.max[1]])))
         .keyboard_dismiss_mode(rune::KeyboardDismissMode::OnDrag)
@@ -999,8 +1014,16 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
                 .child(list(c, k))
                 .children(unread::pill(c, k)),
         )
-        .child(foot(c, k, device))
+        .child(
+            row()
+                .w_full()
+                .justify_center()
+                .child(foot(c, k, device).max_w(CHAT)),
+        )
 }
+
+/// The widest chat is drawn, the list and the box under it alike.
+const CHAT: f32 = 860.0;
 
 #[cfg(test)]
 #[path = "channel_files_tests.rs"]

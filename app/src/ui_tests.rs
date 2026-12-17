@@ -287,7 +287,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "back",
         "stub-name",
         "home-title",
-        "home-status",
+        "home-health",
+        "home-settings",
         "home-list",
         "home-bar",
         "bar-home",
@@ -295,12 +296,13 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "bar-inbox",
         "bar-tickets",
         "home-new",
+        "home-tickets",
         "home-system",
+        "home-reports",
         "needs-more",
         "needs",
         "main",
         "rail",
-        "side-system",
         "side-settings",
         "settings",
         "settings-picture",
@@ -689,12 +691,20 @@ fn a_good_origin_is_kept_and_home_shows() {
         until(&mut rt, field_settled);
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
-        // Home reads Needs you and System after the field's check.
+        // Home reads Needs you and the tickets after the field's check.
         until(&mut rt, |st| st.landed == 2);
-        assert!(has(&rt, "needs-you") && has(&rt, "owed-2"));
+        assert!(has(&rt, "home-tickets") && !has(&rt, "owed-2"));
         compare(&mut rt, name);
     }
-    let lists = ["nav", "needs-you", "system"].map(|r| format!("{KEPT}/api/{r}"));
+    // The Mac then opens General beside the left column, and reads its threads.
+    let lists = [
+        "nav",
+        "needs-you",
+        "tickets",
+        "system",
+        "topics?general=1&state=any&order=started",
+    ]
+    .map(|r| format!("{KEPT}/api/{r}"));
     assert!(
         fake.asked().iter().all(|url| lists.contains(url)),
         "{:?}",
@@ -754,7 +764,7 @@ fn a_later_launch_goes_straight_to_home() {
     assert!(fake.asked().is_empty(), "no check before Home");
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
-    assert!(has(&rt, "needs-you"));
+    assert!(has(&rt, "channel-general"));
 }
 
 #[test]
@@ -769,7 +779,7 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     fake.come_back();
     rt.click("try-again");
     until(&mut rt, home_settled);
-    assert!(has(&rt, "needs-you"));
+    assert!(has(&rt, "channel-general"));
 }
 
 #[test]
@@ -872,13 +882,13 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     }
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, |st| st.landed == 1);
-    assert!(has(&rt, "needs-you"), "the newer read is shown");
+    assert!(has(&rt, "channel-general"), "the newer read is shown");
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    // The gated read failed at the nav; the newer one read the nav, Needs you and System.
+    // The gated read failed at the nav; the newer one read the nav, Needs you and the tickets.
     assert_eq!(gate.reads(), 4);
-    assert!(has(&rt, "needs-you"), "{:?}", texts(&rt));
+    assert!(has(&rt, "channel-general"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
 
@@ -1116,7 +1126,7 @@ fn back_returns_to_the_screen_that_opened_the_stub() {
     rt.click("back");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
-    assert!(has(&rt, "needs-you"), "Home keeps its read");
+    assert!(has(&rt, "channel-general"), "Home keeps its read");
     assert_eq!(read(&mut rt, State::depth), 1);
 }
 
@@ -1208,34 +1218,61 @@ pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+/// Opens Needs you over a settled Home: the Mac's Inbox row, or straight in under 900 points,
+/// where Home draws no Needs you; then waits for its list.
+pub(crate) fn inbox(rt: &mut Runtime<State>) {
+    if has(rt, "needs-you") {
+        rt.click("needs-you");
+    } else {
+        rt.update(|st, _| ui::home::open_needs(st));
+    }
+    until(rt, |st| matches!(st.top(), ui::Screen::Needs(_)));
+    rt.frame(1.0 / 60.0);
+}
+
 pub(crate) const WIDE: (f32, f32) = (1200.0, 800.0);
 
 #[test]
-fn home_draws_the_card_roles_and_channels_at_390_and_1200() {
+fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     let mut rt = home_ready(PHONE);
     for key in [
-        "home-status",
-        "needs-you",
-        "owed-2",
-        "role-surveyor",
+        "home-title",
+        "home-health",
+        "home-settings",
         "channel-general",
+        "role-surveyor",
+        "home-tickets",
+        "home-system",
+        "home-reports",
     ] {
         assert!(has(&rt, key), "{key}");
     }
     assert!(has(&rt, "home-bar") && !has(&rt, "main"));
-    // The status line is the first trouble line, in place of lanes and mains.
+    // No Needs you card and no trouble sentence: Inbox is the bar's.
+    assert!(!has(&rt, "needs-you") && !has(&rt, "owed-2"));
     assert!(
-        texts(&rt).contains(
-            &"Design has no daily budget: 3 posts to it since 09:50 started nothing.".to_owned()
-        ),
+        !texts(&rt).iter().any(|t| t.contains("daily budget")),
         "{:?}",
         texts(&rt)
     );
     compare(&mut rt, "home-phone");
 
     let mut rt = home_ready(WIDE);
-    assert!(has(&rt, "main") && has(&rt, "needs") && !has(&rt, "home-bar"));
-    assert!(has(&rt, "side-system") && !has(&rt, "rail"));
+    assert!(has(&rt, "main") && !has(&rt, "home-bar") && !has(&rt, "rail"));
+    for key in [
+        "needs-you",
+        "side-search",
+        "home-tickets",
+        "home-system",
+        "home-reports",
+        "side-settings",
+    ] {
+        assert!(has(&rt, key), "{key}");
+    }
+    assert!(
+        !has(&rt, "home-settings"),
+        "the Mac's gear is at the column's foot"
+    );
     compare(&mut rt, "home-1200");
 }
 
@@ -1247,17 +1284,6 @@ fn width_decides_the_layout_at_899_and_900() {
     let mut rt = home_ready((900.0, 800.0));
     assert!(has(&rt, "main") && !has(&rt, "home-bar"));
     compare(&mut rt, "home-900");
-}
-
-#[test]
-fn the_status_line_reads_lanes_and_mains_with_no_trouble() {
-    let mut s: crate::client::system::System =
-        serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
-    s.trouble.clear();
-    assert_eq!(
-        ui::home::status(&s),
-        "4 of 6 lanes busy · fiber green · yard green"
-    );
 }
 
 #[test]
@@ -1301,6 +1327,8 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "home"));
     }
+    // An owed row, in Needs you.
+    inbox(&mut rt);
     rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
@@ -1311,12 +1339,12 @@ fn a_row_opens_its_channel_role_page_or_thread() {
 }
 
 #[test]
-fn the_card_holds_five_and_more_opens_every_owed_thread() {
+fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
+    // Home draws no Needs you card (console-api.md, The phone, under 900px): the list is the
+    // Needs you screen's, with every owed thread.
     let mut rt = home_owing(7, PHONE);
-    assert!(has(&rt, "owed-5") && !has(&rt, "owed-6"));
-    assert!(texts(&rt).contains(&"2 more".to_owned()));
-    rt.click("needs-more");
-    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "owed-1"));
+    inbox(&mut rt);
     assert!(has(&rt, "needs") && !has(&rt, "home"));
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
     rt.click("owed-7");
@@ -1328,9 +1356,9 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
     assert_eq!(opened, Some(7), "owed-7 opens thread 7");
     assert_eq!(read(&mut rt, State::depth), 3);
 
-    // On the Mac the Needs you row opens the same list in the main column.
+    // On the Mac the Inbox row opens the same list in the main column, over General.
     let mut rt = home_owing(7, WIDE);
-    rt.click("channel-general");
+    until(&mut rt, |st| st.depth() > 1);
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "needs"));
     rt.click("needs-you");
@@ -1340,7 +1368,8 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
 
 #[test]
 fn nothing_owed_reads_nothing_needs_you() {
-    let rt = home_owing(0, PHONE);
+    let mut rt = home_owing(0, PHONE);
+    inbox(&mut rt);
     assert!(texts(&rt).contains(&"Nothing needs you".to_owned()));
 }
 
@@ -1356,6 +1385,7 @@ pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 #[test]
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
+    inbox(&mut rt);
     rt.click("owed-1");
     until(
         &mut rt,
@@ -1435,6 +1465,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     until(&mut rt, home_settled);
     // The tell's answer is held, to show the wait does not end before it.
     fake.hold_writes();
+    inbox(&mut rt);
     rt.click("owed-1");
     let told = |fake: &Fake| {
         fake.written()
@@ -1547,20 +1578,20 @@ fn a_pull_past_the_top_reads_again() {
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
 /// to the paths in `failing`.
-struct Console {
+pub(crate) struct Console {
     edit: fn(&str, &mut serde_json::Value),
     failing: Mutex<Vec<&'static str>>,
 }
 
 impl Console {
-    fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
+    pub(crate) fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
         Arc::new(Console {
             edit,
             failing: Mutex::default(),
         })
     }
 
-    fn fail(&self, paths: &[&'static str]) {
+    pub(crate) fn fail(&self, paths: &[&'static str]) {
         *self.failing.lock().unwrap() = paths.to_vec();
     }
 }
@@ -1588,7 +1619,7 @@ impl Fetch for Console {
     }
 }
 
-fn unedited(_: &str, _: &mut serde_json::Value) {}
+pub(crate) fn unedited(_: &str, _: &mut serde_json::Value) {}
 
 /// Home over `fetch`, read once.
 fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
@@ -1603,56 +1634,58 @@ fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
+    if size.0 >= ui::WIDE {
+        // The Mac opens General once Home's read lands.
+        until(&mut rt, |st| st.depth() > 1);
+    }
     rt
 }
 
-/// Reads Home again and waits for the answer: the `n`th read to land.
-fn reread(rt: &mut Runtime<State>, n: u32) {
+/// Reads Home again and waits for its answer to land.
+fn reread(rt: &mut Runtime<State>) {
     rt.update(|st, _| ui::home::refresh(st));
-    until(rt, |st| st.landed == n);
+    until(rt, |st| !ui::home::reading(st));
 }
 
 #[test]
 fn a_failed_needs_you_read_is_not_an_empty_inbox() {
-    for size in [PHONE, WIDE] {
-        let console = Console::new(unedited);
-        console.fail(&["/api/needs-you"]);
-        let mut rt = home_over(&console, size);
-        assert!(has(&rt, "needs-error"), "{:?}", texts(&rt));
-        assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
-        // Trying again, with the console back, reads it.
-        console.fail(&[]);
-        rt.click("needs-try-again");
-        until(&mut rt, |st| st.landed == 2);
-        assert!(has(&rt, "owed-2") || has(&rt, "needs-you"));
-        assert!(!has(&rt, "needs-error"));
-    }
-    // On the Mac the Needs you row reads again instead of opening an empty list.
+    // Home under 900 points draws no Needs you; the Mac's Inbox row reads again instead of
+    // opening an empty list.
     let console = Console::new(unedited);
     console.fail(&["/api/needs-you"]);
     let mut rt = home_over(&console, WIDE);
-    assert!(has(&rt, "needs-error"), "the main column says so too");
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "needs-list"), "no list was read to open");
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
+    // Trying again, with the console back, reads it.
+    console.fail(&[]);
+    rt.click("needs-you");
+    until(&mut rt, |st| !ui::home::reading(st));
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "owed-2"), "{:?}", texts(&rt));
 }
 
 #[test]
 fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     let console = Console::new(unedited);
-    let mut rt = home_over(&console, PHONE);
-    assert!(has(&rt, "owed-2"));
+    let mut rt = home_over(&console, WIDE);
     console.fail(&["/api/needs-you"]);
-    reread(&mut rt, 2);
+    reread(&mut rt);
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
     assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // The nav is read all the same: it is the read that must answer.
     let mut rt = home_over(&console, WIDE);
-    assert!(has(&rt, "needs-error"), "never read, so it says so");
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "needs-list"), "never read, so nothing opens");
     console.fail(&[]);
-    reread(&mut rt, 2);
+    reread(&mut rt);
     console.fail(&["/api/needs-you"]);
-    reread(&mut rt, 3);
+    reread(&mut rt);
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
     assert!(
@@ -1661,18 +1694,52 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     );
 }
 
+/// The open count Home's Tickets row shows, if any, with Home drawn.
+fn open_count(rt: &mut Runtime<State>) -> Option<u32> {
+    read(rt, |st| match st.top() {
+        Screen::Home(h) => match &h.read {
+            Read::Ready(lists) => lists.tickets,
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 #[test]
-fn a_failed_system_read_says_so_or_keeps_the_last_status() {
+fn the_tickets_row_counts_open_tickets_and_keeps_the_last_count() {
+    let open = crate::client::tickets::get(&*Arc::new(Fake::console()), KEPT)
+        .unwrap()
+        .iter()
+        .filter(|t| t.group.as_deref() != Some("done"))
+        .count() as u32;
+    assert!(open > 0);
     let console = Console::new(unedited);
-    console.fail(&["/api/system"]);
+    console.fail(&["/api/tickets"]);
     let mut rt = home_over(&console, PHONE);
-    assert!(has(&rt, "home-status-error") && !has(&rt, "home-status"));
+    assert_eq!(open_count(&mut rt), None);
+    assert!(has(&rt, "home-tickets"), "the row is drawn with no count");
     console.fail(&[]);
-    reread(&mut rt, 2);
-    assert!(has(&rt, "home-status") && !has(&rt, "home-status-error"));
-    console.fail(&["/api/system"]);
-    reread(&mut rt, 3);
-    assert!(has(&rt, "home-status") && !has(&rt, "home-status-error"));
+    reread(&mut rt);
+    assert_eq!(open_count(&mut rt), Some(open));
+    assert!(texts(&rt).contains(&open.to_string()), "{:?}", texts(&rt));
+    console.fail(&["/api/tickets"]);
+    reread(&mut rt);
+    assert_eq!(open_count(&mut rt), Some(open));
+}
+
+fn nav_owes_eleven(url: &str, body: &mut serde_json::Value) {
+    if url.ends_with("/api/nav") {
+        body["needs_you"] = 11.into();
+    }
+}
+
+#[test]
+fn the_inbox_count_is_the_navs_needs_you_not_the_topic_rows() {
+    // Needs you lists fewer topics than `nav.needs_you`, which also counts what else is owed.
+    let console = Console::new(nav_owes_eleven);
+    let rt = home_over(&console, WIDE);
+    let t = texts(&rt);
+    assert!(t.contains(&"11".to_owned()), "{t:?}");
 }
 
 fn on_the_address_screen_rt() -> Runtime<State> {
@@ -1754,7 +1821,10 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     );
     slow.let_through();
     until(&mut rt, home_settled);
-    assert!(has(&rt, "needs-you"), "the first read's answer is drawn");
+    assert!(
+        has(&rt, "channel-general"),
+        "the first read's answer is drawn"
+    );
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),
         3,
@@ -1861,7 +1931,13 @@ fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
 
 #[test]
 fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
-    let rt = home_over(&Console::new(placed_and_hidden), PHONE);
+    let mut rt = home_over(&Console::new(placed_and_hidden), PHONE);
+    assert!(has(&rt, "channel-eval") && has(&rt, "channel-flaky-tests"));
+    assert!(
+        !has(&rt, "channel-secret"),
+        "a hidden channel is not listed"
+    );
+    inbox(&mut rt);
     let shown = texts(&rt);
     for row in [
         "Switchyard in Eval",
@@ -1870,11 +1946,6 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     ] {
         assert!(shown.contains(&row.to_owned()), "{row}: {shown:?}");
     }
-    assert!(has(&rt, "channel-eval") && has(&rt, "channel-flaky-tests"));
-    assert!(
-        !has(&rt, "channel-secret"),
-        "a hidden channel is not listed"
-    );
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
@@ -1925,4 +1996,30 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
+    let fake = Arc::new(Fake::console());
+    for size in [MAC, PHONE] {
+        let mut rt = runtime(&fake, Prefs::memory(), size);
+        type_address(&mut rt, "yard.example.ts.net");
+        rt.click("connect");
+        until(&mut rt, field_settled);
+        until(&mut rt, |st| st.landed == 2);
+        let t = texts(&rt);
+        assert!(
+            t.iter().any(|s| s == "Direct"),
+            "no Direct at {size:?}: {t:?}"
+        );
+        assert!(
+            t.iter().any(|s| s == "Tickets"),
+            "no Tickets at {size:?}: {t:?}"
+        );
+        assert!(
+            t.iter().any(|s| s == "Reports"),
+            "no Reports at {size:?}: {t:?}"
+        );
+        assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
+    }
 }

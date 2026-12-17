@@ -472,10 +472,12 @@ fn thread(screen: &Screen) -> bool {
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
 pub fn open_place(st: &mut State, screen: Screen) {
+    home::keep_place(st, &screen);
     if st.depth() == 1 {
         return push(st, screen);
     }
     let rail = thread(st.top()).then(|| *st.nav.top());
+    let view = channel::view_of(st);
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
@@ -486,6 +488,9 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
     st.nav.settle();
     st.prune();
+    if let Some(view) = view {
+        channel::set_view(st, view);
+    }
 }
 
 /// Opens a thread: in place of one already open, else over what is drawn.
@@ -526,6 +531,8 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         home::refresh(st);
         changed = true;
     }
+    changed |= home::title_moved(st);
+    changed |= home::open_kept(st);
     match st.due {
         Some(due) if now >= due => {
             // With no Home to read for (the address screen), the deadline still moves on.

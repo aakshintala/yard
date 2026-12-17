@@ -143,12 +143,14 @@ pub struct SlotLock {
 
 impl SlotLock {
     /// Name this process in the lock file, with its start identity: a copy-back
-    /// that runs past its hold's deadline is stopped by it (D-848-5).
-    pub fn note_holder(&mut self, cache: &Path, slot: u32) {
+    /// that runs past its hold's deadline is stopped by it (D-848-5). A holder
+    /// that could not name itself must not copy back: expiry cannot stop it,
+    /// and at the deadline sets the directory aside under it.
+    pub fn note_holder(&mut self, cache: &Path, slot: u32) -> io::Result<()> {
         let path = lock_path(cache, slot);
-        if write_holder(&path, std::process::id()).is_ok() {
-            self.noted = Some(path);
-        }
+        write_holder(&path, std::process::id())?;
+        self.noted = Some(path);
+        Ok(())
     }
 }
 
@@ -413,8 +415,11 @@ fn is_the_command(group: libc::pid_t, identity: Option<&str>) -> bool {
 /// its process group with it, once the lock file's note and its start time say
 /// who it is, and the directory is then set aside whether or not a command
 /// survived, because the copy was cut short. A lock whose holder is not a
-/// guard that named itself is waited for up to `wait`; when it does not come
-/// free, `busy` is set and nothing is touched.
+/// guard that named itself is waited for up to `wait`. When it does not come
+/// free, with `kill` (at the deadline) the slot is expired without the lock:
+/// the holder cannot be told or stopped, so the directory is set aside under
+/// it, as for a cut copy-back, and the slot freed (D-848-5 (1)); without
+/// `kill`, `busy` is set and nothing is touched.
 pub fn expire_slot(
     cache: &Path,
     slot: u32,
@@ -441,6 +446,16 @@ pub fn expire_slot(
         }
         None => match lock_slot(cache, slot, wait)? {
             Some(lock) => Some(lock),
+            // The deadline holds even against a holder that never named
+            // itself: its copy, if it is one, is cut by the set-aside.
+            None if kill => {
+                cut = true;
+                // The hung holder keeps its flock on the old file: unlink it,
+                // so the slot's next build locks a new one instead of waiting
+                // on a holder that never ends.
+                let _ = fs::remove_file(lock_path(cache, slot));
+                lock_slot(cache, slot, std::time::Duration::ZERO)?
+            }
             None => {
                 return Ok(Expired {
                     survivors: Vec::new(),
@@ -1436,11 +1451,37 @@ mod tests {
         stop(other);
     }
 
-    /// A guard that holds the slot's lock, copying its build back, keeps its
-    /// slot: an expiry finds it busy and touches nothing, and the next build
-    /// waits for it.
+    /// At the deadline expiry frees the slot even when the lock holder never
+    /// named itself (its identity note failed): D-848-5 (1).
     #[test]
-    fn a_guard_copying_back_keeps_the_slot_from_expiry_and_the_next_build() {
+    fn an_unnamed_copy_back_does_not_keep_the_slot_past_the_deadline() {
+        let root = crate::testing::TempDir::new("slots", "unnamed");
+        let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let mut survivor = spawn_group_on_pipe("exec cat > /dev/null");
+        let _keep = survivor.stdin.take();
+        let group = survivor.id();
+        let _done = reaper(survivor);
+        mark_group(&paths.slot_dir, group, "t-1-build-1").unwrap();
+        let held = Held {
+            group: Some(group),
+            job: "t-1-build-1",
+            started_ms: Some(now_ms()),
+        };
+        let _lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
+        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
+        assert!(
+            !left.busy,
+            "expiry kept the slot past its deadline: {left:?}"
+        );
+    }
+
+    /// A holder of the slot's lock keeps the slot from the next build, which
+    /// waits for it; but not past the deadline when it never named itself
+    /// (D-848-5 (1)): the expiry kills the command and sets the directory
+    /// aside under the lock, and the next build starts in a fresh one.
+    #[test]
+    fn an_unnamed_lock_holder_keeps_the_next_build_out_but_not_the_expiry() {
         let root = crate::testing::TempDir::new("slots", "locked");
         let mut paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         paths.make(None).unwrap();
@@ -1456,21 +1497,25 @@ mod tests {
             started_ms: Some(now_ms()),
         };
 
+        let first = paths.slot_dir.clone();
         let lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
-        let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
-        assert!(left.busy && left.survivors.is_empty() && left.set_aside.is_none());
-        assert!(alive(-(group as libc::pid_t)), "killed while copying back");
-        assert!(paths.slot_dir.join("old").exists());
         assert_eq!(
             paths.make_waiting(None, SHORT).unwrap_err().kind(),
             io::ErrorKind::WouldBlock
         );
-        drop(lock);
 
         let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
-        assert!(!left.busy && left.survivors.is_empty());
+        assert!(!left.busy && left.survivors.is_empty(), "{left:?}");
         let status = done.join().unwrap();
         assert!(!status.success(), "{status:?} {left:?}");
+        let aside = left.set_aside.clone().expect("the directory was kept");
+        assert!(aside.join("old").exists());
+        assert!(!first.exists());
+        // The hung holder still has its lock: the next build is not kept out.
+        paths.make_waiting(None, SHORT).unwrap();
+        assert_ne!(paths.slot_dir, first);
+        assert!(!paths.slot_dir.join("old").exists());
+        drop(lock);
     }
 
     /// A guard that copies back past the hold's deadline loses the slot at
@@ -1573,8 +1618,9 @@ mod tests {
         let guard_group = guard.id() as libc::pid_t;
         drop(lock);
 
+        // A's deadline frees A's hold, and touches nothing of B's.
         let left = expire_slot(&paths.cache, 1, Some(held), true, SHORT).unwrap();
-        assert!(left.busy, "{left:?}");
+        assert!(!left.busy && left.set_aside.is_none(), "{left:?}");
         assert!(alive(-guard_group), "B's guard was signalled");
         assert!(guard.try_wait().unwrap().is_none());
         assert!(paths.slot_dir.is_dir(), "B's directory was set aside");
@@ -1610,7 +1656,7 @@ mod tests {
         let paths = SlotPaths::new(&root, Path::new("o/r"), 1);
         fs::create_dir_all(&paths.cache).unwrap();
         let mut lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
-        lock.note_holder(&paths.cache, 1);
+        lock.note_holder(&paths.cache, 1).unwrap();
         let me = std::process::id();
         let identity = process_identity(me as libc::pid_t).unwrap();
         assert_eq!(
@@ -1623,7 +1669,9 @@ mod tests {
     }
 
     /// A lock file that names a process which is not the one that wrote it
-    /// (its pid recycled) is not signalled: the wait applies, then `busy`.
+    /// (its pid recycled) is not signalled: the wait applies, then the
+    /// directory is set aside under the lock, as for a holder that never
+    /// named itself (D-848-5 (1)).
     #[test]
     fn a_lock_note_whose_pid_is_now_another_process_signals_nothing() {
         let root = crate::testing::TempDir::new("slots", "stale-note");
@@ -1636,8 +1684,10 @@ mod tests {
             format!("{} t1-wrong-start", other.id()),
         )
         .unwrap();
+        let first = paths.slot_dir.clone();
         let left = expire_slot(&paths.cache, 1, None, true, SHORT).unwrap();
-        assert!(left.busy, "{left:?}");
+        assert!(!left.busy && left.set_aside.is_some(), "{left:?}");
+        assert!(!first.exists());
         assert!(
             alive(-(other.id() as libc::pid_t)),
             "the other was signalled"

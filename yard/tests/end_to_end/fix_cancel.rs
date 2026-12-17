@@ -108,7 +108,7 @@ fn a_fix_waiting_on_a_runner_cancels_a_run_and_it_is_requeued_once_the_fix_runs(
 
 /// A victim and a red main's fix, both queued, the victim's run 7 listed.
 fn waiting_fix() -> (World, TicketId, TicketId) {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let victim = world.ticket(TicketKind::Task, &[]);
     let fix = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);

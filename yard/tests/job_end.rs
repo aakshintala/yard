@@ -2151,6 +2151,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
             .into(),
         models,
         check: "true".to_string(),
+        check_split: None,
         check_tests: None,
         format: None,
         base_branch: "main".to_string(),

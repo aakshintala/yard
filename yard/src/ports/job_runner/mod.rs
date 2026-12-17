@@ -12,6 +12,7 @@ pub mod pin;
 pub mod reading;
 pub mod remote;
 pub mod slots;
+pub mod split;
 pub mod supervise;
 pub mod test_report;
 
@@ -20,6 +21,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+pub use split::{ARCHIVE, CheckSplit, SOURCE};
 
 use super::PortError;
 use crate::store::{Cause, Finding, TicketKind};
@@ -744,6 +747,13 @@ pub enum JobOutput {
     /// ended `blocked` with kind `main_red`: the failure is main's, which is
     /// red. `what` is the form's `details`. The job failed.
     MainRed {
+        what: String,
+    },
+    /// A fix job that ended `blocked` with kind `flake`: a failing CI test
+    /// it could not make fail locally, whose log shows no cause in the
+    /// change (ci-throughput.md, section 3). `what` is the form's
+    /// `details`. The job failed; a `fix_ci` job reruns CI once on it.
+    Flake {
         what: String,
     },
     /// A job that ended `blocked` with kind `environment` or `denied`: the

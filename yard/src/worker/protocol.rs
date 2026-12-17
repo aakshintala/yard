@@ -1206,6 +1206,7 @@ mod tests {
             check: Some(CheckOrder {
                 builds: None,
                 build_threads: None,
+                split: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),

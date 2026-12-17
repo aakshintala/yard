@@ -25,7 +25,7 @@ use crate::platform::NoPasskey;
 use crate::profile::Profile;
 use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
-use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, kept, texts, until};
+use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
 /// `yardd` and the example, built once for every test in the run.
 struct Built {
@@ -464,22 +464,29 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     let asked = live.ask("Keep the phone build?");
     let mut rt = live.app(PHONE);
 
-    // Home: the channel and the question the owner owes.
+    // Home: the channel; the question the owner owes is under the Inbox row.
     assert!(has(&rt, &format!("channel-{slug}")), "{:?}", texts(&rt));
-    assert!(has(&rt, &format!("owed-{asked}")), "{:?}", texts(&rt));
     assert!(
         shows(&rt, "Live phone"),
         "the channel's name: {:?}",
         texts(&rt)
     );
+    inbox(&mut rt);
+    redrawn(&mut rt, "the question", |rt| {
+        has(rt, &format!("owed-{asked}"))
+    });
     assert!(
         shows(&rt, "Keep the phone build?"),
         "the question's title: {:?}",
         texts(&rt)
     );
     let later = live.ask("Ship the phone build?");
-    redrawn(&mut rt, "a new question on Home", |rt| {
+    redrawn(&mut rt, "a new question in Needs you", |rt| {
         has(rt, &format!("owed-{later}"))
+    });
+    rt.click("back");
+    redrawn(&mut rt, "Home again", |rt| {
+        has(rt, &format!("channel-{slug}"))
     });
 
     // A channel: its thread, then a thread started under it while it is open.
@@ -559,8 +566,13 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     let slug = live.work("Live mac");
     let asked = live.ask("Keep the Mac build?");
     let mut rt = live.app(MAC);
-    redrawn(&mut rt, "the channel and the question", |rt| {
-        has(rt, &format!("channel-{slug}")) && has(rt, &format!("owed-{asked}"))
+    redrawn(&mut rt, "the channel", |rt| {
+        has(rt, &format!("channel-{slug}")) && has(rt, "needs-you")
+    });
+    // The Mac opens General: the Inbox row brings the owed questions to the main column.
+    inbox(&mut rt);
+    redrawn(&mut rt, "the question", |rt| {
+        has(rt, &format!("owed-{asked}"))
     });
     assert!(
         shows(&rt, "Live mac"),
