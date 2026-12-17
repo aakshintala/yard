@@ -453,3 +453,39 @@ fn a_check_rerun_whole_that_passes_is_read_by_name_when_the_first_run_named_a_te
         assert!(rerun_log(&setup, key).contains("args: \n"), "{first}");
     }
 }
+
+/// t-864 (D-864-11): the base run runs the branch's copy of the script that
+/// `check_tests` names, not the base branch's older one, so a change to the
+/// rerun script governs the base run too. Here the script exists only in the
+/// lane, never on main.
+#[test]
+fn a_base_run_runs_the_branchs_copy_of_the_rerun_script() {
+    let setup = Setup::new("base-branch-script");
+    let lane = setup.repo();
+    fs::create_dir_all(lane.join("scripts")).unwrap();
+    fs::write(
+        lane.join("scripts/rerun.sh"),
+        "echo \"branch copy: $*\"\necho 'test widgets::a ... FAILED'\nexit 101\n",
+    )
+    .unwrap();
+    let mut config = setup.config();
+    config.check = flaky_check(&setup, &["widgets::a"], &["widgets::a"]);
+    config.check_tests = Some("sh scripts/rerun.sh".to_string());
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-check-1-1";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let base = setup.root.join(format!("state/{key}-base/stdout"));
+    let log = fs::read_to_string(base).unwrap();
+    assert!(log.contains("branch copy: widgets::a\n"), "{log}");
+}
