@@ -61,7 +61,7 @@ impl Conductor<'_> {
                 // The host goes in the record before anything touches its
                 // disk, so a pass that dies here runs again on this host
                 // and finds the worktree it made.
-                let host = &self.config().host;
+                let host = &self.host;
                 let events = self.store.events(ticket.id)?;
                 match placed(&events) {
                     Some(placed) if placed != host => {
@@ -95,7 +95,7 @@ impl Conductor<'_> {
                     }));
                 }
                 Event::Claimed {
-                    holder: self.config().holder.clone(),
+                    holder: self.holder.clone(),
                     worktree,
                 }
             }
@@ -110,7 +110,7 @@ impl Conductor<'_> {
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
                 };
-                let note = missing_parts_note(ticket, description, self.config().title_max);
+                let note = missing_parts_note(ticket, description, self.settings().title_max());
                 let asked = Event::QuestionsAsked {
                     job,
                     questions,
@@ -265,8 +265,8 @@ impl Conductor<'_> {
                     head: need(&facts.pushed, "a pushed commit")?.clone(),
                     title: self.pr_title(&current, step)?,
                     body: self.pr_body(&current, None)?,
-                    draft: self.config().pull_requests.draft,
-                    labels: self.config().pull_requests.labels.clone(),
+                    draft: self.settings().pull_requests().draft,
+                    labels: self.settings().pull_requests().labels.clone(),
                 })?;
                 // `open_pr` sets the body on a PR already open for the branch,
                 // opened before `pr.opened` was recorded or by hand. A role
@@ -320,7 +320,8 @@ impl Conductor<'_> {
                 // The repo's `flake = fail`: CI green only after its rerun
                 // is a failed CI, which parks as a failure after a rerun
                 // does. Its tests are still sighted, once per commit.
-                if facts.rerun.as_ref() == Some(&commit) && self.config().flake == FlakePolicy::Fail
+                if facts.rerun.as_ref() == Some(&commit)
+                    && self.settings().flake() == FlakePolicy::Fail
                 {
                     return self.rerun_pass_parks(ticket, facts, commit);
                 }
@@ -371,7 +372,7 @@ impl Conductor<'_> {
                 // Yard marks it ready with its own credentials; the next pass
                 // expects `required_checks`, so the merge waits on them
                 // (move.md, "Draft pull requests").
-                if self.config().pull_requests.draft && !facts.marked_ready {
+                if self.settings().pull_requests().draft && !facts.marked_ready {
                     return self.mark_ready(ticket.id, &ticket.repo, pr, facts);
                 }
                 // One merge at a time per repo that sets `merge_check`: the
@@ -379,7 +380,7 @@ impl Conductor<'_> {
                 // so no other yard merge lands between them (t-473). A
                 // ticket that finds it held waits, and its next pass reads
                 // main and checks again.
-                let lock = match &self.config().merge_check {
+                let lock = match &self.settings().merge_check() {
                     Some(_) => Some(self.merge_lock(ticket)?),
                     None => None,
                 };
@@ -391,14 +392,14 @@ impl Conductor<'_> {
                 // record open.
                 let squash = self.squash(ticket, pr, facts, step)?;
                 let mut checked_base = None;
-                if let Some(command) = &self.config().merge_check {
+                if let Some(command) = &self.settings().merge_check() {
                     // The merge call guards the PR head only, not the base the
                     // check read. The base is read before the check and again
                     // right before the merge call (below); a move in between
                     // is a wait, and the next pass checks the merge with the
                     // new base. The sliver after the second read is GitHub's.
                     let before = github.base_head(&ticket.repo)?;
-                    if !self.merge_check(ticket, run, facts, head, command)? {
+                    if !self.merge_check(ticket, run, facts, head, command, step)? {
                         return Ok(());
                     }
                     checked_base = Some(before);
@@ -451,7 +452,7 @@ impl Conductor<'_> {
                 if let Some(lock) = &lock
                     && !lock.renew()?
                 {
-                    let lease = self.config().merge_lock_lease;
+                    let lease = self.settings().merge_lock_lease();
                     // Nobody else took it: the wait names this ticket, and
                     // the next pass takes it again.
                     let holder = self.store.merge_lock_holder(&ticket.repo)?;
@@ -491,71 +492,6 @@ impl Conductor<'_> {
                 return Ok(());
             }
             Step::AfterMerge => return self.after_merge(ticket, facts),
-        };
-        Ok(self.append(ticket.id, &event)?)
-    }
-
-    /// [`Self::step`]'s `Diagnose` arm, in its own frame (t-470).
-    fn diagnose_step(&self, at: StepRun<'_>, brief: String) -> Result<(), Halt> {
-        let StepRun {
-            step,
-            ticket,
-            facts,
-            ..
-        } = at;
-        let worktree = need(&facts.worktree, "a worktree")?;
-        let brief = self.with_earlier(brief, facts)?;
-        let (job, result) =
-            self.step_job(at, JobKind::Diagnose, worktree, brief, Vec::new(), None)?;
-        let JobOutput::Diagnosis(mut verdict) = result.output else {
-            return Err(unusable(step, JobKind::Diagnose, result));
-        };
-        // A test the diagnosis wrote is read from the worktree, so a
-        // build on another host has it (review-rounds.md, 2e).
-        if let Diagnosis::Confirmed {
-            written: true,
-            test_patch,
-            ..
-        } = &mut verdict
-        {
-            let diff = self.git.worktree_diff(worktree)?;
-            let lines = diff.lines().count();
-            let fault = match lines {
-                0 => Some("said it wrote a test, and the worktree's diff is empty".to_string()),
-                n if n > TEST_PATCH_LINES => Some(format!(
-                    "said it wrote one test, and the worktree's diff is {n} lines, \
-                     more than {TEST_PATCH_LINES}"
-                )),
-                _ => None,
-            };
-            if let Some(fault) = fault {
-                return Err(Halt::Park(ParkReport {
-                    step,
-                    reason: ParkReason::JobFailed,
-                    seen: format!("the diagnose job {fault}"),
-                    logs: vec![result.log],
-                }));
-            }
-            // The test must reach the wip ref, or a build on another
-            // host starts without it.
-            if let Some(failed) = self.store.held_event(ticket.id, WIP_FAILED) {
-                let error = failed["error"].as_str().unwrap_or_default();
-                return Err(Halt::Park(ParkReport {
-                    step,
-                    reason: ParkReason::JobFailed,
-                    seen: format!(
-                        "the diagnose job wrote a test, and saving the worktree failed: {error}"
-                    ),
-                    logs: vec![result.log],
-                }));
-            }
-            *test_patch = Some(diff);
-        }
-        let event = Event::Diagnosed {
-            job,
-            report: result.log,
-            verdict: Some(verdict),
-            node: self.job_node(ticket, facts, step, Brief::Diagnose),
         };
         Ok(self.append(ticket.id, &event)?)
     }
@@ -606,15 +542,27 @@ impl Conductor<'_> {
         findings: Vec<Finding>,
         on: Option<&CommitSha>,
     ) -> Result<(JobId, JobResult), Halt> {
+        let spec = self.step_spec(at, kind, worktree, brief, findings)?;
+        self.job(at.step, at.run, &spec, on)
+    }
+
+    /// The spec of the `kind` job [`Self::step_job`] runs.
+    pub(super) fn step_spec(
+        &self,
+        at: StepRun<'_>,
+        kind: JobKind,
+        worktree: &Worktree,
+        brief: String,
+        findings: Vec<Finding>,
+    ) -> Result<JobSpec, Halt> {
         let StepRun {
             step,
             ticket,
-            run,
             facts,
             authors,
             ..
         } = at;
-        let spec = JobSpec {
+        Ok(JobSpec {
             models: None,
             command: None,
             quota: Default::default(),
@@ -646,8 +594,7 @@ impl Conductor<'_> {
             lane: Default::default(),
             token_limit: None,
             slot: None,
-        };
-        self.job(step, run, &spec, on)
+        })
     }
 
     /// The `workflow_edit` park of a held push, after keeping its `head` in
@@ -709,5 +656,124 @@ impl Conductor<'_> {
         Ok(self
             .git
             .delete_parked(&ticket.repo, &branch, Some(commit))?)
+    }
+}
+
+impl Conductor<'_> {
+    /// A diagnose brief's list of the hosts the ticket may be marked for,
+    /// which its `reproduce.host` names (review-rounds.md, section 2c).
+    pub(super) fn with_hosts(&self, brief: String) -> String {
+        let facts = self.host_facts();
+        let hosts: Vec<String> = facts
+            .marks
+            .iter()
+            .filter(|(_, refused)| refused.is_none())
+            .map(|(host, _)| match facts.kinds.get(host).copied().flatten() {
+                Some(kind) => format!("{host} ({kind})"),
+                None => format!("{host} (OS not known)"),
+            })
+            .collect();
+        let list = if hosts.is_empty() {
+            "No host can take this ticket: leave `reproduce.host` out.".to_string()
+        } else {
+            format!(
+                "These hosts can take this ticket: {}. Name one in `reproduce.host` only when \
+                 you know it runs where the bug shows.",
+                hosts.join(", ")
+            )
+        };
+        format!("{brief}\n\n## Hosts\n\n{list}\n")
+    }
+
+    /// A diagnosis that found the bug only on `host`'s platform: the
+    /// ticket is marked `host:<host>` as `yard ticket mark` marks it, and
+    /// moved there when it is placed on another, with the diagnosis in the
+    /// same transaction. Its local check there is the proof. A refused
+    /// mark, or a hand mark naming another host, goes into the diagnosis
+    /// instead, and the ticket parks `no_ci_job` at `diagnose`
+    /// (review-rounds.md, section 2c).
+    pub(super) fn mark_diagnosed(
+        &self,
+        ticket: &Ticket,
+        host: &str,
+        diagnosed: impl Fn(Option<String>) -> Event,
+    ) -> Result<(), Halt> {
+        let refused = |why: String| {
+            Some(format!(
+                "the diagnosis names host {host}, and {} was not marked for it: {why}",
+                ticket.id
+            ))
+        };
+        // A hand mark is read under the claim, in the transaction that
+        // writes the diagnosis, so a role's mark cannot land between the
+        // read and the write.
+        let refusal = match self.host_facts().marks.get(host) {
+            None => refused(format!("host {host} is not in yardd's [hosts]")),
+            Some(Some(why)) => refused(why.clone()),
+            Some(None) => None,
+        };
+        if refusal.is_some() {
+            return Ok(self.append(ticket.id, &diagnosed(refusal))?);
+        }
+        let record = diagnosed(None).to_record().map_err(StoreError::Json)?;
+        let from = std::cell::RefCell::new(None::<String>);
+        // One transaction under the claim: the diagnosis, then the mark or
+        // the move, which releases the claim.
+        let marked = self.store.append_held_if_then(
+            self.held(ticket.id),
+            |events| {
+                *from.borrow_mut() = placed(events).map(str::to_string);
+                Ok(Some(record))
+            },
+            |_| {
+                // A different host's hand mark is kept, and the ticket
+                // parks (D-823-1).
+                let marked = self.store.ticket(ticket.id)?.host_mark;
+                if let Some(other) = marked.as_deref().filter(|other| *other != host) {
+                    return Err(StoreError::Refused {
+                        ticket: ticket.id,
+                        reason: format!(
+                            "a role marked it host:{other}, and a diagnosis does not replace \
+                             a hand mark"
+                        ),
+                    });
+                }
+                // The diagnose job ends with this write: a move refuses
+                // while it runs.
+                self.store.write_job_end_now(ticket.id)?;
+                let from = from.borrow();
+                match from.as_deref().filter(|from| *from != host) {
+                    Some(from) => {
+                        let mover = |from_branch| {
+                            self.store.move_placement(
+                                ticket.id,
+                                from,
+                                host,
+                                crate::store::YARDD,
+                                from_branch,
+                            )
+                        };
+                        // A refusal is a save that failed or is stale: the
+                        // move would give unsaved work up, so the ticket
+                        // parks with the reason instead.
+                        mover(false).map(drop)
+                    }
+                    None if marked.is_none() => self
+                        .store
+                        .set_host_mark(ticket.id, Some(host), crate::store::YARDD)
+                        .map(drop),
+                    None => Ok(()),
+                }
+            },
+        );
+        let from = from.into_inner();
+        match marked {
+            Err(StoreError::Refused { reason, .. }) => {
+                Ok(self.append(ticket.id, &diagnosed(refused(reason)))?)
+            }
+            Err(error) => Err(Halt::Error(error.into())),
+            Ok(()) if from.as_deref().is_none_or(|from| from == host) => Ok(()),
+            Ok(()) => Err(Halt::Wait(Step::Build, Wait::Marked(host.to_string()))),
+        }
     }
 }

@@ -1,4 +1,8 @@
 //! The steps of the common path and what running one can come to.
+//!
+//! Holds: `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport`.
+//!
+//! Edit it for: A new park reason or wait. Additions only.
 
 use std::fmt;
 
@@ -34,7 +38,8 @@ pub enum Step {
     RerunCi,
     /// Merge main into the branch when GitHub reports the PR conflicts with
     /// it, at the CI wait or the merge step: off the common path, with no
-    /// limit. A conflicting merge is sent to a fix job every time.
+    /// limit. A conflicting merge is sent to a fix job every time, unless an
+    /// overlapping ticket ahead holds it (conductor-holes.md section 4).
     MergeMain,
     Review,
     Fix,
@@ -118,6 +123,12 @@ pub enum Wait {
         host: String,
         detail: String,
     },
+    /// Merging main conflicts in files an open ticket ahead also changes:
+    /// no repair starts until it merges, closes or parks, or
+    /// `overlap_wait_minutes` passes. Holds `waits for t-A (files)`. A merge
+    /// wait with cause `overlap` that gives its lane up, not a park
+    /// (conductor-holes.md section 4, "Overlap waits for the ticket ahead").
+    Overlap(String),
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.
@@ -126,6 +137,12 @@ pub enum Wait {
     /// it posted `yard/review` or merged: it did neither, and the next pass
     /// reads afresh (identities.md, the amendment of 2026-12-06).
     Fenced,
+    /// The diagnosis found the bug shows only on the named host's
+    /// platform, and the ticket was marked for that host and moved there:
+    /// this pass ends, and its build runs there (review-rounds.md, section
+    /// 2c). Until that host's lane takes it, it waits under the
+    /// `host:<name>` hold, as any marked ticket does.
+    Marked(String),
 }
 
 /// Why the conductor left the common path.

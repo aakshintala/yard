@@ -656,8 +656,24 @@ impl Git for LiveGit {
         Ok(())
     }
 
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError> {
+        self.git(
+            &worktree.path,
+            &["reset", "--quiet", "--keep", to.0.as_str()],
+        )?;
+        Ok(())
+    }
+
     fn stray_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError> {
         self.stray_paths_in(worktree)
+    }
+
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        self.differ_from_in(worktree, commit)
     }
 
     fn discard_strays(
@@ -1107,10 +1123,16 @@ impl Git for LiveGit {
             });
         }
         let commit = format!("{source}^{{commit}}");
-        let head = self.git(
-            &worktree.path,
-            &["rev-parse", "--verify", "--end-of-options", commit.as_str()],
-        )?;
+        let verify = ["rev-parse", "--verify", "--end-of-options", commit.as_str()];
+        // Another ticket's pushed commit (say the merge of main its own
+        // wait_ci made) may never have reached this clone: a full sha the
+        // clone lacks is fetched by its own name before it is read (t-987).
+        let is_sha = source.len() == 40 && source.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if is_sha && self.run(&worktree.path, &verify)?.code != Some(0) {
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, source])?;
+        }
+        let head = self.git(&worktree.path, &verify)?;
         let range = format!("refs/remotes/{REMOTE}/{}..{head}", self.main);
         // `-m`: a merge is shown against each parent, so what an evil merge
         // changed is seen. Each commit on its own: an edit a later commit
@@ -1241,6 +1263,26 @@ impl Git for LiveGit {
         Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
     }
 
+    fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind
+            // other lanes. Nothing is merged.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        self.files_in(worktree, &main, dir)
+    }
+
+    fn dir_at(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError> {
+        self.files_in(worktree, &commit.0, dir)
+    }
+
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);
@@ -1286,8 +1328,24 @@ impl Git for LiveGit {
         {
             // The fetch writes the shared `origin/<branch>` ref: queue behind other lanes.
             let _clone = self.lock_clone_of(worktree)?;
-            let target = self.upstream(path, &worktree.branch)?;
-            self.git(path, &["fetch", "--quiet", REMOTE, &target])?;
+            // Commits the clone already holds are used as they are: the
+            // branch may have been rewritten or deleted since it was read
+            // (t-914). The branch is fetched only when one of the two is
+            // missing, and a commit it does not bring is fetched by its own
+            // name; a failed branch fetch is an error only if that fails.
+            let held = |sha: &CommitSha| -> Result<bool, PortError> {
+                let probe = format!("{}^{{commit}}", sha.0);
+                Ok(self.run(path, &["cat-file", "-e", &probe])?.code == Some(0))
+            };
+            if !(held(ancestor)? && held(descendant)?) {
+                let target = self.upstream(path, &worktree.branch)?;
+                let _ = self.git(path, &["fetch", "--quiet", REMOTE, &target]);
+                for sha in [descendant, ancestor] {
+                    if !held(sha)? {
+                        self.git(path, &["fetch", "--quiet", REMOTE, &sha.0])?;
+                    }
+                }
+            }
         }
         self.contains(path, &ancestor.0, &descendant.0)
     }

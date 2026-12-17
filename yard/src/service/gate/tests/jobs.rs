@@ -417,6 +417,7 @@ fn the_gate_brakes_by_the_spend_factor_it_was_given() {
     let tight = Gated {
         spend_factor: 2,
         host_check: None,
+        paused: &|| None,
         ..gate(&jobs, &slots, &store, FOREVER)
     };
     let error = tight
@@ -630,6 +631,7 @@ fn a_refused_waiter_keeps_its_place_with_a_zero_retry() {
     let gate = Gated {
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
         host_check: None,
+        paused: &|| None,
         retry: Duration::ZERO,
         ..gate(&jobs, &slots, &store, FOREVER)
     };

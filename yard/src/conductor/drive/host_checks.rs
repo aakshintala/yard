@@ -37,17 +37,16 @@ impl Conductor<'_> {
         facts: &Facts,
         step: Step,
     ) -> Result<(), Halt> {
-        let config = self.config();
-        if config.host_checks.is_empty() {
+        let host_checks = self.settings().host_checks();
+        if host_checks.is_empty() {
             return Ok(());
         }
         let worktree = need(&facts.worktree, "a worktree")?;
         let pushed = need(&facts.pushed, "a pushed commit")?;
         let changed = self.git.changed_paths(worktree)?;
-        let due: Vec<&HostCheck> = config
-            .host_checks
+        let due: Vec<&HostCheck> = host_checks
             .iter()
-            .filter(|check| check.applies(&config.host, &changed))
+            .filter(|check| check.applies(&self.host, &changed))
             .collect();
         if due.is_empty() {
             return Ok(());
@@ -74,11 +73,13 @@ impl Conductor<'_> {
                     github: self.github,
                     jobs,
                     git,
-                    config: Config {
-                        host: check.host.clone(),
-                        ..(*config).clone()
-                    },
+                    holder: self.holder.clone(),
+                    host: check.host.clone(),
+                    passes: self.passes.clone(),
+                    repo: self.repo.clone(),
+                    config: self.settings().config(),
                     fresh: None,
+                    hosts: None,
                     others: None,
                 };
                 ran = Some(there.host_check_there(ticket, run, step, check, branch, pushed));

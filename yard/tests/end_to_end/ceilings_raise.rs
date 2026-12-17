@@ -373,3 +373,77 @@ fn a_ticket_placed_at_fix_and_unparked_runs_it_once_checks_and_pushes() {
     assert_eq!(count("verify.done"), 1, "{record:?}");
     assert_eq!(count("parked"), 1, "{record:?}");
 }
+
+const CEILING_FAIL: &str = "FAIL yard/src/a.rs: 1601 lines, past its ceiling of 1600 in \
+    yard/scripts/file-size-ceilings.txt; raise the ceiling with a reason in this PR";
+
+/// A check log of tests all ok, then `file-size.sh` as the last command.
+fn log_ending_on_file_size(fails: &[&str]) -> String {
+    format!(
+        "test result: ok. 12 passed; 0 failed; 0 ignored\n{}\n\
+         file-size.sh: 812 files counted, {} over 800 lines, {} failed\n",
+        fails.join("\n"),
+        fails.len(),
+        fails.len()
+    )
+}
+
+#[test]
+fn a_check_with_no_failed_test_whose_log_ends_on_two_ceiling_fails_is_raised_and_checked_in_full() {
+    let world = World::publish_first();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let log = log_ending_on_file_size(&[CEILING_FAIL, CEILING_FAIL]);
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&[], &[]),
+        &log,
+    );
+    let builds_before = model_jobs(&world);
+
+    assert_eq!(drive_raising(&world, ticket, &[CEILINGS]), done().outcome);
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"check.failed".to_string()), "{record:?}");
+    let at = record
+        .iter()
+        .position(|name| name == "check.ceilings_raised")
+        .expect("a check.ceilings_raised");
+    assert_eq!(record[at + 1], "check.done", "{record:?}");
+    assert_eq!(raises(&world).len(), 1);
+    assert_eq!(jobs_of(&world, JobKind::Check).len(), 3);
+    assert_eq!(model_jobs(&world), builds_before + 1);
+    assert!(
+        world
+            .git
+            .commit_messages()
+            .last()
+            .unwrap()
+            .contains("raise the file-size ceilings")
+    );
+}
+
+#[test]
+fn a_check_with_no_failed_test_whose_log_has_another_failure_takes_the_repair() {
+    let world = World::publish_first();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let log = format!(
+        "{}error: could not compile `yard`\n",
+        log_ending_on_file_size(&[CEILING_FAIL])
+    );
+    world.jobs.script_text(
+        JobKind::Check,
+        JobState::Failed,
+        local_failure(&[], &[]),
+        &log,
+    );
+
+    drive_raising(&world, ticket, &[]);
+
+    let record = world.record(ticket);
+    assert!(
+        !record.contains(&"check.ceilings_raised".to_string()),
+        "{record:?}"
+    );
+    assert!(raises(&world).is_empty());
+}

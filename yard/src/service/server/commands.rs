@@ -214,11 +214,35 @@ impl Server {
     }
 
     pub(super) fn pause_command(&self, command: &Command) -> Result<Output, CliError> {
-        let Command::Pause(PauseArgs { reason, by }) = command else {
+        let Command::Pause(PauseArgs { reason, by, repo }) = command else {
             return Err(crate::cli::not_this_command(command));
         };
         let reason = super::super::pause_reason(reason.as_deref()).map_err(CliError::Usage)?;
         let actor = by.clone().unwrap_or_else(|| "admin".to_string());
+        if let Some(repo) = repo {
+            let repo = self.configured_repo(repo)?;
+            // A repo's pause is replaced by whoever pauses it again
+            // (settings.md, "A pause for one repo"); the same pause again
+            // writes no post.
+            let mut state = self.shared.lock();
+            let same = state
+                .paused_repos
+                .get(&repo)
+                .is_some_and(|held| held.reason == reason && held.by == actor);
+            let store = Store::open_configured(&self.config.get(), self.clock.clone())?
+                .with_held_tokens(self.shared.tokens.clone());
+            let line = super::super::repo_pause_line(&repo, reason.as_deref());
+            state.pause_repo_stored(
+                &store,
+                &repo,
+                actor,
+                reason,
+                self.clock.now(),
+                (!same).then_some(line.as_str()),
+            )?;
+            drop(state);
+            return self.status();
+        }
         // The lock is held from the check to the change, as the
         // console's button holds it: a pause that changes nothing
         // writes no post.
@@ -258,13 +282,48 @@ impl Server {
         command: &Command,
         caller: &Caller,
     ) -> Result<Output, CliError> {
-        let Command::Resume(ResumeArgs { why }) = command else {
+        let Command::Resume(ResumeArgs { why, repo }) = command else {
             return Err(crate::cli::not_this_command(command));
         };
         let name = caller.actor.name();
         let role = matches!(&caller.actor, actor::Actor::Identity(identity)
             if actor::role_of(identity).is_some());
         let why = why.as_deref().map(str::trim).filter(|why| !why.is_empty());
+        if let Some(repo) = repo {
+            let repo = self.configured_repo(repo)?;
+            // Lifts the repo's own pause only: the global one, if any,
+            // still holds (settings.md, "A pause for one repo").
+            let mut state = self.shared.lock();
+            if let Some(held) = state.paused_repos.get(&repo).cloned() {
+                let line = resume_line(&name, &held.by, role, why)?;
+                let line = match line.strip_prefix("Resumed launching") {
+                    Some(rest) => format!("Resumed launching for {repo}{rest}"),
+                    None => line,
+                };
+                let store = Store::open_configured(&self.config.get(), self.clock.clone())?;
+                store.joined(|| {
+                    store.action_post(&name, None, &line)?;
+                    if held.by != name && self.config.get().role_names().contains(&held.by.as_str())
+                    {
+                        store.new_post(&crate::store::NewPost {
+                            sender: name.clone(),
+                            addressee: Some(held.by.clone()),
+                            kind: crate::store::PostKind::Post,
+                            ticket: None,
+                            reply_to: None,
+                            body: format!(
+                                "{name} resumed the launching for {repo} you paused: {}",
+                                why.unwrap_or_default()
+                            ),
+                        })?;
+                    }
+                    store.clear_repo_pause(&repo)
+                })?;
+                state.paused_repos.remove(&repo);
+            }
+            drop(state);
+            return self.status();
+        }
         // The check and the change under one lock, as for a pause.
         let mut state = self.shared.lock();
         if state.paused {
@@ -295,6 +354,20 @@ impl Server {
         state.resume();
         drop(state);
         self.status()
+    }
+
+    /// `repo` when it is a configured repo; otherwise a usage error naming
+    /// the configured repos.
+    fn configured_repo(&self, repo: &str) -> Result<String, CliError> {
+        let config = self.config.get();
+        if config.repos.contains_key(repo) {
+            return Ok(repo.to_string());
+        }
+        let known: Vec<&str> = config.repos.keys().map(String::as_str).collect();
+        Err(CliError::Usage(format!(
+            "{repo} is not a configured repo: the repos are {}",
+            known.join(", ")
+        )))
     }
 
     pub(super) fn caps_command(&self, command: &Command) -> Result<Output, CliError> {
@@ -738,36 +811,9 @@ impl Server {
     }
 
     /// Why `ticket` may not be marked `host:<host>`, or `None` when it may
-    /// (identities.md section 3): a host not in `[hosts]`, and, for a host
-    /// whose worker has said what it takes, a repo it does not list or an
-    /// `outside` ticket for a host that takes only marked tickets.
+    /// ([`dispatcher::mark_refusal`]).
     fn host_mark_refusal(&self, host: &str, ticket: &crate::store::Ticket) -> Option<String> {
-        let config = self.config.get();
-        if !config.hosts.contains_key(host) {
-            return Some(format!("host {host} is not in yardd's [hosts]"));
-        }
-        // A worker's repos and `only_marked` are known once it has sent
-        // its `capacity`; a host in this process lists every repo.
-        let heard = !config.remote(host)
-            || self
-                .shared
-                .workers
-                .get(host)
-                .and_then(|connection| connection.capacity())
-                .is_some();
-        if !heard {
-            return None;
-        }
-        if !dispatcher::serves(&config, &self.shared, host, &ticket.repo) {
-            return Some(format!("{host} does not list {}", ticket.repo));
-        }
-        if ticket.outside && dispatcher::only_marked(&config, &self.shared, host) {
-            return Some(format!(
-                "{host} takes only marked tickets, and {}'s text came from outside the team",
-                ticket.id
-            ));
-        }
-        None
+        dispatcher::mark_refusal(&self.config.get(), Some(&self.shared), host, ticket)
     }
 
     /// `yard ticket new --host <name>`: the ticket filed and marked in one

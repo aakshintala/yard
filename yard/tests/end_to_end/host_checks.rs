@@ -81,16 +81,11 @@ fn macos() -> HostCheck {
 /// The world's conductor, built on `host`, with the macOS host check and
 /// the mac reached through `mac`.
 fn checked_on<'a>(world: &'a World, mac: &'a Mac, host: &str) -> Conductor<'a> {
-    let conductor = world.conductor("lane-a");
-    Conductor {
-        others: Some(mac),
-        config: Config {
-            host: host.to_string(),
-            host_checks: vec![macos()],
-            ..conductor.config.clone()
-        },
-        ..conductor
-    }
+    let mut conductor = world.conductor("lane-a");
+    conductor.host = host.to_string();
+    conductor.repo_mut().host_checks = vec![macos()];
+    conductor.others = Some(mac);
+    conductor
 }
 
 /// A ticket built on a Linux host that changes `app/` runs the check on
@@ -295,14 +290,8 @@ fn a_pass_with_no_other_hosts_does_not_merge_past_a_host_check() {
     let world = World::new();
     world.git.set_changed_paths(&["app/Sources/View.swift"]);
     let ticket = world.ticket(TicketKind::Task, &[]);
-    let conductor = world.conductor("lane-a");
-    let conductor = Conductor {
-        config: Config {
-            host_checks: vec![macos()],
-            ..conductor.config.clone()
-        },
-        ..conductor
-    };
+    let mut conductor = world.conductor("lane-a");
+    conductor.repo_mut().host_checks = vec![macos()];
 
     let error = conductor.run(ticket).unwrap_err();
     assert!(

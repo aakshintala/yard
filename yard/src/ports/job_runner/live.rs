@@ -274,6 +274,9 @@ pub struct LiveConfig {
     pub models: HashMap<(JobKind, Tier), Vec<Model>>,
     /// The repo's check command, run with `/bin/sh -c` in the worktree.
     pub check: String,
+    /// The repo's `check_build` and `check_test`, when it splits its check;
+    /// `check` is then the two as one line.
+    pub check_split: Option<super::CheckSplit>,
     /// The repo's command that runs the tests named in its arguments. A
     /// failed check's failing tests run again with it on the base branch,
     /// and with none set a failed check gets no base run.
@@ -301,6 +304,9 @@ pub struct LiveConfig {
     /// The repo's `failed_test_pattern`: regexes whose first group names a
     /// failed test in the check's log. `None`: the libtest line.
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `passed_test_pattern`: regexes whose first group names a
+    /// passing test in a rerun's log. `None`: libtest's `... ok` line.
+    pub passed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed before
     /// the next build in it. `None`: no cap.
     pub cache_max_gb: Option<u64>,
@@ -499,6 +505,12 @@ pub struct Order {
     /// an activation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub env: Vec<(String, String)>,
+    /// For a model job but an activation: the `check_env` entries that name
+    /// `RUST_TEST_THREADS`, the repo's then the host's. Any one keeps the
+    /// host's `test_threads` off the job, which gets what the entries give it
+    /// instead, as a check would (worker.md section 6c).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_env: Vec<String>,
     /// How long the order stays valid, in seconds, counted by the worker
     /// from the moment its `launch` arrived: one not started by then starts
     /// nothing (`docs/design/worker.md` section 5). `None`, in older orders:
@@ -662,6 +674,9 @@ pub struct CheckOrder {
     /// The repo's `failed_test_pattern`. Absent: the libtest line.
     #[serde(default)]
     pub failed_test_pattern: Option<TestPatterns>,
+    /// The repo's `passed_test_pattern`. Absent: libtest's `... ok` line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed_test_pattern: Option<TestPatterns>,
     /// The repo's `cache_max_gb`: a slot directory over it is removed
     /// before the next build in it. Absent: no cap.
     #[serde(default)]
@@ -683,12 +698,18 @@ pub struct CheckOrder {
     /// Amendment 2026-12-12). Absent: the division stands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build_threads: Option<u32>,
+    /// The repo's `check_build` and `check_test`, when it splits its check:
+    /// `check` is then the two as one line, and the check runs them one
+    /// after the other, each under `check_timeout_ms` (`split.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<super::CheckSplit>,
 }
 
 impl LiveConfig {
     /// This config with a check's repo settings in place of its own.
     pub fn with_check(mut self, check: &CheckOrder) -> LiveConfig {
         self.check = check.check.clone();
+        self.check_split = check.split.clone();
         self.check_tests = check.check_tests.clone();
         self.base_branch = check.base_branch.clone();
         self.check_timeout = Duration::from_millis(check.check_timeout_ms);
@@ -696,6 +717,7 @@ impl LiveConfig {
         self.base_timeout =
             Duration::from_millis(check.base_timeout_ms.unwrap_or(check.check_timeout_ms));
         self.failed_test_pattern = check.failed_test_pattern.clone();
+        self.passed_test_pattern = check.passed_test_pattern.clone();
         self.cache_max_gb = check.cache_max_gb;
         self.running_test_pattern = check.running_test_pattern.clone();
         self.test_report = check.test_report.clone();
@@ -861,6 +883,9 @@ pub struct LiveJobRunner {
     /// test whose measured runs are shorter than the second it takes.
     #[cfg(test)]
     sample_every: Option<Duration>,
+    /// The worker's own environment as a test gives it, for the bare
+    /// `check_env` entries of a model job; [`process_env`] outside a test.
+    own_env: fn(&str) -> Option<OsString>,
 }
 
 /// Lane tokens in memory, by job key.
@@ -871,6 +896,11 @@ fn failed(message: String) -> PortError {
         port: "job_runner",
         message,
     }
+}
+
+/// This process's own value of `name`.
+fn process_env(name: &str) -> Option<OsString> {
+    std::env::var_os(name)
 }
 
 /// The note a job recorded `lost` carries.
@@ -918,6 +948,15 @@ fn check_env_values<'a>(
     entries: impl Iterator<Item = &'a str>,
     path: &OsString,
 ) -> Vec<(&'a str, std::ffi::OsString)> {
+    check_env_values_from(entries, path, |name| std::env::var_os(name))
+}
+
+/// [`check_env_values`] with the worker's own environment given as `own`.
+fn check_env_values_from<'a>(
+    entries: impl Iterator<Item = &'a str>,
+    path: &OsString,
+    own: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> Vec<(&'a str, std::ffi::OsString)> {
     let mut values: Vec<(&str, std::ffi::OsString)> = Vec::new();
     for entry in entries {
         let (name, value) = match entry.split_once('=') {
@@ -926,7 +965,7 @@ fn check_env_values<'a>(
             Some((name, value)) => (name, Some(value.into())),
             None => match entry {
                 "PATH" => (entry, Some(path.into())),
-                _ => (entry, std::env::var_os(entry)),
+                _ => (entry, own(entry)),
             },
         };
         if let Some(value) = value {
@@ -935,6 +974,12 @@ fn check_env_values<'a>(
         }
     }
     values
+}
+
+/// Whether the `check_env` entry `entry` names `name`, as a bare inherit or
+/// `name=value`.
+pub(crate) fn names(entry: &str, name: &str) -> bool {
+    entry.split_once('=').map_or(entry, |(n, _)| n) == name
 }
 
 /// The threads a check may use: the host's `build_threads` when set
@@ -953,12 +998,7 @@ fn build_share(check: &CheckOrder, cores: usize) -> Vec<(&'static str, String)> 
             (cores / builds as usize).max(1).to_string()
         }
     };
-    let named = |name: &str| {
-        check
-            .check_env
-            .iter()
-            .any(|entry| entry.split_once('=').map_or(entry.as_str(), |(n, _)| n) == name)
-    };
+    let named = |name: &str| check.check_env.iter().any(|entry| names(entry, name));
     ["RUST_TEST_THREADS", "CARGO_BUILD_JOBS"]
         .into_iter()
         .filter(|name| !named(name))
@@ -1057,22 +1097,24 @@ thread_local! {
     pub(crate) static ALIVE_ASKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// Whether `log` shows `test` passing: its own libtest line
-/// `test <test> ... ok`, with or without the timestamp prefix. A name in a
-/// failure message, a longer name or a runner that prints no pass line shows
-/// nothing.
-fn passes_in(log: &str, test: &str) -> bool {
-    let line = format!("test {test} ... ok");
-    log.lines().any(|text| {
-        text.trim_end()
-            .strip_suffix(line.as_str())
-            .is_some_and(|head| {
-                !head
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
-            })
-    })
+/// The tests `log` shows passing in libtest's own words,
+/// `test <name> ... ok`, with or without the timestamp prefix GitHub puts on
+/// each line. A name in a failure message, or in a runner's own format
+/// (the repo's `passed_test_pattern` reads those), shows nothing.
+fn libtest_passed(log: &str) -> Vec<String> {
+    // The pattern is a constant; if it ever failed to compile, no test would pass.
+    let Ok(line) = regex::Regex::new(r"(?:^|[^A-Za-z0-9_])test (\S+) \.\.\. ok\s*$") else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = Vec::new();
+    for text in log.lines() {
+        if let Some(name) = line.captures(text).and_then(|found| found.get(1))
+            && !names.iter().any(|known| known == name.as_str())
+        {
+            names.push(name.as_str().to_string());
+        }
+    }
+    names
 }
 
 /// The key of a failed check's rerun.

@@ -7,6 +7,10 @@
 //!
 //! `hidden` hides the window (Rune's `AppHandle::hide`), not the app as Command-H does: Rune has
 //! no call for that (`app.md`, The toolkit), so the hidden footprint stays OPEN.
+//!
+//! `scrolling` takes the longest channel that scrolls from its foot to its real top (every older
+//! page read) and back, or exits 3 when no list scrolls. The window calls go through the [`Window`]
+//! trait so a test records them.
 
 use std::rc::Rc;
 

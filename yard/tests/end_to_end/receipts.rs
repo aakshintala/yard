@@ -79,9 +79,12 @@ fn a_conductor_with_a_fresh_config_reads_it_and_not_the_one_the_pass_began_with(
     // conductor does next, not only by the runner.
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    let mut now = world.conductor("lane-a").config.clone();
-    now.passes = world.passes.join("reloaded");
-    let now = std::rc::Rc::new(now);
+    world.github.open_with(CheckState::Passed);
+    // The config in force now requires a check GitHub has not listed; the
+    // one the pass began with requires none, so CI would be green.
+    let mut now = world.conductor("lane-a");
+    now.repo_mut().required_checks = vec!["ci".to_string(), "late".to_string()];
+    let now = now.config.clone();
     let reads = Cell::new(0);
     let fresh = || {
         reads.set(reads.get() + 1);
@@ -89,17 +92,16 @@ fn a_conductor_with_a_fresh_config_reads_it_and_not_the_one_the_pass_began_with(
     };
     let mut conductor = world.conductor("lane-a");
     conductor.fresh = Some(&fresh);
-    let _ = conductor.run(ticket);
+    let outcome = conductor.run(ticket).unwrap().outcome;
     assert!(reads.get() > 0);
-    assert!(
-        world
-            .passes
-            .join("reloaded")
-            .join(format!("{ticket}.lock"))
-            .exists(),
-        "the pass lock is in the config in force now"
+    assert_eq!(
+        outcome,
+        Outcome::Wait {
+            step: Step::WaitCi,
+            on: Wait::ChecksPending,
+        },
+        "CI waits on the check the config in force now requires"
     );
-    assert!(!world.passes.join(format!("{ticket}.lock")).exists());
 }
 
 #[test]
@@ -494,6 +496,7 @@ fn a_repair_that_changes_nothing_parks_when_the_check_run_again_fails() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
@@ -542,6 +545,7 @@ fn a_repair_that_changes_nothing_goes_on_when_the_check_run_again_passes() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
@@ -596,6 +600,7 @@ fn parked_after_a_check_failed(world: &World, state: JobState, output: JobOutput
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
@@ -868,6 +873,7 @@ fn a_ruling_on_a_repair_that_changed_nothing_starts_the_check_repair_with_the_ru
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
@@ -935,6 +941,7 @@ fn a_ruled_repair_that_changes_nothing_checks_again_and_goes_on_to_push() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")

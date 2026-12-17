@@ -4,6 +4,12 @@
 //!
 //! Parts 1 to 3 are the stable part: the same bytes for every activation
 //! of a role until the preamble, the charter or an `always` lesson changes.
+//!
+//! Holds: An activation's brief: ten parts, each cut to its budget; parts 1 to
+//! 3 the stable part.
+//!
+//! Edit it for: `yard activation brief` (`docs/design/roles.md`, sections 3
+//! and 6).
 
 use crate::config::authority::AUTHORITY_TITLE;
 use crate::config::{ASK_MAX_BYTES, PREAMBLE_MAX_BYTES, Role};
@@ -2594,7 +2600,7 @@ mod tests {
             "Why is CI slow?",
             "Place it, bring in who should answer, say so in one line",
             "Do not answer for them.",
-            "a tag subscribes the role",
+            "`--to` on a reply subscribes the role",
             "Never post the line alone and tag after.",
             "will take more than one thread and fits no scope listed",
             "tag yourself",

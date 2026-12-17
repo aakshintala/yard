@@ -350,7 +350,7 @@ pub(super) fn owner_alerts(world: &World) -> Vec<String> {
 
 #[test]
 fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_parks_with_its_name() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     world.run(ticket);
@@ -418,11 +418,11 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_park
 
 #[test]
 fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_no_rerun() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
+    conductor.repo_mut().rerun_failed_checks = false;
     conductor.run(ticket).unwrap();
     // No rerun, but yardd's own CI fix round still runs (t-847).
     conductor.run(ticket).unwrap();
@@ -447,7 +447,7 @@ fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_
 
 #[test]
 fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     // Main moves on after the claim: the merge of main is not a rerun.
@@ -455,7 +455,7 @@ fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() 
         .git
         .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
+    conductor.repo_mut().rerun_failed_checks = false;
     let mut seen = Vec::new();
     for _ in 0..6 {
         let outcome = conductor.run(ticket).unwrap().outcome;
@@ -515,7 +515,7 @@ fn conductor_with<'a>(
 ) -> Conductor<'a> {
     let mut conductor = world.conductor("lane-a");
     conductor.github = github;
-    conductor.config.required_checks = required.iter().map(|name| name.to_string()).collect();
+    conductor.repo_mut().required_checks = required.iter().map(|name| name.to_string()).collect();
     conductor
 }
 
@@ -523,7 +523,7 @@ fn conductor_with<'a>(
 fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
     use yard::ports::github::{Check, RunAttempt};
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     conductor_with(&world, &world.github, &["ci"])
@@ -609,7 +609,7 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
 fn a_required_check_red_with_no_rerun_possible_parks_and_leaves_the_owner_no_alert() {
     use yard::ports::github::Check;
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     conductor_with(&world, &world.github, &["ci"])
@@ -1112,7 +1112,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     // GitHub answers again. Checks still run, short of the CI limit.
     for ticket in &tickets {
         let mut conductor = world.conductor("lane-a");
-        conductor.config.waits.ci_minutes = 24 * 60;
+        conductor.config_mut().waits.ci_minutes = 24 * 60;
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
@@ -1163,7 +1163,7 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     assert_eq!(world.store.open_conditions().unwrap().len(), 2);
     // GitHub answers one ticket's pass; the other has not run again.
     let mut conductor = world.conductor("lane-a");
-    conductor.config.waits.ci_minutes = 24 * 60;
+    conductor.config_mut().waits.ci_minutes = 24 * 60;
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
@@ -1271,7 +1271,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
-        pipelines: Default::default(),
+        pipelines: parking_ci_pipelines(),
     };
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
@@ -1308,7 +1308,7 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
 fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
     use yard::store::DecisionKind;
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     world

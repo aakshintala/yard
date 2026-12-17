@@ -1,5 +1,11 @@
 //! The loop that moves one ticket: derive the position, run that step, append
 //! what happened, derive again.
+//!
+//! Holds: `Conductor::run`: what each step does. A ticket marked `run` gets no
+//! pass and no job: the claim, `admit` and the build gate refuse it
+//! (`docs/design/parks.md` (Tickets no lane works)).
+//!
+//! Edit it for: Step behaviour: reruns, model choice, after-merge work.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -11,14 +17,15 @@ use super::event::{Event, Listed, Skipped};
 use super::evidence;
 use super::fix_quotes;
 use super::measure::measure;
-use super::pipeline::{Brief, Node, NodeType, Pipeline, Session};
+use super::pipeline::{Brief, FIX_CI_NODE, Node, NodeType, Pipeline, Session};
 use super::position::{
     CheckFailed, Facts, LOST_CHECKS, MergeRepair, MergeResolved, Position, REPAIRED_MERGE_FAILED,
     Repaired, Shape, environment_seen, failed_checks, next_step, place, spec_gap_seen, stuck_seen,
 };
 use super::review_gate::{self, Act, ReviewGate};
+use super::settings::Settings;
 use super::step::{Outcome, ParkReason, ParkReport, Step, Wait};
-use crate::config::{Docs, EnvironmentHint, FlakePolicy, MergeMeasure, touches_deep};
+use crate::config::{Docs, FlakePolicy, touches_deep};
 use crate::dispatcher::{PLACED, UNPARKED, placed};
 use crate::ports::PortError;
 use crate::ports::git::{FollowUp, Git, Located, MergeMain, Resolution, Start, Worktree};
@@ -35,8 +42,8 @@ use crate::store::LaneSession;
 use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
-    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict,
-    WIP_FAILED, WIP_SAVED, command_hash,
+    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, TicketState,
+    Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -48,6 +55,7 @@ mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;
+mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
@@ -59,6 +67,7 @@ mod conditions;
 mod dispatch;
 mod filing;
 mod fix_cancel;
+mod fix_ci;
 mod forms;
 mod generated;
 mod host_checks;
@@ -73,120 +82,26 @@ mod strays;
 use amend::*;
 pub(crate) use amend::{amendment_items, decision_amendment};
 use filing::*;
+pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
 pub use host_checks::OtherHosts;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Config {
-    /// The name this conductor claims tickets under. One per lane.
-    pub holder: String,
-    /// The host this conductor runs on.
-    pub host: String,
-    /// How long a claim lasts without renewal. Renewed at every step.
-    pub lease: Duration,
-    /// Where the per-ticket pass locks are kept on this host.
-    pub passes: PathBuf,
-    /// The repo's deep path prefixes. A diff under one raises the review tier.
-    pub deep_paths: Vec<String>,
-    /// How long a PR at the pushed head may wait with no check started on it
-    /// before the ticket parks as `ci_missing`.
-    pub ci_start: Duration,
-    /// The checks every head gets: one GitHub lists no check for is pending.
-    pub required_checks: Vec<String>,
-    /// The repo's `main_checks`: the failed checks on a red main that a
-    /// head may wait out (order.md section 4). Empty: all of them.
-    pub main_checks: Vec<String>,
-    /// When a wait that lasts reaches the role that can act.
-    pub waits: crate::config::Waits,
-    /// The repo's `environment_hints`, added to the `seen` of a park whose
-    /// text they match.
-    pub environment_hints: Vec<EnvironmentHint>,
-    /// The repo's docs, named in each job's brief.
-    pub docs: Docs,
-    /// The repo's measure of a merge resolution: past it the reviews run
-    /// again in full.
-    pub merge: MergeMeasure,
-    /// The limit messages a failed job is matched against, and how long a
-    /// provider that refused one stays out.
-    pub quota: crate::config::Quota,
-    /// The model lists: a job that hit a limit finds its entry's
-    /// `quota_key` here, for the feed's reset of that limit.
-    pub models: crate::config::Models,
-    /// How many days a passed check's receipt answers a check of the same
-    /// tree on this host; 0 uses none (pipeline.md section 5).
-    pub receipt_days: u32,
-    /// The repo's keys on cancelling other PRs' CI for a red main's fix
-    /// (ci-throughput.md, section 6).
-    pub fix_cancel: crate::config::FixCancel,
-    /// The repo's `merge_check`: a command the merge step runs on the
-    /// pushed head merged with main before it merges. `None`: none runs.
-    pub merge_check: Option<String>,
-    /// The repo's `host_checks`: checks that run on a named host before the
-    /// merge, for a head whose diff touches their paths (repos.md section
-    /// 2, t-917). Empty: none.
-    pub host_checks: Vec<crate::config::HostCheck>,
-    /// The repo's `merge_method`: how the merge step merges the PR.
-    pub merge_method: crate::ports::github::MergeMethod,
-    /// The repo's `migrations`: set, a merge of main renumbers the
-    /// branch's migrations that collide with main's. `None`: none is.
-    pub migrations: Option<crate::ports::git::Migrations>,
-    /// The repo's `generated`: a merge of main that conflicts in a file one
-    /// glob matches takes main's copy, and the entry's command writes it
-    /// again. Empty: generated files merge as text.
-    pub generated: Vec<crate::config::Generated>,
-    /// How long the repo's merge lock lasts without renewal; renewed at a
-    /// third of it. Taken only when `merge_check` is set (t-473).
-    pub merge_lock_lease: Duration,
-    /// The repo's `rerun_failed_checks`: `false`, a failed check parks
-    /// `ci_failed` once main is in the branch, with no rerun asked for.
-    pub rerun_failed_checks: bool,
-    /// The repo's `[pull_requests]`: whether PRs open as drafts, with which
-    /// labels, and the checks a draft's head is judged against (move.md,
-    /// Amendment 2026-12-12, F9).
-    pub pull_requests: crate::config::PullRequests,
-    /// The repo's `check_timeout_secs`, named in a park on a check killed
-    /// at it.
-    pub check_timeout: Duration,
-    /// The repo's pipelines, one per ticket kind (`[repos.<name>]
-    /// pipeline`). Default: the built-in `default` for every kind.
-    pub pipelines: super::pipeline_load::RepoPipelines,
-    /// The repo's `pr.md` (descriptions.md, section 7): the PR body's shape.
-    pub pr_template: crate::templates::PrTemplate,
-    /// The repo's `pr_title` and `commit_message` (repos.md section 2).
-    pub subjects: crate::subjects::Subjects,
-    /// The briefs this repo's jobs read (repos.md, "A repo's own briefs"),
-    /// for the job-facing text the conductor adds to a brief.
-    pub briefs: crate::briefs::Briefs,
-    /// `[tickets] title_max`: the longest title yardd files, and past which
-    /// the question pass's note names a ticket's title as too long.
-    pub title_max: usize,
-    /// `dispatch_stop_after`: jobs of one step in a row that fail on this
-    /// host before any model turn, with the same error, before the step
-    /// stops dispatching here (models.md, amendment 2026-12-11).
-    pub dispatch_stop_after: u32,
-    /// The repo's `failed_test_pattern`, with which main's failed CI logs
-    /// are read for the known failing tests a brief names. `None`: the
-    /// libtest line.
-    pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
-    /// The repo's `second_review`, as the merge step reads it: `None` when
-    /// it sets none (move.md, "A second review for named paths").
-    pub second_review: Option<crate::config::SecondReviewGate>,
-    /// The repo's `close_issue`: which closes of a ticket close its issue
-    /// (repos.md section 2).
-    pub close_issue: crate::config::CloseIssue,
-    /// `[limits]` as they were when the pass began: a `yard set` during the
-    /// pass is taken by the next one (settings.md, D-265-1).
-    pub limits: crate::config::Limits,
-    /// The repo's `flake`: whether a check or CI that failed and passed its
-    /// rerun passes or fails (repos.md section 2).
-    pub flake: crate::config::FlakePolicy,
-    /// The repo's `file_flake_tickets`: whether a test's second sighting
-    /// files a flake ticket. Sightings are recorded either way.
-    pub file_flake_tickets: bool,
-    /// The repo's `ci_verdict` and `ci_test_jobs`: set, yardd decides the
-    /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
-    pub ci_verdict: Option<crate::config::CiVerdictGate>,
+/// The hosts a ticket may be marked for and the OS each reports: what the
+/// diagnose step reads when a diagnosis names a host (review-rounds.md,
+/// section 2c). They depend on which workers are connected and what each
+/// lists, which change during a pass, so the conductor reads them again on
+/// each use and never holds them with the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostFacts {
+    /// Each host in `[hosts]` and why the ticket may not be marked for it,
+    /// `None` when it may, as `yard ticket mark` refuses. A host not here
+    /// is not in `[hosts]`.
+    pub marks: std::collections::BTreeMap<String, Option<String>>,
+    /// Each host in `[hosts]` and the OS its worker reports, `None` for a
+    /// host not heard from yet or too old to say: the diagnose brief's
+    /// Hosts section names it.
+    pub kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
 }
 
 pub struct Conductor<'a> {
@@ -194,12 +109,24 @@ pub struct Conductor<'a> {
     pub github: &'a dyn GitHub,
     pub jobs: &'a dyn JobRunner,
     pub git: &'a dyn Git,
-    /// What the pass began with.
-    pub config: Config,
-    /// The conductor's settings as they are in force now, when a reload can
-    /// change them during the pass; `None` where `config` is all there is.
+    /// The name this conductor claims tickets under. One per lane.
+    pub holder: String,
+    /// The host this conductor runs on.
+    pub host: String,
+    /// Where the per-ticket pass locks are kept on this host.
+    pub passes: PathBuf,
+    /// The ticket's repo: the settings the conductor reads are this repo's.
+    pub repo: String,
+    /// The config in force as the pass began
+    /// (`crate::settings::in_force`).
+    pub config: Arc<crate::config::Config>,
+    /// The config in force now, when a reload or a `yard set` can change it
+    /// during the pass; `None` where `config` is all there is.
     #[allow(clippy::type_complexity)]
-    pub fresh: Option<&'a dyn Fn() -> std::rc::Rc<Config>>,
+    pub fresh: Option<&'a dyn Fn() -> Arc<crate::config::Config>>,
+    /// The hosts the ticket may be marked for, read again on each use;
+    /// `None` where no host is known (a direct run, most tests).
+    pub hosts: Option<&'a dyn Fn() -> HostFacts>,
     /// The other hosts a host check runs on; `None` where the pass reaches
     /// no host but its own, and a ticket a host check is due on waits there
     /// for `yardd`.
@@ -207,11 +134,47 @@ pub struct Conductor<'a> {
 }
 
 impl Conductor<'_> {
+    /// The hosts the ticket may be marked for, as they stand now.
+    pub fn host_facts(&self) -> HostFacts {
+        self.hosts.map(|read| read()).unwrap_or_default()
+    }
+
+    /// The repo's settings in force now: after a reload, the new file's.
+    pub fn settings(&self) -> Settings<'_> {
+        match self.fresh {
+            Some(fresh) => Settings::new(fresh(), &self.repo),
+            None => self.started(),
+        }
+    }
+
+    /// The repo's settings as the pass began.
+    fn started(&self) -> Settings<'_> {
+        Settings::new(self.config.clone(), &self.repo)
+    }
+
+    /// The config to change, for a test that sets a key.
+    #[doc(hidden)]
+    pub fn config_mut(&mut self) -> &mut crate::config::Config {
+        Arc::make_mut(&mut self.config)
+    }
+
+    /// The repo's table to change, for a test that sets a key of it.
+    #[doc(hidden)]
+    pub fn repo_mut(&mut self) -> &mut crate::config::Repo {
+        let repo = self.repo.clone();
+        self.config_mut()
+            .repos
+            .entry(repo)
+            .or_insert_with(crate::config::Repo::unnamed)
+    }
+}
+
+impl Conductor<'_> {
     /// The ticket's shape, on its repo's pipeline for its kind.
     fn shape(&self, ticket: &Ticket) -> Shape {
         Shape::from(ticket)
-            .on(self.config.pipelines.for_kind(ticket.kind))
-            .under(self.config.limits)
+            .on(self.started().pipelines().for_kind(ticket.kind))
+            .under(self.started().limits())
     }
 }
 
@@ -597,14 +560,6 @@ fn lock_pass(dir: &Path, id: TicketId) -> Result<Option<PassLock>, ConductorErro
 }
 
 impl Conductor<'_> {
-    /// The settings in force now: after a reload, the new file's.
-    fn config(&self) -> std::rc::Rc<Config> {
-        match self.fresh {
-            Some(fresh) => fresh(),
-            None => std::rc::Rc::new(self.config.clone()),
-        }
-    }
-
     /// Run the ticket as far along the common path as it will go now. Safe to
     /// call again at any time: the position is derived afresh on every pass.
     ///
@@ -615,8 +570,10 @@ impl Conductor<'_> {
     /// nothing recorded: as an error, or as a wait when the ticket is being
     /// closed, so the close runs once the first pass has stopped.
     pub fn run(&self, id: TicketId) -> Result<Report, ConductorError> {
+        #[cfg(test)]
+        crate::conductor::settings::testing::saw(&self.config);
         let ticket = self.store.ticket(id)?;
-        let Some(_pass) = lock_pass(&self.config().passes, id)? else {
+        let Some(_pass) = lock_pass(&self.passes, id)? else {
             let facts = Facts::fold(&self.events(id)?);
             if facts.close_reason.is_none() {
                 return Err(ConductorError::PassRunning(id));
@@ -629,7 +586,7 @@ impl Conductor<'_> {
                 alerts: Vec::new(),
             });
         };
-        let run = self.store.start_run(id, &self.config().host)?;
+        let run = self.store.start_run(id, &self.host)?;
         let result = self.drive(&ticket, run);
         // A failure to keep the conditions is not the pass failing: the next
         // pass keeps them again.
@@ -742,17 +699,25 @@ impl Conductor<'_> {
             }
             // Position is pure, so the window is judged here, against the
             // record the park is written to: a PR with no check is a wait until
-            // the window since the push has run out.
+            // the window since the push has run out. A ticket in an overlap
+            // wait shows that wait and runs no window, and merges main when
+            // the wait ends (t-991). At the merge step there is no window.
             let position = match derived.position {
                 Position::Wait {
-                    step: Step::WaitCi,
+                    step: step @ (Step::WaitCi | Step::Merge),
                     on: Wait::Pr(PrWait::NoChecks { mergeable }),
-                } => match self.park_ci_missing(ticket.id, &facts, mergeable)? {
-                    Some(report) => {
-                        return Ok(Report {
-                            outcome: Outcome::Park(report),
-                            alerts,
-                        });
+                } => match self.overlap_holds(ticket.id, step)? {
+                    Some(position) => position,
+                    None if step == Step::WaitCi => {
+                        match self.park_ci_missing(ticket.id, &facts, mergeable)? {
+                            Some(report) => {
+                                return Ok(Report {
+                                    outcome: Outcome::Park(report),
+                                    alerts,
+                                });
+                            }
+                            None => derived.position,
+                        }
                     }
                     None => derived.position,
                 },
@@ -1001,7 +966,11 @@ fn known_failures_note(known: &[(String, Option<TicketId>)]) -> String {
 /// the alert to the owner reads it as no rerun left.
 const RERUN_REFUSED: &str = "rerun refused";
 /// The ticket's events that bound a stretch of one head with a required check
-/// queued; `{head}` in the payload.
+/// queued; `{head}` in the payload. A pass that first sees a required check
+/// queued on `head` appends `ci.queued_seen`, and the ticket's queue time runs
+/// from its time; `ci.queued_gone` ends the stretch when a later pass finds no
+/// required check queued, so a rerun on the same head starts a new one. A new
+/// head has no sighting. Written by `yardd`, not folded into the position.
 const QUEUED_SEEN: &str = "ci.queued_seen";
 const QUEUED_GONE: &str = "ci.queued_gone";
 

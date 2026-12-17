@@ -105,7 +105,7 @@ On a browser the host cannot start (t-662, D-662-1), it goes on:
 
 > A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check only when you have established that the pull request's CI runs it: read the workflow in `.github/workflows` and any quarantine or skip list, and name the step. A browser test CI does not run, or skips, is not CI's: its claim stays unverified here. Leave the browser part of a claim to CI and judge the rest here, running every test of the claim that needs no browser; those must still pass. A browser that will not start is not the cause `environment`: do not give it for that. Say so in that finding's `quotes`. A finding you close takes one quote: `file` and `line` the browser test's file and its `fn` line, and `why` that its browser part is left to CI because the browser does not start on this host, with the CI step. A finding that stays open keeps the quote of the remaining defect from the rule above, and its `why` adds that the browser part is left to CI; never replace that quote with the browser test's.
 
-A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. While `scripts/quarantine.txt` skips that test as a flake (t-749), a step of its own runs it by name, up to three tries; t-749 removes that step with the quarantine line. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
+A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. The `cargo nextest run` step runs it with the rest of the suite. If its entry file in `scripts/quarantine/` skips it as a flake, a step of its own must run it by name, and the entry file and that step go together. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
 
 On new findings it says:
 
@@ -331,11 +331,14 @@ Spec 4.4 says the conductor "does not go up a rung on failure (#2)". That stays:
 
 ### 2c. A bug that reproduces only where the local check does not run
 
-The diagnosis says so with `local: false`, and `ci_job` names the CI check that runs where it fails, by the name GitHub shows for its check run (for this repo, `check-macos`).
+The diagnosis says so with `local: false`, and names where the fix is proven: `host`, a host in yardd's `[hosts]` that serves the repo and runs where the bug shows (for this repo's macOS bugs, the Mac), or else `ci_job`, the CI check that runs where it fails, by the name GitHub shows for its check run (for this repo, `check-macos`). The diagnose brief lists the hosts a ticket may be marked for, each with the OS its worker reports (`mac`, `linux`, or `OS not known` for a host not connected yet), and asks for one of them over a CI job, since a job that runs only on main proves nothing on the pull request (t-823). It names at most one of the two; `yard job end` refuses `host` with `ci_job` or with `local: true`.
 
 | Case | What the conductor does |
 |---|---|
 | `local: false`, `ci_job` named | Builds as usual. At the CI wait, once every check has completed with none failed, the check run named `ci_job` must have completed with conclusion `success`; a commit status of that name proves nothing, and where several check runs bear the name, one `success` is enough. `skipped` and `neutral` count as not failed for the CI wait (contracts.md), but they prove nothing, so a read with no check named `ci_job`, or one whose conclusion is not `success`, parks with `no_ci_job` at `wait_ci`, `seen` `the fix's proof, CI job <ci_job>, did not succeed on <7-char sha> (<conclusion or "absent">)`. Otherwise `wait_ci.done`: the named job's `success` is the proof. A job that runs only after merge, or only on another branch, is absent from the PR's head, so it parks here: the proof must be a job that runs on the pull request |
+| `local: false`, `host` named | The conductor marks the ticket `host:<host>`, as `yard ticket mark` does and with its refusals, in the transaction that records `diagnose.done`, and moves its placement there when it is placed elsewhere. A host in `[hosts]` that is not connected counts: the ticket waits under the `host:<host>` hold until it connects, since an asleep Mac should delay the fix, not park it. The build then runs on that host, where the reproduction is local, and the local check there is the proof: no CI job is required |
+| `local: false`, `host` named, not marked | The mark is refused (the host is not in `[hosts]`, does not list the repo, or takes only marked tickets and the ticket's text came from outside the team), or a role's hand mark names another host, which a diagnosis does not replace. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only where the local check does not run; the diagnosis names host <host>, and <ticket> was not marked for it: <why>`; for a hand mark, `<why>` names the marked host. A role fixes the cause, marks the ticket by hand and unparks with `--waive-proof`, or names a job. A hand mark that already names `<host>` changes nothing: the ticket builds there |
+| `local: false`, `host` named, mark changed after | The local check on the diagnosed host is the proof, so it must run there: when the ticket's mark no longer names that host (a role cleared or changed it) at the check, the ticket parks `no_ci_job` at `check`, `seen` `the diagnosis proves the fix by the local check on host <host>, and the ticket is <not marked for any host\|marked host:<other>> now`, before a check runs elsewhere. `--ci-job` or `--waive-proof` rules on it |
 | `local: false`, `ci_job` null | The repo has no job that runs where the bug shows. Parks with `no_ci_job` at `diagnose`, `seen` `reproduces only <where>; no CI job runs there` |
 
 `no_ci_job` is a new `ParkReason`. Who: the roles whose `parks` list holds it; surveyor, owner of the ticket, when none does: one of the two moves, waiving the proof, is a judgement about the ticket. Moves, each an explicit flag, never parsed from ruling text:
@@ -451,27 +454,28 @@ Each line of `contracts.md` or `spec.md` this design changes:
 
 | Where | Line | Change |
 |---|---|---|
-| contracts.md Events | `review.done` | Adds `causes` |
-| contracts.md Events | `verify.done` | Adds `causes` |
-| contracts.md Events | `findings.settled` | Adds `cause` (`disputed`) |
-| contracts.md Events | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
-| contracts.md Events | new | `sighting.filed` {`text`, `ticket`} |
-| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
-| contracts.md Module map, `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
-| contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
-| contracts.md Events | new | `diagnose.again` {`by`} |
-| contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
-| contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` |
+| `src/conductor/event.rs` | `review.done` | Adds `causes` |
+| `src/conductor/event.rs` | `verify.done` | Adds `causes` |
+| `src/conductor/event.rs` | `findings.settled` | Adds `cause` (`disputed`) |
+| `src/conductor/event.rs` | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
+| `src/conductor/event.rs` | new | `sighting.filed` {`text`, `ticket`} |
+| `src/conductor/event.rs` | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
+| `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
+| `src/conductor/event.rs` | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
+| `src/conductor/event.rs` | `diagnose.done` | Adds `host` and `host_refused` (t-823) |
+| `src/conductor/event.rs` | new | `diagnose.again` {`by`} |
+| contracts.md, the `reason` values | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
+| `src/conductor/event.rs` | `ticket.body_changed` | New: `old`, `ruling`, `by` |
 | contracts.md Reviews | Causes | Adds `environment`; such a finding parks `environment` (parks.md) |
 | contracts.md Reviews | "may add only a new P1 that the fix diff introduces" | "on a line the fix diff added or changed, cause `regression`; anything else goes in `elsewhere` and becomes a ticket" |
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" |
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
-| contracts.md Events | new | `finding.deferred` {`finding`, `ticket`} |
+| `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
 | contracts.md Reviews | "Every finding blocks." | Each finding carries a severity (section 1j); only a blocking finding goes to a fix and holds the merge; a note is posted on the PR |
-| contracts.md Events | `review.done` `findings` | The blocking findings' ids only |
+| `src/conductor/event.rs` | `review.done` `findings` | The blocking findings' ids only |
 | contracts.md Store, yard query | Tables `yard query` reads | Adds `reviews` and `findings` |
 | spec 4.5 | "Every finding blocks" | "Every blocking finding blocks"; a note is posted on the PR, never a fix |
 

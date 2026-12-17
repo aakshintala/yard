@@ -9,12 +9,15 @@ use serde_json::{Value, json};
 use super::{NewTicket, Store, StoreError, TicketState, YARDD};
 use crate::types::{Priority, TicketId};
 
-/// On the fix ticket's record: yardd filed it for a red run of main.
-/// `{commit, run, tests}`.
+/// On the fix ticket's record: yardd filed it as the fix for its repo's main,
+/// red at `commit` in run `run` failing `tests` (`docs/design/pipeline.md`,
+/// section 5, "A red main files its fix"). `{commit, run, tests}`. Not a
+/// conductor event; it annotates the record.
 pub const MAIN_FIX_FILED: &str = "main_fix.filed";
-/// On the fix ticket's record: a later red run that failed some of the same
-/// names was noted on it. `{commit, run, tests}`, `tests` the names new to its
-/// list.
+/// On the fix ticket's record: a later red run of main at `commit` that failed
+/// some of the same names was noted on the open fix with a `yard note`.
+/// `{commit, run, tests}`, `tests` the names new to its list. Not a conductor
+/// event; it annotates the record.
 pub const MAIN_FIX_NOTED: &str = "main_fix.noted";
 
 /// A ticket yardd filed for a red main.

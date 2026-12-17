@@ -1,5 +1,9 @@
 //! What each identity may do: the table in section 1 of
 //! `docs/design/identities.md`, as one function.
+//!
+//! Holds: `authorize`: what each identity may do, by the design's table.
+//!
+//! Edit it for: A new command's row, or a change to who may run one.
 
 use super::actor::{Actor, role_of};
 use crate::cli::{
@@ -280,12 +284,14 @@ pub fn authorize(
             _ => refuse("check a pipeline against the open tickets: only a role may"),
         },
         // pipeline.md, "Contract changes": every identity may read it; so
-        // too where waiting went (worker.md section 6b).
+        // too where waiting went (worker.md section 6b) and the pipeline's
+        // measures, token counts only (D-233-1).
         Command::Events(_)
         | Command::Status(_)
         | Command::Pipeline { .. }
         | Command::Card(_)
         | Command::Waits(_)
+        | Command::Stats { .. }
         | Command::Flake { .. } => Ok(()),
         Command::Claim(ClaimArgs { holder, .. }) => match who {
             Admin => Ok(()),
@@ -956,7 +962,7 @@ pub fn sets_host_mark(command: &Command) -> bool {
 /// Whether `command` is a post to the lane: a note to the job doing a
 /// ticket's work (`docs/design/harness.md` section 2).
 pub fn notes_the_lane(command: &Command) -> bool {
-    matches!(command, Command::Post(PostArgs { to: Some(to), .. }) if to == crate::store::LANE)
+    matches!(command, Command::Post(PostArgs { to, .. }) if to.iter().any(|to| to == crate::store::LANE))
 }
 
 /// Whether the design added `command`: its row holds under every `enforce`

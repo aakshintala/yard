@@ -3,6 +3,10 @@
 //! sessions. From 900 points the facts are a 240-point rail beside a main column of at most 680
 //! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
 //! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
+//!
+//! It opens at a decision when a `D-<t>-<n>` asks, and a ticket the console does not hold opens its
+//! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
+//! Tickets list is `tickets.rs`.
 
 use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};
@@ -426,7 +430,22 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .h_full()
             .scroll(ScrollSpec::default())
             .child(main);
-        page.child(row().w_full().grow(1.0).min_h(0.0).child(scroller).child(rail))
+        // The ticket is 680 points wide with its rail beside it, the two centred together, so the
+        // rail stays by the text on a wide window (console-api.md, "The Mac's shell, from 900px").
+        let pair = row()
+            .w_full()
+            .max_w(680.0 + 240.0)
+            .h_full()
+            .child(scroller)
+            .child(rail);
+        page.child(
+            row()
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .justify_center()
+                .child(pair),
+        )
     } else {
         let panel = col()
             .key("ticket-facts")

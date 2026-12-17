@@ -116,6 +116,8 @@ fn the_standing_topic_is_the_conversation_and_a_split_thread_keeps_its_fold() {
         assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{name}");
         assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{name}");
         // The page tells yardd the owner has seen the conversation's newest post.
+        for _ in 0..100 { rt.frame(1.0/60.0); }
+        rt.update(|st, _| for (_, s) in st.screens.iter() { if let Screen::Channel(c) = s { eprintln!("DBG {name} view={:?} foot={:?} marked={} marking={} standing={:?}", c.view, c.foot, c.marked, c.marking, c.standing); } });
         until(&mut rt, |_| seen_writes(&fake).contains(&93));
         compare(&mut rt, name);
     }
@@ -129,7 +131,7 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     // yardd stores the send as a reply in the standing topic: its page reads so only after.
     let mut after = THREE.to_vec();
     after.push((94, 8, "owner", "Good."));
-    fake.after_write("/api/topics/90", standing(&after));
+    fake.after_write("POST /api/topics", "/api/topics/90", standing(&after));
     assert!(!has(&rt, "message-94"));
     rt.click("compose-text");
     rt.frame(1.0 / 60.0);
@@ -155,6 +157,56 @@ fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
     compare(&mut rt, "direct-sent-phone");
 }
 
+/// The race the send test once lost (t-915): the page's `/seen` tell reaching the console after
+/// the send's after-page is registered does not put the send's post in the standing topic.
+#[test]
+fn the_seen_tell_reaching_yardd_before_a_send_does_not_show_the_send() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut after = THREE.to_vec();
+    after.push((94, 8, "owner", "Good."));
+    fake.after_write("POST /api/topics", "/api/topics/90", standing(&after));
+    let mut rt = opened(&fake, PHONE);
+    until(&mut rt, |_| seen_writes(&fake).contains(&93));
+    // The page reads again on its schedule, after the tell was stored and before any send.
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "message-94"), "the tell is not the send");
+    rt.click("compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "Good.");
+    press(&mut rt, Key::Enter);
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 94)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(top(&rt, "message-93") < top(&rt, "message-94"));
+}
+
+/// An after-page names its write's method too: a `DELETE` of the same path does not fire it.
+#[test]
+fn an_after_page_fires_only_on_the_method_it_names() {
+    use crate::client::{Fetch, Method};
+    let fake = Fake::console();
+    fake.serve("/api/topics/90", "before");
+    fake.after_write("POST /api/topics", "/api/topics/90", "after");
+    let url = format!("{KEPT}/api/topics");
+    let read = || fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body;
+    fake.send(Method::Delete, &url, b"").unwrap();
+    assert_eq!(read(), "before");
+    fake.send(Method::Json, &url, b"{}").unwrap();
+    assert_eq!(read(), "after");
+}
+
 /// The page's channel, whatever the screen.
 fn channel<T: 'static>(
     rt: &mut Runtime<State>,
@@ -178,9 +230,11 @@ fn size_of(size: (f32, f32)) -> f32 {
 }
 
 fn seen_writes(fake: &Fake) -> Vec<u64> {
+    // Only a write the fake has finished taking in counts: its after-pages are served by then.
+    let done = fake.handled();
     fake.written()
         .iter()
-        .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics/90/seen"))
+        .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics/90/seen") && done.contains(url))
         .map(|(_, _, body)| serde_json::from_slice::<Value>(body).unwrap()["post"].as_u64().unwrap())
         .collect()
 }
@@ -190,7 +244,7 @@ fn lost_send(fake: &Arc<Fake>, stored_page: String) -> Runtime<State> {
     serve(fake, THREE);
     let mut rt = opened(fake, PHONE);
     fake.lose_writes(true);
-    fake.after_write("/api/topics/90", stored_page);
+    fake.after_write("POST /api/topics", "/api/topics/90", stored_page);
     rt.click("compose-text");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::End);

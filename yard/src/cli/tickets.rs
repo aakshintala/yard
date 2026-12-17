@@ -1,3 +1,9 @@
+//! The `yard ticket` and `yard commitment` commands: create, show, mark, hold,
+//! set and list tickets, their waits and holds, `ready`, `flake list`, and the
+//! lines they print.
+//!
+//! Edit it for: A change to what a ticket command does or prints.
+
 use super::*;
 
 pub(super) fn commitment_command(
@@ -497,31 +503,6 @@ pub(super) fn run_pass(
             unread.join(", ")
         );
     }
-    let main_checks = env
-        .config
-        .repos
-        .get(&repo)
-        .map(|repo| repo.main_checks.clone())
-        .unwrap_or_default();
-    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) =
-        match env.config.repos.get(&repo) {
-            Some(repo) => (
-                repo.deep_paths.clone(),
-                repo.ci_start(),
-                repo.required_checks.clone(),
-                repo.environment_hints.clone(),
-                repo.docs.clone(),
-                repo.merge_measure(),
-            ),
-            None => (
-                Vec::new(),
-                crate::config::Repo::default_ci_start(),
-                Vec::new(),
-                Vec::new(),
-                crate::config::Docs::default(),
-                crate::config::MergeMeasure::default(),
-            ),
-        };
     let store = env.store;
     let issued = move |word: &str| {
         !matches!(
@@ -534,124 +515,25 @@ pub(super) fn run_pass(
         github: env.github,
         redactor: &redactor,
     };
+    // This path hears no worker: the hosts a diagnosis may name are read
+    // from the config alone.
+    let hosts = || crate::conductor::HostFacts {
+        marks: crate::dispatcher::mark_refusals(env.config, None, &row),
+        kinds: crate::dispatcher::host_kinds(env.config, None),
+    };
     let conductor = Conductor {
         fresh: None,
+        hosts: Some(&hosts),
         others: None,
         store: env.store,
         github: &github,
         jobs: env.jobs,
         git: env.git,
-        config: conductor::Config {
-            holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
-            host: host.to_string(),
-            lease: env.config.lease(),
-            passes: env.config.jobs.state.join("passes"),
-            deep_paths,
-            ci_start,
-            required_checks,
-            main_checks,
-            waits: env.config.waits,
-            quota: env.config.quota.clone(),
-            models: env.config.models.clone(),
-            environment_hints,
-            docs,
-            merge,
-            fix_cancel: env
-                .config
-                .repos
-                .get(&repo)
-                .map(crate::config::Repo::fix_cancel)
-                .unwrap_or_default(),
-            receipt_days: env
-                .config
-                .repos
-                .get(&repo)
-                .map_or(0, |repo| repo.receipt_days),
-            pipelines: env.config.repo_pipelines(&repo),
-            merge_check: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.merge_check.clone()),
-            merge_method: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.merge_method)
-                .unwrap_or_default(),
-            migrations: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.migrations.clone()),
-            generated: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.generated.clone())
-                .unwrap_or_default(),
-            merge_lock_lease: env.config.merge_lock_lease(),
-            host_checks: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.host_checks.clone())
-                .unwrap_or_default(),
-            rerun_failed_checks: env
-                .config
-                .repos
-                .get(&repo)
-                .is_none_or(|repo| repo.rerun_failed_checks),
-            pull_requests: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.pull_requests.clone())
-                .unwrap_or_default(),
-            check_timeout: env.config.repos.get(&repo).map_or_else(
-                || env.config.check_timeout(),
-                |repo| env.config.repo_check_timeout(repo),
-            ),
-            pr_template: env.config.templates.pr(&repo).clone(),
-            subjects: crate::subjects::Subjects::of(env.config.repos.get(&repo)),
-            briefs: env.config.briefs_for(&repo),
-            title_max: env.config.tickets.title_max,
-            dispatch_stop_after: env.config.dispatch_stop_after,
-            failed_test_pattern: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.failed_test_pattern.clone()),
-            second_review: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.second_review_gate()),
-            close_issue: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.close_issue)
-                .unwrap_or_default(),
-            limits: crate::settings::in_force(env.config, env.store)
-                .map_or(env.config.limits, |now| now.limits),
-            flake: env
-                .config
-                .repos
-                .get(&repo)
-                .map(|repo| repo.flake)
-                .unwrap_or_default(),
-            file_flake_tickets: env
-                .config
-                .repos
-                .get(&repo)
-                .is_none_or(|repo| repo.file_flake_tickets),
-            ci_verdict: env
-                .config
-                .repos
-                .get(&repo)
-                .and_then(|repo| repo.ci_verdict_gate()),
-        },
+        holder: holder.map_or_else(|| crate::service::holder(host), str::to_string),
+        host: host.to_string(),
+        passes: env.config.jobs.state.join("passes"),
+        repo,
+        config: crate::conductor::settings::in_force(env.config, env.store)?,
     };
     outcome(&conductor.run(ticket)?)
 }
@@ -702,6 +584,7 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             host,
             detail,
         } => format!("the host check {check} on {host}: {detail}"),
+        Wait::Overlap(why) => format!("an overlapping ticket ahead: {why}"),
         Wait::ChecksPending => "checks are still running".to_string(),
         Wait::RateLimited(wait) => format!("GitHub's rate limit, for {}s", wait.as_secs()),
         Wait::Held(_, crate::ports::HeldBy::MergeLock { repo, holder }) => {
@@ -728,6 +611,10 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+        Wait::Marked(host) => format!(
+            "the diagnosis found the bug only on {host}'s platform: marked host:{host}, \
+             and it builds there"
+        ),
         Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
                          the record again"
             .to_string(),

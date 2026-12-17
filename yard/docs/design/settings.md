@@ -142,6 +142,21 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 `yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
 
+## A pause for one repo
+
+`yard pause --repo <owner/name> --reason <text>` pauses launching for one repo, and `yard resume --repo <owner/name>` lifts it, so one repo can back out (move.md) while yard's other repos go on.
+
+- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes, and the next job of a pass already admitted (a check after its build) is held at its launch until the resume. Role activations are not per repo and are not held.
+- The two pauses are independent. `yard resume` with no `--repo` lifts only the global pause; `yard resume --repo X` lifts X's pause whether or not the global one holds, and the global one still holds after it.
+- Pausing a repo already paused replaces its reason and actor and keeps its since.
+- `--repo` must name a configured repo; anything else is refused with an error naming the configured repos.
+- It is stored like the global pause (`repo_pauses`: repo, who, reason, since), so it outlives a restart.
+- `yard status` lists each paused repo with actor, age and reason, and its JSON has `paused_repos[]`. The `action` post names the repo: "Paused launching for <repo>: <reason>" and "Resumed launching for <repo>".
+- `GET /api/system` gains a read-only `paused_repos[]` (`repo`, `by`, `since`, `reason`). The console and app have no control for it; their pause, health dot and Resume button stay global.
+- A held ticket's wait row reads `paused`, and its refusal names the repo and the `yard resume --repo` that lifts it.
+
+Rejected: a repo's resume that also lifts the global pause, or a global resume that lifts every repo's. Backing one repo out and pausing all of yard are separate decisions by possibly different people; neither should undo the other.
+
 ## The other program's list
 
 Yard starts every harness itself (harness.md (The harness layer)), and which harness serves which model is `[harness.<name>]` in the file. No lane host needs a wrapper that names a ruling for each model.
@@ -167,6 +182,6 @@ Rejected: a key that carries a ruling per model, passed by `yardd`. It is code f
 |---|---|
 | contracts.md Rules | The rule's paragraph and the four classes |
 | contracts.md Config | `[[models.pool]]`; `[limits]` (`pass_errors`, `no_progress`, `merge_refusals`, `spend_factor`, `saved_work_days`, `git_timeout_secs`, `github_timeout_secs`); `[console] stuck_minutes`; a key in force is the set value, else the file's |
-| contracts.md Events | `setting.changed`, `setting.ignored`, `config.reloaded` |
+| `src/conductor/event.rs` | `setting.changed`, `setting.ignored`, `config.reloaded` |
 | contracts.md CLI | `yard set`, `yard settings`, `yard config reload` |
 | identities.md section 1 | Rows: `set`, `settings` for roles and admin; `config reload` for admin |

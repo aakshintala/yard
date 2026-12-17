@@ -1,5 +1,10 @@
 //! Tokens and the audit record. The store sees a token's hash only: it never
 //! receives, keeps or returns the token itself.
+//!
+//! Holds: Tokens (hash only, never the token), revoke, the conditional rotate,
+//! the append-only `audit` record.
+//!
+//! Edit it for: Token storage.
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;

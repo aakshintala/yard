@@ -1,6 +1,11 @@
 //! The app's screens: the list of them, the stack of open ones, and the choice of which to draw.
 //! Each screen is a file of its own under `src/ui/`. The About sheet opens over any of them, and
 //! Home shows the warning that the profile ends (D-295-1).
+//!
+//! The stack is on Rune's `NavigationStack`: `push` opens a screen over the one drawn, `back`
+//! returns to the one that opened it, and the edge swipe pops one. Under 900 points wide one screen
+//! is drawn; from 900, Home's left column, the main column and the rail for a thread (`open_place`,
+//! `open_thread`).
 
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -79,11 +84,13 @@ mod hide;
 pub mod icons;
 pub mod links;
 pub mod mac;
+mod mac_box;
 pub mod mark;
 mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
+pub mod rich;
 pub mod signin;
 pub mod split;
 mod system_page;
@@ -131,6 +138,8 @@ pub struct Device {
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub text_size: u32,
+    /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
+    pub formatting: bool,
 }
 
 impl Device {
@@ -148,6 +157,7 @@ impl Device {
             unsaved: false,
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
+            formatting: true,
         }
     }
 }
@@ -197,12 +207,6 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
-    /// The answer to a Needs you dismiss whose screen closed before it landed: the next Needs you
-    /// opened shows it (`owner_cards::dismiss_needs`).
-    needs_said: Option<String>,
-    /// A Needs you dismiss is out: a Needs you opened meanwhile begins as sending, and takes its
-    /// answer when it lands.
-    needs_out: bool,
     /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
@@ -221,6 +225,10 @@ pub struct State {
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
+    /// The swipe Needs you's rows bind to while no Needs you is drawn.
+    spare_swipe: rune_kit::SwipeState<u64>,
+    /// Needs you's Dismiss writes: kept here so a write outlives the screen that sent it.
+    dismissals: needs::Writes,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -229,6 +237,12 @@ pub struct State {
     boxed: Option<attach::Target>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
+    /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
+    formatting: bool,
+    /// The Mac box's link popover, while open: the box it edits and its fields.
+    link: Option<(attach::Target, rich::LinkForm)>,
+    /// Where the Mac box's caret was last drawn, in window points: the link popover opens there.
+    link_at: Cell<Option<[f32; 4]>>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
@@ -293,6 +307,9 @@ impl State {
             notice: None,
             boxed: None,
             plus: None,
+            formatting: mac_box::kept(&prefs),
+            link: None,
+            link_at: Cell::new(None),
             width: Cell::new(0.0),
             menu: None,
             closed: false,
@@ -302,6 +319,8 @@ impl State {
             keep_session: true,
             measure: None,
             spare_zoom: StageZoom::default(),
+            spare_swipe: Default::default(),
+            dismissals: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,
@@ -328,8 +347,6 @@ impl State {
             post_menu: None,
             due: None,
             opened: 0,
-            needs_said: None,
-            needs_out: false,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
@@ -454,18 +471,13 @@ fn thread(screen: &Screen) -> bool {
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
-pub fn open_place(st: &mut State, mut screen: Screen) {
-    if let Screen::Needs(n) = &mut screen {
-        n.dismiss.line = st.needs_said.take().or(n.dismiss.line.take());
-        if st.needs_out {
-            n.dismiss.sending = true;
-            n.dismiss.line = Some("Sending".into());
-        }
-    }
+pub fn open_place(st: &mut State, screen: Screen) {
+    home::keep_place(st, &screen);
     if st.depth() == 1 {
         return push(st, screen);
     }
     let rail = thread(st.top()).then(|| *st.nav.top());
+    let view = channel::view_of(st);
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
@@ -476,6 +488,9 @@ pub fn open_place(st: &mut State, mut screen: Screen) {
     }
     st.nav.settle();
     st.prune();
+    if let Some(view) = view {
+        channel::set_view(st, view);
+    }
 }
 
 /// Opens a thread: in place of one already open, else over what is drawn.
@@ -507,12 +522,17 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= channel::dwell(st, now, tx);
+    changed |= channel::seek(st, tx);
+    changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
     }
+    changed |= home::title_moved(st);
+    changed |= home::open_kept(st);
     match st.due {
         Some(due) if now >= due => {
             // With no Home to read for (the address screen), the deadline still moves on.
@@ -751,6 +771,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         band,
         unsaved: st.unsaved,
         text_size: st.text_size,
+        formatting: st.formatting,
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,
@@ -794,6 +815,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     search::picker(st, &k, width, &mut layer);
     tickets::picker(st, &k, width, &mut layer);
     phone_box::menu(st, &k, &mut layer);
+    mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     thread::menu(st, &k, &mut layer);
@@ -833,7 +855,7 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     // 2026-12-08 (21)); it stays while the screens slide.
     // While iPhone's box is focused, the bar is hidden and the stack takes its room; the tree
     // keeps its shape so the box keeps its focus (app.md, The box on iPhone).
-    let bar = bar::view(st, k);
+    let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
     let hidden = bar.is_some() && phone_box::hides_bar(st);
     match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the

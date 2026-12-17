@@ -136,6 +136,59 @@ fn status_counts_every_park() {
     );
 }
 
+/// `yard status` counts a ticket once however often it parked, leaves out a
+/// ticket that was unparked or closed, and its `parked:` count equals its
+/// `park:` lines.
+#[test]
+fn status_counts_one_park_per_open_ticket() {
+    let world = World::new("parks-once");
+    world.pending_ci();
+    let lines = |text: &str| text.lines().filter(|l| l.starts_with("park: ")).count();
+    let counted = |text: &str| -> usize {
+        text.lines()
+            .find_map(|l| l.strip_prefix("parked: "))
+            .map_or(0, |n| n.parse().unwrap_or(0))
+    };
+
+    // Parked, unparked and parked again: once.
+    let again = world.ticket("again", TicketKind::Task);
+    park(&world, again, "ci_failed");
+    world.ask(&["unpark", &again.to_string(), "--by", "flywheel"]);
+    park(&world, again, "job_failed");
+    park(&world, again, "job_failed");
+    // Parked, then closed: not at all.
+    let closed = world.ticket("closed", TicketKind::Task);
+    park(&world, closed, "ci_failed");
+    park(&world, closed, "job_failed");
+    world.store.close_ticket(closed).unwrap();
+    // A late park on a closed ticket does not show either.
+    park(&world, closed, "job_failed");
+    let live = world.ticket("live", TicketKind::Task);
+    park(&world, live, "questions");
+
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["parks"].as_array().unwrap().len(), 2);
+    assert_eq!(lines(&status.text), 2, "{}", status.text);
+    assert_eq!(
+        counted(&status.text),
+        lines(&status.text),
+        "{}",
+        status.text
+    );
+    assert!(
+        status
+            .text
+            .contains(&format!("\npark: {again}\tjob_failed\t")),
+        "{}",
+        status.text
+    );
+    assert!(
+        !status.text.contains(&format!("park: {closed}")),
+        "{}",
+        status.text
+    );
+}
+
 /// `yard status` names each ticket whose merge waits on a second review
 /// (move.md, "A second review for named paths") and what it waits for.
 #[test]
@@ -178,6 +231,33 @@ fn status_names_a_merge_waiting_on_a_host_check() {
     assert!(
         status.text.contains(&format!(
             "\nmerge waits on a host check: {a} on mac: macos: queued: 1 of 1 job slots are taken\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
+/// `yard status` names each ticket whose conflict waits for an overlapping
+/// ticket ahead, and what it waits for (conductor-holes.md section 4).
+#[test]
+fn status_names_a_conflict_waiting_on_an_overlapping_ticket() {
+    let mut world = World::new("overlap-status");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .cause("overlap")
+        .detail("waits for t-9 (src/widget.rs)");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["overlap"][0]["ticket"], json!(a));
+    assert_eq!(
+        status.value["overlap"][0]["detail"],
+        json!("waits for t-9 (src/widget.rs)")
+    );
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on an overlapping ticket ahead: {a}: waits for t-9 (src/widget.rs)\n"
         )),
         "{}",
         status.text

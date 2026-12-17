@@ -3,24 +3,21 @@ thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 124 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
-thread-posts "" 0 76 390 1186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 959 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 151 987 88 12 bg=#e0e0e0 ink=#606060
-- "Y" 26 1023 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 54 1015 28 20 bg=#e0e0e0 ink=#202020
-- "12:58" 88 1019 28 12 bg=#e0e0e0 ink=#808080
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 1037 320 45 bg=#e0e0e0 ink=#202020
-- "Show the detail" 66 1088 96 20 bg=#e0e0e0 ink=#202020
-owner-card-60 "" 54 1114 320 58 bg=#e0e0e0 ink=#202020
-dismiss-60 "" 54 1118 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 66 1120 48 20 bg=#e0e0e0 ink=#202020
-- "Takes it out of Needs you. Yard still resolves it when its cause ends." 54 1148 320 24 bg=#e0e0e0 ink=#606060
-- "Surveyor added flywheel." 16 1178 358 12 bg=#e0e0e0 ink=#808080
-- "Flywheel" 54 1206 56 20 bg=#e0e0e0 ink=#202020
-- "13:00" 116 1210 28 12 bg=#e0e0e0 ink=#808080
-- "Undoing the merge." 54 1228 320 22 bg=#e0e0e0 ink=#202020
-reply "" 68 1275 254 51 bg=#e0e0e0 ink=#808080
-send "" 330 1275 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
+thread-posts "" 0 76 390 1050 bg=#e0e0e0 ink=#202020
+thread-top "" 16 885 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 913 88 12 bg=#e0e0e0 ink=#606060
+- "Y" 26 949 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 54 941 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 88 945 28 12 bg=#e0e0e0 ink=#808080
+dismiss-60 "Dismiss" 333 945 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
+- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 963 320 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 66 1014 96 20 bg=#e0e0e0 ink=#202020
+- "Surveyor added flywheel." 16 1042 358 12 bg=#e0e0e0 ink=#808080
+- "Flywheel" 54 1070 56 20 bg=#e0e0e0 ink=#202020
+- "13:00" 116 1074 28 12 bg=#e0e0e0 ink=#808080
+- "Undoing the merge." 54 1092 320 22 bg=#e0e0e0 ink=#202020
+reply "" 20 1229 350 51 bg=#e0e0e0 ink=#808080
+send "" 326 1280 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0

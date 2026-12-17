@@ -501,10 +501,9 @@ pub struct Workers {
 pub struct WorkerSent {
     pub version: String,
     pub threads: Option<u32>,
-    /// The commit and protocol its `register` named (t-719); `None` where
-    /// only the version is known.
+    /// The commit its `register` named (t-719); `None` where only the
+    /// version is known.
     pub build: Option<String>,
-    pub protocol: Option<u32>,
     /// Why `yardd` refused its last `register`, once its token was proven:
     /// the host is not connected, and this says why.
     pub refused: Option<String>,
@@ -1443,20 +1442,11 @@ impl JobRunner for RemoteJobRunner {
                 ended.log
             )));
         }
-        // A job its worker stopped before it wrote anything has no files, so
-        // no local copy to mark: say so as the worker's, naming its host, not
-        // as a missing path on this side (t-849).
-        // One whose dir exists from an earlier partial copy is marked as before.
-        // One that ended `lost` is let through: it has no files for the same
-        // reason, and its copy of `exit` is what says it was lost (D-883-1).
-        let lost = ended.exit.trim() == super::supervise::LOST;
-        if ended.files.is_empty() && !lost && !self.policy.state().join(key).is_dir() {
-            return Err(failed(format!(
-                "worker {}: job {key} ended ({}) with no files to copy",
-                self.host,
-                ended.exit.trim()
-            )));
-        }
+        // A job its worker ended before it wrote anything, `lost`, `stopped`
+        // or any other end, has no files to copy: it is collected all the
+        // same, and its copy of `exit` says how it ended (D-883-1, t-967, t-920).
+        // An error here would leave its job `running`, failing every pass
+        // and every stop the same way.
         let dir = self.policy.state().join(key);
         for file in &ended.files {
             copy(&connection, key, file, &dir)?;

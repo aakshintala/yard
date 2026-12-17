@@ -366,10 +366,10 @@ fn the_phone_bar_and_the_mac_left_column_open_the_list() {
 
     let fake = Arc::new(Fake::console());
     let mut rt = home(&fake, WIDE);
-    click(&mut rt, "side-tickets");
+    click(&mut rt, "home-tickets");
     until(&mut rt, settled);
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Tickets(_))));
-    assert!(has(&rt, "side-tickets") && !has(&rt, "stub"));
+    assert!(has(&rt, "home-tickets") && !has(&rt, "stub"));
 }
 
 #[test]

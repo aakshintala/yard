@@ -28,6 +28,7 @@ mod export;
 mod finding_cause;
 mod model_move;
 mod parks;
+mod recipients;
 mod red_main_verify;
 mod spec_gap_ruling;
 mod subscriptions;
@@ -62,9 +63,14 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
+        World::on(name, &testing::text("yard.db"))
+    }
+
+    /// A world whose config file is `text`.
+    fn on(name: &str, text: &str) -> World {
         let dir = temp_dir(name);
         let path = dir.join("yard.toml");
-        std::fs::write(&path, testing::text("yard.db")).unwrap();
+        std::fs::write(&path, text).unwrap();
         let config = Config::load(&path).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         World {
@@ -397,6 +403,7 @@ fn parked_on_no_ci_job(name: &str) -> World {
         command: None,
         local: false,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };
@@ -521,7 +528,9 @@ fn parked_on_failed(name: &str, kind: JobKind) -> World {
 fn parked_after_the_pr_opens(name: &str) -> World {
     use crate::ports::github::CheckState;
 
-    let world = World::new(name);
+    let mut world = World::new(name);
+    // Red CI starts a fix_ci job, whose brief the world's own directory lacks.
+    world.config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
     world.new_ticket("Work", &[]);
     world.github.open_with(CheckState::Failed);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];

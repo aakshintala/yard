@@ -1,4 +1,6 @@
 //! Runs and the jobs they start.
+//!
+//! Edit it for: Spend.
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -188,6 +190,9 @@ pub(super) struct JobEnd {
 #[derive(Debug, Default)]
 pub(super) struct Pending {
     pub(super) end: Option<JobEnd>,
+    /// Whether the held write in progress already wrote `end`
+    /// ([`Store::write_job_end_now`]).
+    pub(super) written: bool,
     events: Vec<(TicketId, String, Value)>,
 }
 
@@ -745,12 +750,23 @@ impl Store {
     /// Write the job end waiting for `ticket`, if any, inside the caller's
     /// transaction. `true` when one was written.
     pub(super) fn write_job_end(&self, ticket: TicketId) -> Result<bool, StoreError> {
-        let pending = self.ending.borrow();
+        let mut pending = self.ending.borrow_mut();
         let Some(end) = pending.end.as_ref().filter(|end| end.ticket == ticket) else {
             return Ok(false);
         };
-        self.finish_job_using(end.job, end.state, &end.log, end.tokens, &end.usage)?;
+        if !pending.written {
+            self.finish_job_using(end.job, end.state, &end.log, end.tokens, &end.usage)?;
+            pending.written = true;
+        }
         Ok(true)
+    }
+
+    /// Write the job end waiting for `ticket` now, inside the held write in
+    /// progress, ahead of a write that refuses while the job runs (a move of
+    /// its placement). It is still written once, and rolls back with the
+    /// write.
+    pub fn write_job_end_now(&self, ticket: TicketId) -> Result<(), StoreError> {
+        self.write_job_end(ticket).map(drop)
     }
 
     /// [`Store::finish_job`] and the append of one event, in one transaction

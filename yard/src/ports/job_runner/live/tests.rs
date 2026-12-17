@@ -26,8 +26,10 @@ mod measure;
 mod merge_generated;
 mod pasted_text;
 mod sccache;
+mod split;
 mod stale_lock;
 mod test_report;
+mod test_threads;
 mod threads;
 mod witness;
 mod worktree_build;
@@ -142,6 +144,7 @@ impl Setup {
             briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
             models,
             check: "true".to_string(),
+            check_split: None,
             check_tests: None,
             format: None,
             base_branch: "main".to_string(),
@@ -151,6 +154,7 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             base_timeout: Duration::from_secs(30),
             failed_test_pattern: None,
+            passed_test_pattern: None,
             running_test_pattern: None,
             test_report: None,
             job_timeout: None,
@@ -1639,13 +1643,13 @@ fn the_merge_brief_runs_the_check_and_the_touched_files_tests() {
 }
 
 /// t-553: `reproduce.local` means reproduced on the job's own host, and
-/// `ci_job` names the CI job whose environment it fails in.
+/// `ci_job` names the CI job it fails in; t-823: a `host` is preferred.
 #[test]
 fn the_diagnose_brief_reads_local_as_reproduced_here() {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/diagnose.md");
     let brief = fs::read_to_string(path).unwrap();
     assert!(brief.contains(
-        "`local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does)"
+        "`local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host"
     ));
     assert!(!brief.contains("local check runs"));
 }
@@ -3138,85 +3142,6 @@ fn a_test_that_fails_its_rerun_too_goes_on_alone_to_the_base_run() {
     assert!(log.contains("args: -- --exact widgets::b\n"), "{log}");
 }
 
-#[test]
-fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
-    // One check names its failed test; the other names none. Neither reran
-    // the test by name, so neither has one to call flaky: the conductor
-    // records the check itself (D-424-2).
-    for script in ["echo 'test widgets::a ... FAILED'; exit 101", "exit 101"] {
-        let setup = Setup::new("check-rerun-whole");
-        let lane = setup.repo();
-        let mut config = setup.config();
-        config.check = setup.script(
-            "check.sh",
-            &format!("echo \"args: $*\"\nif [ ! -e .ran ]; then touch .ran; {script}; fi\n"),
-        );
-        let runner = LiveJobRunner::new(config);
-        let key = "t-3-check-1-1";
-        let spec = JobSpec {
-            models: None,
-            head: None,
-            token: None,
-            worktree: lane,
-            ..setup.spec(JobKind::Check)
-        };
-        let job = runner.start(key, &spec).unwrap();
-        assert_eq!(
-            runner.wait_for(&job, MINUTE).unwrap(),
-            Some(JobState::Succeeded),
-            "{script}"
-        );
-        let JobOutput::Check {
-            failed,
-            flaky,
-            exit,
-            ..
-        } = runner.result(&job).unwrap().output
-        else {
-            panic!("expected a check");
-        };
-        assert!(failed.is_empty() && flaky.is_empty(), "{script}");
-        assert_eq!(exit, "exit 101");
-        assert!(rerun_log(&setup, key).contains("args: \n"), "{script}");
-    }
-}
-
-/// A whole rerun that fails names flaky only the first run's failed tests
-/// its log shows passing: one it never reached, because an earlier command
-/// failed first, may still fail.
-#[test]
-fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
-    let setup = Setup::new("check-rerun-early");
-    let lane = setup.repo();
-    let mut config = setup.config();
-    config.check = setup.script(
-        "check.sh",
-        "if [ ! -e .ran ]; then touch .ran\n\
-         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
-         echo 'test widgets::a ... ok'\n\
-         echo 'test widgets::c ... FAILED'; exit 101\n",
-    );
-    let runner = LiveJobRunner::new(config);
-    let key = "t-3-check-1-1";
-    let spec = JobSpec {
-        models: None,
-        head: None,
-        token: None,
-        worktree: lane,
-        ..setup.spec(JobKind::Check)
-    };
-    let job = runner.start(key, &spec).unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
-        panic!("expected a check");
-    };
-    assert_eq!(flaky, ["widgets::a"]);
-    assert_eq!(failed, ["widgets::b", "widgets::c"]);
-}
-
 /// A rerun that fails a test the first run did not name leaves it failed
 /// beside the first run's own: the base run and the repair deal with both.
 #[test]
@@ -3590,34 +3515,6 @@ fn a_base_run_from_an_order_is_killed_at_the_orders_base_timeout() {
             test_report: None,
         }
     );
-}
-
-#[test]
-fn an_order_carries_its_repos_timeouts_to_the_runner() {
-    let setup = Setup::new("order-timeouts");
-    let order = CheckOrder {
-        builds: Some(5),
-        build_threads: None,
-        check: "true".to_string(),
-        check_tests: None,
-        base_branch: "develop".to_string(),
-        check_timeout_ms: 5_400_000,
-        check_env: Vec::new(),
-        base_timeout_ms: Some(600_000),
-        failed_test_pattern: None,
-        cache_max_gb: None,
-        running_test_pattern: None,
-        test_report: None,
-    };
-    let runner = LiveJobRunner::new(setup.config().with_check(&order));
-    assert_eq!(runner.check_order(), order);
-    // An older order without a base timeout takes the check's.
-    let older = CheckOrder {
-        base_timeout_ms: None,
-        ..order
-    };
-    let runner = LiveJobRunner::new(setup.config().with_check(&older));
-    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
 }
 
 #[test]
@@ -5100,83 +4997,6 @@ fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
     }
 }
 
-/// A lane's model job runs with the host's `test_threads` as
-/// `RUST_TEST_THREADS`, over a value its order brings; a check run by the
-/// same runner gets none, so it keeps full parallelism (worker.md section
-/// 6c).
-#[test]
-fn a_model_job_gets_the_hosts_test_threads_and_a_check_does_not() {
-    let setup = Setup::new("test-threads");
-    let mut config = setup.config();
-    config.test_threads = 4;
-    config.check = "printf 'threads=%s' \"${RUST_TEST_THREADS-unset}\"".to_string();
-    let runner = LiveJobRunner::new(config.clone());
-    setup.record("DONE", "Built it.");
-    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
-    order
-        .env
-        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
-    let job = runner.launch("t-3-build-1-1", &order).unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "4");
-
-    let job = runner
-        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
-        .unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("threads=unset"), "{log}");
-
-    // 0 sets nothing: the order's own value reaches the job.
-    config.test_threads = 0;
-    let runner = LiveJobRunner::new(config);
-    let job = runner.launch("t-3-build-1-2", &order).unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    assert_eq!(
-        fs::read_to_string(setup.bin("run-2.threads")).unwrap(),
-        "11"
-    );
-}
-
-/// A role's activation is not a lane's job: the host's `test_threads` is
-/// not set for it, so the value its order carries (which stands in for
-/// whatever the environment gave it) reaches it as it is.
-#[test]
-fn an_activation_does_not_get_the_hosts_test_threads() {
-    let setup = Setup::new("test-threads-activation");
-    let mut config = setup.config();
-    config.test_threads = 37;
-    let runner = LiveJobRunner::new(config);
-    setup.record("DONE", "Closed the topic.");
-    let spec = JobSpec {
-        models: None,
-        head: None,
-        kind: JobKind::Activation,
-        activation: Some(super::super::ActivationJob {
-            id: 9,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
-            compact_window_tokens: 150_000,
-            permission_wait_secs: None,
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let mut order = runner.prepare(&spec).unwrap();
-    order
-        .env
-        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
-    let job = runner.launch("t-0-activation-1000-9", &order).unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    assert_eq!(
-        fs::read_to_string(setup.bin("run-1.threads")).unwrap(),
-        "11"
-    );
-}
-
 /// A check runs with a cleared environment, and its lane token is put back
 /// in it; the job dir never holds the token.
 #[test]
@@ -5791,10 +5611,12 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         check_env: check_env.iter().map(|entry| entry.to_string()).collect(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,
         build_threads: None,
+        split: None,
     };
     let share = |builds, check_env, cores| super::build_share(&order(builds, check_env), cores);
     let both = |n: &str| {

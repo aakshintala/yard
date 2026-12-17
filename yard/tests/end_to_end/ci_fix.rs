@@ -59,7 +59,7 @@ fn failed_elsewhere(world: &World, commit: &str) -> TicketId {
 
 #[test]
 fn a_failed_rerun_whose_tests_fail_nowhere_else_sends_one_fix_with_the_tests_and_log_tail() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = failed_after_rerun(&world, &long_log(250));
     let report = world.run(ticket);
     assert!(!matches!(report.outcome, Outcome::Park(_)), "{report:?}");
@@ -108,7 +108,7 @@ fn a_failed_rerun_whose_tests_fail_nowhere_else_sends_one_fix_with_the_tests_and
 
 #[test]
 fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = failed_after_rerun(&world, &long_log(3));
     world.run(ticket);
     assert_eq!(fixes(&world).len(), 1);
@@ -131,7 +131,7 @@ fn the_rounds_head_failing_ci_again_parks_ci_failed_with_no_second_round() {
 
 #[test]
 fn a_test_that_failed_on_an_unrelated_head_within_six_hours_parks_with_the_shared_list() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let a = failed_elsewhere(&world, "z1");
     let b = failed_elsewhere(&world, "z2");
     world.clock.advance(Duration::from_secs(5 * 60 * 60));
@@ -149,7 +149,7 @@ fn a_test_that_failed_on_an_unrelated_head_within_six_hours_parks_with_the_share
 /// commits, is not shared.
 #[test]
 fn an_old_failure_or_one_on_a_related_head_is_not_shared() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     failed_elsewhere(&world, "z1");
     world.clock.advance(Duration::from_secs(7 * 60 * 60));
     // A ticket built on this branch failed it on `c1`, a commit of ours.
@@ -162,7 +162,7 @@ fn an_old_failure_or_one_on_a_related_head_is_not_shared() {
 
 #[test]
 fn a_check_that_is_not_an_actions_job_parks_as_today() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
@@ -184,7 +184,7 @@ fn a_check_that_is_not_an_actions_job_parks_as_today() {
 /// round with the logs there are, naming the other as having none.
 #[test]
 fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
@@ -196,7 +196,7 @@ fn mixed_checks_send_the_round_and_name_the_one_with_no_log() {
     other.name = "buildkite".to_string();
     snapshot.checks.push(other);
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
-    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let fixes = fixes(&world);
     assert_eq!(fixes.len(), 1);
     let brief = &fixes[0].brief;
@@ -227,7 +227,7 @@ fn not_this_change_world(name: &str) -> (World, TicketId, std::path::PathBuf) {
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
-        pipelines: Default::default(),
+        pipelines: parking_ci_pipelines(),
     };
     let ticket = failed_after_rerun(&world, &long_log(3));
     let reason = "x".repeat(400);
@@ -275,7 +275,7 @@ fn a_fix_job_that_says_the_failure_is_not_the_changes_parks() {
 
 #[test]
 fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_the_refusal() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     world.github.answer_next_rerun(Rerun::NotYet);
@@ -318,7 +318,7 @@ fn a_rerun_not_yet_possible_waits_and_one_refused_sends_the_ci_fix_round_naming_
 /// a failure on an unrelated head.
 #[test]
 fn a_head_that_shares_an_early_branch_commit_but_diverged_is_related() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = failed_after_rerun(&world, &long_log(3));
     // Our pushed head c1 sits on `x`, which the other head z1 sits on too.
     world.git.add_commit("x", "c0");
@@ -333,7 +333,7 @@ fn a_head_that_shares_an_early_branch_commit_but_diverged_is_related() {
 /// The same failure on a head that shares nothing of ours is shared.
 #[test]
 fn a_head_on_its_own_commits_is_unrelated() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = failed_after_rerun(&world, &long_log(3));
     world.git.add_commit("x", "c0");
     world.git.add_commit("c1", "x");
@@ -352,7 +352,7 @@ fn a_head_on_its_own_commits_is_unrelated() {
 /// brake's park with the note, and nothing is sent or recorded.
 #[test]
 fn the_round_limit_stops_the_ci_fix_round_with_its_note() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.moved(Moved {
         rounds_before: 5,
         ..Moved::default()
@@ -385,7 +385,7 @@ fn the_round_limit_stops_the_ci_fix_round_with_its_note() {
 /// carries the note, and nothing is sent or recorded.
 #[test]
 fn the_spend_brake_stops_the_ci_fix_round_with_its_note() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let spend = |id: TicketId, cost_usd: f64| {
         let run = world.store.start_run(id, "lane-host").unwrap();
         let job = world.store.new_job(run, id, JobKind::Build).unwrap();
@@ -467,7 +467,7 @@ fn a_park_that_cannot_be_written_rolls_back_fix_done_and_the_retry_parks_with_th
 /// named as having none beside the one whose log is there (D-847-1 (1)).
 #[test]
 fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
@@ -480,7 +480,7 @@ fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
         snapshot.checks.push(other);
     }
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
-    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let sent = world
         .store
         .events(ticket)
@@ -502,14 +502,14 @@ fn a_check_whose_log_is_empty_or_missing_is_named_as_having_no_log() {
 /// having none; only a failure with no Actions job parks (D-847-1 (1)).
 #[test]
 fn an_actions_job_whose_log_is_empty_still_sends_the_round_naming_it() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     world.run(ticket);
     world.github.add_failed_log(&sha("c1"), "ci", "");
     let failed = FakeGitHub::snapshot(&sha("c1"), CheckState::Failed);
     world.github.set_pr(PrNumber(1), failed).unwrap();
-    world.run_with(ticket, |config| config.rerun_failed_checks = false);
+    world.run_with(ticket, |repo| repo.rerun_failed_checks = false);
     let fixes = fixes(&world);
     assert_eq!(fixes.len(), 1);
     let brief = &fixes[0].brief;
@@ -522,14 +522,14 @@ fn an_actions_job_whose_log_is_empty_still_sends_the_round_naming_it() {
 /// shared list instead of sending a fix.
 #[test]
 fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let first = failed_after_rerun(&world, &long_log(3));
-    let sent = world.run_with(first, |config| config.rerun_failed_checks = false);
+    let sent = world.run_with(first, |repo| repo.rerun_failed_checks = false);
     assert_eq!(fixes(&world).len(), 1, "{sent:?}");
     world.github.add_failed_log(&sha("c2"), "ci", &long_log(3));
     let failed = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
     world.github.set_pr(PrNumber(1), failed).unwrap();
-    ci_park(world.run_with(first, |config| config.rerun_failed_checks = false));
+    ci_park(world.run_with(first, |repo| repo.rerun_failed_checks = false));
     let seen = world
         .store
         .events(first)
@@ -543,7 +543,7 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
     // The next ticket, on commits of its own, fails the same test.
     let second = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
-    world.run_with(second, |config| config.rerun_failed_checks = false);
+    world.run_with(second, |repo| repo.rerun_failed_checks = false);
     let head = world
         .store
         .events(second)
@@ -557,7 +557,7 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
     world.github.add_failed_log(&sha(&head), "ci", &long_log(3));
     let failed = FakeGitHub::snapshot_at(&sha(&head), CheckState::Failed, 2);
     world.github.set_pr(PrNumber(2), failed).unwrap();
-    let report = ci_park(world.run_with(second, |config| config.rerun_failed_checks = false));
+    let report = ci_park(world.run_with(second, |repo| repo.rerun_failed_checks = false));
     assert_eq!(
         report.seen,
         format!("shared failure: {TEST} also on {first}")
@@ -569,7 +569,7 @@ fn a_head_that_parks_after_the_round_is_evidence_for_the_next_tickets_failure() 
 /// failure.
 #[test]
 fn a_head_on_a_branch_merged_as_a_second_parent_is_related() {
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = failed_after_rerun(&world, &long_log(3));
     // c1 merges main (m1) and the unmerged branch x; z1 sits on x.
     world.git.add_commit("x", "c0");

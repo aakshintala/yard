@@ -1940,6 +1940,7 @@ fn a_check_that_waited_for_its_slot_starts_before_a_stop_parks_it_or_not_at_all(
             retry: Duration::from_secs(60),
             spend_factor: crate::config::Limits::DEFAULT.spend_factor,
             host_check: None,
+            paused: &|| None,
         };
         let build = gate.start(&job.key, &spec(JobKind::Check));
         let answer = runner.answer();

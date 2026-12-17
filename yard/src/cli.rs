@@ -1,5 +1,12 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
+//!
+//! Holds: The `yard` command; one JSON value per command. `yard ticket mark <t>
+//! run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`,
+//! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
+//! hand, no lane`.
+//!
+//! Edit it for: A new subcommand.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -57,6 +64,7 @@ mod finding;
 mod live;
 mod park;
 mod roles;
+mod stats;
 mod stop;
 mod thread_export;
 mod ticket_args;
@@ -70,6 +78,7 @@ pub use finding::FindingCommand;
 pub use live::*;
 pub use park::*;
 pub use roles::*;
+pub use stats::StatsCommand;
 pub use stop::*;
 pub use thread_export::export_topic;
 pub use ticket_args::*;
@@ -519,6 +528,11 @@ pub enum Command {
         #[command(subcommand)]
         command: FlakeCommand,
     },
+    /// Measures read from the store (`docs/design/pipeline.md`, section 6).
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
@@ -712,7 +726,8 @@ fn reads_only(command: &Command) -> bool {
         | Command::Waits(_)
         | Command::Query(_)
         | Command::Search { .. }
-        | Command::Pipeline { .. } => true,
+        | Command::Pipeline { .. }
+        | Command::Stats { .. } => true,
         Command::Status(StatusArgs { role, .. }) => role.is_none(),
         Command::Ticket { command } => {
             matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
@@ -1347,7 +1362,10 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
-    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
+    // The ports read the config in force, as yardd's do: a `yard set` value
+    // is the file's here too.
+    let in_force = crate::settings::in_force(&config, &store)?;
+    let live = live_ports(&in_force, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,
@@ -1706,6 +1724,7 @@ pub fn execute_store_on(
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
+        Command::Stats { command } => stats::stats_command(command, store, config),
         Command::Flake {
             command: FlakeCommand::List,
         } => flake_list(store),

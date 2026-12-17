@@ -24,8 +24,21 @@ impl Generated {
 pub struct Repo {
     /// The branch lanes merge in and PRs are opened against.
     pub base_branch: String,
-    /// The bare local check, run as a shell command in the worktree.
+    /// The bare local check, run as a shell command in the worktree. Unset
+    /// in a repo that splits its check into `check_build` and `check_test`;
+    /// one of the two forms is required (ci-throughput.md section 5).
+    #[serde(default)]
     pub check: String,
+    /// The build half of a split check: it builds and ends in an archive of
+    /// the test binaries at `{archive}`. Set with `check_test`, in place of
+    /// `check`.
+    #[serde(default)]
+    pub check_build: Option<String>,
+    /// The test half of a split check: it runs the tests from the archive at
+    /// `{archive}` against the checkout at `{source}`, after `check_build`
+    /// passed, under a timeout of its own.
+    #[serde(default)]
+    pub check_test: Option<String>,
     /// Optional: a shell command that runs the tests named in its arguments,
     /// as a failed check's failing tests run again on the base branch: the
     /// runner calls it as `sh -c '<check_tests> "$@"' sh <name>...`. Unset,
@@ -56,6 +69,13 @@ pub struct Repo {
     /// with a group, at load.
     #[serde(default)]
     pub failed_test_pattern: Option<crate::ports::github::TestPatterns>,
+    /// As `failed_test_pattern`, for a passing test: a regex with one group,
+    /// the test's name, or a list of them, matched against each line of a
+    /// rerun's log. A failed test passes its rerun only when the rerun's log
+    /// names it so. Unset: the libtest line `test <name> ... ok`. Checked as
+    /// `failed_test_pattern` is.
+    #[serde(default)]
+    pub passed_test_pattern: Option<crate::ports::github::TestPatterns>,
     /// Optional: a shell command run at the merge step, before the merge
     /// call, on the pushed head merged with the base branch as fetched then,
     /// as a check is: under a build slot, with `check_env` and the check
@@ -268,6 +288,11 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// The most minutes a conflict waits for an overlapping ticket ahead
+    /// before it repairs anyway (conductor-holes.md section 4, "Overlap
+    /// waits for the ticket ahead"). Default 240.
+    #[serde(default = "default_overlap_wait_minutes")]
+    pub overlap_wait_minutes: u64,
     /// The pipeline its tickets run: a `[pipeline.<name>]`'s name, or one
     /// per kind (`{ task = "default", bug = "default", sweep = "sweep" }`).
     /// Unset, or a kind not named: the built-in `default`, or the
@@ -495,6 +520,10 @@ fn default_receipt_days() -> u32 {
     3
 }
 
+fn default_overlap_wait_minutes() -> u64 {
+    240
+}
+
 /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -633,10 +662,17 @@ impl SecondReview {
 /// The prefix every repo's check-change gate holds: GitHub Actions workflows.
 pub const WORKFLOW_PATH: &str = ".github/workflows";
 
-/// The files besides the workflows that decide a repo's CI verdict: a
+/// The paths besides the workflows that decide a repo's CI verdict: a
 /// head that changes one is held as a workflow change is, for a repo that
-/// sets `ci_verdict`.
-pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine.txt"];
+/// sets `ci_verdict`. Each is a prefix (`paths_under`), so the quarantine
+/// directory holds every entry file in it.
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_DIR];
+
+/// The quarantine directory: one file per flaky test CI and the local check
+/// skip, named by the test's full name, whose first line is the ticket that
+/// fixes it. The conductor reads main's copy before it files a flake ticket
+/// (t-978).
+pub const QUARANTINE_DIR: &str = "yard/scripts/quarantine";
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the
@@ -1072,6 +1108,60 @@ fn at_least_one_minute<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Res
 }
 
 impl Repo {
+    /// The repo's split check, when it sets `check_build` and `check_test`.
+    pub fn check_split(&self) -> Option<crate::ports::job_runner::CheckSplit> {
+        Some(crate::ports::job_runner::CheckSplit {
+            build: self.check_build.clone()?,
+            test: self.check_test.clone()?,
+        })
+    }
+
+    /// The check as one line: `check`, or for a split check its two
+    /// commands joined by `&&`. It keys the check's receipt and is what a
+    /// reader is shown; a split check's runner runs the two apart.
+    pub fn check_line(&self) -> String {
+        match self.check_split() {
+            Some(split) => split.line(),
+            None => self.check.clone(),
+        }
+    }
+
+    /// Refuses a repo that sets neither form of the check, both, or one
+    /// half of a split check, or a half that does not name `{archive}`.
+    pub fn check_form(&self) -> Result<(), String> {
+        let set = !self.check.trim().is_empty();
+        match (&self.check_build, &self.check_test) {
+            (None, None) if set => Ok(()),
+            (None, None) => {
+                Err("sets no check: set `check`, or `check_build` and `check_test`".to_string())
+            }
+            (Some(_), Some(_)) if set => Err(
+                "sets `check` and `check_build` with `check_test`: a split check sets only the two"
+                    .to_string(),
+            ),
+            (Some(build), Some(test)) => {
+                for (key, command) in [("check_build", build), ("check_test", test)] {
+                    if !command.contains(crate::ports::job_runner::ARCHIVE) {
+                        return Err(format!(
+                            "`{key}` does not name {{archive}}, where the test binaries' archive is"
+                        ));
+                    }
+                }
+                Ok(())
+            }
+            (Some(_), None) => Err("sets `check_build` without `check_test`".to_string()),
+            (None, Some(_)) => Err("sets `check_test` without `check_build`".to_string()),
+        }
+    }
+
+    /// The table of a repo the config does not name: `main` its base
+    /// branch, a check that fails, and every other key its default.
+    #[allow(clippy::expect_used)] // a fixed table, parsed by a test
+    pub fn unnamed() -> Repo {
+        toml::from_str("base_branch = \"main\"\ncheck = \"false\"\n")
+            .expect("a repo table with only its two needed keys parses")
+    }
+
     /// How long a PR at the pushed head may wait with no check started on it.
     pub fn ci_start(&self) -> Duration {
         Duration::from_secs(60 * u64::from(self.ci_start_minutes))
@@ -1126,6 +1216,8 @@ impl Repo {
         }
         let commands = [
             Some(&self.check),
+            self.check_build.as_ref(),
+            self.check_test.as_ref(),
             self.check_tests.as_ref(),
             self.format.as_ref(),
             self.merge_check.as_ref(),

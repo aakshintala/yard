@@ -48,26 +48,7 @@ impl Lanes for LiveLanes {
         // `yard set` meanwhile is the next job's: each launch reads them
         // again, and a job already running keeps what it started with
         // (`docs/design/settings.md`).
-        let file = self.config.get();
-        let store = self.pass_store(&file, shared)?;
-        let repo = store.ticket(ticket)?.repo;
-        let config = &crate::settings::in_force(&file, &store)?;
-        let host = &shared.host_of(ticket, config);
-        let live = self.pass_ports(config, &repo, host)?;
-        let github = live.github;
-        let git = self.pass_git(&store, config, host, ticket, live.git)?;
-        self.pass_on(
-            &store,
-            &file,
-            config,
-            ticket,
-            shared,
-            &repo,
-            host,
-            &github,
-            &*git,
-            &|jobs| Box::new(jobs),
-        )
+        self.pass_through(ticket, shared, None, &|jobs| Box::new(jobs))
     }
 
     fn stop_jobs(
@@ -579,6 +560,37 @@ impl LiveLanes {
             .with_only_marked(dispatcher::only_marked_hosts(config, shared));
         store.set_runner_up(dispatcher::connected(config, shared, &config.service.host));
         Ok(store)
+    }
+
+    /// A pass as yardd starts it: the config in force (the file with the
+    /// set values over it) is resolved once, then the ports are made and the
+    /// pass run on it. `ports` stands in for the live GitHub and git, so a
+    /// test runs this very path over fakes; `None` makes the live ones.
+    pub(crate) fn pass_through(
+        &self,
+        ticket: TicketId,
+        shared: &Shared,
+        ports: Option<(&dyn GitHub, &dyn Git)>,
+        local: &dyn Fn(LiveJobRunner) -> Box<dyn JobRunner>,
+    ) -> Result<Report, ConductorError> {
+        let file = self.config.get();
+        let store = self.pass_store(&file, shared)?;
+        let repo = store.ticket(ticket)?.repo;
+        let config = &*crate::conductor::settings::in_force(&file, &store)?;
+        let host = &shared.host_of(ticket, config);
+        match ports {
+            Some((github, git)) => self.pass_on(
+                &store, &file, config, ticket, shared, &repo, host, github, git, local,
+            ),
+            None => {
+                let live = self.pass_ports(config, &repo, host)?;
+                let github = live.github;
+                let git = self.pass_git(&store, config, host, ticket, live.git)?;
+                self.pass_on(
+                    &store, &file, config, ticket, shared, &repo, host, &github, &*git, local,
+                )
+            }
+        }
     }
 
     /// The pass over `ticket` once its store, git and GitHub are made:

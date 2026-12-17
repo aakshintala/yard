@@ -4,6 +4,12 @@
 //! stand-up's ask in place of the ask. Its token, under identities
 //! enforcement, permits a reply in the topic and reads; the chair's also
 //! the ledger commands, the summary and the resolve.
+//!
+//! Holds: The stand-up opened from the runs of one tick; the stand-up's brief
+//! part and what its token may run.
+//!
+//! Edit it for: How a stand-up opens and what its token may run
+//! (`docs/design/roles.md`, section 4).
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{
@@ -129,7 +135,7 @@ pub fn refusal(store: &Store, role: &str, standup: i64, command: &Command) -> Op
             reach: None,
             tags,
             ..
-        }) => chair && to.as_deref() == Some(OWNER) && tags.is_empty(),
+        }) => chair && to.len() == 1 && to[0] == OWNER && tags.is_empty(),
         Command::Resolve(ResolveArgs { id, .. }) => chair && in_topic(*id),
         Command::Ledger { .. } => chair,
         _ => false,

@@ -46,6 +46,10 @@ pub struct Gated<'a> {
     /// the pass runs one on another host (repos.md section 2): its jobs
     /// count on that host, and a wait for its slot reads as the check's.
     pub host_check: Option<(&'a str, &'a str)>,
+    /// The repo this pass runs for, when launching is paused for it alone:
+    /// a job already running finishes, but no job starts after the pause
+    /// (settings.md, "A pause for one repo").
+    pub paused: &'a dyn Fn() -> Option<String>,
 }
 
 impl Gated<'_> {
@@ -371,6 +375,17 @@ impl Gated<'_> {
         spec: &JobSpec,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
+        if let Some(repo) = (self.paused)() {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused for {repo}, so the {} job waits for `yard resume --repo {repo}`",
+                    spec.kind
+                ),
+                held_by: HeldBy::RepoPaused(repo),
+            });
+        }
         self.brake(key, spec)?;
         let slot = takes_a_slot(spec.kind);
         let job = takes_a_job(spec.kind);
