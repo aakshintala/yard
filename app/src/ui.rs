@@ -252,6 +252,11 @@ pub struct State {
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
     closed: bool,
+    /// The window is off screen: minimised or hidden on the Mac, the app in the background on
+    /// iPhone. A post drawn meanwhile is not seen (app.md, Direct).
+    pub(crate) hidden: bool,
+    /// The app is not in front: another app is active on the Mac, or iPhone's app is inactive.
+    pub(crate) behind: bool,
     /// The count on the Dock icon.
     badge: Option<u32>,
     /// The window's place, kept when it closes.
@@ -315,6 +320,8 @@ impl State {
             width: Cell::new(0.0),
             menu: None,
             closed: false,
+            hidden: false,
+            behind: false,
             badge: None,
             placed: None,
             unsaved: false,
@@ -506,6 +513,21 @@ pub fn open_thread(st: &mut State, screen: Screen) {
     } else {
         push(st, screen);
     }
+}
+
+/// The window went off screen or came back.
+pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
+    if cfg!(target_os = "macos") {
+        mac::shown(st, visible, tx);
+    }
+    st.hidden = !visible;
+    channel::direct::check(st);
+}
+
+/// The app went behind another, or came to the front.
+fn front(st: &mut State, focused: bool, _: &mut Tx) {
+    st.behind = !focused;
+    channel::direct::check(st);
 }
 
 /// Runs at the start of each frame: ends a slide that is over, and starts Home's reads when
@@ -1042,7 +1064,11 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let mut app = App::new(spec).on_key_capture(keys);
+    // Whether the owner can see the window decides whether a post drawn is seen (app.md, Direct).
+    let mut app = App::new(spec)
+        .on_key_capture(keys)
+        .on_visibility(shown)
+        .on_focus(front);
     if cfg!(target_os = "macos") {
         for item in mac::items(mac::Enabled::default()) {
             app = app.menu_item(item);
@@ -1052,7 +1078,6 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
             .keep_running()
             .on_close(mac::closed)
             .on_quit(mac::quit)
-            .on_visibility(mac::shown)
             .on_reopen(mac::reopened)
             .on_placement(mac::placed);
         if let Some(placed) = mac::kept_place(&prefs) {
