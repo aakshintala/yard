@@ -48,7 +48,7 @@ fn ci_verdict_with_both_loads_and_holds_the_verdict_files() {
         "{paths:?}"
     );
     // One file per quarantine entry: adding or deleting one is held.
-    let entry = "yard/scripts/quarantine/a::tests::b".to_string();
+    let entry = "yard/scripts/quarantine/yard/a::tests::b".to_string();
     assert_eq!(
         crate::config::paths_under(&paths, std::slice::from_ref(&entry)),
         [entry]
