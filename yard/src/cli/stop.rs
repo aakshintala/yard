@@ -148,7 +148,10 @@ pub enum JobStop {
 /// gets no event: the output names it and the command fails. One that ended
 /// after the stop began is taken as ended by it, and is recorded. A job
 /// whose stop finds it [`JobStop::Gone`] is also ended in the store, failed
-/// as lost, so no later pass waits on it (t-857).
+/// as lost, so no later pass waits on it (t-857). A job an earlier
+/// `job.stopped` names that the store never ended is ended lost with no
+/// second event (t-888); a ticket whose newest job an earlier stop stopped
+/// and that has none running has nothing to stop, and that is no error.
 ///
 /// `why` is required. `state` is what the worktree held, read before any
 /// stop: each `job.stopped` records it with `why`. Once a stop is recorded
@@ -165,8 +168,9 @@ pub fn stop_jobs(
     let by = named(by)?;
     let why = stop_why(why)?;
     let jobs = store.unfinished_jobs(ticket)?;
+    let already = store.stopped_job_ids(ticket)?;
     if jobs.is_empty() {
-        return Err(CliError::Service(format!("{ticket} has no job running")));
+        return already_stopped(store, ticket, &already);
     }
     let mut lines = Vec::new();
     let mut stopped = Vec::new();
@@ -174,6 +178,25 @@ pub fn stop_jobs(
     let mut ended = false;
     for job in &jobs {
         let began = store.now();
+        // A job an earlier stop recorded that the store never ended (its dir
+        // or `exit` was gone on its host, so its stop could not finish) ends
+        // lost now, with no second `job.stopped`, so no pass reads it again
+        // (t-888). Its stop is tried once more, and a failure is only noted.
+        if already.contains(&job.id) {
+            // A stop that fails says nothing of whether the job still runs:
+            // it is not ended then, and the failure is returned.
+            if let Err(error) = stop(&job.key) {
+                failed.get_or_insert(error);
+                continue;
+            }
+            let none = (None, crate::ports::job_runner::Usage::default());
+            store.end_job_unfenced(&job.key, crate::store::LOST_UNREAD, none)?;
+            lines.push(format!(
+                "job {} of {ticket} was already stopped: it is ended in the store as lost",
+                job.id
+            ));
+            continue;
+        }
         let gone = match stop(&job.key) {
             Ok(JobStop::Stopped) => None,
             Ok(JobStop::Gone(why)) => Some(why),
@@ -228,6 +251,7 @@ pub fn stop_jobs(
         }
     }
     let stopped_ids: Vec<JobId> = stopped.iter().map(|job| job.id).collect();
+
     let warning = report_recorded_stop(store, ticket, by, why, &stopped_ids);
     if let Some(error) = failed {
         if lines.is_empty() {
@@ -244,6 +268,29 @@ pub fn stop_jobs(
     let mut output = Output::new(stopped, lines.join("\n"))?;
     output.notes.extend(warning);
     Ok(output)
+}
+
+/// `yard job stop` of a ticket with no job running: when an earlier stop
+/// stopped its newest job, that job is gone already and the stop succeeds
+/// with a note, recording nothing (t-888). Else it is an error.
+fn already_stopped(store: &Store, ticket: TicketId, already: &[JobId]) -> Result<Output, CliError> {
+    let newest = store.jobs(ticket)?.into_iter().last();
+    match newest {
+        Some(job) if already.contains(&job.id) => {
+            let mut output = Output::new(
+                Vec::<crate::store::Job>::new(),
+                format!(
+                    "job {} of {ticket} is already stopped; nothing to stop",
+                    job.id
+                ),
+            )?;
+            output
+                .notes
+                .push(format!("{ticket}: job {} was stopped before", job.id));
+            Ok(output)
+        }
+        _ => Err(CliError::Service(format!("{ticket} has no job running"))),
+    }
 }
 
 /// `yard set` and `yard settings`, as `by` (`docs/design/settings.md`).

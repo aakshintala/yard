@@ -365,7 +365,7 @@ pub fn forget(
                 (None, Usage::default()),
             )
             .map_err(read)?;
-        shared.lock().unstopped.remove(&job.key);
+        shared.stopped(&job.key);
     }
     Ok(tickets)
 }

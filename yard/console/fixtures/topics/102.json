@@ -47,6 +47,24 @@
   "question": null,
   "reactions": [],
   "reading": [],
+  "refs": [
+    {
+      "id": "t-58",
+      "made_here": false,
+      "ref": "t-58",
+      "state": "ready",
+      "title": "Tab order",
+      "waits_on_owner": false
+    },
+    {
+      "id": "t-56",
+      "made_here": false,
+      "ref": "t-56",
+      "state": "done",
+      "title": "Filler",
+      "waits_on_owner": false
+    }
+  ],
   "repliers": [],
   "replies": 0,
   "root_files": [],

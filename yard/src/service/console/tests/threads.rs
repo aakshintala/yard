@@ -115,7 +115,7 @@ pub(super) fn post(
     }
 }
 
-fn reply(world: &World, sender: &str, to: i64, body: &str) -> i64 {
+pub(super) fn reply(world: &World, sender: &str, to: i64, body: &str) -> i64 {
     let new = NewPost {
         addressee: None,
         ..post(sender, "all", PostKind::Post, Some(to), body)
@@ -247,7 +247,13 @@ fn thread_reads_have_every_field_of_the_screens_fixtures() {
     )["topic"]
         .as_i64()
         .unwrap();
-    reply(&world, "flywheel", note, "Started.");
+    let named = super::tickets::ticket(&world, "example/yard", "Eval repos", "", None);
+    reply(
+        &world,
+        "flywheel",
+        note,
+        &format!("Started, as {named} says."),
+    );
     let asked = world
         .store
         .insert_old_post(&post(
@@ -1825,7 +1831,7 @@ fn works_refuses_a_field_the_trim_would_have_let_through() {
 }
 
 /// A thread from flywheel to the owner: its root's id.
-fn thread(world: &World, body: &str) -> i64 {
+pub(super) fn thread(world: &World, body: &str) -> i64 {
     let new = post("flywheel", "owner", PostKind::Post, None, body);
     world.store.new_post(&new).unwrap().id
 }
@@ -2762,4 +2768,15 @@ fn a_general_thread_tagging_only_the_triage_role_stays_in_general() {
         "the untagged and the explicitly addressed threads are still Direct"
     );
     assert_eq!(json_of(&world, "/api/nav")["general"]["open"], 1);
+}
+
+#[test]
+fn a_thread_read_carries_refs_for_the_tickets_it_names() {
+    let (world, _phone) = enrolled_with("threads-refs", false);
+    let named = super::tickets::ticket(&world, "example/yard", "Named one", "", None);
+    let topic = thread(&world, &format!("See t-{}.", named.0));
+    let read = json_of(&world, &format!("/api/topics/{topic}"));
+    let refs = read["refs"].as_array().expect("refs[] is sent");
+    assert_eq!(refs.len(), 1, "{read}");
+    assert_eq!(refs[0]["made_here"], json!(false));
 }
