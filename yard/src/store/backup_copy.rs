@@ -3,6 +3,10 @@
 //! gzipped to `<name>.db.gz.partial`, renamed once whole, and the
 //! uncompressed file deleted. Copies from before the gzip stay `<name>.db`
 //! and are read and pruned by the same rules.
+//!
+//! Holds: Copy names, gzip and gunzip; the `backup_pushed` events.
+//!
+//! Edit it for: A copy's format or name; what a push records.
 
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Write};

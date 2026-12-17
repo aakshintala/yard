@@ -43,7 +43,12 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
         "muted",
         MEMBERS,
     ),
+    ("202612161300_post_kinds", "posts", "headline", HEADLINE),
 ];
+
+/// Why `posts.headline` goes: the first line of a post is its headline,
+/// and a headline given apart was folded into the body (t-695).
+const HEADLINE: &str = "a post's headline is its body's first line, folded in";
 
 /// Why `topic_members` goes: its unmuted rows are `subscriptions` now (t-696).
 const MEMBERS: &str = "a thread's members became its subscribers, muted ones dropped";

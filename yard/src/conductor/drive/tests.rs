@@ -1,4 +1,5 @@
 use super::*;
+use crate::config::EnvironmentHint;
 
 /// D-506-1: a finding cites the file of its first `<path>:<line>`, else
 /// any file name in it, and quotes every backtick, single-quoted or
@@ -206,6 +207,31 @@ fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
     let report = ci_missing_report(&rows, at(101), &commit, window).expect("parks");
     assert_eq!(report.reason, ParkReason::CiMissing);
     assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
+}
+
+/// t-991: the end of an overlap wait starts the `ci_missing` window again,
+/// so a ticket that waited past the window is not parked the moment its
+/// wait ends.
+#[test]
+fn the_ci_missing_window_runs_from_the_end_of_an_overlap_wait() {
+    let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+        seq,
+        ticket: TicketId(1),
+        name: name.to_string(),
+        payload: serde_json::json!({ "commit": "ce9d75bd" }),
+        at: Timestamp(minute * 60_000),
+    };
+    let commit = CommitSha("ce9d75bd".to_string());
+    let window = Duration::from_secs(30 * 60);
+    let at = |minute: i64| Timestamp(minute * 60_000);
+    let rows = [
+        row(1, "push.done", 0),
+        row(2, "open_pr.done", 0),
+        row(3, "merge.overlap_wait", 5),
+        row(4, "merge.overlap_done", 120),
+    ];
+    assert!(ci_missing_report(&rows, at(150), &commit, window).is_none());
+    assert!(ci_missing_report(&rows, at(151), &commit, window).is_some());
 }
 
 /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
@@ -518,11 +544,7 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     let ratify = |decision: i64| {
         let body = format!("RATIFIED {decision}");
         store
-            .new_post_headed(
-                &post("flywheel", PostKind::Reply, Some(decision), &body),
-                &[],
-                Some("Rule"),
-            )
+            .new_post(&post("flywheel", PostKind::Post, Some(decision), &body))
             .unwrap();
     };
     let decide = |body: &str, replaces: Option<i64>| {
@@ -530,7 +552,6 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
             .new_post_with(
                 &post("surveyor", PostKind::Decision, None, body),
                 &[],
-                Some("Decide"),
                 (None, None),
                 Some(&repo(replaces)),
             )
@@ -556,28 +577,20 @@ fn a_repo_decision_reaches_the_amendments_only_once_ratified() {
     let objected = decide("No crate may depend on the CLI.", None);
     let body = format!("OBJECTION {objected}\nToo wide.");
     store
-        .new_post_headed(
-            &post("switchyard", PostKind::Reply, Some(objected), &body),
-            &[],
-            Some("Rule"),
-        )
+        .new_post(&post("switchyard", PostKind::Post, Some(objected), &body))
         .unwrap();
     assert!(!amendments(&store, id).unwrap().contains("No crate may"));
     let minor = store
         .new_post_headed(
             &post("surveyor", PostKind::Decision, None, "One more round."),
             &[],
-            Some("Rule"),
+            "Rule",
         )
         .unwrap();
     assert!(amendments(&store, id).unwrap().contains("One more round."));
     let body = format!("OBJECTION {}", minor.id);
     store
-        .new_post_headed(
-            &post("switchyard", PostKind::Reply, Some(minor.id), &body),
-            &[],
-            Some("Rule"),
-        )
+        .new_post(&post("switchyard", PostKind::Post, Some(minor.id), &body))
         .unwrap();
     assert!(amendments(&store, id).unwrap().contains("One more round."));
 }
@@ -785,6 +798,15 @@ fn t849_runner(
                     id,
                     ok: serde_json::to_value(&ended).unwrap(),
                 },
+                Message::Cancel { id, .. } if cancel_error.is_empty() => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                // The job is not there (t-888: a stop that failed asks first).
+                Message::Find { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
                 Message::Cancel { id, .. } => Message::Error {
                     id,
                     error: CallError {
@@ -826,29 +848,23 @@ fn t849_ended(files: Vec<crate::worker::protocol::JobFile>) -> crate::worker::pr
 }
 
 /// t-849: a stop of a job on a remote host that fails names the worker's own
-/// error, and a result that cannot be copied names the host; neither names a
-/// path of yardd's own `jobs/` dir.
+/// error, not a path of yardd's own `jobs/` dir. A job it ended with no files
+/// is collected, not an error (t-920).
 #[test]
 fn a_failed_stop_of_a_remote_job_names_the_host_not_a_local_jobs_path() {
     use crate::ports::job_runner::{JobHandle, JobRunner};
     use crate::worker::tests::temp_dir;
     let dir = temp_dir("t849");
-    let runner = t849_runner(
-        &dir,
-        t849_ended(Vec::new()),
-        "worker lane-host: no such job",
-    );
+    // Not `stopped` or `lost`: those are let through with no files (t-967).
+    let mut ended = t849_ended(Vec::new());
+    ended.exit = "1".to_string();
+    let runner = t849_runner(&dir, ended, "worker lane-host: no such job");
     let key = "t-1-build-1000-1";
     let stop = runner.stop(key).unwrap_err().to_string();
     assert!(stop.contains("lane-host"), "{stop}");
     assert!(!stop.contains("jobs/"), "{stop}");
-    // No files and no local dir: the worker's, naming its host.
-    let error = runner
-        .result(&JobHandle(key.to_string()))
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("lane-host"), "{error}");
-    assert!(!error.contains("jobs/"), "{error}");
+    // No files and no local dir: collected, as the worker ended it.
+    assert!(runner.result(&JobHandle(key.to_string())).is_ok());
 }
 
 /// t-849: a job with no files whose local dir exists (a partial copy before)
@@ -885,6 +901,106 @@ fn a_remote_job_ended_lost_with_no_files_and_no_local_dir_is_read_as_lost() {
     assert!(runner.recorded_lost(&job));
     let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
     assert_eq!(exit, "lost");
+}
+
+/// t-920: a job its worker ended `stopped` with no files, and no local dir,
+/// is collected like a `lost` one, not an error on every pass.
+#[test]
+fn a_remote_job_ended_stopped_with_no_files_and_no_local_dir_is_collected() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-stopped");
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "x");
+    let key = "t-1-build-1000-1";
+    let result = runner.result(&JobHandle(key.to_string()));
+    assert!(result.is_ok(), "{:?}", result.err().map(|e| e.to_string()));
+    let exit = std::fs::read_to_string(runner.policy.state().join(key).join("exit")).unwrap();
+    assert_eq!(exit, "stopped");
+}
+
+/// t-920: a job its worker ended with an exit other than `stopped` or `lost`
+/// (a code, a signal) and no files, and no local dir, is collected too, and
+/// its copy of `exit` is the worker's. Before t-920 each was an error.
+#[test]
+fn a_remote_job_ended_with_any_other_exit_and_no_files_is_collected_with_that_exit() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-other-exits");
+    for (n, exit) in ["1", "137", "failed", "timeout"].into_iter().enumerate() {
+        let mut ended = t849_ended(Vec::new());
+        ended.exit = exit.to_string();
+        let sub = dir.join(n.to_string());
+        std::fs::create_dir_all(&sub).unwrap();
+        let runner = t849_runner(&sub, ended, "x");
+        let key = "t-1-build-1000-1";
+        let result = runner.result(&JobHandle(key.to_string()));
+        assert!(result.is_ok(), "{exit}: {:?}", result.err());
+        let mark = runner.policy.state().join(key).join("exit");
+        assert_eq!(std::fs::read_to_string(mark).unwrap(), exit);
+    }
+}
+
+/// t-920: a check, a fix and a questions job its worker ended `stopped` with
+/// no files are each collected, and read again the same way: no pass after
+/// the first errors on them.
+#[test]
+fn stopped_remote_jobs_of_each_kind_with_no_files_are_collected_on_every_pass() {
+    use crate::ports::job_runner::{JobHandle, JobRunner};
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-kinds");
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "x");
+    for key in ["t-1-check-1000-1", "t-1-fix-1000-2", "t-1-questions-1000-3"] {
+        for pass in 0..2 {
+            let result = runner.result(&JobHandle(key.to_string()));
+            assert!(result.is_ok(), "{key}, pass {pass}: {:?}", result.err());
+            let exit = runner.policy.state().join(key).join("exit");
+            assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
+        }
+    }
+}
+
+/// t-920: the stop of a ticket's jobs ends, in the store, a job of each kind
+/// its worker ended `stopped` with no files: it leaves the unfinished list
+/// and is not left to fail on every pass.
+#[test]
+fn stop_jobs_ends_each_kind_of_job_its_worker_ended_stopped_with_no_files() {
+    use crate::ports::job_runner::JobKind;
+    use crate::service::Shared;
+    use crate::service::pass::stop_jobs;
+    use crate::store::Store;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t920-stop-jobs");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let kinds = [JobKind::Check, JobKind::Fix, JobKind::Questions];
+    let mut keys = Vec::new();
+    for kind in kinds {
+        let job = store.new_job(run, ticket, kind).unwrap();
+        store.set_job_handle(job.id, &job.key).unwrap();
+        keys.push(job.key);
+    }
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "");
+    let shared = Shared::new(1);
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    assert!(
+        shared.lock().unstopped.is_empty(),
+        "{:?}",
+        shared.lock().unstopped
+    );
+    assert!(store.unfinished_jobs_on("lane-host").unwrap().is_empty());
+    // A second pass has nothing to fail on.
+    stop_jobs(&store, "lane-host", &shared, &runner, ticket, None).unwrap();
+    for key in &keys {
+        let exit = runner.policy.state().join(key).join("exit");
+        assert_eq!(std::fs::read_to_string(exit).unwrap(), "stopped", "{key}");
+    }
 }
 
 /// t-849: an exit mark that cannot be written names the job and the host.
@@ -942,4 +1058,186 @@ fn stop_jobs_of_a_failed_remote_stop_logs_the_workers_error_and_no_local_path() 
     let line = stop_failure_line(ticket, &job.key, &error);
     assert!(line.contains("lane-host: no such job"), "{line}");
     assert!(!line.contains("jobs/"), "{line}");
+}
+
+/// t-888: a job `job.stopped` recorded whose stop the host cannot do (its
+/// dir is gone) is dropped from `unstopped` by the next stop, not retried.
+#[test]
+fn t888_stop_of_a_job_the_store_records_stopped_is_dropped() {
+    use crate::ports::job_runner::JobKind;
+    use crate::service::Shared;
+    use crate::service::pass::stop_jobs;
+    use crate::store::Store;
+    use crate::worker::tests::temp_dir;
+    let dir = temp_dir("t888-stop-jobs");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store = Store::open_configured(
+        &config,
+        std::sync::Arc::new(crate::ports::clock::SystemClock),
+    )
+    .unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let began = store.now();
+    store
+        .append_unless_ended_before(ticket, job.id, began, || {
+            Ok(crate::conductor::Event::JobStopped {
+                job: job.id,
+                by: "coordinator".into(),
+                why: Some("lost".into()),
+                head: None,
+                uncommitted: Vec::new(),
+            }
+            .to_row()?)
+        })
+        .unwrap();
+    let runner = t849_runner(&dir, t849_ended(Vec::new()), "exit: No such file");
+    let shared = Shared::new(1);
+    shared.lock().unstopped.insert(job.key.clone(), ticket);
+    stop_jobs(
+        &store,
+        "lane-host",
+        &shared,
+        &runner,
+        ticket,
+        Some(std::slice::from_ref(&job.key)),
+    )
+    .unwrap();
+    assert_eq!(shared.lock().unstopped.get(&job.key), None);
+}
+
+/// t-967: a job its worker ended `stopped` with no files, and no local dir,
+/// that a restart left unfinished must end as stopped and free its slot and
+/// seat: `reserve_unfinished` stops it, and the copy of its result must not
+/// refuse it (t-849's "no files to copy"), or the job is re-reserved and
+/// retried on every registration.
+#[test]
+fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
+    use crate::ports::job_runner::JobKind;
+    use crate::ports::job_runner::live::LiveJobRunner;
+    use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, Workers, no_lane_token};
+    use crate::service::Shared;
+    use crate::store::Store;
+    use crate::worker::protocol::Message;
+    use crate::worker::tests::{RIGHT, temp_dir, worker_config};
+    use std::io::{BufReader, Write};
+    use std::net::{TcpListener, TcpStream};
+    use std::sync::Arc;
+
+    let dir = temp_dir("t967");
+    let config =
+        crate::config::Config::parse(&crate::config::testing::text("yard.db"), &dir).unwrap();
+    let store =
+        Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    // A build takes a job seat and a check takes a build slot; the restart
+    // left both unfinished on a ticket that is stopped.
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store
+        .append_event(
+            ticket,
+            "parked",
+            &serde_json::json!({"reason": "questions"}),
+        )
+        .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (server, _) = listener.accept().unwrap();
+    let connection = Arc::new(Connection::new("lane-host", client.try_clone().unwrap()));
+    let receiving = connection.clone();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(client);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            receiving.receive(message);
+        }
+    });
+    let mut replies = server.try_clone().unwrap();
+    let ended = t849_ended(Vec::new());
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(server);
+        while let Ok(Some(message)) = crate::worker::read(&mut reader) {
+            let line = match message {
+                Message::Result { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::to_value(&ended).unwrap(),
+                },
+                // The worker knows the job (it ended `stopped`) and stops it.
+                Message::Find { id, key } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::String(key),
+                },
+                Message::Cancel { id, .. } => Message::Reply {
+                    id,
+                    ok: serde_json::Value::Null,
+                },
+                _ => continue,
+            };
+            replies.write_all(line.line().as_bytes()).unwrap();
+        }
+    });
+    let workers = Arc::new(Workers::default());
+    assert!(workers.insert(connection));
+    let runner = RemoteJobRunner {
+        workers,
+        host: "lane-host".to_string(),
+        lane_token: no_lane_token(),
+        policy: LiveJobRunner::new(worker_config(&dir, "127.0.0.1:1", RIGHT).live()),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    let shared = Shared::new(1);
+    // What the jobs held before the registration.
+    let slots = shared.slots("lane-host");
+    let repo = store.ticket(ticket).unwrap().repo;
+    slots.reserve_numbered(
+        &check.key,
+        None,
+        crate::service::gate::Need::of(&config, &repo, ticket),
+        None,
+    );
+    slots.reserve_job(
+        &job.key,
+        None,
+        crate::service::gate::JobAsk {
+            ticket: Some(ticket),
+            repo,
+            fix: false,
+        },
+    );
+    assert_eq!((slots.in_use(), slots.jobs_in_use()), (1, 1));
+    crate::service::reserve_unfinished(
+        &store,
+        &config,
+        "lane-host",
+        &shared,
+        &runner,
+        Some(&[]),
+        Some(&[]),
+    )
+    .unwrap();
+    // Both ended as the stopped ticket's, nothing holds the host's slot or
+    // seat, and neither is retried.
+    assert!(
+        store.unfinished_jobs_on("lane-host").unwrap().is_empty(),
+        "a job is still unfinished"
+    );
+    for ended in store.jobs(ticket).unwrap() {
+        let log = ended.log.unwrap_or_default();
+        assert!(
+            log.starts_with("stopped: yardd stopped the ticket"),
+            "{}: {log}",
+            ended.key
+        );
+    }
+    assert_eq!((slots.in_use(), slots.jobs_in_use()), (0, 0));
+    for key in [&job.key, &check.key] {
+        assert_eq!(slots.number(key), None);
+        assert!(!shared.lock().unstopped.contains_key(key));
+    }
 }

@@ -23,7 +23,7 @@ impl Conductor<'_> {
         let repo = &ticket.repo;
         let outages = ["github".to_string(), format!("github:{repo}")];
         let (checks, queued) = (format!("ci:{repo}"), format!("ci-queued:{repo}"));
-        let waits = self.config().waits;
+        let waits = self.settings().waits();
         let now = self.store.now();
         let minutes = |since: Timestamp| u64::try_from(now.0 - since.0).unwrap_or(0) / 60_000;
         // A head that waits on what fails on main holds `main:<repo>`, as a
@@ -37,6 +37,11 @@ impl Conductor<'_> {
                 .condition_hold(&format!("main:{repo}"), ticket.id)?;
         }
         self.track_quota(ticket.id, outcome)?;
+        // A run cancelled for a red main's fix is asked for again once the
+        // fix's jobs have started (ci-throughput.md, section 6).
+        if let Err(error) = self.requeue_for_fix(ticket) {
+            eprintln!("yardd: requeuing the runs of {}: {error}", ticket.id);
+        }
         match outcome {
             Outcome::Wait {
                 on: Wait::RateLimited(_),
@@ -174,10 +179,10 @@ impl Conductor<'_> {
         // has no sighting. The ticket holds `ci-queued:<repo>` only once its
         // own clock has run `ci_minutes`. A PR GitHub shows as a draft
         // counts its `draft_checks`.
-        let config = self.config();
-        let required = config
-            .pull_requests
-            .expected(&config.required_checks, is_draft);
+        let settings = self.settings();
+        let (pull_requests, required_checks) =
+            (settings.pull_requests(), settings.required_checks());
+        let required = pull_requests.expected(&required_checks, is_draft);
         let queued_now = matches!(
             outcome,
             Outcome::Wait {
@@ -194,6 +199,18 @@ impl Conductor<'_> {
             queued_now,
             matches!(outcome, Outcome::Wait { .. }),
         )?;
+        // A red main's fix that waits for runners may free them.
+        if let Some(since) = since {
+            let needed = pending
+                .iter()
+                .filter(|check| {
+                    check.queued && (required.is_empty() || required.contains(&check.name))
+                })
+                .count();
+            if let Err(error) = self.cancel_for_fix(ticket, since, needed) {
+                eprintln!("yardd: cancelling runs for {}: {error}", ticket.id);
+            }
+        }
         match since {
             Some(since) if minutes(since) >= u64::from(waits.ci_minutes) => {
                 self.store.condition_hold(&queued, ticket.id)?;
@@ -403,7 +420,7 @@ impl Conductor<'_> {
         };
         let log = row.as_ref().and_then(|row| row.log.clone());
         let about = Evidence {
-            host: &self.config().host,
+            host: &self.host,
             job: facts.verify_job,
             model: job_model(row.as_ref()),
             head: facts
@@ -471,15 +488,18 @@ impl Conductor<'_> {
         // An `environment` park comes from the findings only when it is
         // not a blocked job's: a fix waits on no job while such a finding is
         // open, and a blocked verify parks at `verify`.
-        let from_findings = matches!(
+        // The round limit of yardd's own CI fix round is the rerun step's,
+        // not the findings'.
+        let from_findings = (matches!(
             report.reason,
             ParkReason::RoundLimit
                 | ParkReason::Surveyor
                 | ParkReason::FindingStuck
                 | ParkReason::SpecGap
-        ) || (report.reason == ParkReason::Environment
-            && report.step == Step::Fix
-            && !facts.environment_findings().is_empty());
+        ) && report.step != Step::RerunCi)
+            || (report.reason == ParkReason::Environment
+                && report.step == Step::Fix
+                && !facts.environment_findings().is_empty());
         let mut written = true;
         let mut failure = None;
         self.store.append_held_if(self.held(ticket.id), |rows| {
@@ -534,7 +554,9 @@ impl Conductor<'_> {
         &self,
         report: &mut ParkReport,
     ) -> Result<(String, serde_json::Value), StoreError> {
-        *report = report.clone().with_hints(&self.config().environment_hints);
+        *report = report
+            .clone()
+            .with_hints(&self.settings().environment_hints());
         row(&Event::Parked(report.clone()))
     }
 
@@ -556,7 +578,7 @@ impl Conductor<'_> {
             return Ok(None);
         };
         let now = self.store.now();
-        let window = self.config().ci_start;
+        let window = self.settings().ci_start();
         if ci_missing_report(&self.store.events(ticket)?, now, commit, window).is_none() {
             return Ok(None);
         }
@@ -589,16 +611,15 @@ impl Conductor<'_> {
     /// Fails when another holder has a live claim. A ticket being closed on
     /// request is taken even while it has open blockers.
     pub(super) fn hold_claim(&self, ticket: TicketId, closing: bool) -> Result<(), StoreError> {
-        let config = self.config();
-        let Config { holder, lease, .. } = &*config;
+        let (holder, lease) = (&self.holder, self.settings().lease());
         let renewed = match closing {
-            true => self.store.renew_claim(ticket, holder, *lease)?,
-            false => self.store.renew_claim_for_work(ticket, holder, *lease)?,
+            true => self.store.renew_claim(ticket, holder, lease)?,
+            false => self.store.renew_claim_for_work(ticket, holder, lease)?,
         };
         if !renewed {
             match closing {
-                true => self.store.claim_for_close(ticket, holder, *lease)?,
-                false => self.store.claim(ticket, holder, *lease)?,
+                true => self.store.claim_for_close(ticket, holder, lease)?,
+                false => self.store.claim(ticket, holder, lease)?,
             };
         }
         Ok(())
@@ -831,7 +852,7 @@ impl Conductor<'_> {
         // Under `merge` the branch's commits reach main's log, so a ticket
         // title saying "Fixes #12" must not close #12 there (descriptions.md
         // section 4a). A squash keeps every branch commit off main.
-        let message = match self.config.merge_method {
+        let message = match self.started().merge_method() {
             crate::ports::github::MergeMethod::Merge => describe::unlink_closing(message),
             crate::ports::github::MergeMethod::Squash => message.to_string(),
         };

@@ -24,7 +24,12 @@ impl LiveGit {
     /// `$YARD_CONFIG`, made absolute: the config a worker's helper reads
     /// when the worker reaches `yardd` by its socket. `yardd`'s own git
     /// never reads it: it has the config it was started with.
+    /// A test's environment is the lane's it runs in, whose `YARD_CONFIG`
+    /// names the live `yardd`: under test there is none (t-905).
     pub fn credential_config_from_env() -> Option<PathBuf> {
+        if cfg!(test) {
+            return None;
+        }
         std::env::var_os("YARD_CONFIG")
             .filter(|path| !path.is_empty())
             .and_then(|path| std::path::absolute(path).ok())
@@ -98,8 +103,8 @@ impl LiveGit {
     /// differs from what yard writes, so a job's edit lasts until the next
     /// git process at most. On a host reached by URL, also `YARD_URL`, the
     /// lane's `YARD_TOKEN` and no `YARD_CONFIG`; with a config for the
-    /// helper and no URL, no `YARD_URL`. A `None` value removes the
-    /// name. When the file cannot be written this is an error: nothing
+    /// helper and no URL, or with neither, no `YARD_URL`. A `None` value
+    /// removes the name. When the file cannot be written this is an error: nothing
     /// starts, rather than git running with a file yard did not write.
     pub fn env(&self) -> Result<Vec<(&'static str, Option<OsString>)>, PortError> {
         let file = self.clones.join(GLOBAL_CONFIG);
@@ -125,7 +130,16 @@ impl LiveGit {
             // config says, never at a `YARD_URL` in `yardd`'s own
             // environment, where it would have no token that works.
             (None, Some(_)) => env.push(("YARD_URL", None)),
-            (None, None) => {}
+            // Named neither: the helper never reaches a `yardd` an
+            // inherited `YARD_URL` names, as a lane's names the live one to
+            // a test run in it (t-905). Under test, nor one its
+            // `YARD_CONFIG` names.
+            (None, None) => {
+                env.push(("YARD_URL", None));
+                if cfg!(test) {
+                    env.push(("YARD_CONFIG", None));
+                }
+            }
         }
         // The lane's token goes out on either transport: a worker that
         // reaches `yardd` by socket holds none of its own, so the helper
@@ -601,7 +615,7 @@ impl LiveGit {
             {
                 return Err(push.failure(&args));
             }
-            let rebuilt = match self.merge_sibling(worktree, commit, remote)? {
+            let rebuilt = match self.merge_sibling(path, commit, remote)? {
                 Some(merged) => merged,
                 None if own_last_push.map(|own| own.0.as_str()) == Some(remote) => {
                     self.rebuild_on(worktree, commit, remote)?
@@ -626,7 +640,7 @@ impl LiveGit {
         // head that is not one is rebuilt on what the lease holds.
         let pushed = match self.contains(path, &seen, &commit.0)? {
             true => commit.clone(),
-            false if let Some(merged) = self.merge_sibling(worktree, commit, &seen)? => merged,
+            false if let Some(merged) = self.merge_sibling(path, commit, &seen)? => merged,
             false if own_last_push.map(|own| own.0.as_str()) == Some(seen.as_str()) => {
                 self.rebuild_on(worktree, commit, &seen)?
             }
@@ -663,20 +677,19 @@ impl LiveGit {
     /// [`LiveGit::rebuild_on`] writes one; else `None`. Only the first
     /// parents are compared: an amended merge of main may have a newer main
     /// as its second (D-894-1).
-    fn merge_sibling(
+    pub(super) fn merge_sibling(
         &self,
-        worktree: &Worktree,
+        path: &Path,
         commit: &CommitSha,
         remote: &str,
     ) -> Result<Option<CommitSha>, PortError> {
-        let path = &worktree.path;
         let first = |rev: &str| -> Result<Option<String>, PortError> {
             let line = self.git(path, &["rev-list", "--parents", "-n1", rev])?;
             Ok(line.split_whitespace().nth(1).map(str::to_owned))
         };
         match (first(remote)?, first(&commit.0)?) {
             (Some(ours), Some(theirs)) if ours == theirs => self
-                .write_commit(worktree, commit, &[remote, &commit.0])
+                .write_commit(path, commit, &[remote, &commit.0])
                 .map(Some),
             _ => Ok(None),
         }
@@ -693,18 +706,17 @@ impl LiveGit {
         commit: &CommitSha,
         remote: &str,
     ) -> Result<CommitSha, PortError> {
-        self.write_commit(worktree, commit, &[remote])
+        self.write_commit(&worktree.path, commit, &[remote])
     }
 
     /// A commit with the tree, message and author of `commit` and `parents`,
     /// in order, written with `git commit-tree`.
     fn write_commit(
         &self,
-        worktree: &Worktree,
+        path: &Path,
         commit: &CommitSha,
         parents: &[&str],
     ) -> Result<CommitSha, PortError> {
-        let path = &worktree.path;
         let show = |format: &str| self.git(path, &["show", "-s", "--date=raw", format, &commit.0]);
         let (name, email) = (show("--format=%an")?, show("--format=%ae")?);
         let date = show("--format=%ad")?;
@@ -1461,6 +1473,44 @@ impl LiveGit {
         object
             .map(|object| self.blob(&worktree.path, &object))
             .transpose()
+    }
+
+    /// Each regular file (mode 100644 or 100755) directly in directory `dir`
+    /// at `rev`, as its name and its text, in name order; none when `rev`
+    /// has no such directory.
+    pub(super) fn files_in(
+        &self,
+        worktree: &Worktree,
+        rev: &str,
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError> {
+        let dir = git_path(dir);
+        if dir.is_empty() {
+            return Ok(Vec::new());
+        }
+        let under = format!("{dir}/");
+        let listed = self.git(
+            &worktree.path,
+            &["ls-tree", "-z", rev, "--", under.as_str()],
+        )?;
+        let mut files = Vec::new();
+        for entry in listed.split('\0') {
+            let Some((meta, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            let (Some(mode), Some("blob"), Some(object)) = (meta.next(), meta.next(), meta.next())
+            else {
+                continue;
+            };
+            let Some(name) = path.strip_prefix(under.as_str()) else {
+                continue;
+            };
+            if matches!(mode, "100644" | "100755") && !name.contains('/') {
+                files.push((name.to_string(), self.blob(&worktree.path, object)?));
+            }
+        }
+        Ok(files)
     }
 
     /// The text of blob `object`, as stored.

@@ -56,7 +56,7 @@ impl Conductor<'_> {
         };
         Ok(match routed {
             true => crate::store::REVIEW_WORKER.to_string(),
-            false => self.config.host.clone(),
+            false => self.host.clone(),
         })
     }
 
@@ -125,7 +125,7 @@ impl Conductor<'_> {
         let Some((host, node, model)) = self.dispatch_step(spec, job, ended)? else {
             return Ok(Counted::No);
         };
-        let after = self.config().dispatch_stop_after;
+        let after = self.settings().dispatch_stop_after();
         let stop = self
             .store
             .dispatch_failed(&host, &node, &model, job, error, after)?;

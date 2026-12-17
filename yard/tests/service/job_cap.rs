@@ -884,12 +884,27 @@ fn one_lane(name: &str) -> World {
     world
 }
 
+/// [`one_lane`] on a host of eight lanes with the repo held to one, so the
+/// open pull requests of the parked tickets do not hold new starts
+/// (order.md section 3).
+fn one_repo_lane(name: &str) -> World {
+    let world = World::with(name, |text| {
+        repo_lanes_of_eight(text, 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    world
+}
+
 /// worker.md section 6a: a ticket parked past its lease and then unparked
 /// takes the next lane ahead of a ready ticket of its priority that
 /// order.md puts first, and behind an urgent one.
 #[test]
 fn an_unparked_ticket_whose_claim_lapsed_resumes_ahead_of_new_work() {
-    let mut world = one_lane("resume-lapsed");
+    let mut world = one_repo_lane("resume-lapsed");
     let a = world.ticket("a", TicketKind::Task);
     assert_eq!(world.tick(), [a]);
     park(&world, a, "job_failed");
@@ -952,7 +967,7 @@ fn a_placed_urgent_ticket_goes_before_an_unplaced_one_marked_earlier() {
 /// another ticket's unpark, it takes the lane first, whatever the ids.
 #[test]
 fn a_ticket_never_parked_is_ordered_by_its_placement_against_an_unpark() {
-    let mut world = one_lane("resume-placement");
+    let mut world = one_repo_lane("resume-placement");
     let unparked = world.ticket("unparked", TicketKind::Task);
     assert_eq!(world.tick(), [unparked]);
     park(&world, unparked, "job_failed");
@@ -1173,7 +1188,7 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
                 "--to",
                 "owner",
                 "--kind",
-                "note",
+                "post",
                 "--text-file",
                 "-",
             ],

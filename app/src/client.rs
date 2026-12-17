@@ -1,6 +1,9 @@
 //! Reads from the console (`console-api.md`), behind one seam: [`Fetch`]. The app speaks JSON to
 //! `yardd` and shares no crate with it. Each read is a file of its own under `src/client/`,
 //! holding its `get` and the types of the fields the app draws.
+//!
+//! The real client, [`Http`], gives a read [`LIMIT`] (10 seconds) to answer; `src/client.rs` lists
+//! the reads, one `pub mod` each.
 
 // The reads. A new read adds one line here.
 pub mod auth;

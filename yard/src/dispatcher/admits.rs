@@ -57,7 +57,7 @@ pub fn admission(
     // wait with them. The admission lock keeps two admissions from both
     // taking the last lane.
     let _admitting = shared.admission();
-    if let Some(refused) = refused(&shared.lock(), config, shared, None, id) {
+    if let Some(refused) = refused(&shared.lock(), config, shared, None, None, id) {
         return Ok(Err(refused));
     }
     let ticket = store.ticket(id)?;
@@ -103,7 +103,14 @@ pub fn admission(
         }));
     }
     let judged = (!local).then_some(host.as_str());
-    if let Some(refused) = refused(&shared.lock(), config, shared, judged, id) {
+    if let Some(refused) = refused(
+        &shared.lock(),
+        config,
+        shared,
+        judged,
+        Some(&ticket.repo),
+        id,
+    ) {
         return Ok(Err(refused));
     }
     // The close in force: a request neither the close's own park nor the
@@ -177,6 +184,19 @@ pub fn admission(
                 most,
             }));
         }
+        // Open ticket PRs at the repo's lane count hold new work, so work in
+        // progress drains first (order.md section 3). A started ticket, and
+        // the fix for a red main (not a red release), are not held.
+        if !closing && !store.started()?.contains(&id) && !fixes_main_while_red(shared, &ticket) {
+            let prs = open_prs(store, config, shared, &ticket.repo)?;
+            if prs.full() {
+                return Ok(Err(Refusal::OpenPrs {
+                    repo: ticket.repo,
+                    open: prs.open,
+                    limit: prs.limit,
+                }));
+            }
+        }
         if !closing && shared.slots(&host).unread() {
             return Ok(Err(Refusal::Unread(host)));
         }
@@ -196,7 +216,20 @@ pub fn admission(
             }));
         }
     }
-    if brake(store, id, medians, config.limits.spend_factor)? {
+    let about = Facts::fold(
+        &events
+            .iter()
+            .filter_map(|row| Event::from_row(row).ok())
+            .collect::<Vec<_>>(),
+    )
+    .ci_fix_note(&[]);
+    if brake_noting(
+        store,
+        id,
+        medians,
+        config.limits.spend_factor,
+        about.as_deref(),
+    )? {
         // A pass that errored mid-job left the job running: stop it so its
         // build slot frees. The ticket counts as running meanwhile, so no
         // pass a release lets in starts beside the stop.
@@ -210,7 +243,7 @@ pub fn admission(
     }
     let mut state = shared.lock();
     // Paused or a worker gone while the store was read.
-    if let Some(refused) = refused(&state, config, shared, judged, id) {
+    if let Some(refused) = refused(&state, config, shared, judged, Some(&ticket.repo), id) {
         return Ok(Err(refused));
     }
     state.running.insert(id);
@@ -235,15 +268,26 @@ pub(super) fn may_pass_cap(
     used: usize,
     lanes: u32,
 ) -> bool {
-    let fix = ticket.fixes_main
-        && {
-            let state = shared.lock();
-            state.red.contains(&ticket.repo) || state.release_red(&ticket.repo).is_some()
-        }
+    let fix = fixes_red_main(shared, ticket)
         && !in_flight.iter().any(|(_, other)| {
             other.id != ticket.id && other.repo == ticket.repo && other.fixes_main
         });
     (fix || released) && used < capacity(config, shared, host).unwrap_or(lanes) as usize
+}
+
+/// Whether `ticket` is marked `fixes_main` and its repo's main is red. A red
+/// release run does not make main red: see [`fixes_main_while_red`].
+fn fixes_red_main(shared: &Shared, ticket: &Ticket) -> bool {
+    ticket.fixes_main && {
+        let state = shared.lock();
+        state.red.contains(&ticket.repo) || state.release_red(&ticket.repo).is_some()
+    }
+}
+
+/// Whether `ticket` is marked `fixes_main` and its repo's main (the branch,
+/// not the release run) is red: the only fix the open-PR limit lets start.
+fn fixes_main_while_red(shared: &Shared, ticket: &Ticket) -> bool {
+    ticket.fixes_main && shared.lock().red.contains(&ticket.repo)
 }
 
 /// Whether the ticket's last stop is a `workflow_edit` park that an unpark
@@ -470,7 +514,8 @@ pub fn parked(store: &Store, held: &[TicketId]) -> Result<Vec<TicketId>, StoreEr
     Ok(parked)
 }
 
-/// Why `state` refuses a pass over `id`: launching is paused, one runs, a
+/// Why `state` refuses a pass over `id`: launching is paused, globally or
+/// for its `repo` when that is known, one runs, a
 /// job of it has not stopped, `host` is not in `[hosts]`, or `host`'s worker
 /// is not connected or has not registered.
 fn refused(
@@ -478,10 +523,13 @@ fn refused(
     config: &Config,
     shared: &Shared,
     host: Option<&str>,
+    repo: Option<&str>,
     id: TicketId,
 ) -> Option<Refusal> {
     if state.paused {
         Some(Refusal::Paused)
+    } else if let Some(repo) = repo.filter(|repo| state.paused_repos.contains_key(*repo)) {
+        Some(Refusal::RepoPaused(repo.to_string()))
     } else if state.running.contains(&id) {
         Some(Refusal::PassRunning(id))
     } else if state.unlisted.contains(&id) || state.unstopped.values().any(|ticket| *ticket == id) {

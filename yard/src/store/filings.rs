@@ -17,6 +17,17 @@ pub const FLAKY_TITLE: &str = "Flaky test: ";
 /// The events that file a ticket for a test, which its `test` field names.
 const FILINGS: [&str; 2] = ["flake.filed", "host.filed"];
 
+/// How [`Store::file_seen_unless_quarantined`] treats a sighting beyond the
+/// ordinary rules (t-978).
+#[derive(Debug, Clone, Copy)]
+pub struct Quarantine<'a> {
+    /// Each test main quarantines with the ticket its entry names.
+    pub listed: &'a [(String, TicketId)],
+    /// Whether a test not quarantined may file or open a ticket; false when
+    /// the repo sets `file_flake_tickets = false`.
+    pub filing: bool,
+}
+
 /// One test of `yard flake list`: its flake ticket, its sightings in the
 /// window by host, and every sighting it has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -284,10 +295,49 @@ impl Store {
         file: &[(String, NewTicket)],
         then: &[(String, Value)],
     ) -> Result<Vec<TicketId>, StoreError> {
+        self.file_seen_unless_quarantined(
+            held,
+            seen,
+            filed,
+            file,
+            Quarantine {
+                listed: &[],
+                filing: true,
+            },
+            then,
+        )
+    }
+
+    /// [`Store::file_seen_before`], except that a test of `file` main's
+    /// quarantine directory names (`quarantine.listed`: each test with the ticket
+    /// its entry names) is not filed when that ticket exists and is not closed:
+    /// `flake.sighted` is appended to that ticket's record instead
+    /// (D-978-1). An entry whose ticket is closed or not found quarantines
+    /// nothing, so the test files as before (D-978-2). With `filing` false
+    /// in `quarantine` (the repo sets `file_flake_tickets = false`) a quarantined test is
+    /// still noted on its listed ticket, and every other test files and opens
+    /// nothing.
+    pub fn file_seen_unless_quarantined(
+        &self,
+        held: Held<'_>,
+        seen: &str,
+        filed: &str,
+        file: &[(String, NewTicket)],
+        quarantine: Quarantine<'_>,
+        then: &[(String, Value)],
+    ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let mut repeats = Vec::new();
             let mut again = Vec::new();
             for (test, ticket) in file {
+                if let Some(listed) = self.quarantined_on(quarantine.listed, test)? {
+                    let payload = json!({ "test": test });
+                    self.append_event(listed, super::flakes::FLAKE_SIGHTED, &payload)?;
+                    continue;
+                }
+                if !quarantine.filing {
+                    continue;
+                }
                 if let Some(known) = self.flake_ticket(test)? {
                     if self.reopen_quiet(known, super::commitments::YARDD)? {
                         continue;
@@ -317,6 +367,26 @@ impl Store {
             }
             Ok(created)
         })
+    }
+
+    /// The ticket whose quarantine entry names `test`, when that ticket
+    /// exists and is not closed.
+    fn quarantined_on(
+        &self,
+        quarantined: &[(String, TicketId)],
+        test: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
+        for (listed, ticket) in quarantined {
+            if listed != test {
+                continue;
+            }
+            match self.ticket(*ticket) {
+                Ok(row) if row.state != TicketState::Closed => return Ok(Some(*ticket)),
+                Ok(_) | Err(StoreError::NoTicket(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     /// How `ticket` closed, when it is closed and its last close was not
@@ -381,8 +451,14 @@ impl Store {
 /// whose `ticket` field names the bug: the bugs [`Store::ask_triage`] reads.
 const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"];
 
-/// The event on a bug's record of the one post that asked its triage role
-/// to triage it (`docs/design/order.md`, Amendment 2026-12-10, O8).
+/// The event on a bug's record of the one post that asked its triage role to
+/// triage it (`docs/design/order.md`, section 7, Amendment 2026-12-10, O8): an
+/// open bug filed by `finding.filed`, `sighting.filed` or `flake.filed`, in a
+/// repo with a milestone, still had none 24 hours after it was filed, and
+/// `yardd` sent note `post` about it to role `to`. `to` is the bug's repo's
+/// triage role: its `[repos.<name>.import] triage` when set, else `[console]
+/// triage`, else surveyor (`Config::repo_triage`, D-741-1); `[console] triage`
+/// keeps placing the owner's threads. Written once a bug.
 pub const TRIAGE_ASKED: &str = "triage.asked";
 
 /// How long a filed bug may go without a milestone before its triage role
@@ -422,7 +498,7 @@ impl Store {
             let post = self.new_post(&super::NewPost {
                 sender: super::YARDD.to_string(),
                 addressee: Some(triage.to_string()),
-                kind: super::PostKind::Note,
+                kind: super::PostKind::Post,
                 ticket: Some(id),
                 reply_to: None,
                 body: triage_post(id, &ticket.title),

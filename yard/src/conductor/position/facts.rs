@@ -10,6 +10,36 @@ use crate::ports::job_runner::{Diagnosis, JobKind};
 use crate::store::{Cause, ReviewKind};
 use crate::types::{CommitSha, FindingId, JobId, PrNumber, Tier};
 
+/// A run `ci.cancelled_for_fix` records. The cancel endpoint takes only the
+/// run, so GitHub may have cancelled a later attempt than `attempt`: a
+/// later attempt that ended `cancelled` is that cancel too (t-913).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+pub struct CancelledRun {
+    pub run: i64,
+    /// The attempt yard cancelled, read from the run when it cancelled.
+    /// `None` in an event written without it: then any attempt of the run
+    /// that ended `cancelled` is no verdict.
+    #[serde(default)]
+    pub attempt: Option<u32>,
+}
+
+impl CancelledRun {
+    /// A failed check of `run` with `conclusion` gives no verdict: an
+    /// attempt before the one cancelled is still showing, or the attempt
+    /// cancelled or a later one ended `cancelled`. A later attempt that
+    /// failed on its own is a real failure.
+    pub fn hides(&self, run: RunAttempt, conclusion: Option<&str>) -> bool {
+        if run.run != self.run {
+            return false;
+        }
+        let cancelled = conclusion == Some("cancelled");
+        match self.attempt {
+            Some(attempt) => run.attempt < attempt || cancelled,
+            None => cancelled,
+        }
+    }
+}
+
 /// What the event record says, folded into one value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Facts {
@@ -85,8 +115,15 @@ pub struct Facts {
     pub rerun: Option<CommitSha>,
     /// The failed tests that rerun's first attempt named.
     pub rerun_tests: Vec<String>,
+    /// The failed checks that rerun was asked for.
+    pub rerun_checks: Vec<String>,
     /// The Actions runs rerun on that commit, each with the attempt asked for.
     pub rerun_runs: Vec<RunAttempt>,
+    /// The Actions runs cancelled for a red main's fix, each at the attempt
+    /// cancelled: a failure before that attempt, or a `cancelled` one at it or
+    /// later, is no verdict, and the requeue makes the next
+    /// (ci-throughput.md, section 6).
+    pub cancelled_runs: Vec<CancelledRun>,
     /// The commit CI was last seen green on.
     pub ci_passed: Option<CommitSha>,
     /// The kinds of review recorded: the first review is done once both the
@@ -167,6 +204,13 @@ pub struct Facts {
     /// runs before either brake parks again, and after `ci_failed` it runs
     /// in place of the rerun. Cleared by the fix, or by CI passing.
     pub fix_owed: Option<ParkReason>,
+    /// Yardd sent its one CI fix round (`ci_fix.sent`) since CI last
+    /// passed: a check that fails again parks `ci_failed`. Cleared by CI
+    /// passing.
+    pub ci_fix_sent: bool,
+    /// The `ci_fix.sent` the next fix answers. Cleared by the fix or an
+    /// unpark: a ruling's fix gets the ruling's brief.
+    pub ci_fix: Option<CiFix>,
     /// How many times GitHub refused the merge since the last
     /// `merge_refused` park.
     pub merge_refusals: u32,
@@ -183,7 +227,7 @@ pub struct Facts {
     pub merge_repair: Option<MergeRepair>,
     /// Every merge of main a fix job finished, oldest first, with the
     /// measure of its resolution. There is no cap: every conflict is sent to
-    /// a repair.
+    /// a repair, once no overlapping ticket ahead holds it.
     pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
@@ -265,6 +309,11 @@ pub struct Facts {
     /// `merge_conflict` park of a repaired merge that failed its check.
     /// A lost or no-result check is none.
     pub parked_failure: Option<CheckFailed>,
+    /// A check-step `job_failed` park with no recorded failure (the check
+    /// failed again after its repair, or ran to no result): its log on the
+    /// head, which only a ruling uses. A ruling always reaches a model job,
+    /// so it starts the repair with this as the failure (t-912).
+    pub parked_unrecorded: Option<CheckFailed>,
     /// The failure a plain unpark dropped to rerun the check; the rerun's
     /// failure parks with its log, so a later ruling can start the repair.
     pub rerun_failure: Option<CheckFailed>,
@@ -304,6 +353,9 @@ pub struct Facts {
     /// A repair (or a repair that changed nothing) ended since the last
     /// placement: a walk placed at a repair node finds it done.
     pub placed_repaired: bool,
+    /// A fix ended since the last placement: a walk placed at a fix node
+    /// finds it done (t-898).
+    pub placed_fixed: bool,
     /// The unparks of a park at a `park` node since the last placement: each releases one `park` node of the walk.
     pub park_releases: u32,
     /// The last event that is a node's result since the last placement:
@@ -317,6 +369,38 @@ pub struct Facts {
     /// placement, in order, `true` for a pass: each visit of a `check` node
     /// in a cycle is the outcome of its own.
     pub check_results: Vec<bool>,
+    /// The CI failure a `fix_ci` job answers: one that stood on its commit
+    /// after wait_ci's own rerun, its merge of main and its repair
+    /// (`wait_ci.failed`). Cleared when CI passes, a rerun is asked on its
+    /// commit, or a `fix_ci` job ends.
+    pub ci_failure: Option<CiFailure>,
+    /// The `fix_ci` rounds so far: each `fix_ci` job that ended done, and
+    /// each that ended `blocked` with kind `flake` (ci-throughput.md,
+    /// section 3). Its node's `limit` counts these.
+    pub fix_ci_rounds: u32,
+    /// The commit a `fix_ci` job's suspected flake had its failed jobs
+    /// rerun on: a failure that stands there again is the rerun's.
+    pub flake_rerun: Option<CommitSha>,
+    /// The commit a `fix_ci` job suspected a flake on whose rerun GitHub
+    /// has not yet taken: the next pass asks again, with no new fix job.
+    pub flake_owed: Option<CommitSha>,
+    /// The commit GitHub was asked to rerun for a suspected flake, with no
+    /// answer recorded: the request may have been taken, so it is not sent
+    /// again.
+    pub flake_asked: Option<CommitSha>,
+}
+
+/// A CI failure that stood on `commit` after wait_ci's own rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFailure {
+    pub commit: CommitSha,
+    /// The failed checks main's own red does not name: the new failures.
+    pub checks: Vec<String>,
+    /// The flake rerun the last `fix_ci` round asked failed too.
+    pub rerun_failed: bool,
+    /// The failing tests the `ci_verdict` did not forgive, each by full
+    /// identity; empty for a repo with no verdict.
+    pub new: Vec<String>,
 }
 
 /// The end of the `seen` of the `merge_conflict` park of a repaired merge
@@ -324,10 +408,59 @@ pub struct Facts {
 pub const REPAIRED_MERGE_FAILED: &str = "the repaired merge fails the local check";
 
 impl Facts {
+    /// Whether a CI failure that stood after wait_ci's own rerun is
+    /// recorded on `head` (`wait_ci.failed`).
+    pub fn ci_failed_on(&self, head: Option<&CommitSha>) -> bool {
+        head.is_some() && self.ci_failure.as_ref().map(|failure| &failure.commit) == head
+    }
+
+    /// What a brake says yardd was about to do, in the one wording: a CI fix
+    /// round for the failed checks (D-847-1). With `live` checks, the ones
+    /// just read from CI, it names them. With none (the admission brake,
+    /// which reads no CI) it applies only at wait_ci with a failed rerun
+    /// recorded on the head and no round sent, and names the checks that
+    /// rerun was asked for.
+    pub fn ci_fix_note(&self, live: &[&str]) -> Option<String> {
+        let named: Vec<&str> = match live.is_empty() {
+            false => live.to_vec(),
+            true => {
+                let head = self.pushed.as_ref()?;
+                if self.rerun.as_ref() != Some(head)
+                    || self.ci_passed.as_ref() == Some(head)
+                    || self.ci_fix_sent
+                {
+                    return None;
+                }
+                self.rerun_checks.iter().map(String::as_str).collect()
+            }
+        };
+        (!named.is_empty()).then(|| {
+            format!(
+                "(was about to send a CI fix round for {})",
+                named.join(", ")
+            )
+        })
+    }
+
     /// The merge a ruling owed is settled: it was made, or the check ran.
     pub(super) fn settle_owed(&mut self) {
         self.merge_owed = false;
         self.owed_failure = None;
+    }
+
+    /// What a ruling's repair answers on a check-step `job_failed` park
+    /// whose failure no record holds: the park's first log, on the head.
+    pub(super) fn parked_unrecorded_of(&self, report: &ParkReport) -> Option<CheckFailed> {
+        if report.step != Step::Check || report.reason != ParkReason::JobFailed {
+            return None;
+        }
+        Some(CheckFailed {
+            job: JobId(0),
+            commit: self.head.clone()?,
+            tests: Vec::new(),
+            running: None,
+            log: report.logs.first().cloned().unwrap_or_default(),
+        })
     }
 
     /// The failed check `report` reports, when it reports one that ran and
@@ -369,6 +502,19 @@ impl Facts {
 }
 
 /// A failed local check waiting on its repair job.
+/// The automatic CI fix round's subject, from its `ci_fix.sent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CiFix {
+    /// The head whose checks failed.
+    pub commit: CommitSha,
+    /// The failed Actions jobs, each with a log.
+    pub checks: Vec<String>,
+    /// The failed tests their logs named.
+    pub tests: Vec<String>,
+    /// The failed checks with no log.
+    pub no_log: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckFailed {
     /// The check job that failed. A repair job started for this failure has a

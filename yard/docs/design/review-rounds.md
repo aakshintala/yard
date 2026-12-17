@@ -105,7 +105,7 @@ On a browser the host cannot start (t-662, D-662-1), it goes on:
 
 > A browser test this host cannot run, because the browser fails to start or is killed before it reports, is CI's to check only when you have established that the pull request's CI runs it: read the workflow in `.github/workflows` and any quarantine or skip list, and name the step. A browser test CI does not run, or skips, is not CI's: its claim stays unverified here. Leave the browser part of a claim to CI and judge the rest here, running every test of the claim that needs no browser; those must still pass. A browser that will not start is not the cause `environment`: do not give it for that. Say so in that finding's `quotes`. A finding you close takes one quote: `file` and `line` the browser test's file and its `fn` line, and `why` that its browser part is left to CI because the browser does not start on this host, with the CI step. A finding that stays open keeps the quote of the remaining defect from the rule above, and its `why` adds that the browser part is left to CI; never replace that quote with the browser test's.
 
-A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. The `cargo nextest run` step runs it with the rest of the suite. If `scripts/quarantine.txt` skips it as a flake, a step of its own must run it by name, and the line and that step go together. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
+A verify on the Mac host could not start Chrome under the job sandbox and parked as `environment` for a test CI runs anyway (t-279, t-350). So CI must run it: yard's Linux `check` job runs the file viewer's browser test with `YARD_REQUIRE_BROWSERS=1`, so a browser missing there fails CI rather than skipping. The `cargo nextest run` step runs it with the rest of the suite. If its entry file in `scripts/quarantine/` skips it as a flake, a step of its own must run it by name, and the entry file and that step go together. The verify form keeps every quote it was given, a closed finding's too, so the note is on record though only an open finding's quote reaches the next fix.
 
 On new findings it says:
 
@@ -267,7 +267,7 @@ A finding with no severity counts as blocking. Only blocking findings become fix
 | `findings.state` `noted` | A note. Never `open`, so no fix is sent it, no verify answers it, no merge waits on it and no review miss counts it | `Store::record_review_marked`, in the review's transaction |
 | `review.done` `findings` | The blocking findings' ids only. A review whose findings are all notes ends `approved` | As before |
 
-Posting (D-554-1): when a review pass's output is in, and before the review is recorded (so a stop after the record cannot lose the post), the conductor posts one summary comment on the PR listing that pass's new notes, each with its file and line as the reviewer wrote them. A pass with no new note posts nothing. A note is skipped only when an earlier notes comment on this PR already lists it with the same text (which names the file and line): what is on the PR decides, not what the store holds, so a note whose post failed, or that was recorded before the PR existed, is posted by the next pass that repeats it. The comment carries the marker `<!-- yard:review-notes <review job id> -->`, so a retried post edits its comment instead of adding one. A note is never a review thread to resolve and never blocks the merge; a post that fails is logged and fails no step. A review that runs before the ticket has a PR posts nothing; its notes stay in the store.
+Posting (D-554-1): when a review pass's output is in, and before the review is recorded (so a stop after the record cannot lose the post), the conductor posts one summary comment on the PR listing that pass's new notes, each with its file and line as the reviewer wrote them. A pass with no new note posts nothing. A note is skipped only when an earlier notes comment on this PR already lists it with the same text (which names the file and line): what is on the PR decides, not what the store holds, so a note whose post failed, or that was recorded before the PR existed, is posted by the next pass that repeats it. The comment carries the marker `<!-- yard:review-notes <review job id> -->`, so a retried post edits its comment instead of adding one. A note is never a review thread to resolve and never blocks the merge; a post that fails is logged and fails no step. A review that runs before the ticket has a PR posts nothing then; its notes stay in the store, and when `publish` opens the PR it posts them there, one comment per review job under that job's marker, skipping a note the PR already lists, before the PR is recorded as open (ci-throughput.md section 2). So notes made before the PR appear on it once.
 
 Counting: `yard query` reads `reviews` and `findings`, so findings count by severity and step:
 
@@ -451,27 +451,27 @@ Each line of `contracts.md` or `spec.md` this design changes:
 
 | Where | Line | Change |
 |---|---|---|
-| contracts.md Events | `review.done` | Adds `causes` |
-| contracts.md Events | `verify.done` | Adds `causes` |
-| contracts.md Events | `findings.settled` | Adds `cause` (`disputed`) |
-| contracts.md Events | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
-| contracts.md Events | new | `sighting.filed` {`text`, `ticket`} |
-| contracts.md Events | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
-| contracts.md Module map, `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
-| contracts.md Events | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
-| contracts.md Events | new | `diagnose.again` {`by`} |
-| contracts.md Events, reasons | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
-| contracts.md Events | `ticket.body_changed` | New: `old`, `ruling`, `by` |
+| `src/conductor/event.rs` | `review.done` | Adds `causes` |
+| `src/conductor/event.rs` | `verify.done` | Adds `causes` |
+| `src/conductor/event.rs` | `findings.settled` | Adds `cause` (`disputed`) |
+| `src/conductor/event.rs` | new | `findings.cause_set` {`findings`, `cause`, `by`, `ruling`} (t-757) |
+| `src/conductor/event.rs` | new | `sighting.filed` {`text`, `ticket`} |
+| `src/conductor/event.rs` | `unparked` | Adds `ruling` (decision name) and `findings` (ids), each absent when none; `not_a_gap` and `causes`, absent when none; `ci_job` and `waive_proof`, absent when none |
+| `src/ports/git/mod.rs` | new | `Git::exists_on_base(repo, path)` |
+| `src/conductor/event.rs` | `diagnose.done` | Adds `verdict`, `file`, `line`, `test`, `command`, `local`, `ci_job`, `ruled_out` |
+| `src/conductor/event.rs` | new | `diagnose.again` {`by`} |
+| contracts.md, the `reason` values | `reason` list | Adds `spec_gap`, `cause_not_found`, `no_ci_job` |
+| `src/conductor/event.rs` | `ticket.body_changed` | New: `old`, `ruling`, `by` |
 | contracts.md Reviews | Causes | Adds `environment`; such a finding parks `environment` (parks.md) |
 | contracts.md Reviews | "may add only a new P1 that the fix diff introduces" | "on a line the fix diff added or changed, cause `regression`; anything else goes in `elsewhere` and becomes a ticket" |
 | contracts.md Reviews | "An `UNDECIDED` finding closes by a doc line the fix proposes..." and the `#19` line | Prefixed: "For findings recorded before finding causes:"; new findings use `spec_gap` (section 1d) |
 | spec 4.5 | "An `UNDECIDED` row closes when the lane proposes the answer as a doc line..." | Replaced by: "A `spec_gap` finding parks for the role that filed the ticket, which rules with `yard unpark --ruling`" |
 | spec 4.4 | "does not go up a rung on failure (#2)" | Adds: "A role may run a bug's diagnosis once more on the `deep` list of the `diagnose` step (`yard diagnose again`)" |
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
-| contracts.md Events | new | `finding.deferred` {`finding`, `ticket`} |
+| `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
 | contracts.md Reviews | "Every finding blocks." | Each finding carries a severity (section 1j); only a blocking finding goes to a fix and holds the merge; a note is posted on the PR |
-| contracts.md Events | `review.done` `findings` | The blocking findings' ids only |
+| `src/conductor/event.rs` | `review.done` `findings` | The blocking findings' ids only |
 | contracts.md Store, yard query | Tables `yard query` reads | Adds `reviews` and `findings` |
 | spec 4.5 | "Every finding blocks" | "Every blocking finding blocks"; a note is posted on the PR, never a fix |
 

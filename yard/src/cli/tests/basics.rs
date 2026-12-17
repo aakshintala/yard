@@ -95,7 +95,7 @@ fn post_file_stores_reads_and_gets_its_files() {
     let post = |file: &Path| {
         let file = file.to_str().unwrap();
         let args = [
-            "post", "--from", "surveyor", "--to", "owner", "--kind", "note", "--text", "x",
+            "post", "--from", "surveyor", "--to", "owner", "--kind", "post", "--text", "x",
             "--file", file,
         ];
         world.yard(&args)
@@ -629,7 +629,7 @@ fn a_role_token_is_refused_an_upload_admin_made() {
             "--to",
             "owner",
             "--kind",
-            "note",
+            "post",
             "--text",
             "x",
             "--file-id",

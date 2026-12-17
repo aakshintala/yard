@@ -1,4 +1,8 @@
 //! The steps of the common path and what running one can come to.
+//!
+//! Holds: `Step`, `Outcome`, `Wait`, `ParkReason`, `ParkReport`.
+//!
+//! Edit it for: A new park reason or wait. Additions only.
 
 use std::fmt;
 
@@ -34,7 +38,8 @@ pub enum Step {
     RerunCi,
     /// Merge main into the branch when GitHub reports the PR conflicts with
     /// it, at the CI wait or the merge step: off the common path, with no
-    /// limit. A conflicting merge is sent to a fix job every time.
+    /// limit. A conflicting merge is sent to a fix job every time, unless an
+    /// overlapping ticket ahead holds it (conductor-holes.md section 4).
     MergeMain,
     Review,
     Fix,
@@ -110,6 +115,12 @@ pub enum Wait {
     /// not recorded: holds what it waits for. A merge wait, not a park
     /// (`docs/design/move.md`, "A second review for named paths").
     SecondReview(String),
+    /// Merging main conflicts in files an open ticket ahead also changes:
+    /// no repair starts until it merges, closes or parks, or
+    /// `overlap_wait_minutes` passes. Holds `waits for t-A (files)`. A merge
+    /// wait with cause `overlap` that gives its lane up, not a park
+    /// (conductor-holes.md section 4, "Overlap waits for the ticket ahead").
+    Overlap(String),
     /// A ruling's merge of main found main already in the branch and the
     /// check passed on it, yet GitHub still reports the PR as conflicting:
     /// its read is stale, so the PR is read again, not parked on.
@@ -218,17 +229,28 @@ pub enum ParkReason {
     /// repo's tools role mends the App's access (move.md, "Draft pull
     /// requests").
     ReadyFailed,
+    /// The dispatcher took the ticket's lane for the fix of its repo's red
+    /// main while it waited on CI with no job running (ci-throughput.md,
+    /// section 6). It keeps its claim, and the dispatcher unparks it when a
+    /// lane frees on its host or the fix merges or closes.
+    Evicted,
     /// The repo's `pr_title` or `commit_message` names `{issue}` and the
     /// ticket has no linked issue (repos.md section 2, D-655-1): at the PR
     /// step or the merge, before anything is written. A role gives the
     /// ticket an issue or changes the key, then unparks.
     NoIssue,
+    /// GitHub refused the App's merge of a PR that changes a file under
+    /// `.github/workflows/` (403: the App lacks `workflows`, which it is
+    /// never given), after every other gate passed. The coordinator merges
+    /// it by hand with the head pinned, then unparks; the unpark runs the
+    /// merge pass again, which finds it merged (parks.md section 2, t-909).
+    MergeWorkflow,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 29] = [
+    pub const ALL: [ParkReason; 31] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -257,7 +279,9 @@ impl ParkReason {
         ParkReason::PipelineChanged,
         ParkReason::HostFit,
         ParkReason::ReadyFailed,
+        ParkReason::Evicted,
         ParkReason::NoIssue,
+        ParkReason::MergeWorkflow,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it

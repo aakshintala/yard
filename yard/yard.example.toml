@@ -53,6 +53,11 @@ check_tests = "cargo test -- --exact"
 # libtest line `test <name> ... FAILED`. A pattern that does not compile or
 # has no group, or an empty list, fails config load.
 # failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
+# The same for a passing test, read from a failed check's rerun: a failed test
+# is flaky only when its rerun names it as passing. Unset, libtest's
+# `test <name> ... ok`; a runner that prints another line (nextest's) must set
+# it, or its reruns never pass a test.
+# passed_test_pattern = 'PASS \[.*\] \S+ (.+)'
 # Yard's own repo: libtest, then console/check.sh's app.test.js and
 # browser.test.js lines.
 #   failed_test_pattern = [
@@ -457,9 +462,6 @@ worker_token_days = 30
 # /.well-known/apple-app-site-association so the app may use the passkey.
 # Default none: that path is 404.
 # app_ids = ["ABCDE12345.com.example.yard"]
-# Days with no post after which yardd closes a topic the owner started, or
-# its own alert to the owner, that holds no unanswered question. 0 is off.
-# idle_close_days = 0
 # The role that places the owner's new threads, and that opens streams and
 # places threads beside the owner. A configured role.
 # triage = "surveyor"

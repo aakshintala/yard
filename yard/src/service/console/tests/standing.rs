@@ -37,7 +37,7 @@ fn direct_names_the_standing_topic_and_the_composer_replies_in_it_even_when_a_ro
     // A newer split topic exists, and the composer still writes in the standing one.
     let newer = world
         .store
-        .new_post(&post("flywheel", "owner", PostKind::Note, None, "A matter"))
+        .new_post(&post("flywheel", "owner", PostKind::Post, None, "A matter"))
         .unwrap()
         .id;
     assert_ne!(newer, standing);
@@ -58,7 +58,7 @@ fn direct_names_the_standing_topic_and_the_composer_replies_in_it_even_when_a_ro
         .new_post_placed(
             &NewPost {
                 addressee: None,
-                ..post("flywheel", "all", PostKind::Reply, Some(standing), "Look.")
+                ..post("flywheel", "all", PostKind::Post, Some(standing), "Look.")
             },
             &["surveyor".to_string()],
             None,

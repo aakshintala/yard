@@ -11,9 +11,12 @@ use super::{BUILD_DAYS, DAY_MS};
 use crate::store::{Store, StoreError};
 use crate::types::TicketId;
 
-/// The event that records one suspect pass: `commit`, `job` (the check job
-/// whose pass is suspect), `host` (the host that ran it) and `tests` (the
-/// CI failures no flake record named when it was written).
+/// The event that records one suspect pass: CI failed `tests` on `commit`, a
+/// head whose local check `job` passed on `host`, and no `flake.seen` names
+/// those tests: a local pass that may have come from a stale cache. `tests` are
+/// the CI failures no flake record named when it was written. Appended by the
+/// CI wait before it parks with `ci_failed` or sends yardd's own CI fix round,
+/// once per commit (repos.md section 6, `cache_suspect`).
 pub const CACHE_SUSPECT: &str = "cache.suspect";
 
 impl Store {

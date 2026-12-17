@@ -77,7 +77,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `nothing_built` (#124) | surveyor | The ticket is done already, or says too little to build |
 | `job_failed` | flywheel | A lane that cannot go on |
 | `finding_stuck` (review-rounds.md, #141) | flywheel | A finding two verifies left open: the lane cannot go on |
-| `ci_failed` | flywheel | The same |
+| `ci_failed` | flywheel | The same. It parks after yardd's own CI fix round (repos.md, `rerun_failed_checks`): when the round's head fails CI again, the fix job says the failure is not the change's, or no failed check is an Actions job. Or on a shared failure: a failing test also failed in the last 6 hours on another ticket's unrelated head, and `seen` names the tests and tickets |
 | `merge_conflict` | flywheel | A merge repair failed: the job failed, left uncommitted changes, made no merge commit or left markers, or the repaired merge fails the local check after the one repair it sends the lane's last build or fix; `seen` names the way. Or the conflict was at the claim step, the one place that gets no repair (contracts.md, Conductor). Every conflict elsewhere is repaired, with no cap; the taker also gets a `report` at a ticket's third repair and every third after |
 | `merge_refused` | flywheel | |
 | `head_moved` | flywheel | Someone pushed to the lane's branch |
@@ -93,6 +93,7 @@ The `parked` event gains `for`: who takes it, a role in every case but the one t
 | `pass_failed` | switchyard | The conductor itself failed three times: a defect in yard or its host |
 | `host_lost` (worker.md) | switchyard | A host failed, not the change: `yard host forget` gave up the host the ticket was placed on, and its worktree with it |
 | `ready_failed` (move.md (Draft pull requests)) | switchyard | GitHub would not mark a draft PR ready at the merge step: it refused (403, 404, 422), or an error that may clear failed again after one retry. `seen` holds GitHub's status and message. Usually the App's installation lacks `pull_requests: write`, which `yard doctor` reports; widening it is the owner's |
+| `merge_workflow` (t-909) | coordinator | Merges are its area. A PR that edits `.github/workflows/` passed every gate, and GitHub refused the App's merge with 403: the App lacks `workflows`, and is never given it. It parks at once, with no retry. `seen` names the PR, GitHub's message and the hand merge with the head pinned (`gh pr merge <pr> --repo <repo> --<method> --match-head-commit <head>`). Next: merge the PR by hand so, then unpark. The unpark runs the merge pass again, with no path of its own: a merged PR finishes as any merged PR does, and one still open meets the 403 and parks `merge_workflow` again. The owner is not the taker |
 | `workflow_edit` (identities.md) | The first role in config order that holds the `workflows` grant; `owner` when none does | Only a holder can push the change; with no holder, only the owner can |
 
 Two routes stay fixed, and only their fallbacks are config: `spec_gap` falls back last to the repo's `[repos.<name>.import] triage` role, else `[console] triage`, and `host_fit` (models.md (A host that cannot run a ticket's steps)) goes to the role `[alerts] host` names, whatever a role's `parks` lists. A `question` park goes first to the role `[questions]` names for its kind (pipeline.md section 2).
@@ -142,9 +143,9 @@ When `parked` is appended, in the same transaction, `yardd` opens a topic to the
 |---|---|
 | Kind | `park`, a new post kind, from `yardd` to the taker |
 | Headline and body | A card by console-api.md (One rule for every card to the owner), for every taker: the first line "<Title> (<id>) is stopped: <the reason's headline>", then whom it waits on. To the owner it adds who moved it, why and when, and the two controls "Let it continue" (the unpark write) and "Hand to a role" (the park-move write), each with its effect; to a role it says "Nothing is needed from you: <role> has it." |
-| Detail | `posts.detail`, under "Show the detail": the ticket's id, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, who moved it and why, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard close`). A reply saying `seen` changed carries the new `seen` in its detail. `yard ticket show` and `yard read` print the body, a blank line, then the detail |
+| Detail | `posts.detail`, under "Show the detail": the ticket's id, the reason, the step, `seen`, the log paths, how many times this ticket has parked with this reason, who moved it and why, and the commands that end it (`yard unpark`, `yard answer`, `yard settle`, `yard ticket close`). A reply saying `seen` changed carries the new `seen` in its detail. `yard ticket show` and `yard read` print the body, a blank line, then the detail |
 | Owes | The taker, until the ticket is unparked or closed, whoever replies in the topic |
-| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason, or when the ticket closes. `yard settle` appends `unparked` when it leaves no open finding on a `round_limit` or `surveyor` park, or no stuck finding on a `finding_stuck` park, or no unanswered `spec_gap` finding on a `spec_gap` park; it releases no other park and no `spend.stopped`. No other close is accepted, `yard close` included, and the socket refuses `yard close --by yardd` |
+| Closed | By `yardd`, in the transaction that appends `unparked` or `close.requested`, with a `closed` post naming who did it; or when the park moves or parks again with another reason, or when the ticket closes. `yard settle` appends `unparked` when it leaves no open finding on a `round_limit` or `surveyor` park, or no stuck finding on a `finding_stuck` park, or no unanswered `spec_gap` finding on a `spec_gap` park; it releases no other park and no `spend.stopped`. No other close is accepted. `yard close` is gone (t-695): a thread is not closed, and `yardd` marks a park's thread settled with its resolving event; the socket refuses `yard resolve --by yardd` |
 
 So the board's "who owes" answers "what is stuck and on whom" with no new view, and a role's activation on a park (roles.md section 3) has a topic as its subject from the start. A long role session gets the topic through `yard wait`, like any post.
 
@@ -174,7 +175,7 @@ What a role does with a park, all of it existing commands:
 | Send the lane to repair with a ruling | `yard unpark <ticket> --ruling <text>` on a park where a check ran and failed, or on a `merge_conflict` park; section 3a says what runs. A plain `yard unpark` runs as before |
 | Run a failed check again: the host failed it, not the change | `yard unpark <ticket> --recheck`, with or without `--ruling`, on a `job_failed` park at the check step: the check runs again before any repair; a pass goes on to push, a failure sends the lane to repair. Refused on any other park, naming its reason and step. Section 3a |
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
-| Give up | `yard close`. A requested close wins over the park: the next pass closes the ticket, parked or not, and runs only the close's steps (close the PR with the note, post on the issue, delete the branch), starting no job and no merge of main. Only the close's own park (its save failed, at `after_merge`) or the owner's Stop ends the request; any other park after it leaves it pending (t-895) |
+| Give up | `yard ticket close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
 | Hand it to another role | `yard park move <ticket> --to <role> --why <text>`: appends `park.moved`, closes the park's topic with a `closed` post from `yardd` that names the new taker and the reason, and opens a new `park` topic to that role whose body adds the old topic's id. A topic stays between two names, as the board requires |
 
@@ -217,7 +218,7 @@ A rewritten pushed head (t-798). A job that amends or rebases a commit already o
 | How | The conductor writes one commit in the lane's worktree with `git commit-tree`, which runs no hook: the tree, message and author of the head to push, with the remote head as its only parent. The order is fixed (D-798-2): it pushes that commit with a lease on the remote head, then appends `push.rebuilt` with the head it replaced, the remote head and the new commit, then moves the local branch to it with `git update-ref`; the worktree's files and index do not change. A push that fails leaves the branch and the record as they were, so the next pass retries |
 | A stop after the push | A stop after the push and before `push.rebuilt` leaves the remote head a commit on the ticket's last push with the tree of the recorded head; the next pass appends `push.rebuilt` for it and moves the branch, not `worktree.moved`, so the check and reviews hold. A stop after `push.rebuilt` and before the move leaves the branch at the replaced head, and the next pass moves it. A worktree head that is already such a commit is recorded the same way |
 | The check | Not run again: the new commit's tree is the tree the local check passed, and a receipt is for a tree (pipeline.md) |
-| A head beside the remote head (t-894) | The head does not descend from the remote head but has the same first parent: a job amended the pushed commit. Only the first parents are compared, since an amended merge of main may have a newer main as its second (D-894-1). Whoever pushed the remote head, the push writes one commit with the head's tree, message and author and the remote head then the head as its parents, pushes it as a fast-forward and records it with `push.rebuilt` as above. Nothing is force-pushed |
+| A head beside the remote head (t-894) | The head (a worktree's, or a saved head the export pushes, t-918) does not descend from the remote head but has the same first parent: a job amended the pushed commit. Only the first parents are compared, since an amended merge of main may have a newer main as its second (D-894-1). Whoever pushed the remote head, the push writes one commit with the head's tree, message and author and the remote head then the head as its parents, pushes it as a fast-forward and records it with `push.rebuilt` as above. Nothing is force-pushed |
 | Someone else pushed | The remote head is not the one this ticket last pushed and not beside the head: the ticket parks `head_moved`, as today, and its `seen` names both commits |
 | A ticket already stranded | `yard unpark` with no ruling. The next push step rebuilds the head; no role runs git (t-233) |
 
@@ -292,13 +293,13 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 
 ### 3a. A ruling on a failed check or a merge conflict
 
-`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
+`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The rule: an unpark that carries a ruling always starts a model job that receives it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
 
 | Park | What a ruling starts |
 |---|---|
 | `job_failed` at the check step, where the local check ran and failed: a repair that changed nothing, or a rerun that failed again after a plain unpark | The check repair, on the job that made the head, with the failed check's log. A rerun that failed again names its own log, so a ruling after it repairs the newest failure |
-| `job_failed` at the check step, where the check was lost, timed out or never ran (no failed log) | The check runs again, as a plain unpark does: there is nothing for a repair to read |
-| `merge_conflict`, past the claim | Current main is merged on top of the branch as it stands, an earlier repaired merge included. No reset: a pushed merge is never rewritten or force-pushed. A conflict starts the merge repair; a clean merge starts no repair and goes to the check |
+| `job_failed` at the check step with no failure recorded: the check failed again after its repair, or timed out or ran to no result | The check repair, on the job that made the head, with the park's log. A ruling is never spent on a job with no prompt, so it never reruns the check bare (t-912). A `yard ticket place` at the job's node before the ruled unpark starts the same job |
+| `merge_conflict`, past the claim | Current main is merged on top of the branch as it stands, an earlier repaired merge included. No reset: a pushed merge is never rewritten or force-pushed. A conflict starts the merge repair; a clean merge starts no repair and goes to the check. A conflict only in `generated` files, whose regenerate command already failed, goes to a fix job with the ruling, the generated paths and the park naming the failed command, not to the command again (t-912) |
 | `merge_conflict` at the claim | As a plain unpark: nothing of the ticket is in the worktree, so the claim's merge is tried again |
 
 When the merge finds current main already in the branch (nothing to merge), the ruling still reaches a repair:
@@ -376,7 +377,7 @@ Where roles share `yardd`'s account. A role's session that runs under `yardd`'s 
 
 | Field | Meaning |
 |---|---|
-| `parks[]` | Per reason, most first: `{reason, count, median_secs, p90_secs, repeat_share}`. Every park that began in the window, on a merged ticket or not (by park time, as `description_notes`). A park runs from the `parked` record that stops the ticket to its `unparked`, `close.requested` or the `after_merge.done` that closes it (a ticket may close while parked); a repeated `parked` record while it is already parked is the same park. A `spend.stopped` begins no park here: it is a brake, and `unassisted` counts it. An open park is counted and runs to now. A repeat is a park whose ticket has an earlier, ended park with the same reason, at any time; `repeat_share` is repeats over count, in whole percent as `by_cause`. Durations are whole seconds, nearest rank |
+| `parks[]` | Per reason, most first: `{reason, count, median_secs, p90_secs, repeat_share, total_secs}`. Every park that began in the window, on a merged ticket or not (by park time, as `description_notes`). A park runs from the `parked` record that stops the ticket to its `unparked`, `close.requested` or the `after_merge.done` that closes it (a ticket may close while parked); a repeated `parked` record while it is already parked is the same park. A `spend.stopped` begins no park here: it is a brake, and `unassisted` counts it. An open park is counted and runs to now. A repeat is a park whose ticket has an earlier, ended park with the same reason, at any time; `repeat_share` is repeats over count, in whole percent as `by_cause`. Durations are whole seconds, nearest rank; `total_secs` is their sum |
 | `park_moves[]` | Per reason and pair of roles: how often `yard park move` sent it from the first to the second. A reason that mostly moves gets a new default taker |
 | `waits[]` | Per condition, longest open first: `{condition, opened, open_secs, peak_tickets}`: times opened, total time open in whole seconds, most tickets held at once. A span counts in the window it opened in, whole: its full time open and its own peak, even past the window's end. A span that opened before the window does not count, and nothing is clipped, so a peak is never one from before the window |
 | `waits_from` | Where the wait record starts for this window: the latest of the window's start, the time `condition_spans` was added and the time the daily delete last cut at. Time before it is not counted |
@@ -430,20 +431,20 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 |---|---|
 | spec.md glossary | Remove "lane agent" |
 | spec.md 4.4, "Leaving the common path" | Replace "Any other park gets a lane agent ..." with: every park has one taker, a role (this document); a condition that clears by itself is a wait |
-| contracts.md Events, `parked` | Adds `for` |
-| contracts.md Events | New `park.moved` (`from`, `to`, `by`) |
+| `src/conductor/event.rs`, `parked` | Adds `for` |
+| `src/conductor/event.rs` | New `park.moved` (`from`, `to`, `by`) |
 | contracts.md Board | New post kind `park`, written only by `yardd`, from `yardd` to the taker, and a topic root beside `question` and `note`. `yardd`, its author, closes the topic on `unparked`, `close.requested` or `park.moved`. The two-party rules are unchanged |
 | contracts.md Service | Wait conditions, their alert and clearing note, `[waits] alert_after_minutes` and `ci_minutes`; `[parks] stale_hours` and `absent_minutes` |
-| contracts.md Events, reasons | Adds `environment`, `denied` |
+| contracts.md, the `reason` values | Adds `environment`, `denied` |
 | contracts.md Jobs | A job's result may carry `blocked` (`kind`, `text`, `command`) |
 | contracts.md Conductor | After every job the work is saved to `refs/yard/wip/<branch>`, and the branch is pushed at the push step only; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
 | contracts.md CLI | `yard note`; `yard ticket mark` and `yard ticket block` exist |
-| contracts.md Events | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
+| `src/conductor/event.rs` | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
 | worker.md section 5 | A ticket runs on the host its newest `placed` or `placement.moved` names |
 | briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
 | console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
-| contracts.md Events, `push.held` | Adds `remote` |
-| contracts.md Events, `worktree.rerooted`, `after_merge.save_unused`, `after_merge.branch_deleted` | A reroot from a save leaves the worktree clean and the next author job lays the save over; an unused save is noted with the branch's delete (D-747-1) |
+| `src/conductor/event.rs`, `push.held` | Adds `remote` |
+| `src/conductor/event.rs`, `worktree.rerooted`, `after_merge.save_unused`, `after_merge.branch_deleted` | A reroot from a save leaves the worktree clean and the next author job lays the save over; an unused save is noted with the branch's delete (D-747-1) |
 | contracts.md CLI | `yard park bundle <ticket> --out <file>` |
 | contracts.md Conductor | `yard unpark --ruling` on a `workflow_edit` park with nothing pushed starts a fix job; a close whose saved commit changes a workflow parks `workflow_edit` |
 | identities.md section 5, the `workflows` permission | Points here for the two cases |

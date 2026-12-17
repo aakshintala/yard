@@ -41,7 +41,6 @@ main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 system "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 - "System" 316 42 50 21 bg=#e0e0e0 ink=#202020
 - "running" 374 42 47 20 bg=#e0e0e0 ink=#606060
-- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 6 things to watch." 358 15 806 21 cut by the top
 - "✓" 338 53 10 12 cut by the top
@@ -117,6 +116,6 @@ system-list "" 300 76 900 724 bg=#e0e0e0 ink=#202020
 - "74% left" 436 770 64 12 bg=#e0e0e0 ink=#202020
 - "lasts, 70% to spare" 680 770 99 12 bg=#e0e0e0 ink=#606060
 - "resets in 3 h" 789 770 64 12 bg=#e0e0e0 ink=#606060
-- "Muse" 336 794 90 20 bg=#e0e0e0 ink=#202020
-- "88% left" 436 798 64 12 bg=#e0e0e0 ink=#80a0a0
-- "resets Dec 14" 510 798 70 12 bg=#e0e0e0 ink=#e0e0e0
+- "Muse" 336 794 90 20 cut by the foot ink=#1a1c1fff
+- "88% left" 436 798 64 12 cut by the foot ink=#1a1c1fff
+- "resets Dec 14" 510 798 70 12 cut by the foot ink=#606369ff

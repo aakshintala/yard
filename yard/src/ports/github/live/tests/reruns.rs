@@ -587,3 +587,81 @@ fn commit_runs_reads_every_page() {
     );
     assert_eq!(last.conclusion.as_deref(), Some("failure"));
 }
+
+fn run_read(status: u16, body: &str) -> Reply {
+    reply("GET /repos/example/widgets/actions/runs/7", status, body)
+}
+
+fn cancel_run_7(stub: &Stub, test: &str) -> Result<RunAttempt, PortError> {
+    let h = harness(stub, test);
+    h.github.cancel_run(REPO, RunAttempt { run: 7, attempt: 1 })
+}
+
+#[test]
+fn a_cancel_answers_the_attempt_the_run_reports_after_it() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "POST /repos/example/widgets/actions/runs/7/cancel",
+            202,
+            "{}",
+        ),
+        run_read(200, r#"{"id": 7, "workflow_id": 1, "run_attempt": 2}"#),
+    ]);
+    let cancelled = cancel_run_7(&stub, "cancel-attempt").unwrap();
+    assert_eq!(cancelled, RunAttempt { run: 7, attempt: 2 });
+}
+
+#[test]
+fn a_cancel_whose_attempt_cannot_be_read_back_is_unconfirmed() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            "POST /repos/example/widgets/actions/runs/7/cancel",
+            202,
+            "{}",
+        ),
+        run_read(500, "{}"),
+        run_read(500, "{}"),
+        run_read(200, r#"{"id": 7, "workflow_id": 1}"#),
+    ]);
+    let error = cancel_run_7(&stub, "cancel-unread").unwrap_err();
+    assert!(
+        crate::ports::github::live::is_cancel_unconfirmed(&error),
+        "{error:?}"
+    );
+}
+
+/// A pending Actions job whose run finished cancelled fails, and its
+/// conclusion says `cancelled`, not the job's own null (t-913).
+#[test]
+fn a_pending_job_of_a_run_that_finished_cancelled_carries_that_conclusion() {
+    let runs = r#"{"total_count": 1, "check_runs": [
+        {"id": 71, "name": "a", "status": "in_progress", "conclusion": null,
+         "app": {"slug": "github-actions"}}]}"#;
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        runs.to_string(),
+        statuses(&[]),
+    ));
+    script.extend([
+        reply(
+            "GET /repos/example/widgets/actions/jobs/71",
+            200,
+            r#"{"id": 71, "run_id": 9, "run_attempt": 2}"#,
+        ),
+        reply(
+            "GET /repos/example/widgets/actions/runs/9",
+            200,
+            r#"{"id": 9, "run_attempt": 2, "status": "completed", "conclusion": "cancelled"}"#,
+        ),
+    ]);
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-cancelled-run");
+    let checks = h.github.fetch_pr(REPO, PrNumber(7)).unwrap().checks;
+    assert_eq!(checks[0].state, CheckState::Failed);
+    assert_eq!(checks[0].conclusion.as_deref(), Some("cancelled"));
+}

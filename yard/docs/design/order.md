@@ -38,11 +38,12 @@ Setting it:
 
 The dispatcher takes the ready tickets of each repo in this order:
 
-1. Effective priority `urgent` first. Among `urgent` tickets, the time `urgent` was set, earliest first. A ticket that inherits `urgent` takes the time of the ticket it inherits from, the earliest when there are several. So two tickets marked one after the other start in the order they were marked, whatever their ids, and whatever their milestones. While a repo's main is red, a ticket marked as its fix (section 4) comes before every other urgent ticket, and two marked tickets come in the order each mark was set.
-2. Started before unstarted. A ticket is started once its build has finished: it has a `build.done` event. A started ticket of effective priority `urgent` or `normal` goes before an unstarted one.
-3. Effective milestone: the rank of the ticket's milestone in the store's `milestones` table, per repo (console-api.md (Milestones); `yard milestone rank`, `yard milestone list`). A ticket with no milestone comes after every ranked one. A milestone a ticket names for the first time is ranked last. A new rank applies at the next tick and stops no running ticket.
-4. Effective priority `normal`, then `low`.
-5. Id, lowest first.
+1. While a repo's main is red, a ticket marked as its fix (section 4) first, before every other ticket, urgent ones included; two marked tickets come in the order each mark was set. This is a plain rule with no setting (DECISION-t-863-1; it replaces the `main_fix_first` key t-658 proposed).
+2. Effective priority `urgent`. Among `urgent` tickets, the time `urgent` was set, earliest first. A ticket that inherits `urgent` takes the time of the ticket it inherits from, the earliest when there are several. So two tickets marked one after the other start in the order they were marked, whatever their ids, and whatever their milestones.
+3. Started before unstarted. A ticket is started once its build has finished: it has a `build.done` event. A started ticket of effective priority `urgent` or `normal` goes before an unstarted one.
+4. Effective milestone: the rank of the ticket's milestone in the store's `milestones` table, per repo (console-api.md (Milestones); `yard milestone rank`, `yard milestone list`). A ticket with no milestone comes after every ranked one. A milestone a ticket names for the first time is ranked last. A new rank applies at the next tick and stops no running ticket.
+5. Effective priority `normal`, then `low`.
+6. Id, lowest first.
 
 A started `normal` ticket therefore goes before an unstarted ticket of the same priority in an earlier milestone. Priority and urgency still beat it. Within the started and the unstarted, milestone order holds.
 
@@ -63,21 +64,22 @@ Example: t-59 (normal) is ready. t-132 (urgent) waits on t-140 (normal), which i
 What the order does not touch:
 
 - A running ticket is never stopped or held for another. Once a ticket holds a claim it keeps its lane, its place at a build slot, its model entries and its turn to merge, whatever starts after it.
+- One exception, for a ticket that is not running (ci-throughput.md section 6). When a red main's fix cannot start because no host that can run it has a free lane, yardd parks one ticket on such a host with reason `evicted` to free a lane: a ticket in `wait_ci` with no job running, the last of them in this order, never another `fixes_main` ticket. It keeps its claim, takes no lane while parked, and is unparked when a lane frees on that host or when the fix merges or closes. The park records `ticket.evicted` {`by`, `for`}. A running ticket is never evicted.
 - Pause holds every ticket. A red main holds the merges of its repo, but the one of section 4, unless the repo sets `red_main_holds_merges = false`; it holds no start.
 - A hold (move.md section 3) and a blocker keep a ticket off the ready list. Priority orders the list; it puts nothing on it.
 - Placement. A ticket still starts only on a connected host that serves its repo and has a free lane (worker.md section 6). The first ticket in order that can be placed on a host with a free lane takes it; a ticket that cannot be placed does not keep those behind it from starting.
-- Model quota and merges are not ordered by priority. Build slots are not either, with two exceptions: a red main's fix (section 4, The fix of a red main goes first for a build slot), and a started ticket's build, which goes ahead of an unstarted ticket's (worker.md section 6, Slot order), so work with an open PR finishes before new work takes the slots.
+- Model quota, CI runners and merges are not ordered by priority. Build slots are not either, with two exceptions: a red main's fix (section 4, The fix of a red main goes first for a build slot, which also goes first at a CI runner), and a started ticket's build, which goes ahead of an unstarted ticket's (worker.md section 6, Slot order), so work with an open PR finishes before new work takes the slots.
 
 There is no ageing: a `low` ticket, or a `normal` one with no milestone, can wait as long as work ahead of it keeps arriving.
 
 ### Open pull requests limit new starts
 
-No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count.
+No unstarted ticket of a repo starts while the repo's open ticket pull requests number at least its lane count. The lane count is the sum of the lane caps of the connected hosts that serve the repo, read at each tick, so a drained, disconnected or cut host lowers it at once. An open ticket pull request is an open pull request of an open ticket of the repo, from yard's own record of the ticket's PR; a pull request no ticket owns (a docs PR, one opened by hand) does not count. A pull request yard has seen closed without merging (the ticket's latest park or unpark is a `pr_closed` park) does not count until an unpark says it was reopened.
 
 A parked ticket gives up its lane and keeps its pull request open, so the lane caps alone do not bound open pull requests. This limit does.
 
 - Started tickets are not held: they already have their pull request, and finishing them is what lowers the count.
-- While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held.
+- While its repo's main is red, a ticket marked `fixes_main` (section 4) is not held. A red release run does not make main red: it lifts no limit (section 4 lets it past a lane cap only).
 - A held ticket waits with `open_prs` (worker.md section 6b), its `detail` the count and the limit. It keeps its place in the order.
 - `yard status` shows `open PRs: <n> of <limit>` for each repo.
 
@@ -159,6 +161,8 @@ While a ticket carries `fixes_main` and its repo's main is red (as this section 
 
 - A build of the ticket (a check, or a lane's `yard slot run`) takes the next free build slot of its host ahead of every waiting build without the mark, merge checks included, on any host it fits. A build without the mark that would fit waits with `build_slot` cause `main_fix` while such a fix waits and would fit too. A fix the host does not fit (its repo's ceiling, memory, disk) holds nobody back. The fix goes ahead of a waiting merge check too; a merge check goes ahead of every other build and check (worker.md section 6, Slot order). Whether a waiting build is a fix is read again while it waits, about once a second: a mark cleared or a green main puts it back in the plain order, and a mark set since takes it to the front. No other ticket's build slot is ordered by priority (section 3).
 - It gets one review round: review-rounds.md section 1d (One review round for the fix of a red main). Only findings marked `blocks_main` go to a fix; the rest become follow-up tickets.
+
+- Its CI goes ahead of other PRs' runs (ci-throughput.md section 6). When one of its required checks has been queued for a runner for more than `[repos.<name>] fix_cancel_after_secs` (default 60) on its head, yard cancels other tickets' runs to free runners, least finished first, as many as the fix's queued checks need. It never cancels a run past `fix_cancel_max_fraction` (default 0.5) of its workflow's median, a run whose workflow has no median yet, a run of another `fixes_main` ticket, or a run that is no ticket's (main's own included). Each cancel records `ci.cancelled_for_fix` {`run`, `attempt`, `for`} on the ticket whose run it was. A cancelled run gives no verdict: no fix round, no rerun count, no `ci_failed`; the ticket waits on it as on a rerun's old attempt. That ticket's own pass asks GitHub to run it again once the fix's queued checks have all started, or the fix closes or stops being one, and records `ci.requeued` {`run`, `attempt`, `for`}.
 
 When main is green or the mark is cleared, the ticket's builds wait in the plain order again and its findings take the normal rounds. The PR still passes the required `check`; nothing here skips CI.
 
@@ -291,7 +295,7 @@ Two larger designs were weighed and left until the data asks for them:
 | contracts.md Store | Waiting cause `release_red` on reason `merge`; condition `release:<repo>` |
 | contracts.md Service | A red main holds merges and no start, unless the repo's `red_main_holds_merges` is `false`; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Service | A red release run holds a repo's merges until a later counting run passes; a `fixes_main` ticket merges through it; the read and its limits |
-| contracts.md Events | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
+| `src/conductor/event.rs` | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones` (read once, to seed the `milestones` table); `[repos."<owner>/<name>"] red_main_holds_merges`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels`; `[repos."<owner>/<name>".release_hold]` `workflow`, `events`, `jobs` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |

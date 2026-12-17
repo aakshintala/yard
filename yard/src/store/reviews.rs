@@ -1,4 +1,12 @@
 //! Reviews and their findings.
+//!
+//! Holds: Reviews and findings. A finding's severity (`findings.severity`,
+//! migration `202612131500_finding_severity`: `blocks`, `note`, or NULL on a
+//! finding from before it, read as `blocks`) and a review's notes are in
+//! `src/store/severity.rs`; the conductor posts the notes from
+//! `src/conductor/drive/notes.rs`.
+//!
+//! Edit it for: Review records.
 
 use rusqlite::params;
 use serde::{Deserialize, Serialize};

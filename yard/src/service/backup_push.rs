@@ -7,6 +7,12 @@
 //! Sunday, UTC, in `weekly/`) and the post files `files/` lacks, then its
 //! `daily/` and `weekly/` are pruned. Each records one `backup_pushed`
 //! event, which [`nightly`] and [`trouble`] read for `GET /api/system`.
+//!
+//! Holds: The off-host push of a copy to each `backup_push` destination with
+//! `rsync` or `rclone`, which destinations are due, and the nightly row and
+//! trouble read from `backup_pushed` events.
+//!
+//! Edit it for: Destinations, the push's layout and pruning, its deadline.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};

@@ -1,8 +1,7 @@
 channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Flaky tests" 79 8 164 21 bg=#e0e0e0 ink=#202020
-channel-counts "3 threads" 79 29 164 12 bg=#e0e0e0 ink=#808080
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Flaky tests" 68 8 175 21 bg=#e0e0e0 ink=#202020
+channel-counts "3 threads" 68 29 175 12 bg=#e0e0e0 ink=#808080
 - "Show in sidebar" 263 14 99 20 bg=#e0e0e0 ink=#202020
 channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
 - "2 Dec" 180 419 30 12 bg=#e0e0e0 ink=#808080

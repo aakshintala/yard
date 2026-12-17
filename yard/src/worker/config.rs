@@ -318,6 +318,7 @@ impl WorkerConfig {
             check_timeout: Duration::ZERO,
             base_timeout: Duration::ZERO,
             failed_test_pattern: None,
+            passed_test_pattern: None,
             running_test_pattern: None,
             test_report: None,
             job_timeout: None,

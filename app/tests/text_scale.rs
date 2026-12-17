@@ -85,11 +85,15 @@ fn the_flag_sets_the_size_each_control_is_named_and_none_runs_past_the_window() 
         }
         heights.push(height_of(&tree, "Yard"));
     }
+    // The binary multiplies the flag by the app's own step, the Mac's 115% (`ui::text_size::first`),
+    // and the 3.0 limit applies to the flag, not to that product: at flag 3 the heading is exactly
+    // three times as tall as at flag 1, at 3.45 in all.
     for (scale, h) in SIZES.iter().zip(&heights) {
         let grown = h / heights[0];
+        let want = f64::from(*scale) / f64::from(SIZES[0]);
         assert!(
-            (grown - f64::from(*scale)).abs() < 0.1,
-            "at {scale} the heading is {grown}× as tall: {heights:?}"
+            (grown - want).abs() < 0.1,
+            "at {scale} the heading is {grown}× as tall, not {want}×: {heights:?}"
         );
     }
     let _ = std::fs::remove_dir_all(&dir);

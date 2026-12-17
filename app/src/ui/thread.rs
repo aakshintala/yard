@@ -25,6 +25,8 @@ use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
 
 mod bar;
 mod finder;
+pub(super) mod mention;
+pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
 
@@ -35,7 +37,7 @@ pub use finder::Find;
 pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, links, mark};
+use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -70,6 +72,8 @@ pub struct Thread {
     /// posts" and "Newest" go on.
     last: Option<u64>,
     pub draft: TextEdit,
+    /// The draft's text as the last change left it, which typed Markdown is read against.
+    before: String,
     /// The files attached to the draft.
     pub files: Vec<Attached>,
     pub sending: bool,
@@ -96,12 +100,16 @@ pub struct Thread {
     more: HashSet<u64>,
     /// Cards whose detail is open.
     detail: HashSet<u64>,
+    /// Ticks whose words a long press has opened.
+    ticks: HashSet<u64>,
     /// Its rail's panel is dropped under the bar (`rail.rs`).
     rail_open: bool,
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
     quoting: Option<u64>,
+    /// The role list the Mac reply's `@` has open (`mention.rs`).
+    mention: Option<mention::Mention>,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
     /// marked, with the time its mark goes (app.md, Links in a post).
     goto: Option<u64>,
@@ -290,11 +298,10 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         }
         return;
     }
-    let draft = TextEdit::new(
-        st.prefs
-            .get::<String>(&draft_key(&origin, id))
-            .unwrap_or_default(),
-    );
+    let nav = home::nav(st).cloned();
+    let key = draft_key(&origin, id);
+    let kept = st.prefs.get::<String>(&key).unwrap_or_default();
+    let draft = mac_box::restore(st, &key, &kept, st.device.phone);
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
     // A send of this thread still on its way from another screen: Send is held until it answers.
     let sending = unsure
@@ -313,10 +320,11 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         uid: st.opened,
         title,
         read: Read::Loading,
-        nav: home::nav(st).cloned(),
         first: None,
         last: None,
+        before: draft.text.clone(),
         draft,
+        nav,
         files,
         sending,
         error: None,
@@ -331,9 +339,11 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         seen: 0,
         more: HashSet::new(),
         detail: HashSet::new(),
+        ticks: HashSet::new(),
         rail_open: false,
         find,
         quoting: None,
+        mention: None,
         goto,
         lit: None,
         cards,
@@ -705,7 +715,8 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let Some(t) = find(st, id) else {
         return;
     };
-    let draft = t.draft.text.clone();
+    let draft = rich::to_markdown(&t.draft);
+    let tags = rich::tags(&t.draft);
     let words = draft.trim().to_owned();
     let pick = t.cards.pick.clone();
     if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
@@ -766,7 +777,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
                 &sent,
                 &up.all(),
             )),
-            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting)),
+            (None, None) => Some(client::reply(fetch, &origin, id, &sent, &up.all(), quoting, &tags)),
         };
         (up, wrote)
     };
@@ -887,8 +898,9 @@ fn send_as(st: &mut State, id: u64, again: bool) {
 pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
     if let Some(t) = find(st, id) {
         let origin = t.origin.clone();
-        if t.draft.text == sent {
+        if rich::to_markdown(&t.draft) == sent {
             t.draft = TextEdit::default();
+            t.before.clear();
         }
         t.quoting = None;
         attach::sent(st, Target::Reply(id), files);
@@ -919,8 +931,13 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     }
 }
 
+/// The roles the nav names: what `@role` makes a pill of.
+pub(super) fn roles(nav: Option<&Nav>) -> Vec<String> {
+    nav.map(|n| n.roles.keys().cloned().collect()).unwrap_or_default()
+}
+
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
-fn draft(st: &mut State, id: u64) -> &mut TextEdit {
+pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
     let State {
         screens, spare, nav, ..
     } = st;
@@ -936,16 +953,30 @@ fn draft(st: &mut State, id: u64) -> &mut TextEdit {
 
 /// [`draft`] for the reply box, which wants a closure over any borrow of the state.
 fn edits(id: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
-    move |st| draft(st, id)
+    move |st| {
+        let phone = st.device.phone;
+        let edit = draft(st, id);
+        rich::ensure(edit, phone);
+        edit
+    }
 }
 
-/// Keeps the draft with the app's settings, so leaving the thread or the app does not lose it.
-fn keep_draft(st: &mut State, id: u64) {
+/// Converts what was just typed (app.md, The box on the Mac), then keeps the draft with the app's
+/// settings as the Markdown it would send, so leaving the thread or the app does not lose it.
+pub(super) fn keep_draft(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
-    let words = t.draft.text.clone();
-    let key = draft_key(&t.origin, id);
+    if t.draft.is_rich() {
+        // The `@` of the list this box opened is where a name typed from it begins.
+        let at = mention::opened_at(t);
+        mention::follow(t, &t.before.clone());
+        rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()), at);
+    }
+    t.before = t.draft.text.clone();
+    let words = rich::to_markdown(&t.draft);
+    let (key, pills) = (draft_key(&t.origin, id), rich::pills(&t.draft));
+    mac_box::keep_pills(st, &key, &words, pills);
     if words.is_empty() {
         st.unset(&key);
     } else {
@@ -1043,7 +1074,8 @@ fn marks(t: &Thread, p: &Post, shown: &str) -> Vec<(Vec<std::ops::Range<usize>>,
         .collect()
 }
 
-fn body(t: &Thread, p: &Post, k: &Kit) -> El {
+/// The post's text, and whether its tick went after its last word.
+fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
     let open = t.more.contains(&p.id);
     let shown = match cut(&p.text) {
         Some(head) if !open => head,
@@ -1053,11 +1085,16 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         Read::Ready(r) => r.ticket_repo.as_deref(),
         _ => None,
     };
-    let shown = links::link(
-        shown,
-        &links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref()),
-    );
-    let markdown = Markdown::new(&shown)
+    let known = links::Known::of(t.nav.as_ref(), ticket_repo, p.repo.as_deref());
+    let shown = links::link(shown, &known);
+    let ticked = (tick::carries(p) && !image::has_tile(&p.files))
+        .then(|| tick::after_last_word(&shown))
+        .flatten();
+    let (shown, ticked) = match ticked {
+        Some((s, mark)) => (s, Some(mark)),
+        None => (shown, None),
+    };
+    let mut markdown = Markdown::new(&shown)
         .highlights(marks(t, p, &shown))
         .scroll_wide(true)
         .html_as_text(true)
@@ -1065,7 +1102,11 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         .missing_image(MissingImage::AltText)
         .selectable(true)
         .on_link_tx(links::press)
-        .build(k);
+        .link_pill(links::pill);
+    if let Some(mark) = ticked {
+        markdown = tick::hook(markdown, t, p, k, mark);
+    }
+    let markdown = markdown.build(k);
     let mut out = col()
         .w_full()
         .min_w(0.0)
@@ -1086,11 +1127,15 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
         let open = t.detail.contains(&p.id);
         out = out.child(
             row().child(
-                Button::new(if open { "Hide the detail" } else { "Show the detail" })
-                    .variant(ButtonVariant::Ghost)
-                    .on_press(toggle(|t| &mut t.detail, t.id, p.id))
-                    .build(k)
-                    .key(format!("show-detail-{}", p.id)),
+                super::wrapping(
+                    (if open { "Hide the detail" } else { "Show the detail" }).to_owned(),
+                    k,
+                    |b| {
+                        b.variant(ButtonVariant::Ghost)
+                            .on_press(toggle(|t| &mut t.detail, t.id, p.id))
+                    },
+                )
+                .key(format!("show-detail-{}", p.id)),
             ),
         );
         if open {
@@ -1103,35 +1148,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> El {
             );
         }
     }
-    out
+    (out, ticked.is_some())
 }
 
-/// The tick on the owner's post: grey once stored, filled blue once every role that owes has
-/// picked it up, and named in words either way.
-fn tick_mark(p: &Post, k: &Kit) -> El {
-    let label = if p.picked_up.is_empty() {
-        "Sent".to_owned()
-    } else {
-        p.picked_up
-            .iter()
-            .map(|u| format!("Picked up by {}, {}", home::name(&u.role), hm(u.at)))
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    let mark = if p.picked_up_by_all {
-        el().w(14.0)
-            .h(14.0)
-            .radius(7.0)
-            .fill(k.c.info.icon)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.white))
-    } else {
-        el().w(14.0)
-            .h(14.0)
-            .center()
-            .child(text("✓").font(k.ty.text_xsmall).color(k.c.text_faint))
-    };
-    mark.key(format!("tick-{}", p.id)).role("image").label(label)
+/// The tick on a folded question card, in place of the plain check: the owner's answer's tick,
+/// the same bare check as under a post (`tick.rs`).
+pub(super) fn tick_mark(t: &Thread, p: &Post, k: &Kit) -> El {
+    tick::glyph(t, p, k)
 }
 
 /// One post: the writer's mark, name and time over the text, or the text alone when it follows
@@ -1148,7 +1171,6 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                 .align(Align::Center),
         );
     }
-    let owner = p.sender == "owner";
     let mut out = row().key(key).w_full().gap(10.0).pt(if grouped { 2.0 } else { 10.0 });
     let side = el().w(28.0);
     out = match grouped {
@@ -1176,14 +1198,14 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
                     .color(k.c.text_base),
             )
             .child(text(hm(p.at)).font(k.ty.small).color(k.c.text_faint));
-        if owner {
-            head = head.child(tick_mark(p, k));
+        if let Some(dismiss) = super::owner_cards::header(t, p, k) {
+            head = head.w_full().child(el().grow(1.0)).child(dismiss);
         }
         main = main.child(head);
     }
-    let mut said = match (&t.read, &p.question, &p.permission) {
-        (Read::Ready(thread), Some(q), _) => cards::question(t, thread, p, q, k),
-        (_, None, Some(perm)) => cards::permission(t, p, perm, k),
+    let (mut said, ticked) = match (&t.read, &p.question, &p.permission) {
+        (Read::Ready(thread), Some(q), _) => (cards::question(t, thread, p, q, k), false),
+        (_, None, Some(perm)) => (cards::permission(t, p, perm, k), false),
         _ => body(t, p, k),
     };
     if let Some(c) = super::owner_cards::controls(t, p, k) {
@@ -1192,11 +1214,10 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if let Some(files) = image::on_post(&t.origin, &p.files, k) {
         said = said.child(files);
     }
-    let mut text_row = row().w_full().gap(6.0).child(said.grow(1.0));
-    if grouped && owner {
-        text_row = text_row.child(tick_mark(p, k));
+    if tick::carries(p) && !ticked {
+        said = said.child(tick::own_line(t, p, k));
     }
-    post_link::dress(t, p.id, out.child(main.child(text_row)), k)
+    post_link::dress(t, p.id, out.child(main.child(said.children(tick::saids(t, p, k)))), k)
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.
@@ -1304,13 +1325,13 @@ fn top(thread: Option<&client::Thread>, k: &Kit) -> El {
     out
 }
 
-/// The reply box: two lines growing to eight, and Send. Return sends on a hardware keyboard and
+/// The reply box: two lines growing with its text, and Send. Return sends on a hardware keyboard and
 /// makes a new line on a touch one, where Send sends.
 fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     let id = t.id;
     let to = Target::Reply(id);
     let field = TextArea::new(&t.draft)
-        .auto_grow(2, 8)
+        .auto_grow(2, 64)
         .width(None)
         .placeholder(bar::placeholder(t, device.phone))
         .label("Reply")
@@ -1319,11 +1340,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
         .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
-            attach::paste(st, to, c, tx)
+            mac_box::paste(st, to, c) || attach::paste(st, to, c, tx)
         });
     let field = match device.phone {
         true => super::phone_box::area(field, to, device),
-        false => field,
+        false => mac_box::area(field, to, 2, device),
     };
     let field = field.build(k).key("reply");
     let mut out = col()
@@ -1355,6 +1376,9 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
     if let Some(line) = quoted(t, k) {
         out = out.child(line);
     }
+    if !device.phone {
+        out = out.children(mention::panel(t, k));
+    }
     let chips = attach::chips(&t.files, to, t.sending, k);
     let empty = t.draft.text.trim().is_empty() && t.files.is_empty();
     // A picked option makes Send send the answer, with the draft as its note.
@@ -1364,12 +1388,27 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         return out.child(super::phone_box::reply(t, field, chips, (ready, label), device, k));
     }
     out = out.children(chips);
-    let send = Button::new(label)
-        .disabled(!ready)
-        .on_press(move |st: &mut State| send(st, id))
-        .build(k)
-        .key("send");
-    out.child(super::compose::line(attach::button(to, t.sending, k), field, send, k))
+    let send = if t.cards.pick.is_some() {
+        Button::new(label)
+            .disabled(!ready)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send")
+    } else {
+        super::icons::send("Send")
+            .disabled(!ready)
+            .on_press(move |st: &mut State| send(st, id))
+            .build(k)
+            .key("send")
+    };
+    let parts = mac_box::Parts {
+        to,
+        edit: &t.draft,
+        field,
+        send,
+        sending: t.sending,
+    };
+    out.child(mac_box::view(parts, device, k))
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
@@ -1458,7 +1497,7 @@ pub(crate) mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
+        KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect, runtime,
         texts, until,
     };
 
@@ -1770,6 +1809,7 @@ pub(crate) mod tests {
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
         let mut rt = opened(&fake, PHONE, 10);
         type_reply(&mut rt, "Yes");
+        assert!(has(&rt, "send"));
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| !t.sending && t.draft.text.is_empty()));
         let written = fake.written();
@@ -1851,7 +1891,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         type_reply(&mut rt, "Yes");
         rt.click("send");
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.is_none()));
@@ -1938,7 +1978,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         rt.update(|st, _| {
             set_draft(st, "Yes");
             send(st, 10);
@@ -1980,7 +2020,7 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         send_and_reopen(&mut rt);
         rt.frame(1.0 / 60.0);
         assert!(send_disabled(&mut rt), "Send is held");
@@ -2059,7 +2099,7 @@ pub(crate) mod tests {
         until(&mut rt, |st| shown(st).is_some_and(|t| t.idle()));
         // A reply the console stored without answering is read back from memory, not sent again.
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_post("Yes", crate::ui_tests::NOW + 1000));
         rt.update(|st, _| {
             set_draft(st, "Yes");
             send(st, 10);
@@ -2440,19 +2480,31 @@ pub(crate) mod tests {
         );
     }
 
-    #[test]
-    fn the_reply_box_grows_to_eight_lines() {
+    /// The reply's height with `n` lines in it, in a window of `size`.
+    fn reply_height(size: (f32, f32), n: usize) -> f32 {
         let fake = Arc::new(Fake::console());
-        let mut rt = opened(&fake, crate::ui_tests::MAC, 10);
-        let one = rect(&rt, "reply")[3];
-        rt.update(|st, _| {
+        let mut rt = opened(&fake, size, 10);
+        rt.update(move |st, _| {
             if let Screen::Thread(t) = st.top_mut() {
-                t.draft = TextEdit::new("line\n".repeat(20));
+                t.draft = TextEdit::new("line\n".repeat(n));
             }
         });
-        rt.frame(1.0 / 60.0);
-        let tall = rect(&rt, "reply")[3];
-        assert!(tall > one * 2.5 && tall < one * 6.0, "{one} then {tall}");
+        (0..90).map(|_| rt.frame(1.0 / 60.0)).for_each(drop);
+        rect(&rt, "reply")[3]
+    }
+
+    #[test]
+    fn the_reply_box_grows_to_forty_percent_of_the_window_then_scrolls() {
+        let (h, tall_h) = (MAC.1, 1400.0);
+        let eight = reply_height(MAC, 8);
+        let twenty = reply_height(MAC, 20);
+        let sixty = reply_height(MAC, 60);
+        // Past eight lines it still grows, to the share of the window's height and no further.
+        assert!(twenty > eight + 20.0, "{eight} then {twenty}");
+        assert!(sixty <= h * 0.4 + 0.5 && sixty > h * 0.4 - 20.0, "{sixty}");
+        // A taller window lets it grow taller.
+        let taller = reply_height((MAC.0, tall_h), 60);
+        assert!(taller <= tall_h * 0.4 + 0.5 && taller > sixty + 100.0, "{taller}");
     }
 
     #[test]
@@ -2685,7 +2737,7 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         type_reply(&mut rt, "Yes");
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", after);
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", after);
         rt.click("send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_none_or(|u| u.check != Check::Reading))
@@ -2885,6 +2937,7 @@ pub(crate) mod tests {
         until(&mut rt, |_| image::full_failed(KEPT, 12));
         assert!(has(&rt, "image-failed"), "the screen says so");
         assert!(!has(&rt, "image-loading"));
+        crate::ui::icons::assert_glyph(&rt, "image-retry", "Retry");
         fake.file(12, &png(100, 100));
         rt.click("image-retry");
         until(&mut rt, |_| image::full_loaded(KEPT, 12));
@@ -2906,7 +2959,7 @@ pub(crate) mod tests {
         paste_image(&mut rt);
         type_reply(&mut rt, "Yes");
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", with_owner_files("Yes", None));
+        fake.after_write("POST /api/topics/10/reply", "/api/topics/10", with_owner_files("Yes", None));
         rt.click("send");
         until(&mut rt, |st| {
             shown(st).is_some_and(|t| t.idle() && !t.sending && t.unsure.as_ref().is_some_and(|u| u.check == Check::Missing))

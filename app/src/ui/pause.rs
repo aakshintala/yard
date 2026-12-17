@@ -18,16 +18,14 @@ const MOST: usize = 200;
 
 /// The ⋯ button that opens the head's menu.
 pub(super) fn trigger(s: &system::System, k: &Kit) -> El {
-    let button = Button::new("⋯")
-        .variant(ButtonVariant::Ghost)
+    let button = super::icons::glyph(&super::icons::MORE, "More")
         .on_press(|st: &mut State| {
             if let Some(s) = find(st) {
                 s.menu = !s.menu;
             }
         })
         .build(k)
-        .key("system-more")
-        .label("More");
+        .key("system-more");
     Menu::new("system-menu")
         .trigger(button)
         .open(s.menu)
