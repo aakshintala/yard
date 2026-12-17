@@ -202,12 +202,6 @@ pub struct State {
     pub tried: u32,
     /// Bumped by each thread opened: tells one screen of a thread from the next of the same one.
     opened: u64,
-    /// The answer to a Needs you dismiss whose screen closed before it landed: the next Needs you
-    /// opened shows it (`owner_cards::dismiss_needs`).
-    needs_said: Option<String>,
-    /// A Needs you dismiss is out: a Needs you opened meanwhile begins as sending, and takes its
-    /// answer when it lands.
-    needs_out: bool,
     /// When an open thread reads again by itself: every [`thread::EVERY`] seconds.
     thread_due: Option<f64>,
     /// What an edit lands in when its thread has closed under it.
@@ -226,6 +220,10 @@ pub struct State {
     pub(crate) enrol: enrol::Enrol,
     /// What a gesture lands in when its image has closed under it.
     spare_zoom: StageZoom,
+    /// The swipe Needs you's rows bind to while no Needs you is drawn.
+    spare_swipe: rune_kit::SwipeState<u64>,
+    /// Needs you's Dismiss writes: kept here so a write outlives the screen that sent it.
+    dismissals: needs::Writes,
     /// Where files attached to drafts are copied between launches.
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
@@ -319,6 +317,8 @@ impl State {
             keep_session: true,
             measure: None,
             spare_zoom: StageZoom::default(),
+            spare_swipe: Default::default(),
+            dismissals: Default::default(),
             asked: HashSet::new(),
             #[cfg(test)]
             tried: 0,
@@ -345,8 +345,6 @@ impl State {
             post_menu: None,
             due: None,
             opened: 0,
-            needs_said: None,
-            needs_out: false,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
@@ -471,14 +469,7 @@ fn thread(screen: &Screen) -> bool {
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
-pub fn open_place(st: &mut State, mut screen: Screen) {
-    if let Screen::Needs(n) = &mut screen {
-        n.dismiss.line = st.needs_said.take().or(n.dismiss.line.take());
-        if st.needs_out {
-            n.dismiss.sending = true;
-            n.dismiss.line = Some("Sending".into());
-        }
-    }
+pub fn open_place(st: &mut State, screen: Screen) {
     if st.depth() == 1 {
         return push(st, screen);
     }
@@ -524,6 +515,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
     changed |= search::tick(st, now, tx);
+    changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
     if home::pulled(st) {
@@ -852,7 +844,7 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
     // 2026-12-08 (21)); it stays while the screens slide.
     // While iPhone's box is focused, the bar is hidden and the stack takes its room; the tree
     // keeps its shape so the box keeps its focus (app.md, The box on iPhone).
-    let bar = bar::view(st, k);
+    let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
     let hidden = bar.is_some() && phone_box::hides_bar(st);
     match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the

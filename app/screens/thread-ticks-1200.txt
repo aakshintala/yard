@@ -39,9 +39,9 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 309 21 bg=#e0e0e0 ink=#202020
-dismiss-alerts "" 633 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
-- "Dismiss alerts" 645 42 87 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 42 357 21 bg=#e0e0e0 ink=#202020
+needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
 needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 84 428 20 bg=#e0e0e0 ink=#202020
 - "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 320 20 bg=#e0e0e0 ink=#202020
@@ -50,11 +50,11 @@ needs-recorded "" 300 76 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role r
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 323 20 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 192 323 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 683 181 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 234 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 242 234 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 594 231 61 12 bg=#e0e0e0 ink=#808080
-dismiss-215 "" 672 225 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 684 227 48 20 bg=#e0e0e0 ink=#202020
+- "Dismiss" 701 231 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 212 460 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 220 323 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 242 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 231 61 12 bg=#e0e0e0 ink=#808080
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020

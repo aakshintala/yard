@@ -188,7 +188,7 @@ pub fn settings(config: &Config, shared: &Shared) -> (Value, String) {
     (json!({"hosts": hosts}), lines.join("\n"))
 }
 
-/// The build and protocol a host's worker runs (t-719): yardd's own for a
+/// The build a host's worker runs (t-719): yardd's own for a
 /// host inside it; for a worker host, what its last `register` in this run
 /// named, with why yardd refused it, if it did. `None` before any.
 pub(super) fn worker_of(
@@ -196,12 +196,11 @@ pub(super) fn worker_of(
     name: &str,
     in_process: bool,
 ) -> Option<crate::ports::job_runner::remote::WorkerSent> {
-    use crate::worker::protocol::{BUILD, PROTOCOL, VERSION};
+    use crate::worker::protocol::{BUILD, VERSION};
     match in_process {
         true => Some(crate::ports::job_runner::remote::WorkerSent {
             version: VERSION.to_string(),
             build: Some(BUILD.to_string()),
-            protocol: Some(PROTOCOL),
             ..Default::default()
         }),
         false => shared.workers.sent(name),
@@ -213,22 +212,19 @@ pub(super) fn worker_json(worker: &Option<crate::ports::job_runner::remote::Work
         json!({
             "version": sent.version,
             "build": sent.build,
-            "protocol": sent.protocol,
             "refused": sent.refused,
         })
     })
 }
 
-/// `; worker build <b> protocol <n>`, and `; refused: <why>` after it.
+/// `; worker build <b>`, and `; refused: <why>` after it.
 pub(super) fn worker_line(worker: &Option<crate::ports::job_runner::remote::WorkerSent>) -> String {
     let Some(sent) = worker else {
         return "; worker build unknown".to_string();
     };
     let mut line = format!(
-        "; worker build {} protocol {}",
-        sent.build.as_deref().unwrap_or("unknown"),
-        sent.protocol
-            .map_or("unknown".to_string(), |n| n.to_string())
+        "; worker build {}",
+        sent.build.as_deref().unwrap_or("unknown")
     );
     if let Some(why) = &sent.refused {
         line.push_str(&format!("; refused: {why}"));

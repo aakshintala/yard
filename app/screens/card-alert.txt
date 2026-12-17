@@ -4,17 +4,14 @@ back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 124 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
 thread-posts "" 0 76 390 1094 bg=#e0e0e0 ink=#202020
-thread-top "" 16 867 358 16 bg=#e0e0e0 ink=#e0e0e0
-- "Wed 2 Dec 2026" 151 895 88 12 bg=#e0e0e0 ink=#606060
-- "Y" 26 931 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 54 923 28 20 bg=#e0e0e0 ink=#202020
-- "12:58" 88 927 28 12 bg=#e0e0e0 ink=#808080
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 945 320 45 bg=#e0e0e0 ink=#202020
-- "Show the detail" 66 996 96 20 bg=#e0e0e0 ink=#202020
-owner-card-60 "" 54 1022 320 58 bg=#e0e0e0 ink=#202020
-dismiss-60 "" 54 1026 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 66 1028 48 20 bg=#e0e0e0 ink=#202020
-- "Takes it out of Needs you. Yard still resolves it when its cause ends." 54 1056 320 24 bg=#e0e0e0 ink=#606060
+thread-top "" 16 929 358 16 bg=#e0e0e0 ink=#e0e0e0
+- "Wed 2 Dec 2026" 151 957 88 12 bg=#e0e0e0 ink=#606060
+- "Y" 26 993 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 54 985 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 88 989 28 12 bg=#e0e0e0 ink=#808080
+dismiss-60 "Dismiss" 333 989 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
+- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 1007 320 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 66 1058 96 20 bg=#e0e0e0 ink=#202020
 - "Surveyor added flywheel." 16 1086 358 12 bg=#e0e0e0 ink=#808080
 - "Flywheel" 54 1114 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 116 1118 28 12 bg=#e0e0e0 ink=#808080
