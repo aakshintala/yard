@@ -16,6 +16,8 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
+pub mod channel;
+
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
 
@@ -781,7 +783,17 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
                 .ticket
                 .is_none_or(|ticket| ticket.is_some() && topic.root.ticket == ticket)
     };
-    let mut listed: Vec<Thread> = threads(store)?.into_iter().filter(keep).collect();
+    let all = threads(store)?;
+    // A channel's read carries its whole unread count (New replies).
+    let channel = match (&query.work, query.general) {
+        (Some(slug), _) => Some(channel::Channel::Work(slug.clone())),
+        (None, true) => Some(channel::Channel::General),
+        (None, false) => None,
+    };
+    let unread = channel
+        .map(|channel| channel::unread(store, roles, channel, &all))
+        .transpose()?;
+    let mut listed: Vec<Thread> = all.into_iter().filter(keep).collect();
     // The cursor of a page: the id of the post that closed a closed topic,
     // or of the newest post in a list of any state.
     let cursor = |thread: &Thread| match query.state {
@@ -815,7 +827,11 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
         .iter()
         .map(|thread| thread_summary(store, roles, thread))
         .collect::<Result<Vec<_>, _>>()?;
-    Ok(json!({ "topics": topics, "next_before": next_before }))
+    let mut value = json!({ "topics": topics, "next_before": next_before });
+    if let Some(unread) = unread {
+        value["unread"] = unread;
+    }
+    Ok(value)
 }
 
 /// On the owner's post, who picked it up and whether every role whose
@@ -1101,7 +1117,9 @@ pub fn direct(
     // The standing topic stays in this stream even after the role is tagged
     // into it and it has more than two subscribers (roles.md section 10).
     let standing = store.standing_topic(role)?;
-    let listed: Vec<Thread> = threads(store)?
+    let all = threads(store)?;
+    let unread = channel::unread(store, roles, channel::Channel::Role(role.into()), &all)?;
+    let listed: Vec<Thread> = all
         .into_iter()
         .filter(|thread| thread.direct_with(role) || Some(thread.topic.root.id) == standing)
         .collect();
@@ -1134,6 +1152,7 @@ pub fn direct(
         "topics": topics,
         "next_before": next_before,
         "activity": activity,
+        "unread": unread,
     })))
 }
 
