@@ -209,6 +209,31 @@ fn the_ci_missing_window_runs_from_the_pr_opening_not_the_push() {
     assert!(report.seen.contains("in 31 minutes"), "{}", report.seen);
 }
 
+/// t-991: the end of an overlap wait starts the `ci_missing` window again,
+/// so a ticket that waited past the window is not parked the moment its
+/// wait ends.
+#[test]
+fn the_ci_missing_window_runs_from_the_end_of_an_overlap_wait() {
+    let row = |seq: i64, name: &str, minute: i64| crate::store::EventRow {
+        seq,
+        ticket: TicketId(1),
+        name: name.to_string(),
+        payload: serde_json::json!({ "commit": "ce9d75bd" }),
+        at: Timestamp(minute * 60_000),
+    };
+    let commit = CommitSha("ce9d75bd".to_string());
+    let window = Duration::from_secs(30 * 60);
+    let at = |minute: i64| Timestamp(minute * 60_000);
+    let rows = [
+        row(1, "push.done", 0),
+        row(2, "open_pr.done", 0),
+        row(3, "merge.overlap_wait", 5),
+        row(4, "merge.overlap_done", 120),
+    ];
+    assert!(ci_missing_report(&rows, at(150), &commit, window).is_none());
+    assert!(ci_missing_report(&rows, at(151), &commit, window).is_some());
+}
+
 /// worker.md 6b: a hold of `yardd`'s names its limit in the wait, a
 /// full job cap and a red main among them; GitHub's limit names none.
 #[test]

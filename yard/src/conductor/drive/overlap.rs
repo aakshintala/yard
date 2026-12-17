@@ -34,10 +34,12 @@ fn open_overlap(rows: &[EventRow]) -> Option<OpenOverlap> {
 
 /// The wait a ticket behind `ahead` takes, at `step`.
 fn overlap_wait(step: Step, ahead: TicketId, files: &[String]) -> Halt {
-    Halt::Wait(
-        step,
-        Wait::Overlap(format!("waits for {ahead} ({})", files.join(", "))),
-    )
+    Halt::Wait(step, overlap_on(ahead, files))
+}
+
+/// What a ticket waiting for `ahead` over `files` waits on.
+fn overlap_on(ahead: TicketId, files: &[String]) -> Wait {
+    Wait::Overlap(format!("waits for {ahead} ({})", files.join(", ")))
 }
 
 /// A ticket that may be ahead of the one deciding, as it stands now.
@@ -94,17 +96,42 @@ impl Conductor<'_> {
         Err(overlap_wait(step, ahead, &overlap))
     }
 
+    /// What a read of no checks at `step` becomes for a ticket in an overlap
+    /// wait, after ending the wait if it ends now. GitHub starts no run on
+    /// its conflicting PR and the ticket does not merge main on purpose, so
+    /// no CI-missing timer runs while it waits (t-991). While the wait is
+    /// open the position is that wait. When it ends on this read the ticket
+    /// goes on to merge main, as a conflict read would: its PR still reads
+    /// as no checks, and a window restarted there would run out into the
+    /// `ci_missing` park the wait held off. `None`: no overlap wait.
+    pub(super) fn overlap_holds(
+        &self,
+        ticket: TicketId,
+        step: Step,
+    ) -> Result<Option<Position>, ConductorError> {
+        if self.settle_overlap(ticket)? {
+            return Ok(Some(Position::Run(Step::MergeMain)));
+        }
+        Ok(
+            open_overlap(&self.store.events(ticket)?).map(|open| Position::Wait {
+                step,
+                on: overlap_on(open.behind, &open.files),
+            }),
+        )
+    }
+
     /// Before a merge of main: end the ticket's open overlap wait when the
     /// ticket ahead has merged, closed or parked or the timeout has passed,
     /// recording `merge.overlap_done` whether or not the merge then
-    /// conflicts.
-    pub(super) fn settle_overlap(&self, ticket: TicketId) -> Result<(), ConductorError> {
+    /// conflicts. Whether it ended now.
+    pub(super) fn settle_overlap(&self, ticket: TicketId) -> Result<bool, ConductorError> {
         if let Some(open) = open_overlap(&self.store.events(ticket)?)
             && let Some(reason) = self.overlap_end(&open)?
         {
             self.append(ticket, &Event::MergeOverlapDone { reason })?;
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Why `open` ends now, if it does: the ticket ahead merged, closed or
