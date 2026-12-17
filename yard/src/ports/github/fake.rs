@@ -688,7 +688,7 @@ impl FakeGitHub {
     }
 
     /// Let `rerun_failed` rerun the failed checks of a commit it already
-    /// reran, as GitHub does for a run on an attempt past its first.
+    /// reran: a request GitHub took (the live port sends none: ci-throughput.md).
     pub fn rerun_commits_again(&self) {
         self.rerun_again.set(true);
     }
