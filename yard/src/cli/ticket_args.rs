@@ -693,22 +693,24 @@ fn one_or_many<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<
 #[cfg(test)]
 mod help_tests {
     use super::*;
-    use clap::Args as _;
 
     #[test]
     fn every_post_kind_the_help_names_parses() {
-        let cmd = PostArgs::augment_args(clap::Command::new("post"));
+        let cmd = PostArgs::augment_args(clap::Command::default().name("post"));
         let arg = cmd.get_arguments().find(|a| a.get_id() == "kind").unwrap();
         let help = arg.get_help().unwrap().to_string();
         let names: Vec<String> = help
             .replace(" or ", ",")
-            .split(|c: char| c == ',' || c == '.')
+            .split([',', '.'])
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_lowercase()))
             .collect();
         assert!(!names.is_empty(), "help: {help}");
         for name in &names {
-            assert!(parse_post_kind(name).is_ok(), "help names `{name}`, which does not parse");
+            assert!(
+                parse_post_kind(name).is_ok(),
+                "help names `{name}`, which does not parse"
+            );
         }
     }
 }
