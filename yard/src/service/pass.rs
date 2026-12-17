@@ -105,6 +105,13 @@ pub fn run_pass_on(
         }
         .low_disk(host);
     };
+    let paused = || {
+        shared
+            .lock()
+            .paused_repos
+            .contains_key(&repo)
+            .then(|| repo.clone())
+    };
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
@@ -119,6 +126,7 @@ pub fn run_pass_on(
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
         spend_factor: config.limits.spend_factor,
+        paused: &paused,
     };
     let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
     let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =

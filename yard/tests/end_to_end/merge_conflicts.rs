@@ -746,6 +746,7 @@ impl FullHost {
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(30),
             spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+            paused: &|| None,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }

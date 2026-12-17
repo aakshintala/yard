@@ -80,6 +80,7 @@
     "reason": null,
     "since": null
   },
+  "paused_repos": [],
   "merging": {
     "now": 0,
     "waiting": 0

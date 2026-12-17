@@ -1582,6 +1582,8 @@
 1546 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
+# t-928: the system read gives paused_repos, one line
+1841 yard/src/service/console.rs
 # t-864: TestPatterns::compile_for for passed_test_pattern
 1590 yard/src/ports/github/mod.rs
 # t-864: its order literal names passed_test_pattern
@@ -1607,6 +1609,12 @@
 1922 app/src/ui_tests.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
 1552 yard/src/ports/job_runner/remote.rs
+# t-928: a paused_repos[] row in the doc after a merge of main
+1993 yard/docs/design/console-api.md
+# t-928: the system read gains paused_repos
+1841 yard/src/service/console.rs
+# t-928: the gate holds a job launch while its repo is paused; its field is set by every test gate
+2451 yard/src/service/console/tests/writes.rs
 # t-937: the channel read's and a role's page's unread field rows, and /api/seen's marked rule (D-937-1)
 1994 yard/docs/design/console-api.md
 # t-937: POST /api/seen?in= reads its channel from the query and takes an empty body
@@ -1689,6 +1697,12 @@
 # t-955 adds the slicing rule
 2002 yard/docs/design/console-api.md
 2001 yard/docs/design/console-api.md
+# t-928: a paused_repos[] row in the doc after a merge of main
+2002 yard/docs/design/console-api.md
+# t-928: the system read gains paused_repos, after a merge of main
+1855 yard/src/service/console.rs
+# t-928: the conductor config literal in this test gate gains the paused field
+1501 yard/tests/end_to_end/merge_conflicts.rs
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
 1768 yard/src/cli/slot_run.rs
 # t-978: grew 1500 -> 1502 lines

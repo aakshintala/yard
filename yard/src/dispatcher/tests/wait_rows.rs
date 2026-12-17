@@ -865,3 +865,60 @@ fn a_disconnect_changes_the_open_prs_hold_at_the_next_tick() {
     );
     assert_eq!(open.since, rig.at(later as i64));
 }
+
+/// A pause of one repo (`yard pause --repo`, settings.md "A pause for one
+/// repo") holds that repo's ready ticket on a `paused` row while another
+/// repo's starts; its resume lets the held one start.
+#[test]
+fn a_paused_repo_holds_its_ticket_while_another_repo_launches() {
+    let mut rig = rig_with("waits-repo-pause", 4, |config| {
+        let other = config.repos.values().next().unwrap().clone();
+        config.repos.insert("example/other".to_string(), other);
+    });
+    let own = ticket(&rig.store, "own", &[]).id;
+    let own_repo = rig.store.ticket(own).unwrap().repo;
+    assert_ne!(own_repo, "example/other");
+    let mut new = crate::store::testing::new_ticket("held", &[]);
+    new.repo = "example/other".to_string();
+    let held = rig.store.new_ticket(&new).unwrap().id;
+    rig.shared.lock().paused_repos.insert(
+        "example/other".to_string(),
+        crate::store::Pause {
+            by: "owner".to_string(),
+            reason: Some("backing out".to_string()),
+            since: START,
+        },
+    );
+    let started = |rig: &Rig| -> Vec<TicketId> {
+        let found = rig.lanes.found.lock().unwrap();
+        found.iter().map(|(id, _)| *id).collect()
+    };
+
+    rig.tick();
+    assert_eq!(
+        started(&rig),
+        [own],
+        "only the unpaused repo's ticket starts"
+    );
+    assert_eq!(reasons(&rig.rows(held)), ["paused"]);
+    // The refusal names the repo, so `yard run` says which pause holds it.
+    let why = admit(
+        &rig.store,
+        &rig.config,
+        &*rig.lanes,
+        &rig.shared,
+        held,
+        None,
+        &mut Medians::new(),
+    )
+    .unwrap()
+    .unwrap_err();
+    assert!(why.contains("paused for example/other"), "{why}");
+
+    rig.advance(10);
+    rig.shared.lock().paused_repos.remove("example/other");
+    rig.tick();
+    assert!(started(&rig).contains(&held), "a resume lets it start");
+    let rows = rig.rows(held);
+    assert!(rows.iter().all(|row| row.ended_at.is_some()), "{rows:?}");
+}
