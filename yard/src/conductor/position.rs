@@ -270,8 +270,13 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     && node.kind == NodeType::Job(Brief::FixCi) =>
             {
                 let limit = node.limit.unwrap_or(Limit::FIX_CI);
-                rounds = limit.starting(facts.fix_ci_rounds + 1, facts.acknowledged);
-                rounds.stop &= facts.fix_owed.is_none();
+                // A suspected flake's owed rerun finishes a round already
+                // counted: no new round starts, so no limit parks or alerts.
+                rounds = match facts.flake_owed {
+                    Some(_) => Rounds::during(facts.fix_ci_rounds),
+                    None => limit.starting(facts.fix_ci_rounds + 1, facts.acknowledged),
+                };
+                rounds.stop &= facts.fix_owed.is_none() && facts.flake_owed.is_none();
                 let failing = facts
                     .ci_failure
                     .as_ref()

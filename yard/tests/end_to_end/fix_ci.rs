@@ -137,7 +137,12 @@ fn a_suspected_flake_reruns_once_and_a_pass_records_flake_seen() {
     let failed = record.iter().position(|n| n == "wait_ci.failed").unwrap();
     assert_eq!(
         record[failed..],
-        ["wait_ci.failed", "fix_ci.flake", "wait_ci.rerun"]
+        [
+            "wait_ci.failed",
+            "fix_ci.flake",
+            "fix_ci.rerun_asked",
+            "wait_ci.rerun"
+        ]
     );
     // wait_ci's rerun, then the flake's: two on the same commit (the fake
     // GitHub lists a commit once).
@@ -177,10 +182,11 @@ fn a_second_failure_after_the_flake_rerun_counts_the_round_and_starts_the_next()
     let record = world.record(ticket);
     let failed = record.iter().position(|n| n == "wait_ci.failed").unwrap();
     assert_eq!(
-        record[failed..failed + 5],
+        record[failed..failed + 6],
         [
             "wait_ci.failed",
             "fix_ci.flake",
+            "fix_ci.rerun_asked",
             "wait_ci.rerun",
             "wait_ci.failed",
             "fix.done"
@@ -456,4 +462,68 @@ fn a_refused_flake_rerun_parks_with_its_round_counted() {
     world.run(ticket);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
     assert_eq!(reruns(&world, ticket), ["c1", "c1"]);
+}
+
+/// A suspected flake in the fourth round whose rerun GitHub does not take
+/// yet is asked again, not parked at the fifth-round limit (F-4212, F-4213).
+#[test]
+fn an_owed_flake_rerun_in_round_four_is_asked_again_not_parked() {
+    use yard::ports::github::Rerun;
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    for (job, commit) in [(1, "f1"), (2, "f2"), (3, "f3")] {
+        let event = serde_json::json!({
+            "job": job, "commit": commit, "round": job,
+            "node": "fix_ci", "findings": [], "unclaimed": [],
+            "evidence_notes": [], "claims": []
+        });
+        world
+            .store
+            .append_event(ticket, "fix.done", &event)
+            .unwrap();
+    }
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.answer_next_rerun(Rerun::NotYet);
+    let waiting = Outcome::Wait {
+        step: Step::Fix,
+        on: Wait::FailedRunNotDone,
+    };
+    assert_eq!(world.run(ticket).outcome, waiting);
+    assert_eq!(payloads(&world, ticket, "fix_ci.flake").len(), 1);
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+/// The ask is recorded before GitHub is: a pass that died between GitHub
+/// taking the request and `wait_ci.rerun` landing never sends a second one
+/// (F-4114).
+#[test]
+fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    // The first pass dies right after GitHub takes the request.
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
+    assert_eq!(reruns(&world, ticket), ["c1"]);
+    // A second request would take this answer and park: it is never sent.
+    world
+        .github
+        .answer_next_rerun(yard::ports::github::Rerun::Refused(
+            "sent twice".to_string(),
+        ));
+    // The replay finds the rerun GitHub took and records it: no second POST.
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
+    assert_eq!(reruns(&world, ticket), ["c1", "c1"]);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
 }

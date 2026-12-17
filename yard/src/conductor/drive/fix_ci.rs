@@ -38,7 +38,7 @@ impl Conductor<'_> {
         // A suspected flake whose rerun GitHub did not take yet: ask again,
         // with no new job (its round is counted).
         if facts.flake_owed.as_ref() == Some(&commit) {
-            return self.request_rerun(ticket, &commit, failure.checks.clone());
+            return self.request_rerun(ticket, facts, &commit, failure.checks.clone());
         }
         let round = facts.fix_ci_rounds + 1;
         let section = self.fix_ci_brief(ticket, failure, round)?;
@@ -166,7 +166,7 @@ impl Conductor<'_> {
             .as_ref()
             .map(|failure| failure.checks.clone())
             .unwrap_or_default();
-        self.request_rerun(ticket, commit, checks)
+        self.request_rerun(ticket, facts, commit, checks)
     }
 
     /// Ask GitHub to rerun the failed jobs on `commit` for a suspected
@@ -176,11 +176,58 @@ impl Conductor<'_> {
     fn request_rerun(
         &self,
         ticket: &Ticket,
+        facts: &Facts,
         commit: &CommitSha,
         checks: Vec<String>,
     ) -> Result<(), Halt> {
         let github = self.github.for_ticket(ticket.id);
-        match github.rerun_failed(&ticket.repo, commit)? {
+        // A request asked before and never answered in the record may have
+        // been taken: it is read, never sent again. A run past its first
+        // attempt is the rerun; none seen parks, and the park lets the
+        // next pass ask afresh.
+        if facts.flake_asked.as_ref() == Some(commit) {
+            let Reruns { runs, tests } = github.past_reruns(&ticket.repo, commit)?;
+            if !runs.is_empty() {
+                let event = Event::RerunRequested {
+                    commit: commit.clone(),
+                    tests,
+                    checks,
+                    runs,
+                };
+                self.append_all(ticket.id, &[event])?;
+                return Err(Halt::Wait(Step::WaitCi, Wait::Rerun));
+            }
+            let lifted = Event::FlakeRerunAsked {
+                commit: commit.clone(),
+                declined: true,
+            };
+            self.append_all(ticket.id, &[lifted])?;
+            return Err(Halt::Park(ParkReport {
+                step: Step::Fix,
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "the flake rerun asked of GitHub on {commit} was never recorded and no \
+                     rerun is to be seen; a ruling asks again"
+                ),
+                logs: Vec::new(),
+            }));
+        }
+        let asked = Event::FlakeRerunAsked {
+            commit: commit.clone(),
+            declined: false,
+        };
+        self.append_all(ticket.id, &[asked])?;
+        // An error says nothing of whether the request was taken: it stays
+        // asked.
+        let answer = github.rerun_failed(&ticket.repo, commit)?;
+        if !matches!(answer, Rerun::Requested { .. }) {
+            let declined = Event::FlakeRerunAsked {
+                commit: commit.clone(),
+                declined: true,
+            };
+            self.append_all(ticket.id, &[declined])?;
+        }
+        match answer {
             Rerun::Requested { runs, tests } => {
                 let event = Event::RerunRequested {
                     commit: commit.clone(),

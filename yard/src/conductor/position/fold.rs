@@ -705,6 +705,9 @@ impl Facts {
                         facts.ci_failure = None;
                     }
                     // The rerun a `fix_ci` job's suspected flake asked for.
+                    if facts.flake_asked.as_ref() == Some(commit) {
+                        facts.flake_asked = None;
+                    }
                     if facts.flake_owed.as_ref() == Some(commit) {
                         facts.flake_owed = None;
                         facts.flake_rerun = Some(commit.clone());
@@ -778,6 +781,7 @@ impl Facts {
                     new,
                 } => {
                     facts.flake_owed = None;
+                    facts.flake_asked = None;
                     // A failure at the merge step undoes the green, as a
                     // rerun there does: the walk leaves `wait_ci` by `fail`.
                     if facts.ci_passed.as_ref() == Some(commit) {
@@ -798,6 +802,9 @@ impl Facts {
                         facts.fix_owed = None;
                     }
                     facts.flake_owed = Some(commit.clone());
+                }
+                Event::FlakeRerunAsked { commit, declined } => {
+                    facts.flake_asked = (!declined).then(|| commit.clone());
                 }
                 // A fix_ci job that ended blocked is a round too; the failure
                 // stands, so the next pass after the park starts the next.

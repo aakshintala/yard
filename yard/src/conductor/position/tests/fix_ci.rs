@@ -149,3 +149,37 @@ fn the_fix_ci_limit_alerts_at_round_3_and_parks_ci_failed_at_round_5() {
     let now = derived(&events, &failed);
     assert_eq!(now.position, Position::Run(Step::Fix));
 }
+
+/// A suspected flake's owed rerun finishes a round already counted: at the
+/// fifth round's limit it neither parks nor alerts, so `fix_ci_step` can ask
+/// again (F-4212, F-4213).
+#[test]
+fn an_owed_flake_rerun_at_the_round_limit_is_run_not_parked_or_alerted() {
+    let failed = pr_read_at(
+        "c1",
+        PrState::Open,
+        &[CheckState::Passed, CheckState::Failed],
+        2,
+    );
+    let mut events = waiting_for_ci();
+    events.push(rerun("c1", 1));
+    for round in 1..=3 {
+        events.push(ci_failed("c1", round > 1));
+        events.push(fixed_ci(round + 10, "c1", round as u32));
+    }
+    events.push(ci_failed("c1", false));
+    events.push(flake("c1"));
+    let facts = Facts::fold(&events);
+    assert_eq!((facts.fix_ci_rounds, facts.flake_owed.is_some()), (4, true));
+    let now = derived(&events, &failed);
+    assert_eq!(now.position, Position::Run(Step::Fix));
+    assert!(!now.rounds.alert);
+    // Once the rerun is recorded and fails, the fifth round is a new round
+    // and parks.
+    events.push(rerun("c1", 1));
+    events.push(ci_failed("c1", true));
+    assert_eq!(
+        reason(derived(&events, &failed).position),
+        Some(ParkReason::CiFailed)
+    );
+}
