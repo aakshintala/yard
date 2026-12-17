@@ -119,6 +119,23 @@ impl Store {
         }))
     }
 
+    /// Whether the ticket's newest questions pass asked questions with an
+    /// estimate over `split_lines` and no split: once they are answered the
+    /// pass runs again, and the size check with it.
+    pub fn split_pending(&self, ticket: TicketId) -> Result<bool, StoreError> {
+        let Some(handoff) = self.newest_handoff_of(ticket, "questions")? else {
+            return Ok(false);
+        };
+        let form = &handoff.form;
+        let repo = self.ticket(ticket)?.repo;
+        let over = form["estimate"]
+            .as_u64()
+            .is_some_and(|lines| lines > u64::from(self.split_lines(&repo)));
+        let split = &form["split"];
+        let given = !split.is_null() && split.as_array().is_none_or(|items| !items.is_empty());
+        Ok(over && !given && !self.is_slice(ticket)?)
+    }
+
     /// Whether the triage role ruled that `ticket` stays whole.
     pub fn is_whole(&self, ticket: TicketId) -> Result<bool, StoreError> {
         Ok(self
@@ -179,6 +196,27 @@ impl Store {
                     [ticket.id.0, parent.id.0],
                 )?;
                 filed.push(ticket.id);
+            }
+            // Whatever waited on the parent now waits on the last slice: the
+            // parent's close would otherwise release it before any of the
+            // work has landed.
+            if let Some(last) = filed.last().copied() {
+                let mut statement = self
+                    .conn
+                    .prepare("SELECT ticket_id FROM deps WHERE blocked_by = ?1")?;
+                let dependents: Vec<i64> = statement
+                    .query_map([parent.id.0], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                for dependent in dependents {
+                    if filed.iter().any(|slice| slice.0 == dependent) {
+                        continue;
+                    }
+                    self.conn.execute(
+                        "INSERT OR IGNORE INTO deps (ticket_id, blocked_by) VALUES (?1, ?2)",
+                        [dependent, last.0],
+                    )?;
+                    self.open_block(TicketId(dependent), last)?;
+                }
             }
             let split = json!({"parent": parent.id, "slices": filed, "estimate": estimate});
             for slice in &filed {

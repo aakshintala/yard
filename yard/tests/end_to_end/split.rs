@@ -130,3 +130,66 @@ fn a_branch_within_twice_split_lines_opens_its_pr() {
     world.git.set_branch_lines(&[("src/widget.rs", 1_000, 600)]);
     assert_eq!(world.run(ticket), done(), "{:?}", world.record(ticket));
 }
+
+#[test]
+fn a_ticket_blocked_by_the_split_parent_waits_for_the_last_slice() {
+    let world = World::new();
+    let parent = world.ticket(TicketKind::Task, &[]);
+    let dependent = world.ticket(TicketKind::Task, &[parent]);
+    let output = JobOutput::Questions {
+        questions: Vec::new(),
+        description: yard::ports::job_runner::Description::Ok,
+        warning: None,
+        estimate: Some(1_200),
+        split: vec![slice("the store"), slice("the step")],
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, output);
+
+    world.run(parent);
+
+    let rows = world.store.events(parent).unwrap();
+    let split = rows.iter().find(|row| row.name == "ticket.split").unwrap();
+    let slices: Vec<TicketId> = serde_json::from_value(split.payload["slices"].clone()).unwrap();
+    assert_eq!(
+        world.store.ticket(parent).unwrap().state,
+        TicketState::Closed
+    );
+    assert!(
+        world
+            .store
+            .blocked_by(dependent)
+            .unwrap()
+            .contains(slices.last().unwrap()),
+        "{:?}",
+        world.store.blocked_by(dependent)
+    );
+}
+
+#[test]
+fn the_questions_job_is_told_the_repos_split_lines() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let output = JobOutput::Questions {
+        questions: Vec::new(),
+        description: yard::ports::job_runner::Description::Ok,
+        warning: None,
+        estimate: Some(100),
+        split: Vec::new(),
+    };
+    world
+        .jobs
+        .script(JobKind::Questions, JobState::Succeeded, output);
+    world.run(ticket);
+    let started = world.jobs.started();
+    let spec = started
+        .iter()
+        .find(|spec| spec.kind == JobKind::Questions)
+        .unwrap();
+    assert!(
+        spec.docs.contains("This repo's `split_lines` is 800."),
+        "{:?}",
+        spec.docs
+    );
+}
