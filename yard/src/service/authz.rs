@@ -1,5 +1,9 @@
 //! What each identity may do: the table in section 1 of
 //! `docs/design/identities.md`, as one function.
+//!
+//! Holds: `authorize`: what each identity may do, by the design's table.
+//!
+//! Edit it for: A new command's row, or a change to who may run one.
 
 use super::actor::{Actor, role_of};
 use crate::cli::{

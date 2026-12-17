@@ -1,4 +1,9 @@
 //! Calls to Apple APIs (app.md, Where the code lives). The rest of the app is plain Rust.
+//!
+//! Here and under `src/platform/`: the one-image picker and the files picker (the photo library or
+//! the Files picker on iPhone, the open panel on the Mac), opening a page in the browser, and the
+//! passkey prompts, signing and making one (`passkey.rs`). Tests answer Rune's scripted dialog and
+//! a fake passkey (`fixtures::Passkeys`).
 
 use std::sync::Arc;
 

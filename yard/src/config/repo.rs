@@ -637,10 +637,11 @@ impl SecondReview {
 /// The prefix every repo's check-change gate holds: GitHub Actions workflows.
 pub const WORKFLOW_PATH: &str = ".github/workflows";
 
-/// The files besides the workflows that decide a repo's CI verdict: a
+/// The paths besides the workflows that decide a repo's CI verdict: a
 /// head that changes one is held as a workflow change is, for a repo that
-/// sets `ci_verdict`.
-pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine.txt"];
+/// sets `ci_verdict`. Each is a prefix (`paths_under`), so the quarantine
+/// directory holds every entry file in it.
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine"];
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the

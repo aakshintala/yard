@@ -6,6 +6,8 @@
 //! A pick counts while its name is still whole in the text. The box follows each edit, so a pick
 //! moves with the text around it and is lost when its name is deleted or changed. A name typed
 //! after Escape, or pasted, is plain text: the text is never read again for names.
+//!
+//! Where the thread it starts goes is where the box stands, unless the text names somewhere else.
 
 use crate::ui::Fit as _;
 use std::ops::Range;

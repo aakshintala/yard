@@ -15,6 +15,9 @@
 # guess how long the app takes to load: the driver waits for the server to answer, polls the kept
 # widths for each step's result, and runs a replay again from the same settings when it stops
 # because the list or the thread had not drawn yet ("no element").
+#
+# `serve.py` beside it is a console on plain HTTP that serves the fixtures. Run by hand on the Mac;
+# it is not part of `cargo test`.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 app="$here/../../target/debug/yard-app"

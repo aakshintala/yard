@@ -1,4 +1,8 @@
 //! The `yard` command.
+//!
+//! Holds: The `yard` binary's entry.
+//!
+//! Edit it for: Nothing but the entry.
 
 #![deny(
     clippy::unwrap_used,

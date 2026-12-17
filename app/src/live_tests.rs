@@ -7,6 +7,8 @@
 //! the example fills and signs the owner in to, and changes the store with the example while
 //! `yardd` runs. That the fixtures match the server's reads is yard's own tests' (the console
 //! tests rebuild each fixture from a store), so this test does not compare them again (P-4552).
+//!
+//! That target directory is `target/yard-live`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
