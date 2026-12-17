@@ -346,11 +346,6 @@
 1102 yard/src/ports/job_runner/live.rs
 # t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
 1102 yard/src/ports/job_runner/live.rs
-# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-# t-649: briefs per repo; raised to the size after the change
-# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
-# t-667 (repos.md S7): the new tests live in tests/threads.rs; the merge with main adds its mod line
-63 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
 1099 yard/src/ports/job_runner/live.rs
@@ -384,16 +379,6 @@
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-# t-649: briefs per repo; raised to the size after the change
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-232 pipelines load from config: grew again after main moved under the branch
-# t-638: test_report: None in its check fixtures and one `mod test_report;` line; the tests live in live/tests/test_report.rs
-63 yard/src/ports/job_runner/live/tests.rs
-# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-232 pipelines load from config: grew again after main moved under the branch
-63 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -407,9 +392,6 @@
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-232 pipelines load from config: grew again after main moved under the branch
-63 yard/src/ports/job_runner/live/tests.rs
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 1058 yard/src/service/authz.rs
 # t-555: `deploy pick` is every role's and admin's, always applied, with its table test row
 1058 yard/src/service/authz.rs
@@ -418,11 +400,6 @@
 1683 yard/src/service/console.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1058 yard/src/service/authz.rs
-63 yard/src/ports/job_runner/live/tests.rs
-# t-535: a builtin job is stopped at its token limit, with its test
-63 yard/src/ports/job_runner/live/tests.rs
-# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
-63 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1058 yard/src/service/authz.rs
 # `yard work hide` and `show` are always-applied rows (t-313)
@@ -891,8 +868,6 @@
 1162 yard/src/conductor/drive.rs
 1158 yard/src/conductor/drive.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
-63 yard/src/ports/job_runner/live/tests.rs
-# t-535: names the new token_limit field in JobSpec literals, and merges of main
 # t-265: its Gated literal names spend_factor
 2182 yard/src/service/console/tests/writes.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -981,8 +956,6 @@
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
 # t-638: test_report setting and its fields, on top of merges of main
-63 yard/src/ports/job_runner/live/tests.rs
-# t-638: test_report setting and its fields, on top of merges of main
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
 1230 yard/src/worker/tests.rs
@@ -1064,8 +1037,6 @@
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
-63 yard/src/ports/job_runner/live/tests.rs
 # t-659: park_clean keys and the boxed read_config, as merged with main again
 347 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
@@ -1168,9 +1139,6 @@
 1594 yard/src/store/mod.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
 516 yard/tests/service.rs
-# t-554: the merge review brief's example form now holds a blocking finding and a note
-63 yard/src/ports/job_runner/live/tests.rs
-63 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2184 yard/src/cli.rs
 2191 yard/src/cli.rs
@@ -1240,8 +1208,6 @@
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-63 yard/src/ports/job_runner/live/tests.rs
-# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 755 yard/src/service/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 1613 yard/src/store/conditions.rs
@@ -1272,13 +1238,9 @@
 # t-730: the test order literal gains the new `every_job` field
 1229 yard/src/worker/tests.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
-63 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 1229 yard/src/worker/tests.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
-63 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 1230 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
@@ -1420,9 +1382,6 @@
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1158 yard/src/conductor/drive.rs
-# t-554: after merging main, the notes field and module sit on top of main's growth
-63 yard/src/ports/job_runner/live/tests.rs
-63 yard/src/ports/job_runner/live/tests.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 3132 yard/src/service/workers.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
