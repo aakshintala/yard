@@ -52,6 +52,9 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         band: 0.0,
         unsaved: false,
         boxed: Default::default(),
+        // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
+        // the access check (`access_tests::check`).
+        text_size: 100,
     }
 }
 
@@ -305,6 +308,10 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-version",
         "settings-yardd",
         "settings-address",
+        "text-size",
+        "text-size-sample",
+        "text-size-steps",
+        "text-size-actual",
         "notifications",
         "notifications-off",
         "section",
@@ -503,6 +510,20 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             Some((at, ly)) if i > at => below(e.rect, ly),
             _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
+        // A text that reaches past the window's foot is checked on the part inside it. A sliver of
+        // under half its height shows only glyph tips, whose inks differ with the host's
+        // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
+        // text is set in, not sampled.
+        let foot = screen[1] + screen[3];
+        let sliver = text.is_some()
+            && seen.is_some_and(|[_, y, _, h]| y < foot && (foot - y) < h * 0.5 - 0.5);
+        let seen = seen.map(|[x, y, w, h]| {
+            if text.is_some() && y + h > foot + 0.5 {
+                [x, y, w, (foot - y).max(0.0)]
+            } else {
+                [x, y, w, h]
+            }
+        });
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -510,6 +531,12 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if sliver {
+                // The text's own colour stands for the ink the sliver cannot show.
+                format!(
+                    "cut by the foot ink={}",
+                    e.text_color.map_or("none".to_owned(), |c| c.hex())
+                )
             } else if let Some(seen) = seen {
                 colours(w, h, &rgba, scale, seen)
             } else {
