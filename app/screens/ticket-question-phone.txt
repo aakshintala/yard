@@ -4,7 +4,7 @@ back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-block "" 16 81 358 132 bg=#e0e0e0 ink=#202020
 - "●" 28 93 12 54 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked for Surveyor: waiting on answers to its questions." 50 93 312 40 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions. Since 2 Dec 10:40." 50 135 312 12 bg=#e0e0e0 ink=#606060
+- "Waiting on answers to its questions. Since 2 Dec \u{2066}10:40\u{2069}." 50 135 312 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 40 159 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 115 159 47 20 bg=#e0e0e0 ink=#202020
 ticket-facts "" 16 229 358 168 bg=#e0e0e0 ink=#202020

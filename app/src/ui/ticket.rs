@@ -4,18 +4,21 @@
 //! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
 //! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
 //!
+//! Its Markdown (the problem, each section, Done-when items, decisions and a park's reason) draws
+//! as a post's does (`links::drawn`, app.md, Tickets in the app); titles stay plain.
+//!
 //! It opens at a decision when a `D-<t>-<n>` asks, and a ticket the console does not hold opens its
 //! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
 //! Tickets list is `tickets.rs`.
 
-use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{Color, El, ScrollSpec, TextStyle, Tx, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle};
 
 use super::channel::{self, Place};
 use super::settings::note;
 use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
-use super::{Device, Screen, State, home, thread, tickets};
+use super::{Device, Screen, State, home, links, thread, tickets};
 use crate::client::nav::Nav;
 use crate::client::ticket::{self as client, Detail, Edge, Entry, Phase, Run, Stand};
 
@@ -489,7 +492,9 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         .gap(2.0)
         .child(text(sentence).font(k.ty.ui_medium).color(k.c.text_base).wrap().key("ticket-status"));
     if let Some(s) = second {
-        words = words.child(text(s).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-since"));
+        let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
+        let s = links::drawn(&links::link(&s, &known(t, d))).style(quiet).build(k);
+        words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
     }
     let mut block = row().key("ticket-block").w_full().flex_wrap().gap(10.0).padding(12.0).radius(8.0);
     block = block.child(kind.mark(k)).child(words);
@@ -685,17 +690,38 @@ fn section(key: &str, name: &str, count: Option<String>, k: &Kit) -> El {
         .child(top)
 }
 
-fn prose(words: &str, k: &Kit) -> El {
-    text(words.to_owned()).font(k.ty.body).color(k.c.text_base).wrap()
+/// What a link in the page's Markdown may name: the roles and channels in its nav, and the
+/// ticket's repo, read from its PR's link, for a bare `PR #<n>`.
+fn known(t: &Ticket, d: &Detail) -> links::Known {
+    let repo = d.pr_url.as_deref().and_then(|u| u.strip_prefix("https://github.com/")).and_then(|path| {
+        let mut parts = path.split('/');
+        let (owner, name) = (parts.next()?, parts.next()?);
+        Some(format!("{owner}/{name}"))
+    });
+    links::Known::of(t.nav.as_ref(), repo.as_deref(), None)
+}
+
+/// Text written in Markdown, drawn as a post's body is (app.md, Tickets in the app).
+fn prose(words: &str, known: &links::Known, k: &Kit) -> El {
+    let drawn = links::drawn(&links::link(words, known)).build(k);
+    el().w_full().min_w(0.0).child(drawn)
+}
+
+/// Decision text: `prose`, in `ink`.
+fn prose_in(words: &str, known: &links::Known, ink: Color, k: &Kit) -> El {
+    let style = MarkdownStyle::from_kit(k).body_font(k.ty.ui).text(ink);
+    let drawn = links::drawn(&links::link(words, known)).style(style).build(k);
+    el().w_full().min_w(0.0).child(drawn)
 }
 
 fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
     let mut out = col().w_full().gap(16.0);
+    let known = known(t, d);
     let problem = d.problem.as_deref().or(d.intro.as_deref()).filter(|p| !p.is_empty());
     if let Some(p) = problem {
-        let mut s = section("ticket-problem", "Problem", None, k).child(prose(p, k));
+        let mut s = section("ticket-problem", "Problem", None, k).child(prose(p, &known, k));
         if let Some(a) = d.after.as_deref().filter(|a| !a.is_empty()) {
-            s = s.child(text("After this").font(k.ty.small_medium).color(k.c.text_muted)).child(prose(a, k));
+            s = s.child(text("After this").font(k.ty.small_medium).color(k.c.text_muted)).child(prose(a, &known, k));
         }
         out = out.child(s);
     }
@@ -714,7 +740,7 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                 // Hover and focus show it; a screen reader reads it as the box's description.
                 mark = mark.focusable(true).help(who.clone()).description(who.clone());
             }
-            s = s.child(row().w_full().gap(8.0).child(mark).child(prose(line, k).grow(1.0).min_w(0.0)));
+            s = s.child(row().w_full().gap(8.0).child(mark).child(prose(line, &known, k).grow(1.0)));
         }
         out = out.child(s);
     }
@@ -738,7 +764,7 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                     .key(format!("decision-{}", dec.id))
                     .w_full()
                     .gap(2.0)
-                    .child(text(format!("{}: {}", dec.id, dec.text)).font(k.ty.ui).color(ink).wrap())
+                    .child(prose_in(&format!("{}: {}", escaped(&dec.id), dec.text), &known, ink, k))
                     .child(text(capital(&by.join(", "))).font(k.ty.small).color(k.c.text_muted).wrap()),
             );
         }
@@ -751,12 +777,17 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         } else {
             format!("{} jobs ran; ${:.2} recorded over {} of them.", s.jobs, s.cost_usd, s.cost_jobs)
         };
-        out = out.child(section("ticket-spend", "Spend", None, k).child(prose(&words, k)));
+        out = out.child(section("ticket-spend", "Spend", None, k).child(text(words).font(k.ty.body).color(k.c.text_base).wrap()));
     }
     if !d.blocked_by.is_empty() || !d.blocks.is_empty() {
         out = out.child(blocks(d, k));
     }
     out
+}
+
+/// A decision's id with its dashes escaped, so its own line does not link it.
+fn escaped(id: &str) -> String {
+    id.replace('-', "\\-")
 }
 
 /// Who claimed a merged ticket and which review confirmed it, from what the read holds: the

@@ -48,7 +48,7 @@ back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-block "" 324 109 512 112 bg=#e0e0e0 ink=#202020
 - "●" 336 121 12 34 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked for Surveyor: waiting on answers to its questions." 358 121 466 20 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions. Since 2 Dec 10:40." 358 143 466 12 bg=#e0e0e0 ink=#606060
+- "Waiting on answers to its questions. Since 2 Dec \u{2066}10:40\u{2069}." 358 143 466 12 bg=#e0e0e0 ink=#606060
 - "Unpark" 348 167 45 20 bg=#e0e0e0 ink=#202020
 - "Answer" 423 167 47 20 bg=#e0e0e0 ink=#202020
 - "Activity" 324 249 51 21 bg=#e0e0e0 ink=#202020
