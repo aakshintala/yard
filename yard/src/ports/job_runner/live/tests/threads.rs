@@ -15,6 +15,7 @@ fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) ->
         check_env: check_env.iter().map(|entry| entry.to_string()).collect(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         cache_max_gb: None,
     }
