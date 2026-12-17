@@ -1990,7 +1990,8 @@
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
 # t-955: grew 1532 -> 1543 lines
-1543 yard/src/store/parks.rs
+# t-955: grew 1543 -> 1552 lines
+1552 yard/src/store/parks.rs
 # t-989: grew 1532 -> 1541 lines
 1541 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
