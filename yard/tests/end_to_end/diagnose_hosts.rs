@@ -314,6 +314,13 @@ fn a_hand_mark_mending_a_refusal_makes_the_check_on_that_host_the_proof() {
             .unwrap();
     };
     unpark(&world);
+    // The mark still names mac: the other host cannot take the ticket to
+    // run a check, so a check there never starts and is no proof.
+    let mut other = world.conductor("run@test-host");
+    other.config.host = "test-host".to_string();
+    let refused = other.run(ticket).unwrap_err().to_string();
+    assert!(refused.contains("marked for host mac"), "{refused}");
+    assert!(!world.job_kinds().contains(&JobKind::Check));
     // The mark moves off the diagnosed host before the check runs.
     world
         .store
