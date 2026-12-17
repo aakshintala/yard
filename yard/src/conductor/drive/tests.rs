@@ -1008,7 +1008,13 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
         Store::open_configured(&config, Arc::new(crate::ports::clock::SystemClock)).unwrap();
     let ticket = crate::store::testing::ticket(&store, "t", &[]).id;
     let run = store.start_run(ticket, "lane-host").unwrap();
+    // A build takes a job seat and a check takes a build slot; the restart
+    // left both unfinished on a ticket that is stopped.
     let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store
+        .append_event(ticket, "parked", &serde_json::json!({"reason": "questions"}))
+        .unwrap();
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
@@ -1022,7 +1028,6 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
         }
     });
     let mut replies = server.try_clone().unwrap();
-    let key = job.key.clone();
     let ended = t849_ended(Vec::new());
     std::thread::spawn(move || {
         let mut reader = BufReader::new(server);
@@ -1033,9 +1038,9 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
                     ok: serde_json::to_value(&ended).unwrap(),
                 },
                 // The worker knows the job (it ended `stopped`) and stops it.
-                Message::Find { id, .. } => Message::Reply {
+                Message::Find { id, key } => Message::Reply {
                     id,
-                    ok: serde_json::Value::String(key.clone()),
+                    ok: serde_json::Value::String(key),
                 },
                 Message::Cancel { id, .. } => Message::Reply {
                     id,
@@ -1058,6 +1063,25 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
         send_mid_run: true,
     };
     let shared = Shared::new(1);
+    // What the jobs held before the registration.
+    let slots = shared.slots("lane-host");
+    let repo = store.ticket(ticket).unwrap().repo;
+    slots.reserve_numbered(
+        &check.key,
+        None,
+        crate::service::gate::Need::of(&config, &repo, ticket),
+        None,
+    );
+    slots.reserve_job(
+        &job.key,
+        None,
+        crate::service::gate::JobAsk {
+            ticket: Some(ticket),
+            repo,
+            fix: false,
+        },
+    );
+    assert_eq!((slots.in_use(), slots.jobs_in_use()), (1, 1));
     crate::service::reserve_unfinished(
         &store,
         &config,
@@ -1068,11 +1092,23 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
         Some(&[]),
     )
     .unwrap();
-    // The job ended, and nothing holds the host's slot or seat.
+    // Both ended as the stopped ticket's, nothing holds the host's slot or
+    // seat, and neither is retried.
     assert!(
         store.unfinished_jobs_on("lane-host").unwrap().is_empty(),
-        "the job is still unfinished"
+        "a job is still unfinished"
     );
-    assert_eq!(shared.slots("lane-host").number(&job.key), None);
-    assert!(!shared.lock().unstopped.contains_key(&job.key));
+    for ended in store.jobs(ticket).unwrap() {
+        let log = ended.log.unwrap_or_default();
+        assert!(
+            log.starts_with("stopped: yardd stopped the ticket"),
+            "{}: {log}",
+            ended.key
+        );
+    }
+    assert_eq!((slots.in_use(), slots.jobs_in_use()), (0, 0));
+    for key in [&job.key, &check.key] {
+        assert_eq!(slots.number(key), None);
+        assert!(!shared.lock().unstopped.contains_key(key));
+    }
 }
