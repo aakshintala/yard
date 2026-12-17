@@ -2347,7 +2347,10 @@ fn answer_works_after_each_triage_operation() {
         vec![
             cli(&["ticket", "block", "t-1", "--by", "t-2"]),
             cli(&["ticket", "unblock", "t-1", "--by", "t-2"]),
-            cli(&["ticket", "edit", "t-1", "--label", "p1"]),
+            cli(&[
+                "ticket", "edit", "t-1", "--at", "1", "--title", "a2", "--by", "surveyor",
+            ]),
+            cli(&["note", "t-1", "--text", "triage", "--by", "surveyor"]),
             cli(&[
                 "ticket",
                 "hold",
