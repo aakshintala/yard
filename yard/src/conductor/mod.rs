@@ -28,8 +28,8 @@ pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
 pub use drive::{
-    Conductor, ConductorError, EXISTING_WORK_BRIEF, Report, checks_queued, ends_by_form,
-    ends_only_through_tool, is_reviewer, run_outcome,
+    Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, Report, checks_queued,
+    ends_by_form, ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};
 pub use event::{

@@ -591,8 +591,10 @@ impl Conductor<'_> {
     /// diagnosis or a question pass gets its output from the form.
     /// `question` parks with reason `question` for the role its kind
     /// names. `blocked` raises today's parks: `environment` and `denied`
-    /// are a blocked job, `main_red` is a check repair's red main, and any
-    /// other parks as a failed job. A job with no recorded result ends as
+    /// are a blocked job, `main_red` is a check repair's red main, `flake`
+    /// is a fix's suspected flake (a `fix_ci` job reruns CI on it; any
+    /// other fix parks as a failed job), and any other parks as a failed
+    /// job. A job with no recorded result ends as
     /// the runner read it.
     pub(super) fn by_handoff(
         &self,
@@ -727,6 +729,9 @@ impl Conductor<'_> {
                     "environment" => as_blocked(BlockedKind::Environment),
                     "denied" => as_blocked(BlockedKind::Denied),
                     "main_red" if spec.repair.is_some() => JobOutput::MainRed {
+                        what: details.clone(),
+                    },
+                    "flake" if kind == JobKind::Fix => JobOutput::Flake {
                         what: details.clone(),
                     },
                     _ => {

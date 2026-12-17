@@ -44,6 +44,7 @@ fn the_review_worker_s_kept_slot_run_hold_is_restored_when_it_registers() {
         until_ms: None,
         claim_by_ms: None,
         guard_pid: Some(1),
+        started_ms: None,
     };
     store.keep_slot_hold(&hold).unwrap();
     let register = Message::Register {
