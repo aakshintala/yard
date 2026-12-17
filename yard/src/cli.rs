@@ -1354,7 +1354,10 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
-    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
+    // The ports read the config in force, as yardd's do: a `yard set` value
+    // is the file's here too.
+    let in_force = crate::settings::in_force(&config, &store)?;
+    let live = live_ports(&in_force, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,

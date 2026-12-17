@@ -108,7 +108,7 @@ impl Conductor<'_> {
             // The repo's `close_issue` may leave the issue open: the note
             // above says what yard did, and nothing is recorded, so the
             // sync neither closes the issue nor reads it as reopened.
-            if !facts.issue_closed && self.config().close_issue.closes(merged) {
+            if !facts.issue_closed && self.settings().close_issue().closes(merged) {
                 let how = match merged {
                     true => IssueClose::Completed,
                     false => IssueClose::NotPlanned,

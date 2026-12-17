@@ -1,9 +1,10 @@
 //! One conductor pass, and the jobs yardd reserves or stops around it.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::conductor::{self, Conductor, ConductorError, Report};
+use crate::conductor::{Conductor, ConductorError, Report};
 use crate::config::Config;
 use crate::dispatcher::{self};
 use crate::ports::PortError;
@@ -16,7 +17,6 @@ use crate::ports::job_runner::{
 use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
-use std::rc::Rc;
 
 use gate::Gated;
 use hold::HoldMerges;
@@ -105,6 +105,13 @@ pub fn run_pass_on(
         }
         .low_disk(host);
     };
+    let paused = || {
+        shared
+            .lock()
+            .paused_repos
+            .contains_key(&repo)
+            .then(|| repo.clone())
+    };
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
@@ -119,34 +126,75 @@ pub fn run_pass_on(
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
         spend_factor: config.limits.spend_factor,
+        paused: &paused,
     };
-    let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
-    let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
-        Default::default();
-    let fresh = || {
-        let Some(live) = live else {
-            return Rc::new(of(config));
-        };
-        let now = live.get();
-        let mut cache = cache.borrow_mut();
-        match cache.as_ref() {
-            Some((seen, held)) if Arc::ptr_eq(seen, &now) => held.clone(),
-            _ => {
-                let made = Rc::new(of(&now));
-                *cache = Some((now, made.clone()));
-                made
-            }
-        }
-    };
+    let started = Arc::new(config.clone());
+    let now = Fresh::new(live, ports.store, started.clone());
+    let fresh = || now.get();
     let conductor = Conductor {
         store: ports.store,
         github: &github,
         jobs: &jobs,
         git: ports.git,
-        config: of(config),
+        holder: held_by.clone(),
+        host: host.to_string(),
+        passes: config.jobs.state.join("passes"),
+        repo: repo.clone(),
+        config: started.clone(),
         fresh: live.is_some().then_some(&fresh),
     };
     conductor.run(ticket)
+}
+
+/// The config in force now, for a pass that reads it fresh: the file as
+/// last loaded with the stored `yard set` values over it, made again only
+/// when either changed. With no live file, or when the store cannot say,
+/// the config the pass started on.
+pub(crate) struct Fresh<'a> {
+    live: Option<&'a crate::config::Live>,
+    store: &'a Store,
+    started: Arc<Config>,
+    seen: std::cell::RefCell<Option<Seen>>,
+}
+
+type Seen = (Arc<Config>, Vec<crate::store::SettingRow>, Arc<Config>);
+
+impl<'a> Fresh<'a> {
+    pub(crate) fn new(
+        live: Option<&'a crate::config::Live>,
+        store: &'a Store,
+        started: Arc<Config>,
+    ) -> Fresh<'a> {
+        Fresh {
+            live,
+            store,
+            started,
+            seen: std::cell::RefCell::default(),
+        }
+    }
+
+    pub(crate) fn get(&self) -> Arc<Config> {
+        let Some(live) = self.live else {
+            return self.started.clone();
+        };
+        let file = live.get();
+        let made = || {
+            crate::conductor::settings::in_force(&file, self.store)
+                .unwrap_or_else(|_| self.started.clone())
+        };
+        let Ok(rows) = self.store.settings() else {
+            return made();
+        };
+        let mut seen = self.seen.borrow_mut();
+        match seen.as_ref() {
+            Some((was, read, held)) if Arc::ptr_eq(was, &file) && *read == rows => held.clone(),
+            _ => {
+                let now = made();
+                *seen = Some((file.clone(), rows, now.clone()));
+                now
+            }
+        }
+    }
 }
 
 /// What each admission of a pass does first: set `host`'s caps from the
@@ -164,87 +212,6 @@ pub(super) fn admit_caps(
     dispatcher::apply_caps(store, now.as_deref().unwrap_or(started), shared, host)?;
     dispatcher::apply_review_job_cap(shared);
     Ok(())
-}
-
-/// What the conductor reads of `config` for `repo`'s pass on `host`.
-pub(super) fn conductor_config(
-    config: &Config,
-    repo: &str,
-    host: &str,
-    held_by: &str,
-) -> conductor::Config {
-    let settings = config.repos.get(repo);
-    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) = match settings {
-        Some(repo) => (
-            repo.deep_paths.clone(),
-            repo.ci_start(),
-            repo.required_checks.clone(),
-            repo.environment_hints.clone(),
-            repo.docs.clone(),
-            repo.merge_measure(),
-        ),
-        None => (
-            Vec::new(),
-            crate::config::Repo::default_ci_start(),
-            Vec::new(),
-            Vec::new(),
-            crate::config::Docs::default(),
-            crate::config::MergeMeasure::default(),
-        ),
-    };
-    conductor::Config {
-        holder: held_by.to_string(),
-        host: host.to_string(),
-        lease: config.lease(),
-        passes: config.jobs.state.join("passes"),
-        deep_paths,
-        ci_start,
-        required_checks,
-        main_checks: settings
-            .map(|repo| repo.main_checks.clone())
-            .unwrap_or_default(),
-        waits: config.waits,
-        quota: config.quota.clone(),
-        models: config.models.clone(),
-        environment_hints,
-        docs,
-        merge,
-        fix_cancel: settings
-            .map(crate::config::Repo::fix_cancel)
-            .unwrap_or_default(),
-        receipt_days: settings.map_or(0, |repo| repo.receipt_days),
-        pipelines: config.repo_pipelines(repo),
-        merge_check: settings.and_then(|repo| repo.merge_check.clone()),
-        merge_method: settings.map(|repo| repo.merge_method).unwrap_or_default(),
-        merge_lock_lease: config.merge_lock_lease(),
-        rerun_failed_checks: settings.is_none_or(|repo| repo.rerun_failed_checks),
-        pull_requests: settings
-            .map(|repo| repo.pull_requests.clone())
-            .unwrap_or_default(),
-        check_timeout: settings.map_or_else(
-            || config.check_timeout(),
-            |repo| config.repo_check_timeout(repo),
-        ),
-        migrations: settings.and_then(|repo| repo.migrations.clone()),
-        generated: settings
-            .map(|repo| repo.generated.clone())
-            .unwrap_or_default(),
-        pr_template: config.templates.pr(repo).clone(),
-        subjects: crate::subjects::Subjects::of(settings),
-        briefs: config.briefs_for(repo),
-        title_max: config.tickets.title_max,
-        dispatch_stop_after: config.dispatch_stop_after,
-        failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
-        second_review: settings.and_then(|repo| repo.second_review_gate()),
-        close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
-        overlap_wait: Duration::from_secs(
-            60 * settings.map_or(240, |repo| repo.overlap_wait_minutes),
-        ),
-        limits: config.limits,
-        flake: settings.map(|repo| repo.flake).unwrap_or_default(),
-        file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),
-        ci_verdict: settings.and_then(|repo| repo.ci_verdict_gate()),
-    }
 }
 
 /// Hold a build slot for each build or check on `host` that the store shows
