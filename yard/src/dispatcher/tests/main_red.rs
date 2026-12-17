@@ -157,6 +157,73 @@ fn a_paused_repo_imports_no_issue_while_another_repo_does() {
     assert_eq!(polled("example/other"), [false, true]);
 }
 
+/// Pauses `victim` as it syncs the first repo, as an operator's `yard
+/// pause --repo` landing while an earlier repo's sync is slow.
+struct PausesLater {
+    inner: Syncing,
+    shared: Arc<Shared>,
+    victim: String,
+}
+
+impl Lanes for PausesLater {
+    fn pass(&self, id: TicketId, shared: &Shared) -> Result<Report, ConductorError> {
+        self.inner.pass(id, shared)
+    }
+
+    fn main_ci(&self, repo: &str) -> Result<BaseCi, ConductorError> {
+        self.inner.main_ci(repo)
+    }
+
+    fn sync_issues(&self, repo: &str, poll: bool) -> Result<(), ConductorError> {
+        if repo != self.victim {
+            self.shared.lock().paused_repos.insert(
+                self.victim.clone(),
+                crate::store::Pause {
+                    by: "owner".to_string(),
+                    reason: None,
+                    since: Timestamp(1_000),
+                },
+            );
+        }
+        self.inner.sync_issues(repo, poll)
+    }
+
+    fn adopt(
+        &self,
+        id: TicketId,
+        a: &str,
+        b: &str,
+        c: bool,
+    ) -> Result<Vec<crate::store::EventRow>, ConductorError> {
+        self.inner.adopt(id, a, b, c)
+    }
+}
+
+/// A repo paused while an earlier repo is syncing is not polled in the same
+/// tick: the pause is read at each repo, not once before the loop.
+#[test]
+fn a_repo_paused_during_an_earlier_repos_sync_is_not_polled() {
+    let (mut config, _dir) = config("paused-mid-sync");
+    let other = config.repos.values().next().unwrap().clone();
+    config.repos.insert("zzz/later".to_string(), other);
+    let fake = Arc::new(crate::ports::clock::fake::FakeClock::new(Timestamp(1_000)));
+    let clock: Arc<dyn Clock> = fake.clone();
+    let shared = Arc::new(Shared::new(1));
+    let lanes = Arc::new(PausesLater {
+        inner: Syncing {
+            calls: Mutex::new(Vec::new()),
+        },
+        shared: shared.clone(),
+        victim: "zzz/later".to_string(),
+    });
+    let mut dispatcher =
+        Dispatcher::new(config.clone(), clock, lanes.clone(), shared.clone()).unwrap();
+    dispatcher.tick().unwrap();
+    let calls = lanes.inner.calls.lock().unwrap();
+    let later = calls.iter().find(|(repo, _)| repo == "zzz/later").unwrap();
+    assert!(!later.1, "the later repo was polled after its pause landed");
+}
+
 /// A dispatcher over `config` whose main reads as `main` says, and the
 /// state it marks red.
 fn on_main(config: &Config, clock: &Arc<dyn Clock>, main: &Arc<Main>) -> (Dispatcher, Arc<Shared>) {

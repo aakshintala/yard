@@ -212,17 +212,11 @@ impl Dispatcher {
         let now = self.clock.monotonic();
         // A repo paused on its own is not polled either; others are
         // (settings.md, "A pause for one repo").
-        let state = self.shared.lock();
-        let paused: BTreeSet<String> = self
-            .config
-            .repos
-            .keys()
-            .filter(|repo| state.launch_paused(repo))
-            .cloned()
-            .collect();
-        drop(state);
         for repo in self.config.repos.keys() {
-            let poll = !paused.contains(repo)
+            // Read at each repo, not once for all: a pause that lands during
+            // an earlier repo's sync still holds this one's import.
+            let paused = self.shared.lock().launch_paused(repo);
+            let poll = !paused
                 && self
                     .last_poll
                     .get(repo)
