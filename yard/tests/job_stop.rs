@@ -196,6 +196,7 @@ impl World {
                 file_flake_tickets: true,
                 ci_verdict: None,
                 close_issue: Default::default(),
+                overlap_wait: std::time::Duration::from_secs(240 * 60),
                 limits: Default::default(),
             },
         };
@@ -746,7 +747,7 @@ fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap();
@@ -785,7 +786,7 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap();
@@ -821,7 +822,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
             .read_posts(&PostFilter {
                 addressee: to,
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()
@@ -944,7 +945,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
             .read_posts(&PostFilter {
                 addressee: to,
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()

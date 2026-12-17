@@ -61,6 +61,13 @@ pub enum Refusal {
         repo: String,
         most: u32,
     },
+    /// The repo's open ticket pull requests are at its lane count, so no
+    /// unstarted ticket of it starts (order.md section 3).
+    OpenPrs {
+        repo: String,
+        open: usize,
+        limit: u32,
+    },
     Unread(String),
     Guard {
         host: String,
@@ -112,6 +119,9 @@ impl fmt::Display for Refusal {
             Refusal::RepoLanes { host, repo, most } => {
                 write!(f, "{repo} has its {most} lanes on {host}")
             }
+            Refusal::OpenPrs { repo, open, limit } => {
+                write!(f, "open ticket PRs of {repo}: {open} of {limit}")
+            }
             Refusal::Unread(host) => {
                 write!(f, "{host} has sent no reading of its disks and memory yet")
             }
@@ -145,6 +155,7 @@ impl Refusal {
             | Refusal::Blocked { .. } => None,
             Refusal::LaneCap { .. } => Some(Reason::LaneCap),
             Refusal::RepoLanes { .. } => Some(Reason::RepoLanes),
+            Refusal::OpenPrs { .. } => Some(Reason::OpenPrs),
             Refusal::Guard { limit, .. } => Some(limit_reason(*limit)),
             Refusal::Sweep { .. } => Some(Reason::Sweep),
             Refusal::Spend { .. } => Some(Reason::Spend),
@@ -160,7 +171,8 @@ impl Refusal {
             | Refusal::Stopped { .. }
             | Refusal::RunMarked(_)
             | Refusal::Held(_)
-            | Refusal::Blocked { .. } => None,
+            | Refusal::Blocked { .. }
+            | Refusal::OpenPrs { .. } => None,
             Refusal::NotInHosts { host, .. }
             | Refusal::Unregistered(host)
             | Refusal::Disconnected(host)
@@ -468,6 +480,10 @@ impl LaneKey {
     }
 }
 
+/// The cause of a merge wait on an overlapping ticket ahead
+/// (conductor-holes.md section 4): it gives its lane up.
+pub const OVERLAP: &str = "overlap";
+
 /// The row a pass that ended in `wait` opens: `queued` when a required
 /// check of the pass's head and step was seen queued, `host` the host it
 /// ran on.
@@ -486,6 +502,9 @@ pub fn wait_waiting(wait: &Wait, queued: bool, host: Option<&str>) -> Waiting {
             .detail(why.clone()),
         Wait::SecondReview(why) => Waiting::new(Reason::Merge)
             .cause("second_review")
+            .detail(why.clone()),
+        Wait::Overlap(why) => Waiting::new(Reason::Merge)
+            .cause(OVERLAP)
             .detail(why.clone()),
         Wait::ChecksPending if queued => Waiting::new(Reason::CiQueued),
         Wait::ChecksPending | Wait::Rerun | Wait::FailedRunNotDone => Waiting::new(Reason::Ci),

@@ -583,6 +583,18 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths the worktree changes against its head, as `git status`
+    /// names them (untracked files too, ignored ones not), whose file differs
+    /// from the one at `commit`: changed, or there on one side only. What a
+    /// regenerate after a merge of main wrote that is not main's copy, a
+    /// drawing the branch's code changed (repos.md section 2, `generated`).
+    /// A commit the worktree cannot read is an error. No fetch.
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError>;
+
     /// The paths each commit a push of `source` would send changes: those
     /// of `source` that `origin/<main>` (as last fetched) lacks, each
     /// against every parent, so an edit a later commit reverts is seen. An
@@ -758,7 +770,9 @@ pub trait Git {
     /// branch, on the remote branch `branch`, from the repo's clone and with
     /// no worktree (move.md section 8). Never forces: a branch that holds
     /// `saved` already is left alone and gives false, and one that has moved
-    /// past it on another path fails. True when it pushed.
+    /// past it on another path fails. A branch whose head is beside `saved`
+    /// (the same first parent) gets a merge of the two, as a worktree's push
+    /// does (parks.md, "A head beside the remote head"). True when it pushed.
     fn push_saved(
         &self,
         _repo: &str,

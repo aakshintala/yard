@@ -362,7 +362,7 @@ mod tests {
         let new = NewPost {
             sender: "owner".to_string(),
             addressee: Some("flywheel".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "hello".to_string(),
@@ -426,7 +426,7 @@ mod tests {
         let reply = NewPost {
             sender: "flywheel".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(topic),
             body: "a reply".to_string(),

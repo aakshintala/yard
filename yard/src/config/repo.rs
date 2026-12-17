@@ -270,6 +270,11 @@ pub struct Repo {
     /// same tree on the same host (pipeline.md section 5). 0 uses none.
     #[serde(default = "default_receipt_days")]
     pub receipt_days: u32,
+    /// The most minutes a conflict waits for an overlapping ticket ahead
+    /// before it repairs anyway (conductor-holes.md section 4, "Overlap
+    /// waits for the ticket ahead"). Default 240.
+    #[serde(default = "default_overlap_wait_minutes")]
+    pub overlap_wait_minutes: u64,
     /// The pipeline its tickets run: a `[pipeline.<name>]`'s name, or one
     /// per kind (`{ task = "default", bug = "default", sweep = "sweep" }`).
     /// Unset, or a kind not named: the built-in `default`, or the
@@ -495,6 +500,10 @@ fn default_rerun_failed_checks() -> bool {
 
 fn default_receipt_days() -> u32 {
     3
+}
+
+fn default_overlap_wait_minutes() -> u64 {
+    240
 }
 
 /// `[repos.<repo>.release_hold]` (order.md, Amendment 2026-12-09).

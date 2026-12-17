@@ -281,8 +281,10 @@ pub enum Command {
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
-    /// Close the topic a post is in, appending a post of kind `closed`.
-    Close(CloseArgs),
+    /// Resolve an alert sent to you when its cause ends, or, as its chair,
+    /// a stand-up: `yardd` writes the resolving line in the thread
+    /// (console-api.md, The board). A thread never closes.
+    Resolve(ResolveArgs),
 
     /// React to a post in a thread with one emoji, or `+1` to agree
     /// (console-api.md Amendment 22): the post's author gets one item for
@@ -952,7 +954,14 @@ fn send_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
-    send_to_within(config, request, std::env::var("YARD_URL").ok(), within)
+    // A test names its own address, by `config` or `send_to`: the `YARD_URL`
+    // it inherited is a lane's, which names the live `yardd` (t-905).
+    let inherited = if cfg!(test) {
+        None
+    } else {
+        std::env::var("YARD_URL").ok()
+    };
+    send_to_within(config, request, inherited, within)
 }
 
 /// [`send`], with `env` standing for `YARD_URL`.
@@ -1728,14 +1737,14 @@ pub fn execute_store_on(
                 format!("{word} {emoji} on {post}"),
             )
         }
-        Command::Close(CloseArgs { id, by, text, seen }) => {
-            let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
+        Command::Resolve(ResolveArgs { id, by, text, seen }) => {
+            let post = match store.resolve_topic_seen(*id, by, text.as_deref(), *seen) {
                 Err(StoreError::Stale {
                     seen,
                     newest,
                     newer,
                 }) => return stale_output(store, seen, newest, &newer),
-                closed => closed?,
+                resolved => resolved?,
             };
             let text = post.id.to_string();
             Output::new(post, text)
@@ -1900,13 +1909,6 @@ pub fn execute_store_on(
                 json!({ "topic": root, "role": by }),
                 format!("topic {root} attached to {by}"),
             )
-        }
-        Command::Topic {
-            command: TopicCommand::Reopen { topic, why, by },
-        } => {
-            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
-            let text = event.body.clone();
-            Output::new(event, text)
         }
         Command::Topic {
             command: TopicCommand::Subscribe { topic, by },

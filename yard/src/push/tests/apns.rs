@@ -142,7 +142,7 @@ fn the_app_is_sent_the_role_a_fixed_line_the_thread_and_the_badge_and_nothing_el
     );
 
     // A permission card: its fixed line, never its command.
-    let card = bench.post("flywheel", OWNER, PostKind::Note, None, "rm -rf target");
+    let card = bench.post("flywheel", OWNER, PostKind::Post, None, "rm -rf target");
     bench.tick();
     let expires = Timestamp(bench.clock.now().0 + 300_000);
     bench

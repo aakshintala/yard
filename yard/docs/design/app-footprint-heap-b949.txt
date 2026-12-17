@@ -1,0 +1,380 @@
+# Heap readings of build 949, a fresh start 75 s before the read (t-753).
+# Source of every section: `heap -s`, `heap --addresses=all` and
+# `malloc_history -callTree -invert -consolidateAllBySymbol` on the same
+# run (see app-footprint.md, "The heap and the GPU memory by part").
+# yard/scripts/footprint-heap-check.sh checks this file and the doc against
+# each other. Addresses and tree drawing are stripped; nothing else is edited.
+# `heap --addresses=all` ran 7 s after `heap -s`: it sees 38,091 nodes, not 38,015.
+# The two malloc_history runs read 72.0 s of logging in 77.3 s (callers) and 80.4 s (call graph) of life.
+
+## heap -s
+All zones: 38015 nodes malloced - Sizes: 144KB[1] 128KB[6] 96KB[1] 64KB[1] 48KB[6] 28KB[7] 24KB[8] 20KB[11] 16KB[25] 14KB[3] 12KB[5] 10KB[17] 8KB[33] 7KB[5] 6KB[14] 5KB[39] 4KB[65] 3.5KB[66] 3KB[32] 2.5KB[89] 2KB[111] 1.75KB[30] 1.5KB[41] 1.25KB[86] 1KB[174] 896[71] 768[353] 640[190] 512[259] 448[364] 384[322] 320[507] 256[390] 228[3] 224[285] 192[351] 160[886] 144[3] 132[3] 128[1146] 112[1175] 110[3] 108[6] 104[3] 96[704] 91[3] 88[3] 85[18] 84[6] 80[1682] 76[3] 74[3] 72[18] 67[15] 65[3] 64[5731] 63[3] 60[15] 58[3] 56[9] 53[3] 52[15] 50[3] 48[7894] 47[3] 44[6] 43[3] 40[9] 36[12] 34[3] 33[6] 32[11409] 31[3] 30[3] 28[63] 24[51] 20[6] 17[9] 16[2961] 12[6] 10[3] 8[93] 4[27] 1[9] 
+All zones: 38015 nodes (7823000 bytes)
+
+## heap --addresses=all, nodes of 4096 bytes or more (bytes, allocating function)
+147456	malloc in aws_lc_0_47_0_OPENSSL_malloc
+131072	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbX5EpiLUOtC_4ureq
+131072	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbX5EpiLUOtC_4ureq
+131072	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbX5EpiLUOtC_4ureq
+131072	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbX5EpiLUOtC_4ureq
+131072	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+131072	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+114688	malloc in _RNvMNtCshKpujfzdIYz_11rune_render6uploadNtB4_8Renderer18prepare_inner_impl
+98304	calloc in -[AGXG15XFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:]
+65536	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCse5eaEEs6qDC_9rune_text
+49152	malloc in _RNvMNtCshuubHXfSOWm_4rune7runtimeINtB2_7RuntimeNtNtCsb3zOmb3h8DV_8yard_app2ui5StateE5boxedCs3hvAWHkYsxy_8yard_app
+49152	malloc in _RINvMs_NtNtNtCshuubHXfSOWm_4rune6window4host4initNtB7_4Host3newNtNtCsb3zOmb3h8DV_8yard_app2ui5StateECs3hvAWHkYsxy_8yard_app
+49152	_realloc in icu::UnicodeSet::compact()
+49152	MTLResourceList
+49152	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCskn657fTfk6A_5image
+49152	malloc in Security::AtomicBufferedFile::read(long long, long long, long long&)
+28672	malloc in dyld::ThreadLocalVariables::instantiateVariable(dyld::ThreadLocalVariables::Thunk const&)
+28672	malloc in dyld::ThreadLocalVariables::instantiateVariable(dyld::ThreadLocalVariables::Thunk const&)
+28672	malloc in dyld::ThreadLocalVariables::instantiateVariable(dyld::ThreadLocalVariables::Thunk const&)
+28672	malloc in dyld::ThreadLocalVariables::instantiateVariable(dyld::ThreadLocalVariables::Thunk const&)
+28672	malloc in dyld::ThreadLocalVariables::instantiateVariable(dyld::ThreadLocalVariables::Thunk const&)
+28672	malloc in _RINvNtNtCshuubHXfSOWm_4rune6window7startup5startNtNtCsb3zOmb3h8DV_8yard_app2ui5StateECs3hvAWHkYsxy_8yard_app
+28672	_realloc in icu::UnicodeSet::compact()
+24576	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshKpujfzdIYz_11rune_render
+24576	non-object from libicucore.A.dylib
+24576	__NSFontExtraData._glyphAdvancementCache (double[])
+24576	CFDictionary (Value Storage)
+24576	CFDictionary (Key Storage)
+24576	CFDictionary (Value Storage)
+24576	CFDictionary (Weak Key Storage)
+24576	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECse5eaEEs6qDC_9rune
+20480	AGXG15SDevice._impl (malloc)
+20480	malloc in std::vector<CGSDisplayMode>::__init_with_size[abi:nqn210106]<CGSDisplayMode*, CGSDisplayMode*>(CGSDisplayMode*, CGSDisplayMode*, unsigned lo
+20480	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+20480	malloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+20480	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECshuubHXfSOWm_4rune
+20480	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+20480	_realloc in _RNvMNtNtCsgiP80ibBvSx_11rune_motion5scene7compactNtB4_5Scene14shrink_to_live
+20480	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+20480	_realloc in _RNvMNtNtCs9qmntfSv0Kl_10rune_taffy5store4trimNtB4_11LayoutStore19trim_slots_in_place
+20480	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECse5eaEEs6qDC_9rune
+20480	calloc in tzsetwall_basic
+16384	Swift Metadata
+16384	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsgiP80ibBvSx_11rune_motion
+16384	valloc in AllocateHandleBlock
+16384	Swift Metadata
+16384	Swift Metadata
+16384	calloc in lockedClassInfoForClass
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	malloc in _RINvNtCs8Hh7wWMBHrQ_5alloc3str17join_generic_copyehReECshKpujfzdIYz_11rune_render
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	Swift Metadata
+16384	_realloc in icu::UVector64::expandCapacity(int, UErrorCode&)
+16384	CFData (Bytes Storage)
+16384	malloc in IOGPUResourceListInit
+16384	CFData (Bytes Storage)
+16384	CFData (Bytes Storage)
+16384	CFData (Bytes Storage)
+14336	calloc in lockedClassInfoForClass
+14336	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshKpujfzdIYz_11rune_render
+14336	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECsbaV1iMkKEFZ_6rust
+12288	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+12288	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+12288	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+12288	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+12288	calloc in initAtoms
+10240	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+10240	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune
+10240	calloc in _RegisterFilePropertyProvider
+10240	calloc in _RegisterFilePropertyProvider
+10240	calloc in _RegisterFilePropertyProvider
+10240	NSDictionary
+10240	NSDictionary
+10240	NSDictionary
+10240	NSDictionary
+10240	NSDictionary
+10240	CFDictionary (Value Storage)
+10240	CFDictionary (Weak Key Storage)
+10240	CFDictionary (Value Storage)
+10240	CFDictionary (Weak Key Storage)
+10240	malloc in _RINvMsa_NtCs5jTjAZqwweI_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtNtB8_5alloc5inner6GlobalECsi5qxnfph7Li_4naga
+10240	NSMutableDictionary (Storage)
+10240	malloc in swift::addImageTypeMetadataRecordBlockCallbackUnsafe(void const*, void const*, unsigned long)
+8192	malloc in TLockedLRUCache<TFontCacheNode, 48ul>::CreateCache()
+8192	malloc in OTL::Lookup::PopulateIgnoreSet(OTL::GDEF const&)
+8192	memalign in IOGPUMetalSuballocatorHeap::Allocator<IOGPUMetalSuballocatorHeap::Buffer>::allocate(unsigned long)
+8192	memalign in IOGPUMetalSuballocatorHeap::Allocator<IOGPUMetalSuballocatorHeap::Buffer>::allocate(unsigned long)
+8192	malloc in CA::Transaction::create()
+8192	calloc in lockedClassInfoForClass
+8192	malloc in __sel_registerName(char const*, bool, bool)
+8192	malloc in addClassTableEntry(objc_class*, bool)
+8192	malloc in _RNvNtNtCsbX5EpiLUOtC_4ureq3tls6rustls12build_config
+8192	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsb3zOmb3h8DV_8yard_app
+8192	_realloc in _RNvMs3_NtNtNtCsbaV1iMkKEFZ_6rustls4msgs8deframer7buffersNtB5_17DeframerVecBuffer4read
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	Class.methodCache._buckets (bucket_t)
+8192	malloc in _CFXNotificationRegistrarAddObserver
+8192	malloc in OTL::Lookup::PopulateIgnoreSet(OTL::GDEF const&)
+8192	malloc in OTL::Lookup::PopulateIgnoreSet(OTL::GDEF const&)
+8192	_realloc in _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry13shrink_to_fit
+8192	_realloc in _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry13shrink_to_fit
+8192	_realloc in _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry13shrink_to_fit
+8192	malloc in __CFCSetMakeBitmap
+8192	malloc in __CFCSetMakeBitmap
+8192	calloc in IOGPUResourceListInit
+7168	malloc in MTLPipelineDataCache::parseDataFileHeader()
+7168	malloc in swift::ConcurrentReadableHashMap<(anonymous namespace)::ConformanceCacheEntry, swift::LazyMutex>::resize(swift::ConcurrentReadableHashMap<(a
+7168	_realloc in icu::UnicodeSet::compact()
+7168	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECshuubHXfSOWm_4rune
+7168	calloc in -[AGXG15XFamilyRenderContext initWithCommandBuffer:descriptor:subEncoderIndex:framebuffer:]
+6144	malloc in std::vector<int>::reserve(unsigned long)
+6144	_MTLDeviceFeatureQueries
+6144	NSDictionary
+6144	NSMutableDictionary (Storage)
+6144	NSMutableDictionary (Storage)
+6144	NSMutableDictionary (Storage)
+6144	malloc in classDescription_locked(objc_class*)
+6144	_realloc in icu::UnicodeSet::compact()
+6144	calloc in CGPDFSourceCreateInternal
+6144	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsgiP80ibBvSx_11rune_motion
+6144	_realloc in _RNvMNtNtNtCshuubHXfSOWm_4rune7runtime6motion15unseen_presenceNtB2_13UnseenScratch4rest
+6144	malloc in std::vector<int>::reserve(unsigned long)
+6144	malloc in std::vector<int>::reserve(unsigned long)
+6144	malloc in std::vector<int>::reserve(unsigned long)
+5120	calloc in __si_module_cache_byname_block_invoke
+5120	malloc in std::vector<LaunchServices::URLPropertyProvider::FileProperty>::push_back[abi:nqn210106](LaunchServices::URLPropertyProvider::FileProperty&&
+5120	AGX::G15::VertexProgramVariant
+5120	malloc in swift::addImageProtocolsBlockCallbackUnsafe(void const*, void const*, unsigned long)
+5120	CFDictionary (Value Storage)
+5120	NSSet
+5120	calloc in _RegisterFilePropertyProvider
+5120	AGX::G15::ComputeProgramVariant
+5120	AGX::G15::FragmentProgramVariant
+5120	CFData
+5120	malloc in allocBuckets(unsigned int)
+5120	AGX::G15::FragmentProgramVariant
+5120	AGX::G15::FragmentProgramVariant
+5120	AGX::G15::FragmentProgramVariant
+5120	CFData
+5120	Swift._DictionaryStorage<Swift.String, Swift.String>
+5120	AGX::G15::VertexProgramVariant
+5120	CFData (Bytes Storage)
+5120	AGX::G15::VertexProgramVariant
+5120	AGX::G15::VertexProgramVariant
+5120	calloc in CGPDFSourceCreateInternal
+5120	malloc in MTLCompilerFSCache::getElementImpl(MTLUINT256_t, void**, unsigned long*)
+5120	AGX::G15::VertexProgramVariant
+5120	malloc in MTLCompilerFSCache::getElementImpl(MTLUINT256_t, void**, unsigned long*)
+5120	AGX::G15::VertexProgramVariant
+5120	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECshuubHXfSOWm_4rune
+5120	AGX::G15::VertexProgramVariant
+5120	CFDictionary (Weak Key Storage)
+5120	CFDictionary (Value Storage)
+5120	CFDictionary (Key Storage)
+5120	CFDictionary (Value Storage)
+5120	CFDictionary (Key Storage)
+5120	calloc in __CFBasicHashRehash
+5120	calloc in __CFBasicHashRehash
+5120	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECsgiP80ibBvSx_11run
+5120	icu::DateTimePatternGenerator
+5120	_realloc in _RNvNtNtNtNtNtCshuubHXfSOWm_4rune7runtime5paint4keep6reclip4rest16rest_paint_state
+5120	malloc in _CFXNotificationRegistrarAddObserver
+5120	malloc in CGSSetDefaultUchrToCopyOfData
+4096	calloc in nw::object::class_def::register_method_def(nw::object::class_def::method_def const&, void (nw::object::*)())
+4096	malloc in _RINvMsa_NtCsdnfh2UXVlgZ_9hashbrown3rawNtB6_13RawTableInner22fallible_with_capacityNtNtCs8Hh7wWMBHrQ_5alloc5alloc6GlobalECshuubHXfSOWm_4rune
+4096	malloc in objc_setAssociatedObject
+4096	malloc in invocation function for block in AGX::RenderIndirectExecutionContextGen4<AGX::G15::Encoders, AGX::G15::Classes, AGX::G15::ObjClasses, AGX::G
+4096	_realloc in _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsb3zOmb3h8DV_8yard_app
+4096	calloc in CGPDFSourceCreateInternal
+4096	@autoreleasepool content
+4096	malloc in invocation function for block in AGX::Device<AGX::G15::Encoders, AGX::G15::Classes, AGX::G15::ObjClasses>::compileDriverShaders(AGXG15XFamil
+4096	@autoreleasepool content
+4096	malloc in MTLCompilerFSCache::getElementImpl(MTLUINT256_t, void**, unsigned long*)
+4096	@autoreleasepool content
+4096	@autoreleasepool content
+4096	malloc in invocation function for block in AGX::RenderIndirectExecutionContextGen4<AGX::G15::Encoders, AGX::G15::Classes, AGX::G15::ObjClasses, AGX::G
+4096	@autoreleasepool content
+4096	calloc in nw::object::class_def::setup(std::deque<void (nw::object::*)(), nw::c_allocator<void (nw::object::*)()>>&)
+4096	_realloc in cache_t::collect_free(bucket_t*, unsigned int)
+4096	malloc in _CFXNotificationRegistrarAddObserver
+4096	malloc in CGSEventQueueEnqueueEvent
+4096	AGXG15XFamilyRenderPipeline
+4096	NSDictionary
+4096	AGXG15XFamilyRenderPipeline
+4096	AGXG15XFamilyRenderPipeline
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	non-object from libicucore.A.dylib
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	malloc in __smakebuf
+4096	_realloc in _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry13shrink_to_fit
+4096	Class.methodCache._buckets (bucket_t)
+4096	malloc in __smakebuf
+4096	Class.methodCache._buckets (bucket_t)
+4096	malloc in __smakebuf
+4096	CFData
+4096	malloc in __smakebuf
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	Class.methodCache._buckets (bucket_t)
+4096	AGXG15XFamilyRenderPipeline
+4096	NSData
+4096	Class.methodCache._buckets (bucket_t)
+4096	malloc in AG::LayoutDescriptor::Builder::commit(AG::swift::metadata const*)
+4096	CFData (Bytes Storage)
+
+## malloc_history, header
+Stack logging was dynamically enabled in target process after it was launched so no backtraces are available for earlier allocations.
+Stack logging was enabled for 72.0 seconds, which is 89.6% of the process's total lifetime of 80.4 seconds.
+Malloc blocks with no stack:   1015   total size: 40K
+VM regions with no stack:     32   total size: 1200K
+37082 (107M) << TOTAL >>
+
+## malloc_history, stacks of the nodes of 128 KB or more (ureq output buffers, then aws-lc, then Rune paint build)
+2 (256K) _RNvMs_NtCsbaV1iMkKEFZ_6rustls6vecbufNtB4_14ChunkVecBuffer8write_to  (in yard-app)
+2 (256K) _RNvXs0_NtNtNtCsbX5EpiLUOtC_4ureq11unversioned9transport2ioINtB5_16TransportAdapterINtNtCs8Hh7wWMBHrQ_5alloc5boxed3BoxDNtB7_9TransportEL_EENtNtNtCs3bJEMBXHbwl_4core2io5write5Write5writeBb_  (
+2 (256K) _RNvXs_NtNtNtCsbX5EpiLUOtC_4ureq11unversioned9transport3bufNtB4_11LazyBuffersNtB4_7Buffers6output  (in yard-app)
+2 (256K) _RINvNvMs2_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB8_11RawVecInnerpE7reserve21do_reserve_and_handleNtNtBa_5alloc6GlobalECsbX5EpiLUOtC_4ureq  (in yard-app)
+2 (256K) _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbX5EpiLUOtC_4ureq  (in yard-app)
+2 (256K) _malloc_zone_malloc_instrumented_or_legacy  (in libsystem_malloc.dylib)
+2 (256K) _RNvXs_NtNtNtCsbX5EpiLUOtC_4ureq11unversioned9transport3bufNtB4_11LazyBuffersNtB4_7Buffers6output  (in yard-app)
+2 (256K) _RINvNvMs2_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB8_11RawVecInnerpE7reserve21do_reserve_and_handleNtNtBa_5alloc6GlobalECsbX5EpiLUOtC_4ureq  (in yard-app)
+2 (256K) _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCsbX5EpiLUOtC_4ureq  (in yard-app)
+2 (256K) _malloc_zone_malloc_instrumented_or_legacy  (in libsystem_malloc.dylib)
+6 (145K) aws_lc_0_47_0_get_entropy_source  (in yard-app)
+5 (145K) aws_lc_0_47_0_tree_jitter_initialize  (in yard-app)
+4 (145K) aws_lc_0_47_0_CRYPTO_once  (in yard-app)
+4 (145K) pthread_once  (in libsystem_pthread.dylib)
+4 (145K) _os_once  (in libsystem_platform.dylib)
+4 (145K) _os_once_callout  (in libsystem_platform.dylib)
+4 (145K) __pthread_once_handler  (in libsystem_pthread.dylib)
+4 (145K) tree_jitter_initialize_once  (in yard-app)
+3 (145K) aws_lc_0_47_0_jent_entropy_collector_alloc  (in yard-app)
+3 (145K) _jent_entropy_collector_alloc  (in yard-app)
+3 (145K) jent_entropy_collector_alloc_internal  (in yard-app)
+2 (144K) jent_zalloc  (in yard-app)
+2 (144K) aws_lc_0_47_0_OPENSSL_malloc  (in yard-app)
+2 (144K) _malloc_zone_malloc_instrumented_or_legacy  (in libsystem_malloc.dylib)
+1 (384 bytes) aws_lc_0_47_0_jent_sha3_alloc  (in yard-app)
+1 (384 bytes) jent_zalloc  (in yard-app)
+21 (341K) _RNvMNtNtNtCshuubHXfSOWm_4rune7runtime5frame6motionNtB6_11RuntimeCore11step_motion  (in yard-app)
+21 (341K) _RNvMNtNtNtCshuubHXfSOWm_4rune7runtime5paint5buildNtB6_11RuntimeCore5build  (in yard-app)
+13 (332K) _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune  (in yard-app)
+13 (332K) _realloc  (in libsystem_malloc.dylib)
+4 (6.00K) <deduplicated_symbol>  (in yard-app)
+4 (6.00K) _RNvMs5_NtCs8Hh7wWMBHrQ_5alloc7raw_vecNtB5_11RawVecInner11finish_growCshuubHXfSOWm_4rune  (in yard-app)
+
+## malloc_history, nodes under yard_app::client and the glyph cache (count, bytes, symbol)
+9 (144 bytes) _RINvXs4_NtNtCs8Hh7wWMBHrQ_5alloc3vec9into_iterINtB6_8IntoIterRNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav4WorkENtNtNtNtCs3bJEMBXHbwl_4core4iter6traits8iterator8Iterator4folduNCINvNtNtB1O_8
+1 (32 bytes) _RNvXNtNtCs8Hh7wWMBHrQ_5alloc3vec21spec_from_iter_nestedINtB4_3VecyEINtB2_18SpecFromIterNestedyINtNtNtNtCs3bJEMBXHbwl_4core4iter8adapters3map3MapINtNtB1z_6filter6FilterINtNtNtB1D_5slice4i
+10 (116K) _RNvMNtNtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cache6replayNtB8_10TextSystem22glyphs_in_lines_cached  (in yard-app)
+1 (20.0K) _RINvMs6_NtCsdnfh2UXVlgZ_9hashbrown3rawINtB6_8RawTableTNtNtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cache3KeyNtBS_5EntryEE14reserve_rehashNCINvNtB8_3map11make_hasherBQ_B1H_INtNtCs3bJEMBXHbwl_
+4 (1.75K) _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry7flatten  (in yard-app)
+142 (39.8K) _RNvMNtNtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cache6retainNtB4_10GlyphCache4trim  (in yard-app)
+142 (39.8K) _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry13shrink_to_fit  (in yard-app)
+4 (416 bytes) _RNvMNtNtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cache6replayNtB8_10TextSystem22glyphs_in_lines_cached  (in yard-app)
+4 (416 bytes) _RNvMs0_NtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cacheNtB5_5Entry7flatten  (in yard-app)
+1 (512 bytes) _RNvMNtNtNtCse5eaEEs6qDC_9rune_text5atlas11glyph_cache6replayNtB8_10TextSystem22glyphs_in_lines_cached  (in yard-app)
+8 (720 bytes) _RNvMs_NtCsb3zOmb3h8DV_8yard_app6clientNtB4_4Http3new  (in yard-app)
+113 (700K) _RINvNtCsb3zOmb3h8DV_8yard_app6client4readNtNtB2_3nav3NavEB4_  (in yard-app)
+68 (696K) _RNvXs1_NtCsb3zOmb3h8DV_8yard_app6clientNtB5_4HttpNtB5_5Fetch3get  (in yard-app)
+45 (3.39K) _RINvNtCs52SsLsqJ6bm_10serde_json2de10from_traitNtNtB4_4read7StrReadNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav3NavEB19_  (in yard-app)
+45 (3.39K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6clien
+16 (1.48K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_mapINtNvXs3d_NtB1j_5implsINtNtNtNtCs8Hh7wWMBHr
+1 (1.25K) _RNvMsi_NtNtNtCs8Hh7wWMBHrQ_5alloc11collections5btree3mapINtB5_8BTreeMapNtNtBb_6string6StringNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav4RoleE6insertB1y_  (in yard-app)
+1 (1.25K) _RNvMs4_NtNtNtNtCs8Hh7wWMBHrQ_5alloc11collections5btree3map5entryINtB5_11VacantEntryNtNtBd_6string6StringNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav4RoleE12insert_entryB1K_  (in yard-app)
+10 (160 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6c
+10 (160 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6c
+17 (1.25K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_5al
+17 (1.25K) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav6DirectENtBb_7
+1 (1.00K) _RNvMs4_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_6RawVecNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav6DirectE8grow_oneBS_  (in yard-app)
+16 (256 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6c
+10 (160 bytes) _RINvXse_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs3bJEMBXHbwl_4core6option6OptionNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav4MarkENtB8_11Deserialize11deserializeQINtNtCs52SsLsqJ6bm_10
+10 (160 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6c
+10 (592 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ
+10 (592 bytes) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav4WorkENtBb
+1 (448 bytes) _RNvMs4_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_6RawVecNtNtNtCsb3zOmb3h8DV_8yard_app6client3nav4WorkE8grow_oneBS_  (in yard-app)
+9 (144 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cl
+1 (64 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+1 (16 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+238 (29.1K) _RINvNtCsb3zOmb3h8DV_8yard_app6client4readNtNtB2_6system6SystemEB4_  (in yard-app)
+237 (21.1K) _RINvNtCs52SsLsqJ6bm_10serde_json2de10from_traitNtNtB4_4read7StrReadNtNtNtCsb3zOmb3h8DV_8yard_app6client6system6SystemEB19_  (in yard-app)
+237 (21.1K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6clie
+102 (11.4K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_5a
+102 (11.4K) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system7WaitingEN
+1 (8.00K) _RNvMs4_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_6RawVecNtNtNtCsb3zOmb3h8DV_8yard_app6client6system7WaitingE8grow_oneBS_  (in yard-app)
+101 (3.42K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6clie
+14 (816 bytes) _RINvXse_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs3bJEMBXHbwl_4core6option6OptionNtNtNtCsb3zOmb3h8DV_8yard_app6client6system4ParkENtB8_11Deserialize11deserializeQINtNtCs52SsLsqJ6bm
+14 (816 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6c
+113 (7.45K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_5a
+113 (7.45K) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system7RunningEN
+1 (4.00K) _RNvMs4_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_6RawVecNtNtNtCsb3zOmb3h8DV_8yard_app6client5roles12RepoDecisionE8grow_oneBS_  (in yard-app)
+112 (3.45K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6clie
+10 (1.42K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_5al
+10 (1.42K) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system4HostENtBb_
+1 (1.00K) _RNvMs4_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_6RawVecNtNtNtCsb3zOmb3h8DV_8yard_app6client6system4HostE8grow_oneBS_  (in yard-app)
+9 (432 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cl
+3 (288 bytes) _RINvXse_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs3bJEMBXHbwl_4core6option6OptionNtNtNtCsb3zOmb3h8DV_8yard_app6client6system6GaugesENtB8_11Deserialize11deserializeQINtNtCs52SsLsqJ6b
+3 (288 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cl
+3 (288 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_
+3 (288 bytes) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system4DiskENt
+3 (96 bytes) _RINvXse_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs3bJEMBXHbwl_4core6option6OptionNtNtNtCsb3zOmb3h8DV_8yard_app6client6system6WorkerENtB8_11Deserialize11deserializeQINtNtCs52SsLsqJ6bm
+3 (96 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+5 (384 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_
+5 (384 bytes) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system7Passkey
+4 (64 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+3 (224 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_
+3 (224 bytes) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system4MainENt
+2 (32 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+2 (144 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_
+2 (144 bytes) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client6system6SilentE
+1 (16 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+1 (32 bytes) _RINvXse_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs3bJEMBXHbwl_4core6option6OptionNtNtNtCsb3zOmb3h8DV_8yard_app6client6system6BackupENtB8_11Deserialize11deserializeQINtNtCs52SsLsqJ6bm
+1 (32 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6cli
+1 (8.00K) _RNvXs1_NtCsb3zOmb3h8DV_8yard_app6clientNtB5_4HttpNtB5_5Fetch3get  (in yard-app)
+13 (1.12K) _RINvNtCsb3zOmb3h8DV_8yard_app6client4readNtNtB2_9needs_you8NeedsYouEB4_  (in yard-app)
+13 (1.12K) _RINvNtCs52SsLsqJ6bm_10serde_json2de10from_traitNtNtB4_4read7StrReadNtNtNtCsb3zOmb3h8DV_8yard_app6client9needs_you8NeedsYouEB19_  (in yard-app)
+13 (1.12K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6clien
+13 (1.12K) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer15deserialize_seqINtNvXsh_NtB1j_5implsINtNtCs8Hh7wWMBHrQ_5al
+13 (1.12K) _RINvXNvXsh_NtNtCs8JBKVK0091j_10serde_core2de5implsINtNtCs8Hh7wWMBHrQ_5alloc3vec3VecpENtBb_11Deserialize11deserializeINtB3_10VecVisitorNtNtNtCsb3zOmb3h8DV_8yard_app6client9needs_you4OwedENt
+12 (704 bytes) _RINvXs5_NtCs52SsLsqJ6bm_10serde_json2deQINtB6_12DeserializerNtNtB8_4read7StrReadENtNtCs8JBKVK0091j_10serde_core2de12Deserializer18deserialize_structNtNvXNvNtNtCsb3zOmb3h8DV_8yard_app6c
+1 (448 bytes) _RNvMs4_NtCs8Hh7wWMBHrQ_5alloc7raw_vecINtB5_6RawVecNtNtNtCsb3zOmb3h8DV_8yard_app6client5roles10CommitmentE8grow_oneBS_  (in yard-app)
+2 (288 bytes) _RNvXs1_NtCsb3zOmb3h8DV_8yard_app6clientNtB5_4HttpNtB5_5Fetch9set_token  (in yard-app)

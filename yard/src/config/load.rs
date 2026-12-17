@@ -383,8 +383,8 @@ impl Config {
     }
 
     /// What a load from a file warns about in `generated`: each glob that
-    /// matches no file git tracks in the repo's clone under `clones`
-    /// (repos.md section 2). A repo with no clone on this host, or whose
+    /// matches no file in the tree of the repo's base branch as fetched into
+    /// its clone under `clones` (repos.md section 2). A repo with no clone on this host, or whose
     /// clone git cannot list, is not checked.
     pub fn generated_warnings(&self) -> Vec<String> {
         let mut warnings = Vec::new();
@@ -392,7 +392,7 @@ impl Config {
             if repo.generated.is_empty() {
                 continue;
             }
-            let Some(tracked) = tracked_files(&self.clones.join(name)) else {
+            let Some(tracked) = tracked_files(&self.clones.join(name), &repo.base_branch) else {
                 continue;
             };
             for entry in &repo.generated {
@@ -524,13 +524,6 @@ impl Config {
         self.console
             .as_ref()
             .and_then(|console| console.start_command.as_deref())
-    }
-
-    /// `[console] idle_close_days`, or its default with no console.
-    pub fn idle_close_days(&self) -> u32 {
-        self.console
-            .as_ref()
-            .map_or_else(idle_close_days, |console| console.idle_close_days)
     }
 
     /// The settings of role `name`: its table, or the defaults.
@@ -1293,16 +1286,19 @@ fn table_order(text: &str, table: &str) -> Result<Vec<String>, toml::de::Error> 
     Ok(keys.into_iter().map(toml::Spanned::into_inner).collect())
 }
 
-/// The files git tracks in the clone at `clone`, or `None` when there is no
-/// clone there or git cannot list it.
-fn tracked_files(clone: &Path) -> Option<Vec<String>> {
+/// The files in the tree of `origin/<branch>` as last fetched into the clone
+/// at `clone`, or `None` when there is no clone there or git cannot list it.
+/// Read from the fetched ref, not the checkout: yardd never advances a
+/// clone's checkout, so its index can be far behind the branch.
+fn tracked_files(clone: &Path, branch: &str) -> Option<Vec<String>> {
     if !clone.is_dir() {
         return None;
     }
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(clone)
-        .args(["ls-files", "-z"])
+        .args(["ls-tree", "-r", "--name-only", "-z"])
+        .arg(format!("refs/remotes/origin/{branch}"))
         .output()
         .ok()?;
     if !output.status.success() {

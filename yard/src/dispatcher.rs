@@ -55,7 +55,7 @@ mod cpu;
 pub mod quota_feed;
 pub mod release;
 mod waits;
-pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
+pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
 
 mod admits;
 mod backup;
@@ -82,9 +82,9 @@ use admits::{host_lanes_between, lanes_in_use};
 #[cfg(test)]
 use hosts::resume_with;
 pub use hosts::{
-    Fit, JobCaps, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
-    mark_bars, only_marked, only_marked_hosts, pinned, place_ready, placement, running_jobs,
-    serves,
+    Fit, JobCaps, OpenPrs, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
+    mark_bars, only_marked, only_marked_hosts, open_prs, pinned, place_ready, placement,
+    running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};
@@ -300,9 +300,6 @@ impl Dispatcher {
         let backup = self.backup(now);
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
-        }
-        if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
-            eprintln!("yardd: closing idle topics: {error}");
         }
         if let Err(error) = self.store.expire_due_permissions() {
             eprintln!("yardd: expiring permission requests past their wait: {error}");

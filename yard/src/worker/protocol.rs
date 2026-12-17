@@ -328,6 +328,10 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    DifferFrom {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     PushedPaths {
         worktree: Worktree,
         source: String,
@@ -469,6 +473,7 @@ impl GitCall {
             | GitCall::Resolution { worktree, .. }
             | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::DifferFrom { worktree, .. }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }

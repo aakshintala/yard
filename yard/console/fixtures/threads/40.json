@@ -128,7 +128,7 @@
       "card_text": null,
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Schedule the maintenance window",
       "id": 41,
       "kind": "answer",
       "picked_up": [],
@@ -151,6 +151,7 @@
     "options": [],
     "recommendation": "Thursday, both machines: the queue is shortest then."
   },
+  "refs": [],
   "reading": [],
   "repliers": [],
   "replies": 1,

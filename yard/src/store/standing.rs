@@ -52,14 +52,13 @@ impl Store {
             at: self.now(),
             sender: YARDD.to_string(),
             addressee: role.to_string(),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: root_body(role),
             topic: None,
             tags: Vec::new(),
             decision: None,
-            headline: None,
             detail: None,
             card: None,
             card_text: None,
@@ -106,16 +105,6 @@ impl Store {
         Ok(self.standing_role(topic)?.is_some())
     }
 
-    /// Refused for a standing topic: it is never closed.
-    pub(super) fn refuse_standing_close(&self, root: i64) -> Result<(), StoreError> {
-        match self.standing_role(root)? {
-            Some(role) => Err(StoreError::Board(format!(
-                "topic {root} is {role}'s standing topic with the owner: it is never closed"
-            ))),
-            None => Ok(()),
-        }
-    }
-
     /// Run `f` with the standing-topic rule off: a post it writes opens its
     /// own topic. For the console's triage note, which goes to the triage
     /// role to be triaged, not to its standing topic.
@@ -137,7 +126,7 @@ impl Store {
         work: Option<&str>,
     ) -> Result<Option<i64>, StoreError> {
         let plain = new.sender == OWNER
-            && new.kind == PostKind::Note
+            && new.kind == PostKind::Post
             && new.ticket.is_none()
             && new.reply_to.is_none()
             && work.is_none()
@@ -159,7 +148,7 @@ impl Store {
     ) -> Result<Option<NewPost>, StoreError> {
         Ok(self.standing_for(new, tags, work)?.map(|root| NewPost {
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             reply_to: Some(root),
             ..new.clone()
         }))
@@ -179,7 +168,7 @@ impl Store {
             return Ok(new.addressee.clone());
         }
         match (new.sender == OWNER, new.kind, new.reply_to, tags.is_empty()) {
-            (true, PostKind::Reply, Some(id), true) => match self.topic_root(id) {
+            (true, PostKind::Post, Some(id), true) => match self.topic_root(id) {
                 Ok(root) => self.standing_role(root.id),
                 Err(_) => Ok(None),
             },
@@ -249,7 +238,7 @@ mod tests {
                 store.new_post(&NewPost {
                     sender: OWNER.to_string(),
                     addressee: Some("flywheel".to_string()),
-                    kind: PostKind::Note,
+                    kind: PostKind::Post,
                     ticket: None,
                     reply_to: None,
                     body: "the owner's own".to_string(),

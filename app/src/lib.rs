@@ -19,4 +19,6 @@ mod fixtures;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod shots;
+#[cfg(test)]
 pub(crate) mod ui_tests;

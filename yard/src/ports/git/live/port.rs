@@ -660,6 +660,14 @@ impl Git for LiveGit {
         self.stray_paths_in(worktree)
     }
 
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        self.differ_from_in(worktree, commit)
+    }
+
     fn discard_strays(
         &self,
         worktree: &Worktree,
@@ -1484,6 +1492,18 @@ impl Git for LiveGit {
             if tip == saved_commit {
                 return Ok(false);
             }
+            // A merge of the saved head that an earlier pass pushed (t-918)
+            // and whose record then failed: the branch holds it, with the
+            // saved head's tree. Nothing to push.
+            let parents = self.git(&clone, &["rev-list", "--parents", "-n1", &tip])?;
+            let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+            if parents.len() == 2
+                && parents[1] == saved_commit
+                && self.git(&clone, &["rev-parse", &format!("{tip}^{{tree}}")])?
+                    == self.git(&clone, &["rev-parse", &format!("{saved_commit}^{{tree}}")])?
+            {
+                return Ok(false);
+            }
             // A branch past the saved head is not one that holds it as its
             // head: say so, and write nothing.
             if self.contains(&clone, &saved.0, &tracking)? {
@@ -1494,6 +1514,19 @@ impl Git for LiveGit {
                         saved.0
                     ),
                 });
+            }
+            // A saved head beside the branch's head (the same first parent:
+            // a job amended a pushed commit) is pushed as a merge of the
+            // two, as `push_commit` pushes one (t-894, t-918), leased on the
+            // head it was built on.
+            if !self.contains(&clone, &tip, &saved_commit)?
+                && let Some(merged) =
+                    self.merge_sibling(&clone, &CommitSha(saved_commit.clone()), &tip)?
+            {
+                let lease = format!("--force-with-lease={reference}:{tip}");
+                let refspec = format!("{}:{reference}", merged.0);
+                self.git(&clone, &["push", "--quiet", &lease, REMOTE, &refspec])?;
+                return Ok(true);
             }
         }
         // No `+`: a branch that moved on another path refuses the push.

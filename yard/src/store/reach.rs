@@ -486,7 +486,7 @@ pub(crate) mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(id),
                 body: format!("RATIFIED {id}"),
@@ -608,7 +608,7 @@ pub(crate) mod tests {
             assert!(result.is_err(), "{asked:?}");
         }
         let note = NewPost {
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ..decision(None, "n")
         };
         assert!(matches!(

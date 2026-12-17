@@ -75,6 +75,8 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// `pushed_paths` for one commit, over the list above.
+    pushed_paths_of: RefCell<HashMap<String, Vec<String>>>,
     workflows: RefCell<Vec<String>>,
     /// What `workflow_files` returns.
     workflow_files: RefCell<Vec<WorkflowFile>>,
@@ -98,6 +100,8 @@ pub struct FakeGit {
     refuse_save_workflows: Cell<bool>,
     /// Paths `on_main` leaves out: every other path is at main.
     not_on_main: RefCell<Vec<String>>,
+    /// What `differ_from` names, whatever the worktree holds.
+    differ_from: RefCell<Vec<String>>,
     /// Lines `has_line` finds in no file: every other non-empty line is
     /// in every file.
     absent_lines: RefCell<Vec<String>>,
@@ -257,6 +261,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
             remote_head: RefCell::new(None),
@@ -268,6 +273,7 @@ impl FakeGit {
             fail_save_parked: Cell::new(false),
             refuse_save_workflows: Cell::new(false),
             not_on_main: RefCell::new(Vec::new()),
+            differ_from: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
             absent_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
@@ -552,6 +558,12 @@ impl FakeGit {
         *self.not_on_main.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
     }
 
+    /// What `differ_from` names from now on: the changed files that are
+    /// not the commit's copy.
+    pub fn set_differ_from(&self, paths: &[&str]) {
+        *self.differ_from.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
     /// Lines `has_line` finds in no file from now on, compared trimmed.
     pub fn set_absent_lines(&self, lines: &[&str]) {
         *self.absent_lines.borrow_mut() =
@@ -571,6 +583,14 @@ impl FakeGit {
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
         *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// What `pushed_paths` returns for the source `commit` from now on.
+    pub fn set_pushed_paths_of(&self, commit: &CommitSha, paths: &[&str]) {
+        let paths = paths.iter().map(|path| path.to_string()).collect();
+        self.pushed_paths_of
+            .borrow_mut()
+            .insert(commit.0.clone(), paths);
     }
 
     /// What `merge_main` returns from now on. The default is `UpToDate`. A
@@ -1118,7 +1138,18 @@ impl Git for FakeGit {
         Ok(self.changed_paths.borrow().clone())
     }
 
-    fn pushed_paths(&self, _worktree: &Worktree, _source: &str) -> Result<Vec<String>, PortError> {
+    fn differ_from(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError> {
+        Ok(self.differ_from.borrow().clone())
+    }
+
+    fn pushed_paths(&self, _worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        if let Some(paths) = self.pushed_paths_of.borrow().get(source) {
+            return Ok(paths.clone());
+        }
         Ok(self.changed_paths.borrow().clone())
     }
 

@@ -227,7 +227,7 @@ pub struct Facts {
     pub merge_repair: Option<MergeRepair>,
     /// Every merge of main a fix job finished, oldest first, with the
     /// measure of its resolution. There is no cap: every conflict is sent to
-    /// a repair.
+    /// a repair, once no overlapping ticket ahead holds it.
     pub repairs: Vec<Repaired>,
     /// The head is a merge of main a fix job finished: the repair named.
     pub repaired_merge: Option<MergeRepair>,
@@ -309,6 +309,11 @@ pub struct Facts {
     /// `merge_conflict` park of a repaired merge that failed its check.
     /// A lost or no-result check is none.
     pub parked_failure: Option<CheckFailed>,
+    /// A check-step `job_failed` park with no recorded failure (the check
+    /// failed again after its repair, or ran to no result): its log on the
+    /// head, which only a ruling uses. A ruling always reaches a model job,
+    /// so it starts the repair with this as the failure (t-912).
+    pub parked_unrecorded: Option<CheckFailed>,
     /// The failure a plain unpark dropped to rerun the check; the rerun's
     /// failure parks with its log, so a later ruling can start the repair.
     pub rerun_failure: Option<CheckFailed>,
@@ -403,6 +408,21 @@ impl Facts {
     pub(super) fn settle_owed(&mut self) {
         self.merge_owed = false;
         self.owed_failure = None;
+    }
+
+    /// What a ruling's repair answers on a check-step `job_failed` park
+    /// whose failure no record holds: the park's first log, on the head.
+    pub(super) fn parked_unrecorded_of(&self, report: &ParkReport) -> Option<CheckFailed> {
+        if report.step != Step::Check || report.reason != ParkReason::JobFailed {
+            return None;
+        }
+        Some(CheckFailed {
+            job: JobId(0),
+            commit: self.head.clone()?,
+            tests: Vec::new(),
+            running: None,
+            log: report.logs.first().cloned().unwrap_or_default(),
+        })
     }
 
     /// The failed check `report` reports, when it reports one that ran and
