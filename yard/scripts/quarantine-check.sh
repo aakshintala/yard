@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # The quarantine bring-back check (t-897, t-969). This comment owns the rule.
 #
-# Each quarantine entry is a file in yard/scripts/quarantine/ (its README
-# holds the list's rule). A branch fails when it has an entry file whose path
+# Each quarantine entry is a file in yard/scripts/quarantine/<workspace>/,
+# yard/ or app/ (the directory's README holds the list's rule). A branch fails when it has an entry file whose path
 # main's history deleted: a merge that kept the branch's side would otherwise
 # skip a fixed test again with no one told.
 #
@@ -51,8 +51,8 @@ fi
 word=error
 [ "$mode" = main ] && word=warning
 count=0
-for path in "$dir"/*; do
-  [ -f "$path" ] && [ "$(basename "$path")" != README ] || continue
+for path in "$dir"/*/*; do
+  [ -f "$path" ] || continue
   git cat-file -e "$base:$path" 2>/dev/null && continue
   commit=$(git log -1 --diff-filter=D --format=%H "$base" -- ":(literal)$path" 2>/dev/null || true)
   [ -n "$commit" ] || continue

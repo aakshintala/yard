@@ -3,9 +3,16 @@ named by the test's full libtest name, whose first line is the ticket that
 fixes it (for example `t-864`); a second line may hold a comment. This README
 is not an entry.
 
+Entries live in their workspace's folder: yard/ for the yard workspace (yard/),
+app/ for the app workspace (app/). An entry skips only tests of its own
+workspace. Every entry must name a test the workspace compiles on Linux: each
+workspace's Linux CI job checks its folder against its `cargo nextest list`
+and fails on an entry that names no test there, as after a rename or a move.
+
 The coordinator adds a file the day a test is seen to flake; the fixing PR
 deletes it. One file per entry, so parallel adds and removals never conflict.
 
-scripts/quarantine-skips.sh reads this directory for CI and local-check.sh.
+scripts/quarantine-skips.sh <workspace> reads that workspace's folder for CI
+and local-check.sh, and its --check-listed mode is the CI check above.
 scripts/quarantine-check.sh fails a branch that has an entry file main's
 history deleted.
