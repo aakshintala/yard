@@ -443,14 +443,17 @@ pub enum Event {
     },
     /// Yard is about to ask GitHub to rerun the failed jobs on `commit` for
     /// a suspected flake (`declined` false), or GitHub answered it did not
-    /// take the request (`declined` true). Written before the request, so a
-    /// stop between GitHub taking it and `wait_ci.rerun` landing is seen on
-    /// replay and the request is not sent twice.
+    /// take the request (`declined` true). Written before the request, with
+    /// `runs` the runs past their first attempt then, so a stop between
+    /// GitHub taking it and `wait_ci.rerun` landing is seen on replay: only
+    /// a newer attempt is the rerun, and the request is not sent twice.
     #[serde(rename = "fix_ci.rerun_asked")]
     FlakeRerunAsked {
         commit: CommitSha,
         #[serde(default)]
         declined: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        runs: Vec<RunAttempt>,
     },
     /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
     /// `flake`): the ticket parks for its taker, and the round counts.

@@ -803,8 +803,13 @@ impl Facts {
                     }
                     facts.flake_owed = Some(commit.clone());
                 }
-                Event::FlakeRerunAsked { commit, declined } => {
+                Event::FlakeRerunAsked {
+                    commit,
+                    declined,
+                    runs,
+                } => {
                     facts.flake_asked = (!declined).then(|| commit.clone());
+                    facts.flake_asked_runs = runs.clone();
                 }
                 // A fix_ci job that ended blocked is a round too; the failure
                 // stands, so the next pass after the park starts the next.
