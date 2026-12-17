@@ -1608,8 +1608,8 @@
 1885 yard/src/service/slot.rs
 # t-860: the fix_ci node sits in the default pipeline text and its tests, on top of main's review-first order
 1553 yard/src/conductor/pipeline_load.rs
-# t-860: the fix_ci node's end-to-end world (parking_ci_pipelines) and the merges of main
-1532 yard/tests/end_to_end.rs
+# t-860: the fix_ci node's end-to-end world (parking_ci_pipelines, and zero_fix_ci_pipelines for the rewritten-head tests, D-860-9) and the merges of main
+1564 yard/tests/end_to_end.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
 # t-843: grew 1925 -> 1930 lines
 1927 app/src/ui_tests.rs
