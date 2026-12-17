@@ -202,6 +202,10 @@ exec sleep 60
       assert.ok(hungDirs.length === 2 && hungDirs[0] === prof4 && hungDirs[1] !== prof4, "devtools: the second try used a fresh profile dir: " + hungDirs);
       assert.ok(!fs.existsSync(hungDirs[1]), "devtools: the retry dir was made and is gone");
       assert.ok(failureLine(e).startsWith("INFRA headless Chrome: "), "devtools: an infrastructure failure prints INFRA");
+      // browser.test.js itself, given a Chrome that never starts: INFRA on stderr and a non-zero exit.
+      const run = require("node:child_process").spawnSync(process.execPath, [path.join(__dirname, "browser.test.js")], { env: { ...process.env, CHROME: hung, YARD_CHROME_PORT_MS: "300" }, encoding: "utf8", timeout: 60000 });
+      assert.equal(run.status, 1, "devtools: browser.test.js exits 1 when Chrome never starts: " + run.stderr);
+      assert.match(run.stderr, /^INFRA headless Chrome: Chrome never started/m, "devtools: browser.test.js prints INFRA, not FAIL: " + run.stderr);
       assert.equal(failureLine(new Error("x")), "FAIL headless Chrome: x", "devtools: a page failure prints FAIL");
       assert.deepEqual(fs.readdirSync(dir).filter(f => f.startsWith(path.basename(prof4) + "-retry-")), [], "devtools: the retry's profile dir is removed");
     }

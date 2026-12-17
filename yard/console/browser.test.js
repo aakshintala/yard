@@ -1231,7 +1231,7 @@ function olderPage(d) {
   const dump = (url, media = [], budget = PAGE_MS) => dumpPage(port, url, { budget, media, ms: WAIT_MS });
   try {
     ({ stop: stopChrome, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], profile,
-      { probe: async port => (await openPage(port)).close() }));
+      { probe: async port => (await openPage(port)).close(), portMs: Number(process.env.YARD_CHROME_PORT_MS) || 20000 })); // the env knob lets chrome_dump.test.js run a Chrome that never starts
     // The launch may start Chrome more than once (a retry, t-533, t-993); no page may start it again after.
     const launches = started.filter(f => f === chrome).length;
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
