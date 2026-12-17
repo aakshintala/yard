@@ -2192,3 +2192,58 @@ fn closing_a_flake_ticket_into_another_files_nothing_on_later_sightings() {
     assert_eq!(noted, 2);
     assert!(world.store.ticket(TicketId(4)).is_err());
 }
+
+/// `--direct run` reads the limits in force, `yard set` values over the
+/// file: two refused merges park the ticket under a stored
+/// `limits.merge_refusals` of 2, where the file's own limit still merges.
+#[test]
+fn a_direct_run_reads_a_set_limit_not_the_files() {
+    use crate::conductor::Event;
+    use crate::ports::github::CheckState;
+    use crate::types::{CommitSha, PrNumber};
+
+    let refused = |count| Event::MergeRefused {
+        commit: CommitSha("c".to_string()),
+        message: "Base branch was modified".to_string(),
+        count,
+    };
+    let at_merge = |name: &str, set: bool| {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        world.github.open_with(CheckState::Pending);
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        let waiting = world.yard(&args).unwrap();
+        assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
+        let events = world.store.events(TicketId(1)).unwrap();
+        let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+        let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+        for count in 1..=2 {
+            let (event, payload) = refused(count).to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &event, &payload)
+                .unwrap();
+        }
+        if set {
+            assert!(world.config.limits.merge_refusals > 2);
+            crate::settings::set(
+                &world.config,
+                &world.store,
+                "limits.merge_refusals",
+                Some("2"),
+                "flywheel",
+                "fewer refused merges before a park",
+            )
+            .unwrap();
+        }
+        world.yard(&args).unwrap()
+    };
+
+    let file = at_merge("direct-limit-file", false);
+    assert_eq!(file.code, EXIT_DONE, "{}", file.text);
+    let set = at_merge("direct-limit-set", true);
+    assert_eq!(set.code, EXIT_PARK, "{}", set.text);
+    assert_eq!(set.value["report"]["reason"], "merge_refused");
+}
