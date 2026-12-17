@@ -1249,6 +1249,26 @@ impl Git for LiveGit {
         Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
     }
 
+    fn main_text(&self, worktree: &Worktree, path: &str) -> Result<Option<String>, PortError> {
+        {
+            // The fetch writes the shared `origin/<main>` ref: queue behind
+            // other lanes. Nothing is merged.
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let main = format!("refs/remotes/{REMOTE}/{}", self.main);
+        self.file_at(worktree, &main, path)
+    }
+
+    fn text_at(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+    ) -> Result<Option<String>, PortError> {
+        self.file_at(worktree, &commit.0, path)
+    }
+
     fn exists_on_base(&self, repo: &str, path: &str) -> Result<bool, PortError> {
         let relative = repo_path(repo)?;
         let clone = self.clones.join(&relative);

@@ -640,7 +640,12 @@ pub const WORKFLOW_PATH: &str = ".github/workflows";
 /// The files besides the workflows that decide a repo's CI verdict: a
 /// head that changes one is held as a workflow change is, for a repo that
 /// sets `ci_verdict`.
-pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", "yard/scripts/quarantine.txt"];
+pub const VERDICT_PATHS: [&str; 2] = [".config/nextest.toml", QUARANTINE_LIST];
+
+/// The quarantine list: each flaky test CI and the local check skip, by its
+/// full name, with the ticket that fixes it. The conductor reads main's copy
+/// before it files a flake ticket (t-978).
+pub const QUARANTINE_LIST: &str = "yard/scripts/quarantine.txt";
 
 /// What the conductor's merge step reads of a repo's `second_review`: the
 /// review paths, the paths that change what a required check does (the

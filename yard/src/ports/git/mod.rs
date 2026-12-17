@@ -643,6 +643,22 @@ pub trait Git {
         quotes: &[String],
     ) -> Result<bool, PortError>;
 
+    /// The text of file `path` at main as it is now (`origin/<main>`,
+    /// fetched first under the clone lock; nothing is merged), or `None`
+    /// when main lacks it or it is no file. An unreadable base is an error.
+    /// The conductor reads the quarantine list here (t-978).
+    fn main_text(&self, worktree: &Worktree, path: &str) -> Result<Option<String>, PortError>;
+
+    /// The text of file `path` at `commit`, or `None` when the commit lacks
+    /// it or it is no file. A commit the worktree cannot read is an error.
+    /// No fetch.
+    fn text_at(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+    ) -> Result<Option<String>, PortError>;
+
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only
     /// on a lane's branch is not there. `yard unpark --not-a-gap` asks it,

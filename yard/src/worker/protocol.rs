@@ -367,6 +367,15 @@ pub enum GitCall {
         path: String,
         quotes: Vec<String>,
     },
+    MainText {
+        worktree: Worktree,
+        path: String,
+    },
+    TextAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        path: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -475,6 +484,8 @@ impl GitCall {
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::MainText { worktree, .. }
+            | GitCall::TextAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }

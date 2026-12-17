@@ -284,10 +284,33 @@ impl Store {
         file: &[(String, NewTicket)],
         then: &[(String, Value)],
     ) -> Result<Vec<TicketId>, StoreError> {
+        self.file_seen_unless_quarantined(held, seen, filed, file, &[], then)
+    }
+
+    /// [`Store::file_seen_before`], except that a test of `file` main's
+    /// quarantine list names (`quarantined`: each test with the ticket its
+    /// line names) is not filed when that ticket exists and is not closed:
+    /// `flake.sighted` is appended to that ticket's record instead
+    /// (D-978-1). A line whose ticket is closed or not found quarantines
+    /// nothing, so the test files as before (D-978-2).
+    pub fn file_seen_unless_quarantined(
+        &self,
+        held: Held<'_>,
+        seen: &str,
+        filed: &str,
+        file: &[(String, NewTicket)],
+        quarantined: &[(String, TicketId)],
+        then: &[(String, Value)],
+    ) -> Result<Vec<TicketId>, StoreError> {
         self.while_held(held, || {
             let mut repeats = Vec::new();
             let mut again = Vec::new();
             for (test, ticket) in file {
+                if let Some(listed) = self.quarantined_on(quarantined, test)? {
+                    let payload = json!({ "test": test });
+                    self.append_event(listed, super::flakes::FLAKE_SIGHTED, &payload)?;
+                    continue;
+                }
                 if let Some(known) = self.flake_ticket(test)? {
                     if self.reopen_quiet(known, super::commitments::YARDD)? {
                         continue;
@@ -317,6 +340,26 @@ impl Store {
             }
             Ok(created)
         })
+    }
+
+    /// The ticket whose quarantine line names `test`, when that ticket
+    /// exists and is not closed.
+    fn quarantined_on(
+        &self,
+        quarantined: &[(String, TicketId)],
+        test: &str,
+    ) -> Result<Option<TicketId>, StoreError> {
+        for (listed, ticket) in quarantined {
+            if listed != test {
+                continue;
+            }
+            match self.ticket(*ticket) {
+                Ok(row) if row.state != TicketState::Closed => return Ok(Some(*ticket)),
+                Ok(_) | Err(StoreError::NoTicket(_)) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(None)
     }
 
     /// How `ticket` closed, when it is closed and its last close was not

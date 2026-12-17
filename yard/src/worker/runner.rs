@@ -1523,6 +1523,16 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.main_holds(&worktree, &path, &quotes)?,
                 )),
+                GitCall::MainText { worktree, path } => {
+                    json(serde_json::to_value(git.main_text(&worktree, &path)?))
+                }
+                GitCall::TextAt {
+                    worktree,
+                    commit,
+                    path,
+                } => json(serde_json::to_value(
+                    git.text_at(&worktree, &commit, &path)?,
+                )),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }

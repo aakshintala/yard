@@ -108,6 +108,13 @@ pub struct FakeGit {
     /// Quotes `main_holds` finds in no file at main: every other quote is
     /// in every file `on_main` keeps.
     absent_on_main: RefCell<Vec<String>>,
+    /// What `main_text` reads at main, by path: a path not here is not
+    /// on main.
+    main_texts: RefCell<HashMap<String, String>>,
+    /// Whether `main_text` fails, as an unreadable base does.
+    main_unreadable: Cell<bool>,
+    /// What `text_at` reads at any commit, by path.
+    branch_texts: RefCell<HashMap<String, String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -276,6 +283,9 @@ impl FakeGit {
             differ_from: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
             absent_on_main: RefCell::new(Vec::new()),
+            main_texts: RefCell::new(HashMap::new()),
+            main_unreadable: Cell::new(false),
+            branch_texts: RefCell::new(HashMap::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             taken: RefCell::new(Vec::new()),
@@ -577,6 +587,25 @@ impl FakeGit {
             .iter()
             .map(|quote| quote.trim().to_string())
             .collect();
+    }
+
+    /// What `main_text` reads for `path` from now on.
+    pub fn set_main_text(&self, path: &str, text: &str) {
+        self.main_texts
+            .borrow_mut()
+            .insert(path.to_string(), text.to_string());
+    }
+
+    /// Whether `main_text` fails from now on, as an unreadable base does.
+    pub fn set_main_unreadable(&self, unreadable: bool) {
+        self.main_unreadable.set(unreadable);
+    }
+
+    /// What `text_at` reads for `path` at any commit from now on.
+    pub fn set_branch_text(&self, path: &str, text: &str) {
+        self.branch_texts
+            .borrow_mut()
+            .insert(path.to_string(), text.to_string());
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -1200,6 +1229,25 @@ impl Git for FakeGit {
             && quotes
                 .iter()
                 .all(|quote| !absent.iter().any(|gone| gone == quote.trim())))
+    }
+
+    fn main_text(&self, _worktree: &Worktree, path: &str) -> Result<Option<String>, PortError> {
+        if self.main_unreadable.get() {
+            return Err(PortError::Failed {
+                port: "git",
+                message: "origin/main cannot be read".to_string(),
+            });
+        }
+        Ok(self.main_texts.borrow().get(path).cloned())
+    }
+
+    fn text_at(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+        path: &str,
+    ) -> Result<Option<String>, PortError> {
+        Ok(self.branch_texts.borrow().get(path).cloned())
     }
 
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {

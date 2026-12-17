@@ -1,6 +1,7 @@
 //! Flakes, receipts, the check command and how a check ended.
 
 use super::*;
+use crate::config::QUARANTINE_LIST;
 
 impl Conductor<'_> {
     /// CI failed on the pushed head for good and the ticket parks
@@ -112,10 +113,44 @@ impl Conductor<'_> {
         if let Some(event) = then_event {
             then.push(row(&event)?);
         }
+        let quarantined = if file.is_empty() {
+            Vec::new()
+        } else {
+            self.quarantined(ticket.id, commit)?
+        };
         let held = self.held(ticket.id);
-        self.store
-            .file_seen_before(held, "flake.seen", "flake.filed", &file, &then)?;
+        self.store.file_seen_unless_quarantined(
+            held,
+            "flake.seen",
+            "flake.filed",
+            &file,
+            &quarantined,
+            &then,
+        )?;
         Ok(())
+    }
+
+    /// Each test the quarantine list names, with its ticket, as main holds
+    /// the list now: a branch cut before a line landed still runs the test,
+    /// and its flake is main's listed ticket's, not a new one (t-978). When
+    /// main's list cannot be read, the branch's own at `commit` (D-978-3);
+    /// when neither can, or the ticket has no worktree, none.
+    fn quarantined(
+        &self,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Vec<(String, TicketId)>, ConductorError> {
+        let Some(worktree) = self.worktree_of(ticket)? else {
+            return Ok(Vec::new());
+        };
+        let text = self
+            .git
+            .main_text(&worktree, QUARANTINE_LIST)
+            .or_else(|_| self.git.text_at(&worktree, commit, QUARANTINE_LIST))
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        Ok(quarantine_lines(&text))
     }
 
     /// What the repair brief says of each failed test with an open flake
@@ -826,4 +861,19 @@ impl Conductor<'_> {
             _ => self.host_failure(ticket, job, commit, result, facts.repaired),
         }
     }
+}
+
+/// The `(test, ticket)` of each line of a quarantine list: blank lines,
+/// `#` comments and a line with no ticket id after its test are skipped.
+pub(super) fn quarantine_lines(text: &str) -> Vec<(String, TicketId)> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let test = words.next()?;
+            let ticket = words.next()?.parse().ok()?;
+            Some((test.to_string(), ticket))
+        })
+        .collect()
 }

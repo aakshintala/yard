@@ -92,6 +92,32 @@ fn main_holds_reads_main_as_it_is_now() {
     assert!(holds("src/new.rs", &["fn g()"]));
 }
 
+/// t-978: `main_text` reads main as it is now, not the branch nor main as
+/// the lane last fetched it; `text_at` reads the branch's commit.
+#[test]
+fn main_text_reads_main_as_it_is_now_and_text_at_reads_the_commit() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("first", "scripts/list.txt", "a t-1\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(&worktree.path, "scripts/list.txt", "branch t-2\n");
+    let head = sandbox.git.commit(&worktree, "t-7: list").unwrap();
+    sandbox.push_to_main("second", "scripts/list.txt", "a t-1\nb t-3\n");
+    let main = |path: &str| sandbox.git.main_text(&worktree, path).unwrap();
+    assert_eq!(main("scripts/list.txt").as_deref(), Some("a t-1\nb t-3\n"));
+    assert_eq!(main("scripts/gone.txt"), None);
+    assert_eq!(main("scripts"), None);
+    let at = |path: &str| sandbox.git.text_at(&worktree, &head, path).unwrap();
+    assert_eq!(at("scripts/list.txt").as_deref(), Some("branch t-2\n"));
+    assert_eq!(at("scripts/gone.txt"), None);
+    let unknown = CommitSha("0".repeat(40));
+    assert!(
+        sandbox
+            .git
+            .text_at(&worktree, &unknown, "scripts/list.txt")
+            .is_err()
+    );
+}
+
 #[test]
 fn on_main_keeps_only_the_paths_main_has_whatever_the_branch_holds() {
     let sandbox = Sandbox::new();
