@@ -2003,7 +2003,8 @@
 # t-860: merged with main again; main's console-api growth lands on top of the fix_ci rows
 2003 yard/docs/design/console-api.md
 # t-860: merged with main again; the fix_ci events' doc comments sit on top of main's event docs
-1714 yard/src/conductor/event.rs
+# t-697: grew 1714 -> 1725 lines
+1725 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
