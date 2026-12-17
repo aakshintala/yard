@@ -237,6 +237,9 @@ pub(in crate::ui) struct All {
     /// The id of the oldest thread loaded at the press: an older page that loads since holds
     /// only threads the press cleared (those it counted in `beyond`).
     floor: Option<u64>,
+    /// The newest last post of any thread loaded at the press: an older thread with a post newer
+    /// than this gained it since, and is not one the press cleared.
+    bound: i64,
     /// Threads of an older page that were unread when it landed, and are held read here.
     older: Vec<u64>,
     /// The last read of the newest page left the console's count as it was: the console had
@@ -265,7 +268,7 @@ impl All {
         let Some(floor) = self.floor else {
             return;
         };
-        for r in rows.iter_mut().filter(|r| r.unread && r.id < floor) {
+        for r in rows.iter_mut().filter(|r| r.unread && r.id < floor && r.last_at <= self.bound) {
             r.unread = false;
             self.older.push(r.id);
         }
@@ -314,6 +317,7 @@ pub(super) fn read_all(st: &mut State) {
     };
     let place = c.place.clone();
     c.nav_hold = false;
+    let bound = c.rows.iter().map(|r| r.last_at).max().unwrap_or(i64::MIN);
     let floor = c.rows.first().map(|r| r.id);
     let sent: Vec<(u64, i64)> = c
         .rows
@@ -328,7 +332,7 @@ pub(super) fn read_all(st: &mut State) {
         r.unread = false;
     }
     (c.count, c.oldest, c.seek, c.line) = (0, None, None, None);
-    c.all = Some(All { sent, beyond, floor, older: Vec::new(), known: false });
+    c.all = Some(All { sent, beyond, floor, bound, older: Vec::new(), known: false });
     let took = home::unread_mut(st, &place).map(std::mem::take).unwrap_or(0);
     let within = place.within();
     let work = move |fetch: &dyn crate::client::Fetch| topics::seen(fetch, &origin, &within);

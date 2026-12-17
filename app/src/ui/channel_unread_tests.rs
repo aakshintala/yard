@@ -10,7 +10,7 @@ use super::tests::{EVAL, channel, many, opened};
 use super::{Channel, Screen, State, load};
 use crate::client::Method;
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, PHONE, has, rect, texts, until};
+use crate::ui_tests::{KEPT, MAC, PHONE, has, rect, texts, until};
 
 /// 12 threads as `many` makes them, each changed by `f`, in eval on a phone, laid out.
 fn eval_with(f: impl Fn(&mut Value)) -> (Arc<Fake>, Runtime<State>) {
@@ -330,7 +330,9 @@ fn mark_all_read_clears_every_drawn_mark_in_the_frame_of_the_press() {
     fake.hold_writes();
     rt.click("mark-all-read");
     rt.frame(1.0 / 60.0);
-    assert!(!has(&rt, "new-12") && !has(&rt, "new-1"), "a dot is drawn");
+    for id in 1..=12 {
+        assert!(!has(&rt, &format!("new-{id}")), "the dot of {id} is drawn");
+    }
     assert!(!has(&rt, "unread-pill"), "the pill is drawn");
     assert_eq!(left_count(&mut rt), 0, "the left column keeps its count");
     fake.release_writes();
@@ -816,4 +818,52 @@ fn the_pill_floats_at_the_top_of_the_channel_centred_and_lets_presses_through() 
         rt.frame(1.0 / 60.0);
     }
     assert_eq!(channel(&mut rt, Channel::unseen).len(), before - 1, "entry {under} was opened");
+}
+
+#[test]
+fn the_left_column_draws_no_count_for_the_channel_in_the_frame_of_the_press() {
+    let fake = Arc::new(Fake::console());
+    fake.serve(EVAL, crate::fixtures::topics::page(&many(12), "work=eval"));
+    let mut rt = opened(&fake, MAC, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    set_left_count(&mut rt, 12);
+    rt.frame(1.0 / 60.0);
+    assert!(texts(&rt).contains(&"12".to_owned()), "the count is drawn: {:?}", texts(&rt));
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    rt.frame(1.0 / 60.0);
+    assert!(!texts(&rt).contains(&"12".to_owned()), "the count is still drawn: {:?}", texts(&rt));
+    fake.release_writes();
+}
+
+#[test]
+fn an_older_thread_that_gained_a_post_before_the_press_read_stays_unread() {
+    let fake = Arc::new(Fake::console());
+    let threads = many(35);
+    fake.serve(EVAL, crate::fixtures::topics::page(&threads, "work=eval"));
+    let mut older: Value = serde_json::from_str(&threads).unwrap();
+    for t in older["topics"].as_array_mut().unwrap() {
+        if t["id"] == 3 {
+            t["last_at"] = (t["last_at"].as_i64().unwrap() + 1_000_000_000).into();
+        }
+    }
+    fake.serve(
+        "/api/topics?work=eval&state=any&order=started&before=6",
+        crate::fixtures::topics::page(&older.to_string(), "work=eval&before=6"),
+    );
+    let mut rt = opened(&fake, PHONE, "channel-eval");
+    for _ in 0..10 {
+        rt.frame(1.0 / 60.0);
+    }
+    fake.hold_writes();
+    rt.click("mark-all-read");
+    until(&mut rt, |_| !seen_all_sent(&fake).is_empty());
+    rt.update(|st, _| super::top_shown(st));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if c.rows.len() == 35))
+    });
+    assert_eq!(channel(&mut rt, Channel::unseen), vec![3]);
+    fake.release_writes();
 }
