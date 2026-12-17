@@ -519,7 +519,7 @@ pub(super) fn run_pass(
         host: host.to_string(),
         passes: env.config.jobs.state.join("passes"),
         repo,
-        config: Arc::new(crate::settings::in_force(env.config, env.store)?),
+        config: crate::conductor::settings::in_force(env.config, env.store)?,
     };
     outcome(&conductor.run(ticket)?)
 }

@@ -51,7 +51,7 @@ impl Lanes for LiveLanes {
         let file = self.config.get();
         let store = self.pass_store(&file, shared)?;
         let repo = store.ticket(ticket)?.repo;
-        let config = &crate::settings::in_force(&file, &store)?;
+        let config = &*crate::conductor::settings::in_force(&file, &store)?;
         let host = &shared.host_of(ticket, config);
         let live = self.pass_ports(config, &repo, host)?;
         let github = live.github;

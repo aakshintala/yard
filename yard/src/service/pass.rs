@@ -171,8 +171,8 @@ impl<'a> Fresh<'a> {
         };
         let file = live.get();
         let made = || {
-            crate::settings::in_force(&file, self.store)
-                .map_or_else(|_| self.started.clone(), Arc::new)
+            crate::conductor::settings::in_force(&file, self.store)
+                .unwrap_or_else(|_| self.started.clone())
         };
         let Ok(rows) = self.store.settings() else {
             return made();

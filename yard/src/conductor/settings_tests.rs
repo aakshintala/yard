@@ -327,14 +327,14 @@ fn store_with_a_set_limit(file: &Config) -> crate::store::Store {
 
 /// What `--direct` reads: the config in force, resolved once.
 fn direct(file: &Config, store: &crate::store::Store, repo: &str) -> Read {
-    read(&crate::settings::in_force(file, store).unwrap(), repo)
+    read(&crate::conductor::settings::in_force(file, store).unwrap(), repo)
 }
 
 /// What yardd reads: the pass starts on the config in force, and a fresh
 /// read during it resolves the live file and the store again.
 fn yardd(file: &Config, store: &crate::store::Store, repo: &str) -> (Read, Read) {
     let live = crate::config::Live::loaded(file.clone(), toml::Table::new());
-    let started = Arc::new(crate::settings::in_force(&live.get(), store).unwrap());
+    let started = crate::conductor::settings::in_force(&live.get(), store).unwrap();
     let fresh = crate::service::pass::Fresh::new(Some(&live), store, started.clone());
     (read(&started, repo), read(&fresh.get(), repo))
 }

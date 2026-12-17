@@ -19,6 +19,17 @@ use crate::ports::github::{MergeMethod, TestPatterns};
 use crate::subjects::Subjects;
 use crate::templates::PrTemplate;
 
+/// The config a pass reads its settings from: `file`'s keys with the values
+/// `yard set` put over them. The one place a pass resolves it: yardd's pass
+/// start and its fresh reads, and `--direct`, all call it, so none reads
+/// `limits` or any other key from the file alone.
+pub fn in_force(
+    file: &Config,
+    store: &crate::store::Store,
+) -> Result<Arc<Config>, crate::store::StoreError> {
+    crate::settings::in_force(file, store).map(Arc::new)
+}
+
 /// `repo`'s settings in `config`.
 #[derive(Debug, Clone)]
 pub struct Settings<'a> {
