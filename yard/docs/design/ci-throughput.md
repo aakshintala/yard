@@ -64,7 +64,7 @@ The verdict is computed again at the merge, against main's list at that moment, 
 
 ### What a lane cannot change
 
-The verdict's logic lives in yardd, out of a lane's reach. Its inputs are the workflow files, already held (a push that changes `.github/workflows/` parks `workflow_edit`), and two files that decide which tests run and how they are retried: `.config/nextest.toml` and `yard/scripts/quarantine.txt`. A push that changes either is held the same way.
+The verdict's logic lives in yardd, out of a lane's reach. Its inputs are the workflow files, already held (a push that changes `.github/workflows/` parks `workflow_edit`), and two paths that decide which tests run and how they are retried: `.config/nextest.toml` and the quarantine directory `yard/scripts/quarantine/` (one file per entry, held as a prefix). A push that changes either is held the same way.
 
 ### What yard reads as green
 
@@ -303,7 +303,7 @@ For section 1:
 - order.md section 4: `ci_verdict` and `red_main_holds_merges = false` for yard's repo.
 - repos.md section 4: `ci_verdict`; "When is a pushed head's CI green" reads `yard/ci` for a repo with `ci_verdict`.
 - identities.md section 5: the reviewer App posts `yard/ci` as well as `yard/review`.
-- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine.txt`.
+- contracts.md Service: the `main_red` wait does not apply to a repo with `ci_verdict`; held paths gain `.config/nextest.toml` and `yard/scripts/quarantine/`.
 - `src/conductor/event.rs`: `verdict.posted` {`head`, `state`, `forgiven`, `new`, `main_commit`}, `verdict.masked`.
 - A repo that sets `ci_verdict` must also set `ci_test_jobs` and a `second_review` section: the load fails otherwise, so the verdict cannot be green with no report read and the files that choose which tests run are always held.
 - The artifact read for a run attempt is the earliest of its name made since that attempt started (GitHub keeps every attempt's upload and gives an artifact no attempt number, only its creation time and the attempt's `run_started_at`); an attempt that uploaded none reads as none, so the verdict fails closed rather than judging it by an earlier attempt's report; the runs on a head are read on every page; a report that is cut short or does not close its elements is unreadable and fails the verdict.
