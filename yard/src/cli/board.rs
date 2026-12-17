@@ -245,7 +245,8 @@ pub(super) fn recipients(
             let tags = if names.len() > 1
                 || (taggable
                     && reply_to.is_none()
-                    && (kind != PostKind::Alert || names[0] == "owner"))
+                    && (kind != PostKind::Alert
+                        || names.first().is_some_and(|name| name == "owner")))
             {
                 names.clone()
             } else {

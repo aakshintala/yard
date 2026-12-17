@@ -395,3 +395,13 @@ fn an_older_clients_single_to_still_reads() {
     .unwrap();
     assert!(none.to.is_empty());
 }
+
+#[test]
+fn an_alert_with_no_recipient_is_refused_not_a_panic() {
+    let world = World::new("alert-nobody");
+    let refused = post(
+        &world,
+        &["--from", "owner", "--kind", "alert", "--text", "hi"],
+    );
+    assert!(refused.is_err());
+}
