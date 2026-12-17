@@ -1,4 +1,8 @@
 //! `yardd`: the yard service. See `yard::service`.
+//!
+//! Holds: The `yardd` binary's entry.
+//!
+//! Edit it for: What `yardd` starts.
 
 #![deny(
     clippy::unwrap_used,

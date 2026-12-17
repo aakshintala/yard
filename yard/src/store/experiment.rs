@@ -1,6 +1,12 @@
 //! The records the roles experiment compares (`docs/design/roles.md`,
 //! sections 6 and 9): misses marked against posts, a long session's usage
 //! per day, and the activations' usage per day beside it.
+//!
+//! Holds: Misses (`M-<n>`; a `spec_gap` miss names a ticket, a finding and
+//! `against` in place of a post, written by `yard unpark --ruling`) and session
+//! days.
+//!
+//! Edit it for: `yard miss`, `yard session` (`docs/design/roles.md`).
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

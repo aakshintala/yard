@@ -3,6 +3,10 @@
 //! sessions. From 900 points the facts are a 240-point rail beside a main column of at most 680
 //! that scrolls; narrower, one column with the facts as a tinted panel. A parked ticket's block
 //! holds Unpark and Answer, the page's only buttons, and Move to a role in ⋯.
+//!
+//! It opens at a decision when a `D-<t>-<n>` asks, and a ticket the console does not hold opens its
+//! "No ticket t-<n>" page. The Unpark and Move to a role sheets are in `ticket_sheet.rs`; the
+//! Tickets list is `tickets.rs`.
 
 use rune::{El, ScrollSpec, TextStyle, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit};

@@ -1,6 +1,11 @@
 //! `yard token`: issue, list, revoke and rotate. These rules hold under every
 //! `enforce` value: issue, list and revoke are admin only, rotate acts on the
 //! caller's own token, and a bad token is refused.
+//!
+//! Holds: Token format and hash; `yard token`.
+//!
+//! Edit it for: How a token is made and checked (design:
+//! `docs/design/identities.md`).
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};

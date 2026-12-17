@@ -377,7 +377,7 @@ The batch passes when, within 7 days of its start, 3 of the 4 have merged under 
 |---|---|
 | `only_label` | `yard`, the label both sides already read. The old tools' ready list skips it too (one filter, the flywheel role's) |
 | `check` | `scripts/check`. Its last line is `scripts/check: PASS` or `scripts/check: FAIL (exit N)` |
-| `failed_test_pattern` | cargo-nextest's failure line, measured from a real failing run before the batch starts. How a local check's failed and flaky tests are read, and the `test_report` that reads them from nextest's JUnit file instead, is repos.md section 2's |
+| `failed_test_pattern`, `passed_test_pattern` | cargo-nextest's failure line and its `PASS` line, measured from a real run before the batch starts. How a local check's failed and flaky tests are read, and the `test_report` that reads them from nextest's JUnit file instead, is repos.md section 2's |
 | `required_checks` | `["CI"]` |
 | `main_checks` | `["CI"]`, with `red_main_holds_merges = false` (order.md section 4 (Whether a red main holds merges)). Fiber's workflow says a red post-merge run never holds merges: `main` is fixed forward, and each failure is a red `main` bug that the next ticket choice takes first. So a red `CI` on `main` holds no merge, while a ticket that fails only on main's break waits `main_red` and is not sent to a fix round. |
 | Release run | Fiber's nightly workflow, so a red nightly holds merges until a rerun passes (order.md section 4 (A red release run holds merges)). A ticket marked `fixes_main` merges through the hold, as order.md section 4 gives it, which carries Fiber's rule that the nightly's fix merges |
@@ -471,7 +471,7 @@ The details:
 | spec.md 4.2 | The import and the pull of outside issues are as this document gives them |
 | contracts.md Store | Tickets gain `labels`, `milestone`, `branch`, `rounds_before`, `imported_label`, `diagnose_first`, `hold`; the ready list leaves out a held ticket; new archive table with a full-text index; decisions gain `ref` |
 | contracts.md Config | `[repos."<owner>/<name>"] labels`, `ci_labels`, `only_label`, `team_logins`; `.export` (`state`); `sighting_logins`, `quiet_close`, `environment_hints`; `.import` (`kind`, `diagnose_first`, `skip_labels`, `default_kind`, `state`, `blockers`, `unmapped_blocker`, `ruling_pattern`, `plan_pattern`); `.docs`; `[github] issue_poll_secs` |
-| contracts.md Events | `parked` reason `imported`; `ticket.reopened`; the close reasons `quiet` and `returned` |
+| `src/conductor/event.rs` | `parked` reason `imported`; `ticket.reopened`; the close reasons `quiet` and `returned` |
 | contracts.md CLI | `yard import github`, `yard export github`, `yard ticket return`, `yard ticket label`, `yard ticket milestone`, `yard ticket hold`, `yard ticket capture`, `yard ticket new --diagnose-first`, `yard archive search`, `yard archive show`; the mark `not-harness:<name>` |
 | briefs | `{{docs}}`; the existing-work paragraph of section 4 |
 

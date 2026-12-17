@@ -1,3 +1,9 @@
+//! The fake GitHub: PRs, checks, runs, reviews and issues held in memory, that a
+//! test sets and reads.
+//!
+//! Edit it for: A change to the `GitHub` port, in the same PR as `mod.rs`, or a
+//! new state a test needs to stage.
+
 use std::cell::{Cell, RefCell};
 
 use super::{

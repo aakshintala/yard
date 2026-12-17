@@ -114,6 +114,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         job_timeout: None,

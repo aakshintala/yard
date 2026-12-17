@@ -53,6 +53,11 @@ check_tests = "cargo test -- --exact"
 # libtest line `test <name> ... FAILED`. A pattern that does not compile or
 # has no group, or an empty list, fails config load.
 # failed_test_pattern = '^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$'
+# The same for a passing test, read from a failed check's rerun: a failed test
+# is flaky only when its rerun names it as passing. Unset, libtest's
+# `test <name> ... ok`; a runner that prints another line (nextest's) must set
+# it, or its reruns never pass a test.
+# passed_test_pattern = 'PASS \[.*\] \S+ (.+)'
 # Yard's own repo: libtest, then console/check.sh's app.test.js and
 # browser.test.js lines.
 #   failed_test_pattern = [

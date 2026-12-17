@@ -1,5 +1,9 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
+//!
+//! Holds: `position` (pure), `Facts`.
+//!
+//! Edit it for: Where a ticket is.
 
 use super::event::Event;
 use super::pipeline::Pipeline;

@@ -1,3 +1,10 @@
+//! The live adapters a command runs a ticket with outside `yardd`: git, GitHub
+//! and the job runner for a repo, built from the config, and the name a
+//! `--direct` record carries.
+//!
+//! Edit it for: A new port the command line builds, or a change to how one is
+//! built from the config.
+
 use super::*;
 
 /// The name records written with `--direct` carry: `direct:<uid>`.
@@ -49,6 +56,7 @@ pub fn live_ports(
         base_timeout_secs: None,
         check_env: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: Vec::new(),
@@ -119,6 +127,7 @@ pub fn live_ports(
         check_timeout: config.repo_check_timeout(&repo),
         base_timeout: config.repo_base_timeout(&repo),
         failed_test_pattern: repo.failed_test_pattern.clone(),
+        passed_test_pattern: repo.passed_test_pattern.clone(),
         cache_max_gb: repo.cache_max_gb,
         measure_build: repo.job_build_dir != crate::config::JobBuildDir::Worktree,
         running_test_pattern: repo.running_test_pattern.clone(),
