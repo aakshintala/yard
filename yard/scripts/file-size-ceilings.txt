@@ -1508,3 +1508,5 @@
 1615 yard/src/worker/protocol.rs
 # t-864: its runner literal names passed_test_pattern, and main grew it first
 2904 yard/tests/job_end.rs
+# t-864: TestPatterns::compile_for for passed_test_pattern, on top of main's t-950 growth
+1594 yard/src/ports/github/mod.rs
