@@ -122,8 +122,8 @@ impl Conductor<'_> {
     }
 
     /// On the check's host, as a conductor with its git and job runner:
-    /// check out the pushed head in the ticket's worktree there and run
-    /// the check. The job, when it passed; `None` when the host has no
+    /// check out the pushed head in the ticket's worktree there (saving what
+    /// it held uncommitted to the wip ref first) and run the check. The job, when it passed; `None` when the host has no
     /// checkout of the branch.
     fn host_check_there(
         &self,
@@ -137,6 +137,13 @@ impl Conductor<'_> {
         let Some(worktree) = self.git.worktree_on(&ticket.repo, ticket.id, branch)? else {
             return Ok(None);
         };
+        // The ticket's own worktree on this host may hold work a stay here
+        // left: save it to the wip ref before the reset drops it, and clear
+        // untracked files so they do not reach the check.
+        if self.git.changed(&worktree)? {
+            self.git.save_wip(&worktree)?;
+        }
+        self.git.discard_strays(&worktree, pushed)?;
         self.git.reset(&worktree, pushed)?;
         let spec = JobSpec {
             models: None,
@@ -166,6 +173,11 @@ impl Conductor<'_> {
             token_limit: None,
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(pushed), false)?;
+        // The job's end is written with the pass's next fenced write, and a
+        // pass that waits on CI writes none: left open, the next pass would
+        // adopt this job for a new base. A check is judged on its result.
+        self.store
+            .finish_job_using(job, state, &result.log, None, &Default::default())?;
         if state != JobState::Failed {
             return Ok(Some(job));
         }
@@ -244,5 +256,32 @@ fn host_check_receipt(
         command_hash: command_hash(&parts),
         tools: String::new(),
         host: check.host.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check() -> HostCheck {
+        HostCheck {
+            name: "macos".into(),
+            host: "mac".into(),
+            paths: Vec::new(),
+            command: "cargo test".into(),
+        }
+    }
+
+    /// The receipt is keyed on the head and on the base, so a new head or a
+    /// new base is checked again.
+    #[test]
+    fn the_receipt_key_changes_with_the_head_and_the_base() {
+        let (h1, h2) = (CommitSha("h1".into()), CommitSha("h2".into()));
+        let (b1, b2) = (CommitSha("b1".into()), CommitSha("b2".into()));
+        let key = |head, base| host_check_receipt("r", &check(), "t", head, Some(base));
+        let same = key(&h1, &b1);
+        assert_eq!(same, key(&h1, &b1));
+        assert_ne!(same, key(&h2, &b1));
+        assert_ne!(same, key(&h1, &b2));
     }
 }

@@ -311,3 +311,55 @@ fn a_pass_with_no_other_hosts_does_not_merge_past_a_host_check() {
     );
     assert!(world.github.squashes().is_empty());
 }
+
+/// The mac's worktree of the ticket may hold work an earlier stay left:
+/// the check saves it to the wip ref and clears stray files before it
+/// resets to the pushed head.
+#[test]
+fn the_host_check_saves_work_left_in_the_mac_worktree_before_it_resets() {
+    let world = World::new();
+    let mac = Mac::new();
+    mac.git.track_changes();
+    mac.git.touch();
+    mac.git.set_strays(&["app/stale.txt"]);
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+
+    let outcome = drive_with(&world, &checked_on(&world, &mac, "test-host"), ticket);
+
+    assert_eq!(outcome, Outcome::Done);
+    assert!(!mac.git.wip_saves().is_empty());
+    assert_eq!(mac.git.discards().len(), 1);
+    assert_eq!(mac.checks().len(), 1);
+}
+
+/// The receipt keys on the base: a new base runs the check again, and one
+/// whose diff no longer matches the paths does not. (The head is covered by
+/// the unit test of the key.)
+#[test]
+fn a_new_base_or_head_runs_the_host_check_again_unless_the_paths_no_longer_match() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    let pending = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+
+    assert_eq!(conductor.run(ticket).unwrap().outcome, pending);
+    assert_eq!(mac.checks().len(), 1);
+    assert_eq!(conductor.run(ticket).unwrap().outcome, pending);
+    assert_eq!(mac.checks().len(), 1, "same head and base: the receipt");
+
+    world.git.set_merge_base(Some("c9"));
+    assert_eq!(conductor.run(ticket).unwrap().outcome, pending);
+    assert_eq!(mac.checks().len(), 2, "a new base runs it again");
+
+    world.git.set_changed_paths(&["yard/src/lib.rs"]);
+    world.git.set_merge_base(Some("c10"));
+    let _ = conductor.run(ticket).unwrap();
+    assert_eq!(mac.checks().len(), 2, "off the paths it does not run");
+}
