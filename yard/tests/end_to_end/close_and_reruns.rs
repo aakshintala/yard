@@ -1348,6 +1348,8 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
     world.run(ticket);

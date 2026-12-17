@@ -125,6 +125,8 @@ fn a_park_after_a_close_request_leaves_the_close_to_run_with_no_merge_of_main() 
                     ci_job: None,
                     waive_proof: false,
                     recheck: false,
+                    why: None,
+                    pushed: None,
                 },
             );
             assert_eq!(world.store.close_requested().unwrap(), [ticket]);

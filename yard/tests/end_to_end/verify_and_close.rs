@@ -1191,6 +1191,8 @@ fn a_close_whose_save_fails_parks_for_the_closer_and_an_unpark_ends_the_request(
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
     assert!(world.store.close_requested().unwrap().is_empty());
@@ -1252,6 +1254,8 @@ fn an_unpark_after_a_close_whose_save_failed_runs_the_ticket_not_the_close() {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
 

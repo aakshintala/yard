@@ -687,6 +687,8 @@ impl Store {
             },
             waive_proof: proof == Some(Proof::Waived),
             recheck,
+            why: None,
+            pushed: None,
         };
         let (name, payload) = unparked.to_row()?;
         self.append_event(ticket, &name, &payload)?;

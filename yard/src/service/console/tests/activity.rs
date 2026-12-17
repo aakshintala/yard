@@ -177,6 +177,8 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             },
         ],
     );

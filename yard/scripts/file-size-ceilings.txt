@@ -1442,7 +1442,8 @@
 # t-909: grew 1595 -> 1609 lines: the `workflow_refused` error kind crosses the worker protocol, on top of main's own growth
 1609 yard/src/worker/protocol.rs
 # t-847: the wait_ci.rerun literals in the fold fixtures name the new checks field
-1976 yard/tests/position_fold.rs
+# t-697: the unparked initializers name the new why and pushed fields
+1990 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
 # t-888: the remote runner forwards supervisor_gone to the runner that holds the key
