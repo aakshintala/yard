@@ -3,6 +3,9 @@
 //! together (t-980, from t-934). Each job waits at a [`Gate`] while the
 //! case kills; once the gate opens, the job outlives the restart or ends
 //! `lost` and runs again, and the ticket is pushed or parked with a reason.
+//!
+//! These cases are in-process: a pass needs GitHub, which the real-process
+//! restart suite (`tests/restarts/worker_cases.rs`) has none of.
 
 use super::kit::*;
 use super::*;

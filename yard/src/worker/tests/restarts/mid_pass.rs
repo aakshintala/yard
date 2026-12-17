@@ -2,6 +2,9 @@
 //! dies (t-980, from t-934). The ticket moves on from where it was once a
 //! new yardd is up: no step done twice, no job left running, and a park
 //! written once with its reason.
+//!
+//! These cases are in-process: a pass needs GitHub, which the real-process
+//! restart suite (`tests/restarts/worker_cases.rs`) has none of.
 
 use super::kit::*;
 use super::*;

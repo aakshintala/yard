@@ -7,11 +7,17 @@
 //! case for a bug not yet fixed is marked `#[should_panic]` with the
 //! ticket that fixes it: it fails on main, and the fix's PR drops the mark.
 //!
-//! A real `yardd` runs no pass without GitHub, so the cases that need a pass
-//! are in `src/worker/tests/restarts.rs` and the files under
-//! `src/worker/tests/restarts/`: the real worker code with real supervisors
-//! on a worker host with a fake repository and fake model, yardd's side in
-//! process and a fake GitHub. There: a build, question pass, check or fix
+//! The cases with a worker (`worker_cases.rs`) run real processes: a `yardd`,
+//! a `yard runner`, a `yard worker` and a `yard supervise` job, each killed with
+//! SIGKILL and started again, up to the point where the restarted yardd has the
+//! job's state settled (t-980, D-980-2).
+//!
+//! The cases that need a pass are in-process, in `src/worker/tests/restarts.rs`,
+//! because a real pass needs GitHub, and this harness has none (a fake one is
+//! its own ticket). They are `src/worker/tests/restarts.rs` and the files
+//! under `src/worker/tests/restarts/`: the real worker code with real
+//! supervisors on a worker host with a fake repository and fake model,
+//! yardd's side in process and a fake GitHub. There: a build, question pass, check or fix
 //! when yardd, the worker or both die (`model_jobs.rs`); a job that ends
 //! `done`, `stopped` or `lost`, with or without files, while yardd or the
 //! worker is down (`ends.rs`); and a ticket between pass steps or a park
@@ -23,6 +29,10 @@
 mod harness;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "restarts/worker.rs"]
+mod worker;
+#[path = "restarts/worker_cases.rs"]
+mod worker_cases;
 
 use std::time::Duration;
 

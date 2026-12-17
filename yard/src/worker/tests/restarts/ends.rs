@@ -3,7 +3,9 @@
 //! `stopped` or `lost`, with its files or without, while yardd is down
 //! (t-980): the worker's jobs run under real `yard supervise` processes,
 //! yardd's side is in process with a fake GitHub, as a real yardd process
-//! cannot run a pass without GitHub.
+//! cannot run a pass without GitHub. These cases are in-process; the ones
+//! that need no pass are in `tests/restarts/worker_cases.rs`, with real
+//! processes.
 
 use super::kit::{Held, Yardd, assert_outlived_or_reran, assert_settled, exit_marker, running};
 use super::*;
