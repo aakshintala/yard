@@ -74,7 +74,7 @@
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
 2052 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-3186 yard/docs/design/console-api.md
+1992 yard/docs/design/console-api.md
 # raised for console-api Amendment 28 follow-up (lanes, the documents it touches)
 # t-667 (repos.md S7): System's hosts[] gains cpu_pressure beside the other host fields
 1828 yard/docs/design/console-api.md
@@ -649,7 +649,7 @@
 # t-448: thread reads and rows carry `reactions`
 1722 yard/src/service/console.rs
 # t-448: tests for reactions on thread reads, the owner mark and opening clearing it
-2923 yard/src/service/console/tests/threads.rs
+2899 yard/src/service/console/tests/threads.rs
 # t-448: the unread rule counts a reaction to the owner's post, and thread reads draw each post's reactions
 # t-301: merge of main; set to the size after the merge (the Needs you count for the app badge lives here)
 1903 yard/src/service/console/topics.rs
@@ -1184,7 +1184,7 @@
 # t-793: alert_due_conditions_except opens the pass's hold on the owner cards
 1616 yard/src/store/conditions.rs
 # t-208 (roles.md R17): as merged with main, the standing topic's console tests
-2939 yard/src/service/console/tests/threads.rs
+2899 yard/src/service/console/tests/threads.rs
 # t-208 (roles.md R17): as merged with main, Direct keeps the standing topic
 1898 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): as merged with main, standing topics opened at start
@@ -1418,6 +1418,10 @@
 1837 yard/src/worker/runner.rs
 # t-816: grew 1576 -> 1581 lines (PROTOCOL 14 merge)
 1581 yard/src/worker/protocol.rs
+# t-900: the console declares the refs module that builds a thread read's refs[]
+1844 yard/src/service/console.rs
+# t-900: the thread read carries refs[]
+1909 yard/src/service/console/topics.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
 1778 yard/src/ports/git/fake.rs
 # t-847: the fake git file after main's growth plus the commit_on_base and branch-commit fakes
