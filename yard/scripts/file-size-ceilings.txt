@@ -1410,12 +1410,21 @@
 # t-900: the thread read carries refs[]
 1906 yard/src/service/console/topics.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the fake git file at its merged size
+# t-910: grew 1778 -> 1795 lines
+1795 yard/src/ports/git/fake.rs
 1778 yard/src/ports/git/fake.rs
 # t-847: the fake git file after main's growth plus the commit_on_base and branch-commit fakes
 1793 yard/src/ports/git/fake.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the protocol file at its merged size
-1595 yard/src/worker/protocol.rs
+# t-910: grew 1595 -> 1600 lines
+1600 yard/src/worker/protocol.rs
 # t-747: the merge of main (PROTOCOL 15) leaves the runner file at its merged size
+# t-910: grew 1838 -> 1841 lines
+1841 yard/src/worker/runner.rs
+# t-894: grew 1471 -> 1523 lines: the push of a sibling head as a merge of the remote tip and the head, beside the rebuild it extends
+1523 yard/src/ports/git/live/plumbing.rs
+# t-910: grew 1496 -> 1504 lines
+1504 yard/src/ports/git/live/port.rs
 1838 yard/src/worker/runner.rs
 # t-859: the review checkout reads an unpushed head from its wip ref; the merge of main grew runner.rs further
 1879 yard/src/worker/runner.rs
@@ -1430,7 +1439,7 @@
 # t-863: the fake runs a hook as a cancel is asked, for the record-first test
 1748 yard/src/ports/github/fake.rs
 # t-896: the fake clamps on top of a job's commits too
-1823 yard/src/ports/git/fake.rs
+1822 yard/src/ports/git/fake.rs
 # t-896: the ClampCeilings call
 1600 yard/src/worker/protocol.rs
 # t-896: the ClampCeilings call
@@ -1449,6 +1458,14 @@
 1976 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
+# t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the fake git file at its merged size
+1822 yard/src/ports/git/fake.rs
+# t-910: the merge of main (t-896's clamp) with t-910's differ_from leaves the live port at its merged size
+1537 yard/src/ports/git/live/port.rs
+# t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the protocol file at its merged size
+1614 yard/src/worker/protocol.rs
+# t-910: the merge of main (t-896's ClampCeilings) with t-910's DifferFrom call leaves the runner at its merged size
+1844 yard/src/worker/runner.rs
 # t-911: compare writes each screen as a PNG when SCREENSHOTS names a directory (D-911-1), one line
 1890 app/src/ui_tests.rs
 # t-911: compare_with takes the screenshots directory, so a test drives the PNG path
@@ -1459,6 +1476,8 @@
 1882 yard/src/worker/runner.rs
 # t-859: the review checkout refuses an unpublished head its wip ref does not hold (D-859-9)
 1892 yard/src/worker/runner.rs
+# t-910: the merge of main (t-859) with t-910's DifferFrom call leaves the runner at its merged size
+1895 yard/src/worker/runner.rs
 # t-859: the review order names whether its head is published (D-859-9)
 1549 yard/src/ports/job_runner/remote.rs
 # t-905: grew 1534 -> 1548 lines: git's helper with neither a URL nor a config drops an inherited YARD_URL (and YARD_CONFIG under test), so no test reaches the live yardd
