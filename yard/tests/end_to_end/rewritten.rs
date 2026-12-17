@@ -135,7 +135,7 @@ fn a_rewritten_branch_pushed_from_another_clone_resets_the_worktree_to_it() {
     assert_eq!(world.record(ticket), before);
     assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
 
-    world.git.leave_unchanged_for(2);
+    world.git.leave_unchanged_for(3);
     assert_eq!(
         adopt_as(&world, ticket, true).unwrap(),
         ["head.adopted", "unparked"]

@@ -1468,18 +1468,16 @@
 1546 yard/src/ports/git/live/plumbing.rs
 # t-909: grew 1748 -> 1766 lines: main's growth merged with the fake's refusal of a workflow-editing PR's merge
 1766 yard/src/ports/github/fake.rs
-# t-914: grew 1823 -> 1824 lines: the fake's reset_keep and its edit hook
-1824 yard/src/ports/git/fake.rs
+# t-914: grew 1823 -> 1842 lines: the fake's reset_keep, its edit hook and a head that moves during changed
+1842 yard/src/ports/git/fake.rs
 # t-914: grew 1504 -> 1512 lines: the live port's reset_keep (git reset --keep) for adopt
 1512 yard/src/ports/git/live/port.rs
-# t-914: grew 1766 -> 1783 lines: the fake's set_pr_after_read, a PR head that moves between two reads
-1783 yard/src/ports/github/fake.rs
 # t-914: grew 1609 -> 1615 lines: the ResetKeep call crosses the worker protocol
 1615 yard/src/worker/protocol.rs
 # t-914: grew 1841 -> 1844 lines: the worker runs the ResetKeep call
 1844 yard/src/worker/runner.rs
 # t-914: the adopt tests for a head pushed from another clone, a refused adoption that leaves the worktree, and an edit before the reset
-1520 yard/tests/end_to_end/adoption_and_notes.rs
+1536 yard/tests/end_to_end/adoption_and_notes.rs
 # t-914: grew 1529 -> 1537 lines: the live port's reset_keep (git reset --keep) for adopt, on top of main's own growth
 1537 yard/src/ports/git/live/port.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests

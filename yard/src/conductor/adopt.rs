@@ -10,17 +10,19 @@ use super::step::ParkReason;
 use crate::ports::git::{Git, Worktree};
 use crate::ports::github::GitHub;
 use crate::store::{EventRow, Store, StoreError};
-use crate::types::{CommitSha, PrNumber, TicketId};
+use crate::types::{CommitSha, TicketId};
 
 /// Adopt the PR's head on GitHub as the ticket's pushed head and let the
 /// ticket run again. Allowed only when the last record is a `head_moved`
-/// park, the worktree is clean and is at that head, or is moved to it (see
-/// [`verify`]), and the head descends from the last pushed commit, or, with `rewritten`, does not: a
+/// park, the worktree is clean and is at that head, or is moved to it
+/// after the record is written (see [`check`] and [`move_worktree`]), and the head descends from the last pushed commit, or, with `rewritten`, does not: a
 /// branch whose history was rewritten after review. `rewritten` permits a
 /// rewrite and claims none: a head that descends adopts as without it, and
 /// `head.adopted` records `rewritten: false`. Appends `head.adopted` and
 /// `unparked` in one transaction and returns both rows; a condition that does
-/// not hold fails with [`StoreError::Refused`] naming it, and writes nothing.
+/// not hold fails with [`StoreError::Refused`] naming it, and writes and moves
+/// nothing. If the move after the record fails, the record stands and the
+/// refusal says so.
 pub fn adopt(
     store: &Store,
     git: &dyn Git,
@@ -55,13 +57,14 @@ pub fn adopt(
         return Err(refused("the note is blank".to_string()));
     }
     let repo = store.ticket(ticket)?.repo;
-    let (head, descends) = verify(
-        git, github, &repo, ticket, worktree, pushed, pr, rewritten, None,
-    )?;
-    let adopted_head = head.clone();
+    // GitHub's head is read once: every later step uses this commit, never
+    // the branch name.
+    let shown = github.fetch_pr(&repo, pr)?.head;
+    let check = || check(git, ticket, worktree, pushed, &shown, rewritten);
+    let Checked { head, descends } = check()?;
     let adopted = Event::HeadAdopted {
         from: pushed.clone(),
-        commit: head,
+        commit: shown.clone(),
         by: by.to_string(),
         note: note.trim().to_string(),
         rewritten: !descends,
@@ -72,8 +75,8 @@ pub fn adopt(
     let unparked = (crate::dispatcher::UNPARKED.to_string(), json!({ "by": by }));
     // The park read above must still be the last record: anything appended
     // since, an unpark or another pass's work, refuses the adoption.
-    // The worktree and GitHub are read again inside that transaction, so a
-    // push or an edit since the first read refuses the adoption too.
+    // The worktree is read again inside that transaction, so an edit or a
+    // commit since the first read refuses the adoption too.
     let unchanged = |rows: &[EventRow]| {
         match rows.last() {
             Some(row) if Some(row.seq) == last => {}
@@ -83,28 +86,25 @@ pub fn adopt(
                 ));
             }
         }
-        match verify(
-            git,
-            github,
-            &repo,
-            ticket,
-            worktree,
-            pushed,
-            pr,
-            rewritten,
-            Some(&adopted_head),
-        ) {
-            Ok((again, again_descends)) if again == adopted_head && again_descends == descends => {
-                Ok(())
-            }
-            Ok((again, _)) => Err(format!(
-                "the worktree's head changed from {adopted_head} to {again} while the adoption was checked"
+        match check() {
+            Ok(again) if again.head == head && again.descends == descends => Ok(()),
+            Ok(again) => Err(format!(
+                "the worktree's head changed from {head} to {} while the adoption was checked",
+                again.head
             )),
             Err(ConductorError::Store(StoreError::Refused { reason, .. })) => Err(reason),
             Err(other) => Err(other.to_string()),
         }
     };
-    Ok(store.append_events_if(ticket, unchanged, &[adopted, unparked])?)
+    let rows = store.append_events_if(ticket, unchanged, &[adopted, unparked])?;
+    if head != shown {
+        move_worktree(git, worktree, &head, &shown).map_err(|reason| {
+            refused(format!(
+                "the adoption is recorded, but the worktree was not moved to {shown}: {reason}"
+            ))
+        })?;
+    }
+    Ok(rows)
 }
 
 /// Whether the record's last row, past any `park.moved`, is a `head_moved`
@@ -116,36 +116,33 @@ fn head_moved_park(ticket: TicketId, rows: &[EventRow]) -> Result<(), String> {
     }
 }
 
-/// The PR's head on GitHub, and whether it descends from the last pushed
-/// commit, when the worktree is clean, the head descends or `rewritten`
-/// permits one that does not, and the worktree is at that head; else the
-/// refusal. A head pushed from another clone is not in the worktree: when it
-/// descends from the worktree's head, or `rewritten` is given and the
-/// worktree's head holds nothing that was not pushed, the clean worktree is
-/// moved to it (fetched by `is_ancestor`, then `reset`) before the last read,
-/// but only when `apply` is set: the check before the transaction moves
-/// nothing, and the one inside it moves the worktree last.
-/// The worktree is read last, after GitHub and the fetch `is_ancestor` makes,
-/// so an edit or a commit made while those wait is seen. One made after this
-/// last read is the next pass's to catch, as on any head: a commit is
-/// `worktree.moved`, checked and reviewed before any push or merge.
-#[allow(clippy::too_many_arguments)]
-fn verify(
+/// What [`check`] read: the worktree's head, and whether the PR's head
+/// descends from the last pushed commit.
+struct Checked {
+    head: CommitSha,
+    descends: bool,
+}
+
+/// Whether `shown`, the PR's head on GitHub, can be adopted: the worktree is
+/// clean, `shown` descends from the worktree's head or `rewritten` permits
+/// one that does not and the worktree's head holds nothing that was not
+/// pushed, and `shown` descends from the last pushed commit or `rewritten`
+/// permits one that does not. A head pushed from another clone is not in the
+/// worktree: `is_ancestor` fetches it. This only reads: it moves nothing, so
+/// a refused adoption leaves the worktree where it was. The worktree is read
+/// last, after the fetch `is_ancestor` makes, so an edit or a commit made
+/// while that waits is seen.
+fn check(
     git: &dyn Git,
-    github: &dyn GitHub,
-    repo: &str,
     ticket: TicketId,
     worktree: &Worktree,
     pushed: &CommitSha,
-    pr: PrNumber,
+    shown: &CommitSha,
     rewritten: bool,
-    apply: Option<&CommitSha>,
-) -> Result<(CommitSha, bool), ConductorError> {
+) -> Result<Checked, ConductorError> {
     let refused = |reason: String| ConductorError::Store(StoreError::Refused { ticket, reason });
     let head = git.current_head(worktree)?;
-    let shown = github.fetch_pr(repo, pr)?.head;
-    let follow = shown != head;
-    if follow && !git.is_ancestor(worktree, &head, &shown)? {
+    if shown != &head && !git.is_ancestor(worktree, &head, shown)? {
         if !rewritten {
             return Err(refused(format!(
                 "the worktree's head {head} is not the pull request's head {shown} on GitHub, \
@@ -160,22 +157,18 @@ fn verify(
             )));
         }
     }
-    let descends = git.is_ancestor(worktree, pushed, &shown)?;
+    let descends = git.is_ancestor(worktree, pushed, shown)?;
     if !descends && !rewritten {
         return Err(refused(format!(
             "the head {shown} does not descend from the last pushed commit {pushed}; \
              give --rewritten to adopt a branch whose history was rewritten"
         )));
     }
-    if apply.is_some() && follow {
-        // A commit made while GitHub or the ancestry was awaited is not
-        // dropped by the reset.
-        let again = git.current_head(worktree)?;
-        if again != head {
-            return Err(refused(format!(
-                "the worktree's head moved from {head} to {again} while it was checked"
-            )));
-        }
+    let again = git.current_head(worktree)?;
+    if again != head {
+        return Err(refused(format!(
+            "the worktree's head moved from {head} to {again} while it was checked"
+        )));
     }
     if git.changed(worktree)? {
         return Err(refused(format!(
@@ -183,26 +176,38 @@ fn verify(
             worktree.path.display()
         )));
     }
-    let Some(expected) = apply else {
-        // The preliminary check moves nothing: a refused adoption leaves the
-        // worktree where it was.
-        return Ok((shown, descends));
-    };
-    if &shown != expected {
-        // GitHub moved since the preliminary check: refuse before the
-        // worktree is moved to a head that was never checked.
-        return Err(refused(format!(
-            "the pull request's head changed from {expected} to {shown} while the adoption was checked"
-        )));
+    Ok(Checked { head, descends })
+}
+
+/// Move the worktree from `head` to `shown`, after the adoption is recorded.
+/// Right before the reset it reads the head and the worktree again and moves
+/// nothing if the head is not `head` or the worktree is not clean. The reset
+/// is `Git::reset_keep`, which also refuses where it would overwrite an edit.
+/// A commit or an edit in the instant between that recheck and the reset is
+/// accepted: the lane is parked, so no job writes the worktree, and the next
+/// pass sees the head. If the head is not `shown` after the reset, the
+/// worktree is put back at `head`.
+fn move_worktree(
+    git: &dyn Git,
+    worktree: &Worktree,
+    head: &CommitSha,
+    shown: &CommitSha,
+) -> Result<(), String> {
+    let now = git.current_head(worktree).map_err(|e| e.to_string())?;
+    if &now != head {
+        return Err(format!("the worktree's head moved from {head} to {now}"));
     }
-    if follow {
-        git.reset_keep(worktree, &shown)?;
+    if git.changed(worktree).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "the worktree {} has uncommitted changes",
+            worktree.path.display()
+        ));
     }
-    let now = git.current_head(worktree)?;
-    if now != shown {
-        return Err(refused(format!(
-            "the worktree's head moved from {shown} to {now} while it was checked"
-        )));
+    git.reset_keep(worktree, shown).map_err(|e| e.to_string())?;
+    let at = git.current_head(worktree).map_err(|e| e.to_string())?;
+    if &at != shown {
+        git.reset_keep(worktree, head).map_err(|e| e.to_string())?;
+        return Err(format!("the worktree's head is {at}, not {shown}"));
     }
-    Ok((shown, descends))
+    Ok(())
 }

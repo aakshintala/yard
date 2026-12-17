@@ -345,7 +345,7 @@ fn a_head_pushed_from_another_clone_is_adopted_and_the_worktree_follows() {
     // it, the lane's worktree is still at c1.
     let (ticket, outside) = parked_pushed_from_outside(&world);
     assert_eq!(outside, sha("c2"));
-    world.git.leave_unchanged_for(2);
+    world.git.leave_unchanged_for(3);
     assert_eq!(adopt(&world, ticket).unwrap(), ["head.adopted", "unparked"]);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
     assert_eq!(world.git.current_head(&worktree).unwrap(), outside);
@@ -495,42 +495,58 @@ fn a_commit_made_while_the_pr_head_is_fetched_is_not_reset_away() {
     assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c9"));
 }
 
+/// The adoption fails after its record was written, saying `why`; the
+/// worktree is at `at`.
+fn adoption_recorded_but_not_moved(world: &World, ticket: TicketId, why: &str, at: &CommitSha) {
+    match adopt(world, ticket) {
+        Err(ConductorError::Store(StoreError::Refused { reason, .. })) => {
+            assert!(reason.contains(why), "{reason}");
+            assert!(reason.contains("is recorded"), "{reason}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    assert_eq!(&world.git.current_head(&worktree).unwrap(), at);
+}
+
 #[test]
 fn an_edit_made_before_the_reset_is_not_overwritten() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
-    let worktree = world.git.worktree(REPO, ticket).unwrap();
-    world.git.leave_unchanged_for(2);
-    // Clean at both reads of `changed`, edited before the reset moves it.
+    // Clean at every read of `changed`, edited before the reset moves it.
+    world.git.leave_unchanged_for(3);
     world.git.edit_before_reset_keep();
-    adoption_refused(&world, ticket, "overwritten");
-    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+    adoption_recorded_but_not_moved(&world, ticket, "overwritten", &sha("c1"));
 }
 
 #[test]
-fn an_adoption_is_refused_before_the_worktree_moves_when_the_pr_advances_between_the_checks() {
+fn a_head_that_moves_before_the_reset_is_not_reset_away() {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
-    let worktree = world.git.worktree(REPO, ticket).unwrap();
+    // A commit lands after the check inside the transaction read the head
+    // and before the move reads it again.
+    world.git.leave_unchanged_for(3);
+    world.git.move_head_on_changed(2, sha("c9"));
+    adoption_recorded_but_not_moved(&world, ticket, "moved from c1 to c9", &sha("c9"));
+}
+
+#[test]
+fn a_worktree_edited_before_the_reset_is_not_moved() {
+    let world = World::new();
+    let (ticket, _) = parked_pushed_from_outside(&world);
+    // Clean at both checks, dirty when the move reads it again.
     world.git.leave_unchanged_for(2);
-    // The preliminary check reads the PR once; the next read shows c3, a
-    // descendant of the head it checked.
-    let later = world.git.commit_from_outside();
-    world.github.set_pr_after_read(
-        1,
-        PrNumber(1),
-        FakeGitHub::snapshot(&later, CheckState::Passed),
-    );
-    adoption_refused(&world, ticket, "changed from");
-    assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));
+    adoption_recorded_but_not_moved(&world, ticket, "uncommitted changes", &sha("c1"));
 }
 
 #[test]
-fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_record_moves() {
+fn a_refused_adoption_leaves_the_worktree_where_it_was_when_the_worktree_is_edited_after_the_first_check()
+ {
     let world = World::new();
     let (ticket, _) = parked_pushed_from_outside(&world);
     let worktree = world.git.worktree(REPO, ticket).unwrap();
-    // The worktree is dirty at the second read: nothing was moved before it.
+    // Clean at the preliminary check, dirty inside the transaction: nothing
+    // was moved before it.
     world.git.leave_unchanged_for(1);
     adoption_refused(&world, ticket, "uncommitted changes");
     assert_eq!(world.git.current_head(&worktree).unwrap(), sha("c1"));

@@ -106,6 +106,8 @@ pub struct FakeGit {
     absent_on_main: RefCell<Vec<String>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
+    /// Calls to `changed` left before the head moves, and where to.
+    moves_on_changed: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
     merging: RefCell<Option<(CommitSha, CommitSha, Vec<String>)>>,
     /// The paths `take_main` resolved to main's copy, in order.
@@ -273,6 +275,7 @@ impl FakeGit {
             absent_lines: RefCell::new(Vec::new()),
             absent_on_main: RefCell::new(Vec::new()),
             moves_on_ancestor: RefCell::new(None),
+            moves_on_changed: RefCell::new(None),
             merging: RefCell::new(None),
             taken: RefCell::new(Vec::new()),
             repair: Cell::new(FakeRepair::Merged),
@@ -686,6 +689,13 @@ impl FakeGit {
     /// now (1 is the next) runs, as a commit made during its fetch would.
     pub fn move_head_on_ancestor(&self, call: u32, head: CommitSha) {
         *self.moves_on_ancestor.borrow_mut() = Some((call, head));
+    }
+
+    /// Move the branch head to `head` while the `call`th `changed` from now
+    /// (1 is the next) runs, as a commit made just after the head was read
+    /// would.
+    pub fn move_head_on_changed(&self, call: u32, head: CommitSha) {
+        *self.moves_on_changed.borrow_mut() = Some((call, head));
     }
 
     /// Merge main onto the branch head as `commit` with no record of it, as
@@ -1189,6 +1199,14 @@ impl Git for FakeGit {
     }
 
     fn changed(&self, _worktree: &Worktree) -> Result<bool, PortError> {
+        let mut moves = self.moves_on_changed.borrow_mut();
+        if let Some((call, head)) = moves.take() {
+            match call {
+                1 => self.set_head(head),
+                _ => *moves = Some((call - 1, head)),
+            }
+        }
+        drop(moves);
         if let Some(dirty) = self.dirty.get() {
             return Ok(dirty);
         }
