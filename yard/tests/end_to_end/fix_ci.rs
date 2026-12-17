@@ -507,6 +507,8 @@ fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
     let ticket = failed_after_rerun(&world);
     world.jobs.script(JobKind::Fix, JobState::Failed, flake());
     // The first pass dies right after GitHub takes the request.
+    // The fake takes the request as GitHub does: the run goes to attempt 3.
+    world.github.rerun_commits_again();
     world.github.die_after_next_rerun();
     assert!(world.conductor("lane-a").run(ticket).is_err());
     assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
@@ -526,4 +528,43 @@ fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
     assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
     assert_eq!(reruns(&world, ticket), ["c1", "c1"]);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+/// The pass dies after the ask is recorded and GitHub never made a new
+/// attempt (wait_ci's own rerun, attempt 2, is the only one past the first).
+/// The replay must not take that old attempt as the flake rerun: it parks.
+#[test]
+fn a_flake_rerun_asked_with_no_new_attempt_is_not_taken_from_waitcis_rerun() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    assert_eq!(payloads(&world, ticket, "fix_ci.rerun_asked").len(), 1);
+    let outcome = world.run(ticket).outcome;
+    assert!(
+        matches!(outcome, Outcome::Park(_)),
+        "replay took wait_ci's old attempt as the flake rerun: {outcome:?}"
+    );
+    assert_eq!(reruns(&world, ticket), ["c1"]);
+}
+
+/// An ask recorded before it carried a baseline (no `runs`) cannot tell a
+/// new attempt from wait_ci's own rerun, attempt 2 here: it parks.
+#[test]
+fn a_legacy_flake_rerun_ask_with_no_baseline_parks() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    // The ask again, as an older version wrote it: no `runs` field.
+    let legacy = serde_json::json!({"commit": "c1", "declined": false});
+    world
+        .store
+        .append_event(ticket, "fix_ci.rerun_asked", &legacy)
+        .unwrap();
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    assert_eq!(reruns(&world, ticket), ["c1"]);
 }
