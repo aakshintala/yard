@@ -8,9 +8,14 @@
 //! ticket that fixes it: it fails on main, and the fix's PR drops the mark.
 //!
 //! A real `yardd` runs no pass without GitHub, so the cases that need a pass
-//! are in `src/worker/tests/restarts.rs` and `src/worker/tests/restarts/ends.rs`:
-//! the real worker code with real supervisors, yardd's side in process and a
-//! fake GitHub.
+//! are in `src/worker/tests/restarts.rs` and the files under
+//! `src/worker/tests/restarts/`: the real worker code with real supervisors
+//! on a worker host with a fake repository and fake model, yardd's side in
+//! process and a fake GitHub. There: a build, question pass, check or fix
+//! when yardd, the worker or both die (`model_jobs.rs`); a job that ends
+//! `done`, `stopped` or `lost`, with or without files, while yardd or the
+//! worker is down (`ends.rs`); and a ticket between pass steps or a park
+//! being written when yardd dies (`mid_pass.rs`).
 //!
 //! Edit it for: a case for a state a restart must survive.
 
