@@ -1188,7 +1188,7 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
                 "--to",
                 "owner",
                 "--kind",
-                "note",
+                "post",
                 "--text-file",
                 "-",
             ],

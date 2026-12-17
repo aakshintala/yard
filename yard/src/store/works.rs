@@ -165,6 +165,9 @@ impl Store {
             _ => {}
         }
         check_slug(&new.slug)?;
+        if new.slug == GENERAL {
+            return Err(StoreError::Board(format!("{GENERAL} is General's name")));
+        }
         check_line("name", &new.name)?;
         check_line("scope", &new.scope)?;
         let tx = self.join()?;
@@ -413,12 +416,12 @@ impl Store {
             })?)
     }
 
-    /// Place the open topic `id` is in into the piece of work or stream
+    /// Place the topic `id` is in into the piece of work or stream
     /// `work` names, or with none into General, and write an `event` in the
     /// topic naming who placed it; a thread never placed may be placed in
     /// General. The triage role and the owner place any
     /// thread; any configured role places a thread out of a stream. Fails,
-    /// writing nothing, for anyone else, on a closed topic, on a thread
+    /// writing nothing, for anyone else, on a thread
     /// already there, and on a keyed thread whose key the target stream
     /// holds open already. Returns the event.
     pub fn place_topic(&self, id: i64, work: Option<&str>, by: &str) -> Result<Post, StoreError> {
@@ -430,7 +433,6 @@ impl Store {
         check_name(by)?;
         let tx = self.join()?;
         let root = self.topic_root(id)?;
-        self.refuse_closed(root.id)?;
         let from = self.work_of(root.id)?;
         let to = work.map(|slug| self.work(slug)).transpose()?;
         let triage = self.routing.triage.as_str();
@@ -488,7 +490,6 @@ impl Store {
             ticket: root.ticket,
             reply_to: Some(root.id),
             decision: None,
-            headline: Some(super::posts::fit_headline(&body)),
             body,
             topic: Some(root.id),
             tags: Vec::new(),
@@ -556,7 +557,7 @@ mod tests {
         NewPost {
             sender: from.to_string(),
             addressee: Some(to.to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "N".to_string(),
@@ -671,7 +672,7 @@ mod tests {
         // in a stream does not count.
         thread_in(placed, "design");
         let newest = thread_in(placed, "other");
-        store.close_topic(newest.id, "owner", None).unwrap();
+        store.resolve_topic(newest.id, "yardd", None).unwrap();
         thread_in(placed, "flakes");
         store.new_post(&about(placed)).unwrap();
         assert_eq!(alert(Some(placed)).as_deref(), Some("other"));
@@ -722,7 +723,7 @@ mod tests {
         let reply = NewPost {
             sender: "owner".into(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(root.id),
             body: "R".into(),
@@ -755,7 +756,7 @@ mod tests {
         let work = store.work("design").unwrap();
         assert!(work.current);
         assert_eq!(work.open, 1);
-        store.close_topic(root.id, "flywheel", None).unwrap();
+        store.resolve_topic(root.id, "yardd", None).unwrap();
         assert!(
             !store.work("design").unwrap().current,
             "no open thread, 30 days on"
@@ -767,7 +768,7 @@ mod tests {
             .place_topic(general.id, Some("design"), "owner")
             .unwrap();
         assert!(store.work("design").unwrap().current);
-        store.close_topic(general.id, "surveyor", None).unwrap();
+        store.resolve_topic(general.id, "yardd", None).unwrap();
         clock.advance(DAY * 6);
         assert!(
             store.work("design").unwrap().current,
@@ -792,7 +793,7 @@ mod tests {
         assert!(!store.work("design").unwrap().current);
         // Started and closed at once: the start is the last activity.
         let root = post_in(&store, "flywheel", "design", None).unwrap();
-        store.close_topic(root.id, "flywheel", None).unwrap();
+        store.resolve_topic(root.id, "yardd", None).unwrap();
         assert!(store.work("design").unwrap().current);
         clock.advance(DAY * 6);
         assert!(store.work("design").unwrap().current, "started 6 days ago");
@@ -825,7 +826,7 @@ mod tests {
             "a key belongs to a stream's thread",
         );
         // Closed, the key is free again.
-        store.close_topic(first.id, "flywheel", None).unwrap();
+        store.resolve_topic(first.id, "yardd", None).unwrap();
         post_in(&store, "switchyard", "flakes", Some("test::a")).unwrap();
     }
 
@@ -856,12 +857,10 @@ mod tests {
         let topic = store.topic(root.id).unwrap();
         assert!(topic.waiting_on("surveyor").is_some());
         assert!(topic.waiting_on("owner").is_none());
-        // A closed thread is not placed.
-        store.close_topic(root.id, "owner", None).unwrap();
-        refused(
-            store.place_topic(root.id, Some("design"), "owner"),
-            "closed",
-        );
+        // A thread is never closed: a settled one is placed as well.
+        store.resolve_topic(root.id, "yardd", None).unwrap();
+        store.place_topic(root.id, Some("design"), "owner").unwrap();
+        assert_eq!(store.work_of(root.id).unwrap().unwrap().slug, "design");
     }
 
     #[test]
@@ -906,7 +905,7 @@ mod tests {
             .new_post_placed(&note("switchyard", "surveyor"), &[], Some("design"), None)
             .unwrap();
         let closed = post_in(&store, "flywheel", "design", None).unwrap();
-        store.close_topic(closed.id, "flywheel", None).unwrap();
+        store.resolve_topic(closed.id, "yardd", None).unwrap();
         store.new_post(&note("flywheel", "owner")).unwrap();
         let ids: Vec<i64> = store
             .open_topics_in("design")
@@ -954,9 +953,31 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_work_or_stream_with_the_slug_general_is_refused() {
+        let (store, _clock) = store();
+        refused(
+            store.open_work(&work("general", "flywheel")),
+            "general is General's name",
+        );
+        refused(
+            store.open_work(&stream("general", "switchyard", "owner")),
+            "general is General's name",
+        );
+        assert!(store.work("general").is_err(), "nothing was written");
+    }
+
+    #[test]
     fn general_is_refused_even_when_a_work_has_that_slug_and_a_role_is_no_channel() {
         let (store, _clock) = store();
-        store.open_work(&work("general", "flywheel")).unwrap();
+        // `open_work` refuses the slug, so the fixture is a direct insert.
+        store
+            .conn
+            .execute(
+                "INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
+                 VALUES ('general', 'The general', 'work', 'Scope', 'flywheel', NULL, 0, 0)",
+                [],
+            )
+            .unwrap();
         for hide in [true, false] {
             refused(
                 store.set_hidden("general", hide, "owner"),

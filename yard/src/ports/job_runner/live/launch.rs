@@ -46,6 +46,7 @@ impl LiveJobRunner {
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
             tools: None,
@@ -110,6 +111,15 @@ impl LiveJobRunner {
             });
             return Ok(order);
         }
+        // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
+        // host's `test_threads` off the job (worker.md section 6c).
+        order.thread_env = self
+            .config
+            .check_env
+            .iter()
+            .filter(|entry| names(entry, "RUST_TEST_THREADS"))
+            .cloned()
+            .collect();
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
@@ -332,22 +342,25 @@ impl LiveJobRunner {
     /// Stop a job and, for a check, its base run and the base checkout.
     pub(super) fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
         self.stop_run(key)?;
-        if self.kind(key)? == JobKind::Check {
-            // A check's base run goes with it. Claimed before any checkout is
-            // made, so a start that comes later finds it stopped.
-            let base = base_key(key);
-            self.write_base_inputs(&base)?;
-            self.stop_run(&base)?;
-            self.await_base_start(&base);
-            self.drop_base(key, &base)?;
-            // So does its rerun, claimed the same way.
-            let rerun = rerun_key(key);
-            self.write_base_inputs(&rerun)?;
-            self.stop_run(&rerun)?;
-            // A start of it on another thread may be readying the slot's
-            // checkout: the slot is not freed until that has ended.
-            self.await_base_start(&rerun);
+        // The dir went while it was stopped, or under the read of its kind:
+        // nothing is left to stop.
+        if self.kind_if_present(key)? != Some(JobKind::Check) {
+            return Ok(());
         }
+        // A check's base run goes with it. Claimed before any checkout is
+        // made, so a start that comes later finds it stopped.
+        let base = base_key(key);
+        self.write_base_inputs(&base)?;
+        self.stop_run(&base)?;
+        self.await_base_start(&base);
+        self.drop_base(key, &base)?;
+        // So does its rerun, claimed the same way.
+        let rerun = rerun_key(key);
+        self.write_base_inputs(&rerun)?;
+        self.stop_run(&rerun)?;
+        // A start of it on another thread may be readying the slot's
+        // checkout: the slot is not freed until that has ended.
+        self.await_base_start(&rerun);
         Ok(())
     }
 

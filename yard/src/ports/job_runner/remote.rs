@@ -501,10 +501,9 @@ pub struct Workers {
 pub struct WorkerSent {
     pub version: String,
     pub threads: Option<u32>,
-    /// The commit and protocol its `register` named (t-719); `None` where
-    /// only the version is known.
+    /// The commit its `register` named (t-719); `None` where only the
+    /// version is known.
     pub build: Option<String>,
-    pub protocol: Option<u32>,
     /// Why `yardd` refused its last `register`, once its token was proven:
     /// the host is not connected, and this says why.
     pub refused: Option<String>,
@@ -1057,6 +1056,10 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).recorded_lost(job)
     }
 
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.by_key(key).supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.by_key(&job.0).same_harness(job, model)
     }
@@ -1445,8 +1448,12 @@ impl JobRunner for RemoteJobRunner {
         // One whose dir exists from an earlier partial copy is marked as before.
         // One that ended `lost` is let through: it has no files for the same
         // reason, and its copy of `exit` is what says it was lost (D-883-1).
-        let lost = ended.exit.trim() == super::supervise::LOST;
-        if ended.files.is_empty() && !lost && !self.policy.state().join(key).is_dir() {
+        // So is one that ended `stopped`: a restart stopped it before it
+        // wrote a file, and refusing it leaves it unfinished, holding its
+        // slot and seat on every registration (t-967).
+        let exit = ended.exit.trim();
+        let let_through = exit == super::supervise::LOST || exit == super::supervise::STOPPED;
+        if ended.files.is_empty() && !let_through && !self.policy.state().join(key).is_dir() {
             return Err(failed(format!(
                 "worker {}: job {key} ended ({}) with no files to copy",
                 self.host,

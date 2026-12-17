@@ -55,7 +55,7 @@ mod cpu;
 pub mod quota_feed;
 pub mod release;
 mod waits;
-pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
+pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
 
 mod admits;
 mod backup;
@@ -301,9 +301,6 @@ impl Dispatcher {
         let backup = self.backup(now);
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
-        }
-        if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
-            eprintln!("yardd: closing idle topics: {error}");
         }
         if let Err(error) = self.store.expire_due_permissions() {
             eprintln!("yardd: expiring permission requests past their wait: {error}");

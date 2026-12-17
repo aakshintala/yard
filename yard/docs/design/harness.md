@@ -103,6 +103,8 @@ Every harness yard drives runs through the layer. A `[harness.<name>]` that name
 
 Every model session yardd starts, whatever its job kind, activations and helpers among them, and on every harness whatever `carries_env` says, has its prompt end with the brief `every-job.md` (repos.md (A repo's own briefs)), after `ending.md`'s lines where it gets them and in a resumed session's prompt too: run each command in the foreground in one call with a timeout long enough for it, read its result in the same turn, and never end a turn waiting on a background task or monitor, since a non-interactive session stops such a task 10 minutes after its last turn (t-730). Unlike `ending.md`, which only a harness that does not carry the environment gets, this section reaches every harness.
 
+A model job's `RUST_TEST_THREADS`, on a harness that does not carry the environment too, is worker.md section 6c's: Fiber gets it in `start`'s `env`.
+
 `delegate` itself goes on serving whatever else uses it. Nothing here asks for a change in its repo. roles.md (An activation delegates) is built on the helper jobs below, not on `DELEGATE_TAG` or `DELEGATE_NO_FIBER`.
 
 ### A role's helper jobs
@@ -136,7 +138,7 @@ The rule that bounds this: a job never takes an instruction from text another jo
 | A helper job | Nothing | |
 
 - A decision is sent as the line the brief's Amendments would carry for it, so a job sees one text whether it arrived in the brief or mid-run.
-- A note to the lane: `yard post --kind note --ticket <id> --to lane --text ...`, by a role or the owner. A lane's token is refused. It is for the job that is doing the ticket's work now, such as "the fixture you need is on main now, merge it". With no such job running it waits and is given to the next one, once, at the head of its brief under `## Notes`. It is not a decision and does not change the ticket: a job told to change scope by a note asks through a park. A note waits because the sender cannot tell whether a job will be running.
+- A note to the lane: `yard post --kind post --ticket <id> --to lane --text ...`, by a role or the owner. A lane's token is refused. It is for the job that is doing the ticket's work now, such as "the fixture you need is on main now, merge it". With no such job running it waits and is given to the next one, once, at the head of its brief under `## Notes`. It is not a decision and does not change the ticket: a job told to change scope by a note asks through a park. A note waits because the sender cannot tell whether a job will be running.
 - Nothing a lane's token wrote, and no outside text, is ever sent to a running job or activation, whatever its kind. The frame below is put only on text a role or the owner wrote.
 
 ### How it arrives

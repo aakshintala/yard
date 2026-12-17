@@ -668,12 +668,12 @@ impl Conductor<'_> {
         result: JobResult,
     ) -> Result<(), Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
-        if self.merge_main_before_rerun(ticket.id, worktree)? {
+        if self.merge_main_before_rerun(ticket.id, Step::Check, worktree)? {
             return Ok(());
         }
         // A check failed on file size alone gets yard's own raise of the
         // ceilings, not a repair (pipeline.md section 5).
-        if self.raise_ceilings(ticket, facts, job, &commit, &result.output)? {
+        if self.raise_ceilings(ticket, facts, job, &commit, &result.output, &result.log)? {
             return Ok(());
         }
         // A merge of main (clean or repaired) that fails the check sends the

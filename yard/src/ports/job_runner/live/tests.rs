@@ -1,9 +1,8 @@
 //! The live runner against a stand-in `claude` harness ([`FAKE_CLAUDE`]): a
 //! shell script each test writes into its `bin`, which the config's
 //! `[harness.claude]` names, serving the `example/` models. Each run counts
-//! itself in `claude.count`, keeps its argv, environment and first stdin
-//! line, and prints the stream the test set with [`Setup::record`] or wrote
-//! to `claude.stdout`.
+//! itself in `claude.count`, keeps its argv, environment and first stdin line,
+//! and prints the stream the test set with [`Setup::record`] or `claude.stdout`.
 //!
 //! The text of every record ends, as a real model's does, with the
 //! `STATUS: <status>` line the harness layer tells the model to end with.
@@ -27,7 +26,9 @@ mod measure;
 mod merge_generated;
 mod pasted_text;
 mod sccache;
+mod stale_lock;
 mod test_report;
+mod test_threads;
 mod threads;
 mod witness;
 mod worktree_build;
@@ -2707,8 +2708,8 @@ fn a_review_skips_an_entry_of_the_builds_family_and_takes_the_next() {
     let pick = JobRunner::pick(&runner, &spec).unwrap();
     let chosen = pick.chosen.unwrap();
     assert_eq!(
-        (chosen.model.as_str(), chosen.provider.as_str()),
-        ("b-1", "p-b")
+        (&*chosen.model, &*chosen.provider, chosen.harness.as_deref()),
+        ("b-1", "p-b", Some("claude"))
     );
     assert_eq!(
         pick.skipped,
@@ -5098,83 +5099,6 @@ fn a_wait_on_a_check_whose_token_a_restart_lost_is_not_an_error() {
         let waited = restarted.wait_for(&job, wait::bound());
         assert!(waited.is_ok(), "pass {pass} errored: {waited:?}");
     }
-}
-
-/// A lane's model job runs with the host's `test_threads` as
-/// `RUST_TEST_THREADS`, over a value its order brings; a check run by the
-/// same runner gets none, so it keeps full parallelism (worker.md section
-/// 6c).
-#[test]
-fn a_model_job_gets_the_hosts_test_threads_and_a_check_does_not() {
-    let setup = Setup::new("test-threads");
-    let mut config = setup.config();
-    config.test_threads = 4;
-    config.check = "printf 'threads=%s' \"${RUST_TEST_THREADS-unset}\"".to_string();
-    let runner = LiveJobRunner::new(config.clone());
-    setup.record("DONE", "Built it.");
-    let mut order = runner.prepare(&setup.spec(JobKind::Build)).unwrap();
-    order
-        .env
-        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
-    let job = runner.launch("t-3-build-1-1", &order).unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    assert_eq!(fs::read_to_string(setup.bin("run-1.threads")).unwrap(), "4");
-
-    let job = runner
-        .start("t-3-check-1-1", &setup.spec(JobKind::Check))
-        .unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    let log = fs::read_to_string(runner.result(&job).unwrap().log).unwrap();
-    assert!(log.contains("threads=unset"), "{log}");
-
-    // 0 sets nothing: the order's own value reaches the job.
-    config.test_threads = 0;
-    let runner = LiveJobRunner::new(config);
-    let job = runner.launch("t-3-build-1-2", &order).unwrap();
-    assert_eq!(runner.wait(&job).unwrap(), JobState::Succeeded);
-    assert_eq!(
-        fs::read_to_string(setup.bin("run-2.threads")).unwrap(),
-        "11"
-    );
-}
-
-/// A role's activation is not a lane's job: the host's `test_threads` is
-/// not set for it, so the value its order carries (which stands in for
-/// whatever the environment gave it) reaches it as it is.
-#[test]
-fn an_activation_does_not_get_the_hosts_test_threads() {
-    let setup = Setup::new("test-threads-activation");
-    let mut config = setup.config();
-    config.test_threads = 37;
-    let runner = LiveJobRunner::new(config);
-    setup.record("DONE", "Closed the topic.");
-    let spec = JobSpec {
-        models: None,
-        head: None,
-        kind: JobKind::Activation,
-        activation: Some(super::super::ActivationJob {
-            id: 9,
-            model: "example/role:high".to_string(),
-            timeout_ms: 60_000,
-            token: "role-token-for-9".to_string(),
-            compact_window_tokens: 150_000,
-            permission_wait_secs: None,
-        }),
-        ..setup.spec(JobKind::Activation)
-    };
-    let mut order = runner.prepare(&spec).unwrap();
-    order
-        .env
-        .push(("RUST_TEST_THREADS".to_string(), "11".to_string()));
-    let job = runner.launch("t-0-activation-1000-9", &order).unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Succeeded)
-    );
-    assert_eq!(
-        fs::read_to_string(setup.bin("run-1.threads")).unwrap(),
-        "11"
-    );
 }
 
 /// A check runs with a cleared environment, and its lane token is put back
