@@ -94,7 +94,7 @@ Every word a job is told lives in a brief file, with its variable parts as `{{pl
 | `repair.md` | A check repair's brief: the failure and the repair's end form | `{{tests}}`, `{{output}}`, `{{log}}` |
 | `resumed.md` | A resumed session's brief, in place of the ticket | `{{news}}` |
 | `ending.md` | What a session without the job's environment is told so it can end its job and run a build in a slot (harness.md, section 1); yardd puts it in the order and the supervisor fills it | `{{facts}}`, `{{command}}`, `{{build}}` |
-| `every-job.md` | Every model session's prompt, on every harness: run each command in the foreground and never end a turn waiting on a background task (harness.md, section 1) | none |
+| `every-job.md` | Every model session's prompt, on every harness: run each command in the foreground, never end a turn waiting on a background task, and never load the host's CPU on purpose (harness.md, section 1) | none |
 | `existing-work.md` | The brief of a ticket whose work exists on its branch | `{{pr}}`, ` (PR #<n>)` or empty |
 | `cards.md` | Nothing: three worked cards a role reads by path. `activation.md` names the file where it says `{{cards}}`, filled with its path in the briefs directory (console-cards.md, What roles are told) | none |
 | `merge-generated.md` | A merge repair's brief (`merge.md`, where it says `{{generated}}`) when generated files conflicted too: the files yard took from main and the command that writes them again (t-838) | `{{regenerate}}` |

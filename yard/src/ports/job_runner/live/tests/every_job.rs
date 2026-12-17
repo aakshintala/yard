@@ -147,3 +147,15 @@ fn a_repo_may_own_the_section_and_a_check_gets_none() {
     assert_eq!(check.prompt, None);
     assert_eq!(check.every_job, None);
 }
+
+/// A lane shares its host with other lanes' builds (t-979): the section
+/// forbids loading its CPU on purpose, and points a flake that needs load
+/// at `yard slot run`.
+#[test]
+fn the_section_forbids_loading_the_hosts_cpu() {
+    let setup = Setup::new("every-job-cpu");
+    let section = section(&setup).to_lowercase();
+    for word in ["busy loop", "stress", "nproc", "yard slot run"] {
+        assert!(section.contains(word), "no `{word}` in: {section}");
+    }
+}
