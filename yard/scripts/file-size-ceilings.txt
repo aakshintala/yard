@@ -554,6 +554,7 @@
 # t-694: a removal's tombstone says `removed`, so an older worker's empty one is read as a close
 1790 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
+# t-446: merge of main; set to the size after the merge (1229 lines)
 1229 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -1087,7 +1088,8 @@
 2049 yard/src/settings.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 1229 yard/src/worker/tests.rs
-1228 yard/src/worker/tests.rs
+# t-446: merge of main; set to the size after the merge (1229 lines)
+1229 yard/src/worker/tests.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 # t-703: tests for `yard session reset t-<n>` on a lane, and a closed ticket's refusal
 2892 yard/tests/job_end.rs
@@ -1179,7 +1181,8 @@
 # t-181: a check's result carries its measures; the split tickets cut it after this lands (D-181-3)
 # t-446: the check_env lookup split, the thread_env plumbing and a test-only own-env lookup: 1097 -> 1114 lines
 1114 yard/src/ports/job_runner/live.rs
-1102 yard/src/ports/job_runner/live.rs
+# t-446: merge of main; set to the size after the merge (1126 lines)
+1126 yard/src/ports/job_runner/live.rs
 # t-181: the system read passes the host's slots to the builds rows; the split tickets cut it after this lands (D-181-3)
 1732 yard/src/service/console.rs
 # t-181: a slot take reports how long the build waited, kept across takes; the split tickets cut it after this lands (D-181-3)
@@ -1537,7 +1540,8 @@
 # t-446: an order's test fixture names the new thread_env, the check_env entries that keep the host's test_threads off a model job
 1593 yard/src/worker/protocol.rs
 # t-446: the worker adds its own check_env entries naming RUST_TEST_THREADS to a model job's order
-1850 yard/src/worker/runner.rs
+# t-446: merge of main; set to the size after the merge (1904 lines)
+1904 yard/src/worker/runner.rs
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
