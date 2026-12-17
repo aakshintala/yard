@@ -35,8 +35,8 @@ use crate::store::LaneSession;
 use crate::store::reviewer_forms;
 use crate::store::{
     Causes, DecisionKind, EventRow, FLAKY_TITLE, Finding, Held, Job, Marks, NewPost, NewTicket,
-    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, Verdict,
-    WIP_FAILED, WIP_SAVED, command_hash,
+    OWNER, PostKind, ReceiptKey, ReviewKind, Store, StoreError, Ticket, TicketKind, TicketState,
+    Verdict, WIP_FAILED, WIP_SAVED, command_hash,
 };
 use crate::types::{
     CommitSha, FindingId, JobId, LockWatch, PrNumber, RunId, TicketId, Tier, Timestamp,
@@ -48,6 +48,7 @@ mod ceilings;
 mod merge_readback;
 mod model_pin;
 mod notes;
+mod overlap;
 pub(crate) use model_pin::{ParkedJob, parked_job};
 use model_pin::{chosen_by, pin_gone_why, pinned_why};
 mod amend;
@@ -170,6 +171,9 @@ pub struct Config {
     /// The repo's `second_review`, as the merge step reads it: `None` when
     /// it sets none (move.md, "A second review for named paths").
     pub second_review: Option<crate::config::SecondReviewGate>,
+    /// The repo's `overlap_wait_minutes`: the most a conflict waits for an
+    /// overlapping ticket ahead before it repairs anyway.
+    pub overlap_wait: Duration,
     /// The repo's `close_issue`: which closes of a ticket close its issue
     /// (repos.md section 2).
     pub close_issue: crate::config::CloseIssue,

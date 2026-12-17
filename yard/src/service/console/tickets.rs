@@ -1071,6 +1071,11 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 plural(files.len(), "file")
             )
         }
+        Event::MergeOverlapWait { behind, files } => format!(
+            "Merging main conflicts with {behind}: waits for it ({})",
+            plural(files.len(), "file")
+        ),
+        Event::MergeOverlapDone { reason } => format!("Overlap wait ended: {}", reason.name()),
         Event::MergeRepaired { .. } => "Merge of main repaired".to_string(),
         Event::MergeResolved { full: None, .. } => {
             "Merge of main resolved: its resolution is reviewed".to_string()

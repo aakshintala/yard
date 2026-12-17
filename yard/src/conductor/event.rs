@@ -333,7 +333,8 @@ pub enum Event {
     MainMerged { commit: CommitSha },
     /// Merging `main` into the branch conflicted in `files` at the CI wait,
     /// the merge step or before a rerun. The merge is left in progress in
-    /// the worktree and a fix job is sent to finish it, every time.
+    /// the worktree and a fix job is sent to finish it, unless an open
+    /// ticket ahead overlaps it: then [`Event::MergeOverlapWait`] instead.
     #[serde(rename = "merge.repair_started")]
     MergeRepairStarted {
         main: CommitSha,
@@ -344,6 +345,21 @@ pub enum Event {
         #[serde(default)]
         after_job: Option<JobId>,
     },
+    /// Merging main conflicted in `files`, which the repo's `generated` does
+    /// not match and which the pushed head of `behind`, an open ticket ahead
+    /// of this one, also changes against main. No repair starts: the ticket
+    /// waits for `behind` to merge, close or park, or for `[repos.<name>]
+    /// overlap_wait_minutes` (conductor-holes.md section 4, "Overlap waits
+    /// for the ticket ahead"). Which ticket is ahead is decided here, once.
+    #[serde(rename = "merge.overlap_wait")]
+    MergeOverlapWait {
+        behind: TicketId,
+        files: Vec<String>,
+    },
+    /// The last `merge.overlap_wait` ended, for `reason`: the merge of main
+    /// that follows repairs as any conflict does.
+    #[serde(rename = "merge.overlap_done")]
+    MergeOverlapDone { reason: OverlapDone },
     /// The fix job `job` finished the merge of `main`: `commit`, a merge
     /// commit of the head before and `main` with no marker left in `files`,
     /// is the new head. The reviews before it still count: the review of
@@ -842,6 +858,31 @@ pub enum Event {
 pub struct Listed {
     pub model: String,
     pub provider: String,
+}
+
+/// Why an overlap wait ended (`merge.overlap_done`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OverlapDone {
+    /// The ticket ahead merged.
+    Merged,
+    /// The ticket ahead closed without merging.
+    Closed,
+    /// The ticket ahead parked.
+    Parked,
+    /// `overlap_wait_minutes` passed with the ticket ahead still open.
+    Timeout,
+}
+
+impl OverlapDone {
+    pub fn name(self) -> &'static str {
+        match self {
+            OverlapDone::Merged => "merged",
+            OverlapDone::Closed => "closed",
+            OverlapDone::Parked => "parked",
+            OverlapDone::Timeout => "timeout",
+        }
+    }
 }
 
 /// An entry a pick passed over, and why.

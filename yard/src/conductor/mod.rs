@@ -30,7 +30,7 @@ pub use drive::{
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};
 pub use event::{
-    CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, TICKET_EVICTED, default_review_node,
+    CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED, default_review_node,
     is_fix_first_note,
 };
 pub use measure::{Full, Measured, measure};

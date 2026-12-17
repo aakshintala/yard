@@ -1207,6 +1207,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        overlap_wait_minutes: 240,
         pipeline: None,
         ticket_template: None,
         pr_template: None,

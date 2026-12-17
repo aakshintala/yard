@@ -958,6 +958,10 @@ impl Facts {
                 // The raise that follows, or the failed-check path, moves
                 // the position (t-702).
                 | Event::CheckFileSizeOnly { .. }
+                // An overlap wait drops its merge; the conductor reads it
+                // from the record (conductor-holes.md section 4).
+                | Event::MergeOverlapWait { .. }
+                | Event::MergeOverlapDone { .. }
                 | Event::JobEnded { .. } => {}
                 Event::JobStopped { job, by, .. } => {
                     facts.stopped.push((*job, by.clone()));
