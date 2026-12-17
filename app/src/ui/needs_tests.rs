@@ -62,6 +62,10 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
             let (owed, nav) = owed.unwrap();
             super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
         });
+    } else {
+        // The Mac opens the last place, General here: Needs you is opened from Inbox.
+        until(&mut rt, |st| st.depth() > 1);
+        rt.update(|st, _| home::open_needs(st));
     }
     until(&mut rt, settled);
     assert!(has(&rt, "needs-list"), "{:?}", texts(&rt));
@@ -96,13 +100,6 @@ fn sending(st: &State) -> bool {
 fn open_row(st: &State) -> Option<u64> {
     st.screens.iter().find_map(|(_, s)| match s {
         Screen::Needs(n) => n.dismiss.swipe.open_row().map(|(id, _)| *id),
-        _ => None,
-    })
-}
-
-fn home_open_row(st: &State) -> Option<u64> {
-    st.screens.iter().find_map(|(_, s)| match s {
-        Screen::Home(h) => h.dismiss.swipe.open_row().map(|(id, _)| *id),
         _ => None,
     })
 }
@@ -170,7 +167,7 @@ fn a_mac_trackpad_swipe_shows_dismiss() {
     let fake = Arc::new(Fake::console());
     let mut rt = needs(&fake, WIDE);
     trackpad_left(&mut rt);
-    assert_eq!(read(&mut rt, home_open_row), Some(215));
+    assert_eq!(read(&mut rt, open_row), Some(215));
     compare(&mut rt, "needs-swiped-mac");
     // A vertical scroll over the row opens nothing.
     let fake = Arc::new(Fake::console());
@@ -180,7 +177,7 @@ fn a_mac_trackpad_swipe_shows_dismiss() {
     rt.wheel_event(ev(GesturePhase::Began));
     rt.wheel_event(ev(GesturePhase::Ended));
     rt.frame(1.0 / 60.0);
-    assert_eq!(read(&mut rt, home_open_row), None);
+    assert_eq!(read(&mut rt, open_row), None);
 }
 
 #[test]

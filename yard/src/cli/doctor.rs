@@ -94,6 +94,7 @@ pub fn brief_files() -> Vec<String> {
             EVERY_JOB_BRIEF,
             HOST_CPU_BRIEF,
             crate::conductor::EXISTING_WORK_BRIEF,
+            crate::conductor::FIX_CI_BRIEF,
             crate::brief::PREAMBLE_FILE,
             crate::briefs::CARDS_FILE,
             crate::brief::TRIAGE_FILE,
@@ -296,9 +297,13 @@ pub fn all_checks(config: &Config) -> Vec<Check> {
         checks.push(Check::new(format!("clone {name}"), clone));
         let mut commands = vec![("check", &repo.check)];
         commands.extend(
-            repo.check_tests
-                .as_ref()
-                .map(|tests| ("check_tests", tests)),
+            [
+                ("check_build", &repo.check_build),
+                ("check_test", &repo.check_test),
+                ("check_tests", &repo.check_tests),
+            ]
+            .into_iter()
+            .filter_map(|(key, command)| command.as_ref().map(|command| (key, command))),
         );
         for (key, command) in commands {
             for program in programs(command) {

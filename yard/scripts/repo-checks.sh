@@ -605,7 +605,8 @@ check_briefs() {
 # As build.md below: only the changed code's tests, and builds through
 # `yard slot run`.
 *;;has;;Run only the tests for the code you changed
-*;;has;;The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite.
+*;;has;;Do not run the whole suite.
+*;;lacks;;The whole suite runs on main after merge
 *;;lacks;;CI run after you finish
 *;;has;;New behaviour gets a new or changed test.
 *;;has;;If a test for your change also fails on main, say so in `check` and do not try to fix it.
@@ -635,7 +636,8 @@ check_briefs() {
 # names each test run and the test for new behaviour, and a test that also
 # fails on main is named, not fixed.
 *;;has;;Run only the tests for the code you changed
-*;;has;;The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite.
+*;;has;;Do not run the whole suite.
+*;;lacks;;The whole suite runs on main after merge
 *;;lacks;;CI run after you finish
 *;;has;;New behaviour gets a new or changed test.
 *;;has;;If a test for your change also fails on main, say so in `check` and do not try to fix it.

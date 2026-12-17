@@ -201,7 +201,6 @@ fn a_build_past_its_timeout_while_yardd_is_down_frees_its_slot_after_the_restart
 /// free its slot. yardd's restart must see the guard gone and free it, not
 /// hold it until the check timeout.
 #[test]
-#[should_panic(expected = "the slot was never freed")]
 fn t848_a_build_killed_while_yardd_is_down_frees_its_slot_after_the_restart() {
     let mut yard = Yard::new("killed", 1, |text| text);
     yard.start();

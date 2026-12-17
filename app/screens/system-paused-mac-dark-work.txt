@@ -1,40 +1,44 @@
 home "" 0 28 300 772 bg=#202020 ink=#e0e0e0
-home-title "Yard" 16 40 268 21 bg=#202020 ink=#e0e0e0
-home-status "0 of 4 lanes busy · fiber green · yard green" 16 63 268 12 bg=#202020 ink=#a0a0a0
-side-search "" 16 83 268 32 bg=#202020 ink=#a0a0a0 label="Search"
-- "Search" 28 89 209 20 bg=#202020 ink=#a0a0a0
-- "⌘K" 247 93 25 12 bg=#202020 ink=#808080
-home-list "" 0 123 300 568 bg=#202020 ink=#e0e0e0
-needs-you "" 0 123 300 36 bg=#202020 ink=#e0a020 label="Needs you"
-- "Needs you" 16 131 251 20 bg=#202020 ink=#e0a020
-- "3" 277 135 7 12 bg=#202020 ink=#e0a020
-- "Roles" 0 159 300 32 bg=#202020 ink=#808080
-- "Coordinator" 48 200 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 204 5 12 bg=#202020 ink=#e0e0e0
-- "Surveyor" 48 238 236 20 bg=#202020 ink=#e0e0e0
-- "Flywheel" 48 276 236 20 bg=#202020 ink=#e0e0e0
-- "Switchyard" 48 314 236 20 bg=#202020 ink=#e0e0e0
-- "Design" 48 352 236 20 bg=#202020 ink=#e0e0e0
-- "Channels" 0 381 300 32 bg=#202020 ink=#808080
-- "#" 16 421 22 20 bg=#202020 ink=#808080
-- "General" 48 421 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 425 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 457 22 20 bg=#202020 ink=#808080
-- "Identities" 48 457 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 461 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 493 22 20 bg=#202020 ink=#808080
-- "Eval" 48 493 221 20 bg=#202020 ink=#e0e0e0
-- "1" 279 497 5 12 bg=#202020 ink=#e0e0e0
-- "◇" 16 529 22 20 bg=#202020 ink=#808080
-- "Fiber cutover" 48 529 236 20 bg=#202020 ink=#e0e0e0
-- "◇" 16 565 22 20 bg=#202020 ink=#808080
-- "Release notes" 48 565 236 20 bg=#202020 ink=#e0e0e0
-- "≈" 16 601 22 20 bg=#202020 ink=#808080
-- "Flaky tests" 48 601 236 20 bg=#202020 ink=#e0e0e0
-side-tickets "" 0 692 300 36 bg=#202020 ink=#e0e0e0 label="Tickets"
-- "Tickets" 16 700 44 20 bg=#202020 ink=#e0e0e0
-side-system "" 0 728 300 36 bg=#202020 ink=#e0e0e0 label="System"
-- "System" 16 736 46 20 bg=#202020 ink=#e0e0e0
+home-title "Yard" 16 40 30 21 bg=#202020 ink=#e0e0e0
+home-health "" 54 44 14 14 bg=#60c080 ink=#202020 label="Yard running"
+- "✓" 57 45 10 12 bg=#60c080 ink=#202020
+side-search "" 16 69 268 32 bg=#202020 ink=#a0a0a0 label="Search"
+- "Search" 28 75 209 20 bg=#202020 ink=#a0a0a0
+- "⌘K" 247 79 25 12 bg=#202020 ink=#808080
+home-list "" 0 109 300 654 bg=#202020 ink=#e0e0e0
+needs-you "" 0 109 300 36 bg=#202020 ink=#e0e0e0 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#202020 ink=#e0e0e0
+- "5" 277 121 7 12 bg=#202020 ink=#e0a020
+- "Channels" 0 145 300 32 bg=#202020 ink=#808080
+- "#" 16 185 22 20 bg=#202020 ink=#808080
+- "General" 48 185 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 189 5 12 bg=#202020 ink=#e0e0e0
+- "◇" 16 221 22 20 bg=#202020 ink=#808080
+- "Identities" 48 221 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 225 5 12 bg=#202020 ink=#e0e0e0
+- "◇" 16 257 22 20 bg=#202020 ink=#808080
+- "Eval" 48 257 221 20 bg=#202020 ink=#e0e0e0
+- "1" 279 261 5 12 bg=#202020 ink=#e0e0e0
+- "◇" 16 293 22 20 bg=#202020 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#202020 ink=#e0e0e0
+- "◇" 16 329 22 20 bg=#202020 ink=#808080
+- "Release notes" 48 329 236 20 bg=#202020 ink=#e0e0e0
+- "≈" 16 365 22 20 bg=#202020 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#202020 ink=#e0e0e0
+- "Direct" 0 393 300 32 bg=#202020 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#202020 ink=#e0e0e0
+- "Surveyor" 48 472 236 20 bg=#202020 ink=#e0e0e0
+- "Flywheel" 48 510 236 20 bg=#202020 ink=#e0e0e0
+- "Switchyard" 48 548 236 20 bg=#202020 ink=#e0e0e0
+- "Design" 48 586 236 20 bg=#202020 ink=#e0e0e0
+- "Yard" 0 615 300 32 bg=#202020 ink=#808080
+home-tickets "" 0 647 300 36 bg=#202020 ink=#e0e0e0 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#202020 ink=#e0e0e0
+- "11" 275 659 9 12 bg=#202020 ink=#a0a0a0
+home-system "" 0 683 300 36 bg=#202020 ink=#e0e0e0 label="System"
+- "System" 16 691 268 20 bg=#202020 ink=#e0e0e0
+home-reports "" 0 719 300 36 bg=#202020 ink=#e0e0e0 label="Reports"
+- "Reports" 16 727 268 20 bg=#202020 ink=#e0e0e0
 side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
 - "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
 main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
