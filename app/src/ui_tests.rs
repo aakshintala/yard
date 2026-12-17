@@ -455,17 +455,20 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     let scale = w as f32 / screen[2];
     let mut out = String::new();
     let all = rt.elements();
-    // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
-    // dialog covers the screen behind it. What is drawn before the panel and inside it is not
-    // seen, and the pixels at its places are the panel's, which differ with the host's text
-    // measure and rasteriser. Its words are left out; its keyed elements stay.
+    // What a panel covers is hidden: under 1100 points the rail covers the main column, a
+    // dialog covers the screen behind it, and under 900 the thread's ⋯ sheet (Rune's sheet panel,
+    // keyed `thread-sheet-sheet`) covers the thread. What is drawn before the panel and inside it
+    // is not seen, and the pixels at its places are the panel's, which differ with the host's
+    // text measure and rasteriser, and with how far the sheet has faded in: a text's ink there is
+    // the sheet's glyph edges or the thread showing through (t-954). Its words are left out; its
+    // keyed elements stay.
     let covers: Vec<(usize, [f32; 4])> = all
         .iter()
         .enumerate()
         .filter(|(_, e)| {
             e.key
                 .as_deref()
-                .is_some_and(|k| k == "rail" || k.ends_with("-dialog"))
+                .is_some_and(|k| k == "rail" || k == "thread-sheet-sheet" || k.ends_with("-dialog"))
         })
         .map(|(at, e)| {
             let [rx, ry, rw, rh] = e.rect;
