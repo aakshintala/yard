@@ -197,11 +197,14 @@ pub(super) fn post_command(
 /// several the first is the addressee for older readers and every one is
 /// a tag, so each is subscribed and the tag rules hold for each. `all`
 /// stands alone.
+/// A post's addressee, its tags, and the deprecation line `--tag` prints.
+pub(super) type Recipients = (Option<String>, Vec<String>, Option<String>);
+
 pub(super) fn recipients(
     kind: PostKind,
     to: &[String],
     tagged: &[String],
-) -> Result<(Option<String>, Vec<String>, Option<String>), CliError> {
+) -> Result<Recipients, CliError> {
     let deprecated = (!tagged.is_empty()).then(|| {
         "--tag is deprecated and will be refused in the next release: \
          name each recipient with --to"
