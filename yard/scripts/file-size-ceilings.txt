@@ -1654,7 +1654,7 @@
 # t-848 (review fixes): the tests of the identity rule: a started hold with no guard file, and the restart and expiry tests that record their command's identity
 2457 yard/src/service/slot.rs
 # t-848 (F-4447): a hold with no recorded group still names its job, so a late expiry checks the slot's marker before it signals, with its test
-1761 yard/src/ports/job_runner/slots.rs
+1756 yard/src/ports/job_runner/slots.rs
 # t-914: grew 1823 -> 1842 lines: the fake's reset_keep, its edit hook and a head that moves during changed
 1842 yard/src/ports/git/fake.rs
 # t-914: grew 1504 -> 1512 lines: the live port's reset_keep (git reset --keep) for adopt

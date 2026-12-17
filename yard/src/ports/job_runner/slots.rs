@@ -429,9 +429,8 @@ pub fn expire_slot(
     // after its marker.
     let theirs = || {
         held.is_none_or(|held| {
-            read_marker(&current_dir(cache, slot)).is_some_and(|(group, job, _)| {
-                held.group.is_none_or(|held| held == group) && job == held.job
-            })
+            read_marker(&current_dir(cache, slot))
+                .is_some_and(|(group, job, _)| held.group == Some(group) && job == held.job)
         })
     };
     let lock = match lock_slot(cache, slot, std::time::Duration::ZERO)? {
@@ -470,18 +469,12 @@ fn expire_locked(
         set_aside: None,
         busy: false,
     };
-    // A hold with no group recorded owns the slot's marker only when the
-    // marker names its job; any other marker is a later build's, which is
-    // left alone (D-848-8).
-    let held = match held {
-        Some(Held {
-            group: None, job, ..
-        }) => match &marker {
-            Some((_, marked_job, _)) if marked_job == job => None,
-            _ => return Ok(left),
-        },
-        held => held,
-    };
+    // A hold with no group recorded owns no marker: slot runs of one job
+    // share its name, so a marker naming the job may be a later run's, which
+    // is left alone (D-848-8).
+    if held.is_some_and(|held| held.group.is_none()) {
+        return Ok(left);
+    }
     // Whose command, and whether the directory is that command's.
     let (group, job, started_ms, own_dir) = match (held, &marker) {
         (Some(held), Some((marked, marked_job, _)))
@@ -1543,7 +1536,7 @@ mod tests {
     /// Hold A, arriving late while a later build B holds the slot and its
     /// guard copies back under a named lock, is expired with `a_group`: it
     /// signals nothing, and B's copy completes.
-    fn late_expiry_leaves_the_next_build_alone(a_group: Option<u32>) {
+    fn late_expiry_leaves_the_next_build_alone(a_group: Option<u32>, b_job: &str) {
         use std::os::fd::AsRawFd;
         use std::os::unix::process::CommandExt;
         let root = crate::testing::TempDir::new("slots", "late-copy");
@@ -1558,7 +1551,7 @@ mod tests {
         // A frees its slot; B takes it, runs its command and copies back.
         unmark_group(&paths.slot_dir, 4_000_000);
         paths.make(None).unwrap();
-        mark_group(&paths.slot_dir, 4_000_001, "t-2-build-1").unwrap();
+        mark_group(&paths.slot_dir, 4_000_001, b_job).unwrap();
         let lock = lock_slot(&paths.cache, 1, SHORT).unwrap().unwrap();
         let fd = lock._file.as_raw_fd();
         let mut command = crate::testing::command("sh");
@@ -1596,14 +1589,16 @@ mod tests {
     /// slot's group marker names B, not A (D-848-8). B's copy completes.
     #[test]
     fn a_late_expiry_does_not_stop_the_next_builds_copy_back() {
-        late_expiry_leaves_the_next_build_alone(Some(4_000_000));
+        late_expiry_leaves_the_next_build_alone(Some(4_000_000), "t-2-build-1");
     }
 
-    /// The same when A's hold never recorded a group (F-4447): its job still
-    /// says whose slot it was, so B's guard is not signalled.
+    /// The same when A's hold never recorded a group (F-4447), whether B is
+    /// another job's run or a later run of A's own job (F-4459): a hold with
+    /// no group owns no marker, so B's guard is not signalled.
     #[test]
     fn a_late_expiry_of_a_hold_with_no_group_does_not_stop_the_next_builds_copy_back() {
-        late_expiry_leaves_the_next_build_alone(None);
+        late_expiry_leaves_the_next_build_alone(None, "t-2-build-1");
+        late_expiry_leaves_the_next_build_alone(None, "t-1-build-1");
     }
 
     /// A guard names itself in the lock file while it holds the lock, with
