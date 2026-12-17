@@ -1476,3 +1476,5 @@
 1831 yard/src/service/slot.rs
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
+# t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
+1925 app/src/ui_tests.rs
