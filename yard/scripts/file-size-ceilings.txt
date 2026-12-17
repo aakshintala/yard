@@ -541,7 +541,7 @@
 # t-694: a removal's tombstone says `removed`, so an older worker's empty one is read as a close
 1790 yard/src/worker/runner.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -551,23 +551,23 @@
 # t-649: the Order literal gains the order's ending brief field
 # t-667 (repos.md S7): CheckOrder and WorkerConfig fixtures name the new fields; the new tests are in tests/cpu.rs
 # t-694: a test that a ticket placed on the host again after its worktree was removed takes git calls
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-694: a test that an older worker's empty tombstone still refuses a worktree call
 # t-265: its Gated literal names spend_factor
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-620: log.next gains `closed` in the session-log stand-in; new tests live in tests/job_dirs.rs
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit) and each Order literal its token_limit
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-694: a test that an older worker's empty tombstone still refuses a worktree call
 # t-265: its Gated literal names spend_factor
@@ -729,7 +729,7 @@
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 2031 yard/src/settings.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 # t-683: each JobOutput::Verify literal names the new blocks_main field
@@ -771,7 +771,7 @@
 # t-638: test_report setting and its fields, on top of merges of main
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
@@ -836,7 +836,7 @@
 # t-719: the protocol refusal, the close-reason logs and their tests (with yard status); every Register literal names protocol and build
 3309 yard/src/service/workers.rs
 # t-719: each Register literal names protocol and build (on top of main's 9420)
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-719: the worker's register names its protocol and build (on top of main's 2759)
 2765 yard/src/worker/mod.rs
@@ -855,7 +855,7 @@
 # t-639: Lanes::adopt gains a rewritten parameter, one line in the test fake here
 1581 yard/src/service/tools.rs
 # t-639: Lanes::adopt gains a rewritten parameter, one line in each test fake here
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-639: head.adopted gains rewritten and abandoned, named in the fold fixture's HeadAdopted
 1943 yard/tests/position_fold.rs
@@ -962,7 +962,7 @@
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 1604 yard/src/store/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (a node-list quota test; F-3290's first-job-waits test)
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
@@ -981,7 +981,7 @@
 # t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
 7126 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-646 (D-646-1): merge of main plus slot run's cap passing its bound and ask through the dispatch arm
 2184 yard/src/cli.rs
@@ -1065,7 +1065,7 @@
 # t-265: the limits leave the code (settings 2) and the merge of main
 2049 yard/src/settings.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
-1230 yard/src/worker/tests.rs
+1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
 # t-703: tests for `yard session reset t-<n>` on a lane, and a closed ticket's refusal
@@ -1514,7 +1514,7 @@
 # t-864: TestPatterns::compile_for for passed_test_pattern
 1590 yard/src/ports/github/mod.rs
 # t-864: its order literal names passed_test_pattern
-1610 yard/src/worker/protocol.rs
+1593 yard/src/worker/protocol.rs
 # t-864: its runner literal names passed_test_pattern
 # t-922: a slot take waits while a restarted host's holds are not yet restored, with its tests
 1831 yard/src/service/slot.rs
@@ -1535,10 +1535,12 @@
 # t-948: the conductor config literal gains overlap_wait
 2903 yard/tests/job_end.rs
 # t-864: its order literal names passed_test_pattern, and main grew it first
-1615 yard/src/worker/protocol.rs
+1593 yard/src/worker/protocol.rs
 # t-864: its runner literal names passed_test_pattern, and main grew it first
 2904 yard/tests/job_end.rs
 # t-864: TestPatterns::compile_for for passed_test_pattern, on top of main's t-950 growth
 1594 yard/src/ports/github/mod.rs
 # t-864: its order literal names passed_test_pattern; main dropped the protocol number, so the file is smaller than the earlier entries
 1593 yard/src/worker/protocol.rs
+# t-864: its Order literal names passed_test_pattern
+1229 yard/src/worker/tests.rs
