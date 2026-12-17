@@ -51,28 +51,30 @@ thread-place "#identities" 424 42 64 20 bg=#e0e0e0 ink=#606060 label="#identitie
 thread-rail "" 933 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
 - "1" 979 46 5 12 bg=#e0e0e0 ink=#806000
 thread-posts "" 300 76 700 560 bg=#e0e0e0 ink=#202020
-thread-top "" 316 -1637 668 16 empty
-- "Wed 2 Dec 2026" 606 -1609 88 12 empty
-mark-owner "" 316 -1581 28 28 empty
-- "Y" 326 -1573 8 12 empty
-- "You" 354 -1580 24 20 empty
-- "11:10" 384 -1576 24 12 empty
-- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?" 354 -1557 630 22 empty
-- "Surveyor put this in Identities and added design." 316 -1529 668 12 empty
-- "Design" 354 -1501 43 20 empty
-- "11:14" 403 -1497 24 12 empty
-- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 354 -1479 630 67 empty
-- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 354 -1399 630 45 empty
-- "a diagram" 354 -1331 66 22 empty
-- ", run it or open it." 354 -1284 630 22 empty
-- "PDF" 364 -542 35 22 empty
-- "rollout-plan.pdf" 409 -541 95 20 empty
-- "182.0 KB" 514 -537 46 12 empty
-mark-owner "" 316 -500 28 28 empty
-- "Y" 326 -492 8 12 empty
-- "You" 354 -499 24 20 empty
-- "11:21" 384 -495 23 12 empty
-- "Yes, drop the \u{2066}per-answer\u{2069} touch." 354 -476 630 22 empty
+thread-top "" 316 -1633 668 16 empty
+- "Wed 2 Dec 2026" 606 -1605 88 12 empty
+mark-owner "" 316 -1577 28 28 empty
+- "Y" 326 -1569 8 12 empty
+- "You" 354 -1577 24 20 empty
+- "11:10" 384 -1573 24 12 empty
+- "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 354 -1555 630 22 empty
+tick-10 "" 894 -1547 8 8 empty label="Picked up by Surveyor, 11:10"
+- "Surveyor put this in Identities and added design." 316 -1527 668 12 empty
+- "Design" 354 -1499 43 20 empty
+- "11:14" 403 -1495 24 12 empty
+- "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 354 -1477 630 67 empty
+- "\u{2066}Sign-in\u{2069} by passkey stays. <img src=\"\u{2066}https://example.invalid/x.png\u{2069}\"> \u{2066}<script>alert(1)</script>\u{2069} is how a page would try to load more, and this one does not. Nor do" 354 -1397 630 45 empty
+- "a diagram" 354 -1329 66 22 empty
+- ", run it or open it." 354 -1282 630 22 empty
+- "PDF" 364 -540 35 22 empty
+- "rollout-plan.pdf" 409 -539 95 20 empty
+- "182.0 KB" 514 -535 46 12 empty
+mark-owner "" 316 -498 28 28 empty
+- "Y" 326 -490 8 12 empty
+- "You" 354 -498 24 20 empty
+- "11:21" 384 -494 23 12 empty
+- "Yes, drop the \u{2066}per-answer\u{2069} touch.\u{a0}\u{e000}" 354 -476 630 22 empty
+tick-13 "" 571 -468 8 8 empty label="Picked up by Design, 11:21\nPicked up by Switchyard, 11:21"
 - "HTML" 364 -441 46 22 empty
 - "timeline.html" 420 -440 78 20 empty
 - "6.1 KB" 508 -436 31 12 empty
@@ -129,9 +131,9 @@ question-18 "" 354 232 630 392 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 378 584 582 20 bg=#e0e0e0 ink=#202020
 reply "" 320 695 660 51 bg=#e0e0e0 ink=#808080
 send "" 936 746 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-- "https://example.invalid/x.png" 600 -1399 192 23 empty label="https://example.invalid/x.png"
-- "run it" 362 -1284 34 23 empty label="run it"
-- "open it" 417 -1284 45 23 empty label="open it"
+- "https://example.invalid/x.png" 600 -1397 192 23 empty label="https://example.invalid/x.png"
+- "run it" 362 -1282 34 23 empty label="run it"
+- "open it" 417 -1282 45 23 empty label="open it"
 - "https://example.com/pull/118" 441 18 190 23 bg=#e0e0e0 ink=#e0e0e0 label="https://example.com/pull/118"
 - "https://example.com/notes" 545 153 178 23 bg=#e0e0e0 ink=#2080e0 label="https://example.com/notes"
 - "#12" 755 153 23 23 bg=#e0e0e0 ink=#2080e0 label="#12"

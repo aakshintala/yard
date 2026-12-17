@@ -20,7 +20,7 @@ use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::thread::Read as ThreadRead;
+use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -265,7 +265,7 @@ fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
-fn drawing(rt: &mut Runtime<State>) -> String {
+pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -484,7 +484,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k));
+        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
