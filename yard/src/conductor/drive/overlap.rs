@@ -124,7 +124,7 @@ impl Conductor<'_> {
             return Ok(Some(OverlapDone::Parked));
         }
         let waited = u64::try_from(self.store.now().0 - open.since.0).unwrap_or(0);
-        if waited >= u64::try_from(self.config().overlap_wait.as_millis()).unwrap_or(u64::MAX) {
+        if waited >= u64::try_from(self.settings().overlap_wait().as_millis()).unwrap_or(u64::MAX) {
             return Ok(Some(OverlapDone::Timeout));
         }
         Ok(None)
@@ -156,8 +156,8 @@ impl Conductor<'_> {
         let me = self.store.ticket(ticket)?;
         let mine = Facts::fold(&self.events(ticket)?);
         let passed = |ticket: &Ticket, facts: &Facts| {
-            self.config
-                .pipelines
+            self.started()
+                .pipelines()
                 .for_kind(ticket.kind)
                 .reviews_passed(facts)
         };
