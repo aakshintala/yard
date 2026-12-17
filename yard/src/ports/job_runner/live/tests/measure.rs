@@ -65,9 +65,9 @@ fn a_check_result_gives_each_runs_measure_apart() {
     assert_eq!(build.base_ms, base.run_ms);
 }
 
-/// A split check's result gives its test job's peak memory and the size of
-/// its test slot's checkout (ci-throughput.md section 7, measure 7), each
-/// read from the test job's own files.
+/// A split check's result gives its test job's peak memory and peak
+/// checkout size (ci-throughput.md section 7, measure 7), each read from
+/// the test job's own `measure`.
 #[test]
 fn a_split_check_measures_its_test_slot() {
     let setup = Setup::new("test-slot-measure");
@@ -75,16 +75,16 @@ fn a_split_check_measures_its_test_slot() {
     let key = "t-4-check-1-1";
     let test = crate::ports::job_runner::split::test_key(key);
     let dir = setup.root.join("state").join(&test);
-    let checkout = setup.root.join("test-1");
-    fs::create_dir_all(&checkout).unwrap();
     fs::create_dir_all(&dir).unwrap();
-    fs::write(checkout.join("big"), vec![0u8; 3 * 1024 * 1024]).unwrap();
-    fs::write(dir.join("checkout"), checkout.to_str().unwrap()).unwrap();
-    fs::write(dir.join("measure"), r#"{"peak_mem_mb": 4321, "run_ms": 9}"#).unwrap();
+    fs::write(
+        dir.join("measure"),
+        r#"{"peak_mem_mb": 4321, "test_disk_mb": 7, "run_ms": 9}"#,
+    )
+    .unwrap();
 
     let measure = runner.check_measure(key);
     assert_eq!(measure.test_peak_mem_mb, Some(4321));
-    assert_eq!(measure.test_disk_mb, Some(3));
+    assert_eq!(measure.test_disk_mb, Some(7));
     // A check that never split measures no test slot.
     let none = runner.check_measure("t-5-check-1-1");
     assert_eq!((none.test_peak_mem_mb, none.test_disk_mb), (None, None));

@@ -97,7 +97,7 @@ fn tagged_bytes(dir: &Path, ignored: &[PathBuf]) -> u64 {
 }
 
 /// The bytes of every file under `dir`, symlinks not followed.
-pub(super) fn tree_bytes(dir: &Path) -> u64 {
+fn tree_bytes(dir: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(dir) else {
         return 0;
     };

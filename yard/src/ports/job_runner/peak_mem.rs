@@ -42,6 +42,30 @@ fn sample(group: u32) -> Option<u64> {
     group_rss_kb(&String::from_utf8_lossy(&out.stdout), group)
 }
 
+/// The size of every file under `dir`, in KB, symlinks not followed.
+pub fn dir_kb(dir: &std::path::Path) -> u64 {
+    fn bytes(dir: &std::path::Path) -> u64 {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return 0;
+        };
+        let mut total = 0u64;
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
+            total = total.saturating_add(if meta.is_dir() {
+                bytes(&entry.path())
+            } else if meta.is_file() {
+                meta.len()
+            } else {
+                0
+            });
+        }
+        total
+    }
+    bytes(dir) / 1024
+}
+
 /// Samples a process group every second on a thread of its own until
 /// [`Sampler::stop`].
 pub struct Sampler {
@@ -59,6 +83,12 @@ impl Sampler {
     /// as a supervisor given `--sample-every-ms` does (tests shorten it).
     pub fn watch_every(group: u32, every: Duration) -> Sampler {
         Sampler::with(every, move || sample(group))
+    }
+
+    /// Sample the bytes under `dir` every `every`: the checkout of a test
+    /// slot, whose peak size [`Sampler::stop`] gives in MB.
+    pub fn watch_dir_every(dir: std::path::PathBuf, every: Duration) -> Sampler {
+        Sampler::with(every, move || Some(dir_kb(&dir)))
     }
 
     /// Start calling `probe` every `every`, for the KB it reads; the first
