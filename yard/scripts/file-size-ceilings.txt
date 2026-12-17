@@ -1861,3 +1861,9 @@
 1581 yard/src/ports/git/live/port.rs
 # t-914 a commit made after the adoption move is kept
 1591 yard/tests/end_to_end/adoption_and_notes.rs
+# t-984: the copy-back guard fails its build when it cannot name itself in the slot's lock
+1978 yard/src/cli/slot_run.rs
+# t-984: expiry at the deadline proceeds without the lock against an unnamed holder; its diagnosis test and the reworked lock tests stay beside expire_slot
+1802 yard/src/ports/job_runner/slots.rs
+# t-984: the restart tests check that an ended hold with a recorded group is expired on its host, or kept for the gate's sweep on a worker's
+2495 yard/src/service/slot.rs

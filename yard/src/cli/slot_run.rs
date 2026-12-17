@@ -313,7 +313,10 @@ fn enter_copy_back(
         .ok_or("the slot stayed locked")?;
     // Named in the lock file: yardd stops this guard, and the copy with it,
     // at the hold's deadline instead of waiting for it (D-848-5).
-    lock.note_holder(&paths.cache, paths.slot);
+    // A guard that cannot name itself does not copy back: nothing could stop
+    // its copy at the deadline, which sets the directory aside under it.
+    lock.note_holder(&paths.cache, paths.slot)
+        .map_err(|error| format!("naming the copy-back in the slot's lock: {error}"))?;
     if !slots::marked_by(&paths.slot_dir, group, job) {
         return Err(format!(
             "the slot's hold was expired and {} is not this build's",
