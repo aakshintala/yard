@@ -1,3 +1,9 @@
+//! The fake git: an in-memory repo whose worktrees, branches, merges and
+//! repairs a test sets and reads.
+//!
+//! Edit it for: A change to the `Git` port, in the same PR as `mod.rs`, or a new
+//! outcome a test needs to stage.
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;

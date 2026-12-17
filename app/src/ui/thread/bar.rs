@@ -1,5 +1,7 @@
 //! The thread's bar: Back, "Thread" and the place, with no title (console-api.md, The thread's
 //! bar; D-734-1).
+//!
+//! The place opens what the thread is in.
 
 use rune::{El, el, row, text};
 use rune_kit::{Kit};

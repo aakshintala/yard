@@ -470,6 +470,22 @@ impl Runner {
                     check.check_env.push(name.clone());
                 }
             }
+        } else if order.kind != JobKind::Activation {
+            // A model job's `RUST_TEST_THREADS` is the host's `test_threads`
+            // unless a `check_env` entry names it (worker.md section 6c).
+            // The worker's entries go after the repo's and the last value
+            // wins, so one the repo's list also holds is still appended; a
+            // list that already ends with them (this order seen twice) is not.
+            let own: Vec<String> = self
+                .config
+                .check_env
+                .iter()
+                .filter(|entry| crate::ports::job_runner::live::names(entry, "RUST_TEST_THREADS"))
+                .cloned()
+                .collect();
+            if !order.thread_env.ends_with(&own) {
+                order.thread_env.extend(own);
+            }
         }
         order
     }

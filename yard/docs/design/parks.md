@@ -432,20 +432,20 @@ Rejected: counting blocked time as a reason in `ticket_waits`. Its rows are writ
 |---|---|
 | spec.md glossary | Remove "lane agent" |
 | spec.md 4.4, "Leaving the common path" | Replace "Any other park gets a lane agent ..." with: every park has one taker, a role (this document); a condition that clears by itself is a wait |
-| contracts.md Events, `parked` | Adds `for` |
-| contracts.md Events | New `park.moved` (`from`, `to`, `by`) |
+| `src/conductor/event.rs`, `parked` | Adds `for` |
+| `src/conductor/event.rs` | New `park.moved` (`from`, `to`, `by`) |
 | contracts.md Board | New post kind `park`, written only by `yardd`, from `yardd` to the taker, and a topic root beside `question` and `note`. `yardd`, its author, closes the topic on `unparked`, `close.requested` or `park.moved`. The two-party rules are unchanged |
 | contracts.md Service | Wait conditions, their alert and clearing note, `[waits] alert_after_minutes` and `ci_minutes`; `[parks] stale_hours` and `absent_minutes` |
-| contracts.md Events, reasons | Adds `environment`, `denied` |
+| contracts.md, the `reason` values | Adds `environment`, `denied` |
 | contracts.md Jobs | A job's result may carry `blocked` (`kind`, `text`, `command`) |
 | contracts.md Conductor | After every job the work is saved to `refs/yard/wip/<branch>`, and the branch is pushed at the push step only; `ci_missing` records its cause; a conflicting PR with no checks parks `merge_conflict` |
 | contracts.md CLI | `yard note`; `yard ticket mark` and `yard ticket block` exist |
-| contracts.md Events | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
+| `src/conductor/event.rs` | New `placement.moved` (`from`, `to`, `by`), `wip.saved` (`commit`), `wip.failed` (`error`) |
 | worker.md section 5 | A ticket runs on the host its newest `placed` or `placement.moved` names |
 | briefs | `build.md`, `fix.md`, `merge.md`, `check-repair.md`, `diagnose.md` gain the `STATUS: BLOCKED` forms of section 2 |
 | console-api.md | `POST /api/tickets/{id}/unpark`, `POST /api/tickets/{id}/park-move` |
-| contracts.md Events, `push.held` | Adds `remote` |
-| contracts.md Events, `worktree.rerooted`, `after_merge.save_unused`, `after_merge.branch_deleted` | A reroot from a save leaves the worktree clean and the next author job lays the save over; an unused save is noted with the branch's delete (D-747-1) |
+| `src/conductor/event.rs`, `push.held` | Adds `remote` |
+| `src/conductor/event.rs`, `worktree.rerooted`, `after_merge.save_unused`, `after_merge.branch_deleted` | A reroot from a save leaves the worktree clean and the next author job lays the save over; an unused save is noted with the branch's delete (D-747-1) |
 | contracts.md CLI | `yard park bundle <ticket> --out <file>` |
 | contracts.md Conductor | `yard unpark --ruling` on a `workflow_edit` park with nothing pushed starts a fix job; a close whose saved commit changes a workflow parks `workflow_edit` |
 | identities.md section 5, the `workflows` permission | Points here for the two cases |

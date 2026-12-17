@@ -1,6 +1,8 @@
 //! The tick on the owner's post: a bare check at the end of its text, grey once `yardd` has
 //! stored it and blue once every role that owes has picked it up, its state in words on its
 //! label, on hover and on a long press (console-api.md, The thread, The tick; t-845).
+//!
+//! The check stands after the last word, or on a line of its own after a block.
 
 use rune::{El, InlineBox, icon, row, text};
 use rune_kit::markdown::{Block, Dialect, parse_with};

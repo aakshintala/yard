@@ -1,0 +1,11 @@
+Flaky tests that CI and the lane's check_tests skip. Each entry is one file,
+named by the test's full libtest name, whose first line is the ticket that
+fixes it (for example `t-864`); a second line may hold a comment. This README
+is not an entry.
+
+The coordinator adds a file the day a test is seen to flake; the fixing PR
+deletes it. One file per entry, so parallel adds and removals never conflict.
+
+scripts/quarantine-skips.sh reads this directory for CI and local-check.sh.
+scripts/quarantine-check.sh fails a branch that has an entry file main's
+history deleted.
