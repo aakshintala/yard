@@ -79,6 +79,7 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
@@ -90,6 +91,7 @@ mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
+mod post_actions;
 pub mod rich;
 pub mod signin;
 pub mod split;
@@ -194,8 +196,6 @@ pub struct State {
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
-    /// The post whose menu is open, and where it opened.
-    post_menu: Option<(u64, rune::PointerPress)>,
     /// When Home reads again by itself.
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
@@ -258,6 +258,8 @@ pub struct State {
     placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
+    /// A post's actions and a thread's ⋯ (`post_actions.rs`, `thread/menu.rs`).
+    acts: post_actions::Acts,
     /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
     pub(crate) text_size: u32,
     /// A sign-in keeps its token in the Keychain; not in a `--data-dir` copy, which writes no
@@ -344,13 +346,13 @@ impl State {
             screens: vec![(0, screen)],
             next: 1,
             clock: 0.0,
-            post_menu: None,
             due: None,
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
             sends: 0,
+            acts: post_actions::Acts::new(),
         }
     }
 
@@ -527,6 +529,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
+    changed |= post_actions::sync(st);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -747,6 +750,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
+    post_actions::show(st);
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
@@ -818,7 +822,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
-    thread::menu(st, &k, &mut layer);
+    post_actions::layer(st, &k, cx, &mut layer);
+    thread::menu::layer(st, &k, cx, &mut layer);
     setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
