@@ -106,7 +106,7 @@ map_yard() {
       else
         choose all
       fi ;;
-    yard/scripts/quarantine.txt | yard/scripts/file-size-ceilings.txt)
+    yard/scripts/quarantine/* | yard/scripts/file-size-ceilings.txt)
       ;;
     *) choose all ;;
   esac
