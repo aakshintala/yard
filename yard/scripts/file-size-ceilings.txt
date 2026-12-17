@@ -503,6 +503,8 @@
 1405 yard/src/store/parks.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 1405 yard/src/store/parks.rs
+# t-942: parks() and park_at() share one query, so the stale-park pass reads one park under the write lock
+1420 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
 859 yard/src/store/posts.rs
@@ -855,7 +857,7 @@
 # t-555: the `deploy` command (yard deploy pick) and its needs-service arm
 2191 yard/src/cli.rs
 # split from cli.rs by t-544
-1803 yard/src/cli/tests/board.rs
+1800 yard/src/cli/tests/board.rs
 # split from cli.rs by t-544
 1555 yard/src/cli/tests/decisions.rs
 # split from cli.rs by t-544
@@ -1110,7 +1112,7 @@
 # t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
 2450 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
-1803 yard/src/cli/tests/board.rs
+1800 yard/src/cli/tests/board.rs
 # t-646 (D-646-4): the free of a late slot hands off to the freer through a testable step; merge of main adds the peak-memory figure to the free
 1609 yard/src/cli/slot_run.rs
 # t-646 (D-646-1): merge of main; service.rs names the slot_wait test module
@@ -1223,7 +1225,7 @@
 # t-696: owes asserts became needs checks, and a titled record subscribes the owner
 1534 yard/src/store/owner_said.rs
 # t-696: subscribe and unsubscribe tests beside the other topic tests
-1803 yard/src/cli/tests/board.rs
+1800 yard/src/cli/tests/board.rs
 # t-696: the posts_to test helper follows a close, now addressed to all, through its thread
 1757 yard/src/store/conditions.rs
 # t-762: the fake's merge_main answers a refused merge (MergeBlocked), so the conductor's park on it is tested beside the other merge_main answers
