@@ -10,7 +10,7 @@ use serde::de::DeserializeOwned;
 use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
-    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
+    ClosedWorkflows, DirFile, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
     Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
@@ -444,22 +444,22 @@ impl Git for RemoteGit {
         })
     }
 
-    fn main_text(&self, worktree: &Worktree, path: &str) -> Result<Option<String>, PortError> {
-        let path = path.to_string();
-        self.in_worktree(worktree, |worktree| GitCall::MainText { worktree, path })
+    fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {
+        let dir = dir.to_string();
+        self.in_worktree(worktree, |worktree| GitCall::MainDir { worktree, dir })
     }
 
-    fn text_at(
+    fn dir_at(
         &self,
         worktree: &Worktree,
         commit: &CommitSha,
-        path: &str,
-    ) -> Result<Option<String>, PortError> {
-        let (commit, path) = (commit.clone(), path.to_string());
-        self.in_worktree(worktree, |worktree| GitCall::TextAt {
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError> {
+        let (commit, dir) = (commit.clone(), dir.to_string());
+        self.in_worktree(worktree, |worktree| GitCall::DirAt {
             worktree,
             commit,
-            path,
+            dir,
         })
     }
 

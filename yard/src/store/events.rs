@@ -1,4 +1,9 @@
 //! The append-only event record.
+//!
+//! Holds: `append_held` (the conductor's append), `append_event` (for anyone
+//! else), `events`.
+//!
+//! Edit it for: Event queries.
 
 use rusqlite::params;
 use serde::Serialize;

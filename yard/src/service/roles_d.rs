@@ -2,6 +2,14 @@
 //! "Amendment 2026-12-09: adding and removing a role"): a role's table and
 //! charter are two files in `roles.d` beside the config file, written or
 //! moved aside and put in force by a reload, with no restart.
+//!
+//! Holds: `yard role add` and `yard role remove`: a role's two files in
+//! `roles.d`, put in force by a reload, and their `role.added` and
+//! `role.removed` records (roles.md (`yard role add`), roles.md (`yard role
+//! remove`)).
+//!
+//! Edit it for: What adding or removing a role checks, refuses, writes or
+//! records.
 
 use std::path::{Path, PathBuf};
 

@@ -1475,6 +1475,44 @@ impl LiveGit {
             .transpose()
     }
 
+    /// Each regular file (mode 100644 or 100755) directly in directory `dir`
+    /// at `rev`, as its name and its text, in name order; none when `rev`
+    /// has no such directory.
+    pub(super) fn files_in(
+        &self,
+        worktree: &Worktree,
+        rev: &str,
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError> {
+        let dir = git_path(dir);
+        if dir.is_empty() {
+            return Ok(Vec::new());
+        }
+        let under = format!("{dir}/");
+        let listed = self.git(
+            &worktree.path,
+            &["ls-tree", "-z", rev, "--", under.as_str()],
+        )?;
+        let mut files = Vec::new();
+        for entry in listed.split('\0') {
+            let Some((meta, path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut meta = meta.split(' ');
+            let (Some(mode), Some("blob"), Some(object)) = (meta.next(), meta.next(), meta.next())
+            else {
+                continue;
+            };
+            let Some(name) = path.strip_prefix(under.as_str()) else {
+                continue;
+            };
+            if matches!(mode, "100644" | "100755") && !name.contains('/') {
+                files.push((name.to_string(), self.blob(&worktree.path, object)?));
+            }
+        }
+        Ok(files)
+    }
+
     /// The text of blob `object`, as stored.
     pub(super) fn blob(&self, dir: &Path, object: &str) -> Result<String, PortError> {
         let args = ["cat-file", "blob", object];

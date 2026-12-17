@@ -8,6 +8,13 @@
 //! and `WITHDRAWN <id>` in the topic are recorded here, and so is the one
 //! exchange an objection starts. The ledger keeps each change with the
 //! figure it should move and whether it did.
+//!
+//! Holds: An `improve` run's lesson commands held as proposed changes
+//! (`LC-<n>`), `OBJECTION` and `WITHDRAWN` and the one exchange, the close that
+//! applies or drops, the ledger (`LE-<n>`) and its figures.
+//!
+//! Edit it for: The stand-up's and the ledger's records
+//! (`docs/design/roles.md`, section 4).
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};

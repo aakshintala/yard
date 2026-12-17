@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use super::PortError;
 use crate::types::{CommitSha, TicketId};
 
+/// A file of a directory read from git: its name and its text.
+pub type DirFile = (String, String);
+
 /// A ticket's checkout and the branch it is on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -643,21 +646,22 @@ pub trait Git {
         quotes: &[String],
     ) -> Result<bool, PortError>;
 
-    /// The text of file `path` at main as it is now (`origin/<main>`,
-    /// fetched first under the clone lock; nothing is merged), or `None`
-    /// when main lacks it or it is no file. An unreadable base is an error.
-    /// The conductor reads the quarantine list here (t-978).
-    fn main_text(&self, worktree: &Worktree, path: &str) -> Result<Option<String>, PortError>;
+    /// Each regular file directly in directory `dir` at main as it is now
+    /// (`origin/<main>`, fetched first under the clone lock; nothing is
+    /// merged), as its name and its text, in name order. A directory main
+    /// lacks gives none. An unreadable base is an error. The conductor reads
+    /// the quarantine directory here (t-978).
+    fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError>;
 
-    /// The text of file `path` at `commit`, or `None` when the commit lacks
-    /// it or it is no file. A commit the worktree cannot read is an error.
-    /// No fetch.
-    fn text_at(
+    /// Each regular file directly in directory `dir` at `commit`, as
+    /// `main_dir` gives them; a directory the commit lacks gives none. A
+    /// commit the worktree cannot read is an error. No fetch.
+    fn dir_at(
         &self,
         worktree: &Worktree,
         commit: &CommitSha,
-        path: &str,
-    ) -> Result<Option<String>, PortError>;
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError>;
 
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only

@@ -1,3 +1,9 @@
+//! Tests that every `yard post` command written in `briefs/` and the install
+//! documents parses and passes the headline rules (console-api.md, Headlines),
+//! and that the post help says how to write a body.
+//!
+//! Edit it for: A new rule a brief's post command must pass.
+
 use super::*;
 
 /// Split a command line into words as a shell would for plain quoting:

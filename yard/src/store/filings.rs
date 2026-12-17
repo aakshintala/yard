@@ -288,10 +288,10 @@ impl Store {
     }
 
     /// [`Store::file_seen_before`], except that a test of `file` main's
-    /// quarantine list names (`quarantined`: each test with the ticket its
-    /// line names) is not filed when that ticket exists and is not closed:
+    /// quarantine directory names (`quarantined`: each test with the ticket
+    /// its entry names) is not filed when that ticket exists and is not closed:
     /// `flake.sighted` is appended to that ticket's record instead
-    /// (D-978-1). A line whose ticket is closed or not found quarantines
+    /// (D-978-1). An entry whose ticket is closed or not found quarantines
     /// nothing, so the test files as before (D-978-2).
     pub fn file_seen_unless_quarantined(
         &self,
@@ -342,7 +342,7 @@ impl Store {
         })
     }
 
-    /// The ticket whose quarantine line names `test`, when that ticket
+    /// The ticket whose quarantine entry names `test`, when that ticket
     /// exists and is not closed.
     fn quarantined_on(
         &self,
@@ -424,8 +424,14 @@ impl Store {
 /// whose `ticket` field names the bug: the bugs [`Store::ask_triage`] reads.
 const BUG_FILINGS: [&str; 3] = ["finding.filed", "sighting.filed", "flake.filed"];
 
-/// The event on a bug's record of the one post that asked its triage role
-/// to triage it (`docs/design/order.md`, Amendment 2026-12-10, O8).
+/// The event on a bug's record of the one post that asked its triage role to
+/// triage it (`docs/design/order.md`, section 7, Amendment 2026-12-10, O8): an
+/// open bug filed by `finding.filed`, `sighting.filed` or `flake.filed`, in a
+/// repo with a milestone, still had none 24 hours after it was filed, and
+/// `yardd` sent note `post` about it to role `to`. `to` is the bug's repo's
+/// triage role: its `[repos.<name>.import] triage` when set, else `[console]
+/// triage`, else surveyor (`Config::repo_triage`, D-741-1); `[console] triage`
+/// keeps placing the owner's threads. Written once a bug.
 pub const TRIAGE_ASKED: &str = "triage.asked";
 
 /// How long a filed bug may go without a milestone before its triage role

@@ -4,6 +4,12 @@
 //! stand-up's ask in place of the ask. Its token, under identities
 //! enforcement, permits a reply in the topic and reads; the chair's also
 //! the ledger commands, the summary and the resolve.
+//!
+//! Holds: The stand-up opened from the runs of one tick; the stand-up's brief
+//! part and what its token may run.
+//!
+//! Edit it for: How a stand-up opens and what its token may run
+//! (`docs/design/roles.md`, section 4).
 
 use crate::brief::{Brief, Part, whole};
 use crate::cli::{

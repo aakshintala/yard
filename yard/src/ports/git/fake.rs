@@ -1,10 +1,17 @@
+//! The fake git: an in-memory repo whose worktrees, branches, merges and
+//! repairs a test sets and reads.
+//!
+//! Edit it for: A change to the `Git` port, in the same PR as `mod.rs`, or a new
+//! outcome a test needs to stage.
+
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Remerged, Renumber,
-    Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, DirFile, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Remerged,
+    Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree,
+    WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -108,16 +115,17 @@ pub struct FakeGit {
     /// Quotes `main_holds` finds in no file at main: every other quote is
     /// in every file `on_main` keeps.
     absent_on_main: RefCell<Vec<String>>,
-    /// What `main_text` reads at main, by path: a path not here is not
-    /// on main.
-    main_texts: RefCell<HashMap<String, String>>,
-    /// Whether `main_text` fails, as an unreadable base does.
+    /// The files `main_dir` reads at main, by directory: a directory not
+    /// here is not on main.
+    main_dirs: RefCell<HashMap<String, Vec<DirFile>>>,
+    /// Whether `main_dir` fails, as an unreadable base does.
     main_unreadable: Cell<bool>,
-    /// What `text_at` reads at any commit, by path.
-    branch_texts: RefCell<HashMap<String, String>>,
-    /// What `text_at` reads at one commit, by commit and path: it wins over
-    /// `branch_texts`, as a branch whose head moved on reads the old commit.
-    commit_texts: RefCell<HashMap<(String, String), String>>,
+    /// The files `dir_at` reads at any commit, by directory.
+    branch_dirs: RefCell<HashMap<String, Vec<DirFile>>>,
+    /// The files `dir_at` reads at one commit, by commit and directory: it
+    /// wins over `branch_dirs`, as a branch whose head moved on reads the old
+    /// commit.
+    commit_dirs: RefCell<HashMap<(String, String), Vec<DirFile>>>,
     /// Calls to `is_ancestor` left before the head moves, and where to.
     moves_on_ancestor: RefCell<Option<(u32, CommitSha)>>,
     /// A conflicted merge left in progress: the head, main and the paths.
@@ -286,10 +294,10 @@ impl FakeGit {
             differ_from: RefCell::new(Vec::new()),
             absent_lines: RefCell::new(Vec::new()),
             absent_on_main: RefCell::new(Vec::new()),
-            main_texts: RefCell::new(HashMap::new()),
+            main_dirs: RefCell::new(HashMap::new()),
             main_unreadable: Cell::new(false),
-            branch_texts: RefCell::new(HashMap::new()),
-            commit_texts: RefCell::new(HashMap::new()),
+            branch_dirs: RefCell::new(HashMap::new()),
+            commit_dirs: RefCell::new(HashMap::new()),
             moves_on_ancestor: RefCell::new(None),
             merging: RefCell::new(None),
             taken: RefCell::new(Vec::new()),
@@ -593,31 +601,31 @@ impl FakeGit {
             .collect();
     }
 
-    /// What `main_text` reads for `path` from now on.
-    pub fn set_main_text(&self, path: &str, text: &str) {
-        self.main_texts
+    /// The files `main_dir` reads in `dir` from now on, as name and text.
+    pub fn set_main_dir(&self, dir: &str, files: &[(&str, &str)]) {
+        self.main_dirs
             .borrow_mut()
-            .insert(path.to_string(), text.to_string());
+            .insert(dir.to_string(), dir_files(files));
     }
 
-    /// Whether `main_text` fails from now on, as an unreadable base does.
+    /// Whether `main_dir` fails from now on, as an unreadable base does.
     pub fn set_main_unreadable(&self, unreadable: bool) {
         self.main_unreadable.set(unreadable);
     }
 
-    /// What `text_at` reads for `path` at any commit from now on.
-    pub fn set_branch_text(&self, path: &str, text: &str) {
-        self.branch_texts
+    /// The files `dir_at` reads in `dir` at any commit from now on.
+    pub fn set_branch_dir(&self, dir: &str, files: &[(&str, &str)]) {
+        self.branch_dirs
             .borrow_mut()
-            .insert(path.to_string(), text.to_string());
+            .insert(dir.to_string(), dir_files(files));
     }
 
-    /// What `text_at` reads for `path` at `commit` from now on, whatever
-    /// `set_branch_text` says of the other commits.
-    pub fn set_text_at(&self, commit: &CommitSha, path: &str, text: &str) {
-        self.commit_texts
+    /// The files `dir_at` reads in `dir` at `commit` from now on, whatever
+    /// `set_branch_dir` says of the other commits.
+    pub fn set_dir_at(&self, commit: &CommitSha, dir: &str, files: &[(&str, &str)]) {
+        self.commit_dirs
             .borrow_mut()
-            .insert((commit.0.clone(), path.to_string()), text.to_string());
+            .insert((commit.0.clone(), dir.to_string()), dir_files(files));
     }
 
     /// What `changed_paths` returns from now on: the files the branch changes
@@ -1243,28 +1251,35 @@ impl Git for FakeGit {
                 .all(|quote| !absent.iter().any(|gone| gone == quote.trim())))
     }
 
-    fn main_text(&self, _worktree: &Worktree, path: &str) -> Result<Option<String>, PortError> {
+    fn main_dir(&self, _worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {
         if self.main_unreadable.get() {
             return Err(PortError::Failed {
                 port: "git",
                 message: "origin/main cannot be read".to_string(),
             });
         }
-        Ok(self.main_texts.borrow().get(path).cloned())
+        Ok(self
+            .main_dirs
+            .borrow()
+            .get(dir)
+            .cloned()
+            .unwrap_or_default())
     }
 
-    fn text_at(
+    fn dir_at(
         &self,
         _worktree: &Worktree,
         commit: &CommitSha,
-        path: &str,
-    ) -> Result<Option<String>, PortError> {
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError> {
         let at = self
-            .commit_texts
+            .commit_dirs
             .borrow()
-            .get(&(commit.0.clone(), path.to_string()))
+            .get(&(commit.0.clone(), dir.to_string()))
             .cloned();
-        Ok(at.or_else(|| self.branch_texts.borrow().get(path).cloned()))
+        Ok(at
+            .or_else(|| self.branch_dirs.borrow().get(dir).cloned())
+            .unwrap_or_default())
     }
 
     fn exists_on_base(&self, _repo: &str, path: &str) -> Result<bool, PortError> {
@@ -1870,6 +1885,14 @@ impl Git for FakeGit {
 }
 
 /// The worktree `worktree` gives `ticket`, made or found.
+/// Directory entries from name and text pairs.
+fn dir_files(files: &[(&str, &str)]) -> Vec<DirFile> {
+    files
+        .iter()
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect()
+}
+
 pub fn located(ticket: TicketId) -> Worktree {
     Worktree {
         path: PathBuf::from(format!("worktrees/{ticket}")),

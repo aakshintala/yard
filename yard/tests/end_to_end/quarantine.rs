@@ -3,7 +3,7 @@
 //! open ticket files nothing; the sighting is noted on that ticket.
 
 use super::*;
-use yard::config::QUARANTINE_LIST;
+use yard::config::QUARANTINE_DIR;
 
 const FLAKY: &str = "widgets::holds_three";
 
@@ -22,9 +22,25 @@ fn listed(world: &World) -> TicketId {
     world.store.new_ticket(&new).unwrap().id
 }
 
-/// The quarantine list naming `FLAKY` under `ticket`.
-fn list(ticket: TicketId) -> String {
-    format!("# Flaky tests\n\nwidgets::other t-1\n{FLAKY} {ticket}\n")
+/// The quarantine directory's entries, naming `FLAKY` under `ticket`: one
+/// file per test, the ticket on its first line, and the `README` that is no
+/// entry.
+fn list(ticket: TicketId) -> Vec<(String, String)> {
+    let entry = |test: &str, ticket: String| (test.to_string(), format!("{ticket}\nwhy\n"));
+    vec![
+        ("README".to_string(), "The quarantine.\n".to_string()),
+        entry("widgets::other", "t-1".to_string()),
+        entry(FLAKY, ticket.to_string()),
+    ]
+}
+
+/// `entries` as the fake's setters take them.
+fn refs(entries: &[(String, String)]) -> Vec<(&str, &str)> {
+    let mut pairs = Vec::new();
+    for (name, text) in entries {
+        pairs.push((name.as_str(), text.as_str()));
+    }
+    pairs
 }
 
 /// Run two tickets whose local check sees `FLAKY` fail then pass: the
@@ -58,11 +74,11 @@ fn noted(world: &World, ticket: TicketId) -> Vec<serde_json::Value> {
 fn a_branch_without_the_line_flakes_a_test_main_quarantines_and_no_ticket_is_filed() {
     let world = World::new();
     let fixing = listed(&world);
-    // The branch was cut before the line landed: its own list lacks it.
+    // The branch was cut before the entry landed: its own directory lacks it.
     world
         .git
-        .set_branch_text(QUARANTINE_LIST, "# Flaky tests\n");
-    world.git.set_main_text(QUARANTINE_LIST, &list(fixing));
+        .set_branch_dir(QUARANTINE_DIR, &[("README", "# Flaky tests\n")]);
+    world.git.set_main_dir(QUARANTINE_DIR, &refs(&list(fixing)));
 
     sight_twice(&world);
 
@@ -77,7 +93,7 @@ fn a_line_whose_ticket_is_closed_quarantines_nothing() {
     let world = World::new();
     let fixing = listed(&world);
     world.store.close_ticket(fixing).unwrap();
-    world.git.set_main_text(QUARANTINE_LIST, &list(fixing));
+    world.git.set_main_dir(QUARANTINE_DIR, &refs(&list(fixing)));
 
     sight_twice(&world);
 
@@ -90,7 +106,7 @@ fn a_line_whose_ticket_is_not_found_quarantines_nothing() {
     let world = World::new();
     world
         .git
-        .set_main_text(QUARANTINE_LIST, &list(TicketId(999)));
+        .set_main_dir(QUARANTINE_DIR, &refs(&list(TicketId(999))));
 
     sight_twice(&world);
 
@@ -102,7 +118,9 @@ fn when_main_cannot_be_read_the_branchs_own_list_quarantines() {
     let world = World::new();
     let fixing = listed(&world);
     world.git.set_main_unreadable(true);
-    world.git.set_branch_text(QUARANTINE_LIST, &list(fixing));
+    world
+        .git
+        .set_branch_dir(QUARANTINE_DIR, &refs(&list(fixing)));
 
     sight_twice(&world);
 
@@ -115,7 +133,9 @@ fn when_main_has_no_list_the_branchs_own_list_quarantines() {
     let world = World::new();
     let fixing = listed(&world);
     // Main answers, with no such file: that is not a list that clears the test.
-    world.git.set_branch_text(QUARANTINE_LIST, &list(fixing));
+    world
+        .git
+        .set_branch_dir(QUARANTINE_DIR, &refs(&list(fixing)));
 
     sight_twice(&world);
 
@@ -132,12 +152,12 @@ fn the_fallback_reads_the_list_at_the_sighted_commit_not_the_branchs_later_head(
     // checks ran on, the fake's first two, hold it.
     world
         .git
-        .set_branch_text(QUARANTINE_LIST, "# Flaky tests\n");
+        .set_branch_dir(QUARANTINE_DIR, &[("README", "# Flaky tests\n")]);
     for sighted in ["c1", "c2"] {
         let sighted = CommitSha(sighted.to_string());
         world
             .git
-            .set_text_at(&sighted, QUARANTINE_LIST, &list(fixing));
+            .set_dir_at(&sighted, QUARANTINE_DIR, &refs(&list(fixing)));
     }
 
     sight_twice(&world);

@@ -1,7 +1,8 @@
 //! Flakes, receipts, the check command and how a check ended.
 
 use super::*;
-use crate::config::QUARANTINE_LIST;
+use crate::config::QUARANTINE_DIR;
+use crate::ports::git::DirFile;
 
 impl Conductor<'_> {
     /// CI failed on the pushed head for good and the ticket parks
@@ -130,12 +131,12 @@ impl Conductor<'_> {
         Ok(())
     }
 
-    /// Each test the quarantine list names, with its ticket, as main holds
-    /// the list now: a branch cut before a line landed still runs the test,
-    /// and its flake is main's listed ticket's, not a new one (t-978). When
-    /// main's list cannot be read or main has none, the branch's own at
-    /// `commit` (D-978-3);
-    /// when neither can, or the ticket has no worktree, none.
+    /// Each test the quarantine directory names, with its ticket, as main
+    /// holds the directory now: a branch cut before an entry landed still
+    /// runs the test, and its flake is main's listed ticket's, not a new one
+    /// (t-978). When main's directory cannot be read or is empty, the
+    /// branch's own at `commit` (D-978-3); when neither can, or the ticket has
+    /// no worktree, none.
     fn quarantined(
         &self,
         ticket: TicketId,
@@ -144,17 +145,15 @@ impl Conductor<'_> {
         let Some(worktree) = self.worktree_of(ticket)? else {
             return Ok(Vec::new());
         };
-        let text = match self.git.main_text(&worktree, QUARANTINE_LIST) {
-            Ok(Some(text)) => text,
-            // Main has no list, or its read failed: the branch's own.
+        let entries = match self.git.main_dir(&worktree, QUARANTINE_DIR) {
+            Ok(entries) if !entries.is_empty() => entries,
+            // Main has no entries, or its read failed: the branch's own.
             _ => self
                 .git
-                .text_at(&worktree, commit, QUARANTINE_LIST)
-                .ok()
-                .flatten()
+                .dir_at(&worktree, commit, QUARANTINE_DIR)
                 .unwrap_or_default(),
         };
-        Ok(quarantine_lines(&text))
+        Ok(quarantine_entries(&entries))
     }
 
     /// What the repair brief says of each failed test with an open flake
@@ -867,17 +866,16 @@ impl Conductor<'_> {
     }
 }
 
-/// The `(test, ticket)` of each line of a quarantine list: blank lines,
-/// `#` comments and a line with no ticket id after its test are skipped.
-pub(super) fn quarantine_lines(text: &str) -> Vec<(String, TicketId)> {
-    text.lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .filter_map(|line| {
-            let mut words = line.split_whitespace();
-            let test = words.next()?;
-            let ticket = words.next()?.parse().ok()?;
-            Some((test.to_string(), ticket))
+/// The `(test, ticket)` of each entry file of the quarantine directory: the
+/// file's name is the test and its first line the ticket. `README` and an
+/// entry whose first line is no ticket id are skipped.
+pub(super) fn quarantine_entries(entries: &[DirFile]) -> Vec<(String, TicketId)> {
+    entries
+        .iter()
+        .filter(|(name, _)| name != "README")
+        .filter_map(|(name, text)| {
+            let ticket = text.lines().next()?.trim().parse().ok()?;
+            Some((name.clone(), ticket))
         })
         .collect()
 }

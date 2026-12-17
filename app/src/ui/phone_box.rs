@@ -1,6 +1,8 @@
 //! The reply box and the new-thread box on iPhone (app.md, The box on iPhone): one capsule row
 //! while not focused, a card the width of the screen with its controls under the text while
 //! focused, and the + menu that holds Photo and File. The Mac keeps its own box.
+//!
+//! The tab bar is hidden while the box is focused.
 
 use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem, Placement, TextArea};

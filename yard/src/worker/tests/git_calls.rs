@@ -728,18 +728,19 @@ fn a_push_for_an_imported_ticket_goes_to_its_imported_branch_whatever_the_config
     let _ = fs::remove_dir_all(&dir);
 }
 
-/// t-978: `main_text` and `text_at` cross the wire: main's file as it is
-/// now (not the branch's), the file at the commit asked for (not a later
-/// head), a file that is not there as none and an unknown commit as an error.
+/// t-978: `main_dir` and `dir_at` cross the wire: main's directory as it is
+/// now (not the branch's), the directory at the commit asked for (not a later
+/// head), a directory that is not there as empty and an unknown commit as an
+/// error.
 #[test]
-fn main_text_and_text_at_read_main_now_and_the_commit_asked_for() {
-    use crate::ports::git::Worktree;
+fn main_dir_and_dir_at_read_main_now_and_the_commit_asked_for() {
+    use crate::ports::git::{DirFile, Worktree};
     use crate::types::CommitSha;
 
-    let dir = temp_dir("text-reads");
+    let dir = temp_dir("dir-reads");
     seed_repo(&dir);
     let (_worker, _listener, mut yardd, _thread) = connected(&dir);
-    let list = "scripts/list.txt".to_string();
+    let q = "scripts/q".to_string();
 
     let worktree: Worktree = git_ok(
         &mut yardd,
@@ -748,43 +749,47 @@ fn main_text_and_text_at_read_main_now_and_the_commit_asked_for() {
             repo: "example/widgets".to_string(),
         },
     );
-    let mut commit = |id: u64, text: &str| -> CommitSha {
-        fs::create_dir_all(worktree.path.join("scripts")).unwrap();
-        fs::write(worktree.path.join(&list), text).unwrap();
-        let (worktree, message) = (worktree.clone(), "t-1: list".to_string());
+    let mut commit = |id: u64, name: &str, text: &str| -> CommitSha {
+        fs::create_dir_all(worktree.path.join(&q)).unwrap();
+        fs::write(worktree.path.join(&q).join(name), text).unwrap();
+        let (worktree, message) = (worktree.clone(), "t-1: entry".to_string());
         git_ok(&mut yardd, id, GitCall::Commit { worktree, message })
     };
-    let sighted = commit(2, "branch t-2\n");
-    let later = commit(3, "later t-4\n");
-    // Main moves on after the branch was cut: its list differs from both.
+    let sighted = commit(2, "branch::one", "t-2\n");
+    let later = commit(3, "later::two", "t-4\n");
+    // Main moves on after the branch was cut: its directory differs from both.
     let clone = dir.join("worker/clones/example/widgets");
-    fs::create_dir_all(clone.join("scripts")).unwrap();
-    fs::write(clone.join(&list), "main t-3\n").unwrap();
-    git(&clone, &["add", &list]);
-    git(&clone, &["commit", "--quiet", "-m", "main list"]);
+    fs::create_dir_all(clone.join(&q)).unwrap();
+    fs::write(clone.join(&q).join("main::three"), "t-3\n").unwrap();
+    git(&clone, &["add", &q]);
+    git(&clone, &["commit", "--quiet", "-m", "main entry"]);
     git(&clone, &["push", "--quiet", "origin", "main"]);
 
-    let main_text = |path: &str| GitCall::MainText {
+    let main_dir = |path: &str| GitCall::MainDir {
         worktree: worktree.clone(),
-        path: path.to_string(),
+        dir: path.to_string(),
     };
-    let text_at = |commit: &CommitSha, path: &str| GitCall::TextAt {
+    let dir_at = |commit: &CommitSha, path: &str| GitCall::DirAt {
         worktree: worktree.clone(),
         commit: commit.clone(),
-        path: path.to_string(),
+        dir: path.to_string(),
     };
-    let read: Option<String> = git_ok(&mut yardd, 4, main_text(&list));
-    assert_eq!(read.as_deref(), Some("main t-3\n"));
-    let read: Option<String> = git_ok(&mut yardd, 5, main_text("scripts/gone.txt"));
-    assert_eq!(read, None);
-    let read: Option<String> = git_ok(&mut yardd, 6, text_at(&sighted, &list));
-    assert_eq!(read.as_deref(), Some("branch t-2\n"));
-    let read: Option<String> = git_ok(&mut yardd, 7, text_at(&later, &list));
-    assert_eq!(read.as_deref(), Some("later t-4\n"));
-    let read: Option<String> = git_ok(&mut yardd, 8, text_at(&sighted, "scripts/gone.txt"));
-    assert_eq!(read, None);
+    let entry = |name: &str, text: &str| (name.to_string(), text.to_string());
+    let read: Vec<DirFile> = git_ok(&mut yardd, 4, main_dir(&q));
+    assert_eq!(read, [entry("main::three", "t-3\n")]);
+    let read: Vec<DirFile> = git_ok(&mut yardd, 5, main_dir("scripts/gone"));
+    assert!(read.is_empty());
+    let read: Vec<DirFile> = git_ok(&mut yardd, 6, dir_at(&sighted, &q));
+    assert_eq!(read, [entry("branch::one", "t-2\n")]);
+    let read: Vec<DirFile> = git_ok(&mut yardd, 7, dir_at(&later, &q));
+    assert_eq!(
+        read,
+        [entry("branch::one", "t-2\n"), entry("later::two", "t-4\n")]
+    );
+    let read: Vec<DirFile> = git_ok(&mut yardd, 8, dir_at(&sighted, "scripts/gone"));
+    assert!(read.is_empty());
     let unknown = CommitSha("0".repeat(40));
-    git_err(&mut yardd, 9, text_at(&unknown, &list));
+    git_err(&mut yardd, 9, dir_at(&unknown, &q));
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }

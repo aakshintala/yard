@@ -1,3 +1,9 @@
+//! `yard stop` and `yard settings`: a stop's report and headline, the record of
+//! a lane's stop, stopping a ticket's running jobs, and the operator settings
+//! command.
+//!
+//! Edit it for: A change to what a stop does or reports, or to `yard settings`.
+
 use super::*;
 
 /// The headline of the report a stop sends (console-api.md,

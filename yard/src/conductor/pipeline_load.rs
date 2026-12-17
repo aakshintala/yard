@@ -2,6 +2,9 @@
 //! of `docs/design/pipeline.md`, section 1: the load refuses a pipeline
 //! unless, on every path into a merge, each review's `approved` and a
 //! wait_ci's `pass` come after the last job node.
+//!
+//! Edit it for: `[pipeline.<name>]` and `[forms.<name>]` from config, with
+//! every load refusal of pipeline.md section 1; `[repos.<name>] pipeline`.
 
 use std::collections::BTreeMap;
 
