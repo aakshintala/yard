@@ -1344,3 +1344,137 @@ fn a_lane_wait_move_line_shows_short_host_names_and_masks_long_ones() {
         .expect("placement.moved");
     assert_eq!(moved.payload["from"], "long-host");
 }
+
+#[test]
+fn t941_status_counts_one_open_park_per_open_ticket() {
+    let (store, _) = store();
+    // A park that arrives after the ticket closed (a late job end) is
+    // not a park the ticket is in.
+    let closed = ticket(&store, "late", &[]).id;
+    store.close_ticket(closed).unwrap();
+    park(&store, closed, "job_failed", "late");
+    // Two open park topics on one open ticket (as an old store holds):
+    // one line, the newest.
+    let open = ticket(&store, "twice", &[]).id;
+    park(&store, open, "ci_failed", "red");
+    store
+        .yardd_post(
+            Some(open),
+            "flywheel",
+            PostKind::Park,
+            None,
+            ("t-2 stopped in build: older", None),
+            "older",
+        )
+        .unwrap();
+    let tickets: Vec<_> = store.parks().unwrap().iter().map(|p| p.ticket).collect();
+    assert_eq!(tickets, vec![open]);
+}
+
+/// The open `park` roots of `ticket`.
+fn open_park_roots(store: &Store, ticket: TicketId) -> i64 {
+    store
+        .conn
+        .query_row(
+            &format!(
+                "SELECT COUNT(*) FROM posts r WHERE r.kind = 'park' AND r.ticket = ?1
+                   AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = r.id AND {CLOSES})"
+            ),
+            [ticket.0],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
+/// A second open park root on `ticket`, as an old store holds.
+fn stale_root(store: &Store, ticket: TicketId) {
+    store
+        .yardd_post(
+            Some(ticket),
+            "flywheel",
+            PostKind::Park,
+            None,
+            ("stopped in build: older", None),
+            "older",
+        )
+        .unwrap();
+}
+
+#[test]
+fn t941_a_ticket_parked_unparked_and_parked_again_shows_once() {
+    let (store, _) = store();
+    let id = ticket(&store, "again", &[]).id;
+    park(&store, id, "ci_failed", "red");
+    store
+        .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    park(&store, id, "job_failed", "again");
+    let parks = store.parks().unwrap();
+    assert_eq!(parks.len(), 1, "{parks:?}");
+    assert_eq!(parks[0].reason, "job_failed");
+    assert_eq!(open_park_roots(&store, id), 1);
+}
+
+#[test]
+fn t941_closing_or_unparking_resolves_every_open_park_of_the_ticket() {
+    let (store, _) = store();
+    let unparked = ticket(&store, "unparked", &[]).id;
+    park(&store, unparked, "ci_failed", "red");
+    stale_root(&store, unparked);
+    assert_eq!(open_park_roots(&store, unparked), 2);
+    store
+        .append_event(unparked, crate::dispatcher::UNPARKED, &json!({}))
+        .unwrap();
+    assert_eq!(open_park_roots(&store, unparked), 0);
+
+    let closed = ticket(&store, "closed", &[]).id;
+    park(&store, closed, "ci_failed", "red");
+    stale_root(&store, closed);
+    assert_eq!(open_park_roots(&store, closed), 2);
+    store.close_ticket(closed).unwrap();
+    assert_eq!(open_park_roots(&store, closed), 0);
+    assert!(store.parks().unwrap().is_empty());
+}
+
+#[test]
+fn t941_a_park_on_a_closed_ticket_is_resolved_at_once() {
+    let (store, _) = store();
+    let id = ticket(&store, "late", &[]).id;
+    store.close_ticket(id).unwrap();
+    park(&store, id, "job_failed", "late");
+    assert_eq!(open_park_roots(&store, id), 0);
+    assert!(store.parks().unwrap().is_empty());
+}
+
+#[test]
+fn t941_the_stale_park_pass_leaves_one_open_park_per_open_ticket() {
+    let (store, _) = store();
+    let closed = ticket(&store, "closed", &[]).id;
+    store.close_ticket(closed).unwrap();
+    stale_root(&store, closed);
+    stale_root(&store, closed);
+    let open = ticket(&store, "open", &[]).id;
+    park(&store, open, "ci_failed", "red");
+    stale_root(&store, open);
+    let newest = store.open_park(open).unwrap().unwrap().id;
+
+    store.resolve_stale_parks().unwrap();
+
+    assert_eq!(open_park_roots(&store, closed), 0);
+    assert_eq!(open_park_roots(&store, open), 1);
+    assert_eq!(store.open_park(open).unwrap().unwrap().id, newest);
+    let parks = store.parks().unwrap();
+    assert_eq!(parks.len(), 1);
+    assert_eq!(parks[0].topic, newest);
+    // Run again on a clean store, it writes nothing.
+    let posts: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+        .unwrap();
+    store.resolve_stale_parks().unwrap();
+    let again: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM posts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(posts, again);
+}
