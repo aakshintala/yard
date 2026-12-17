@@ -79,11 +79,11 @@ jobs:
       # yard/scripts/quarantine.txt are skipped, as in yard.yml.
       - if: steps.scope.outputs.skip != 'true'
         run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)"
-      # binaries.json beside junit.xml: the test binaries this run built, so the yard/ci
-      # verdict can map a JUnit case to its binary (t-858, D-858-1). Same profile and
-      # filter as the run above.
+      # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
+      # knows which binaries had a test to run and can map a JUnit case to its binary
+      # (t-858, D-858-1, t-950). Same profile and filter as the run above.
       - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
-        run: cargo nextest list --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)" --list-type binaries-only --message-format json > target/nextest/ci/binaries.json
+        run: cargo nextest list --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)" --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() && steps.scope.outputs.skip != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -151,11 +151,11 @@ jobs:
       # headers, by its receiver's class, which the Linux job skips for want of the SDK (t-727).
       # Under cargo-nextest, as in `app`.
       - run: cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)"
-      # binaries.json beside junit.xml: the test binaries this run built, so the yard/ci
-      # verdict can map a JUnit case to its binary (t-858, D-858-1). Same profile and
-      # filter as the run above.
+      # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
+      # knows which binaries had a test to run and can map a JUnit case to its binary
+      # (t-858, D-858-1, t-950). Same profile and filter as the run above.
       - if: ${{ !cancelled() }}
-        run: cargo nextest list --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)" --list-type binaries-only --message-format json > target/nextest/ci/binaries.json
+        run: cargo nextest list --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh --nextest)" --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

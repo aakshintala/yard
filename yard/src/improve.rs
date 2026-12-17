@@ -293,7 +293,11 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
             text,
             ..
         }) => {
-            let to = to.as_deref().unwrap_or_default();
+            // A second `--to` is a tag (cli/board.rs, `recipients`).
+            let (to, more) = match to.split_first() {
+                Some((first, more)) => (first.as_str(), more),
+                None => ("", &[][..]),
+            };
             let only_owner = |names: &[String]| names.iter().all(|name| name == OWNER);
             let report = *kind == PostKind::Post && to == role;
             // A topic opened to `owner` is a question or a note; any other
@@ -307,7 +311,7 @@ pub fn refusal(store: &Store, role: &str, command: &Command, stdin: &str) -> Opt
                 && store
                     .charter_edit_of(text.as_deref().unwrap_or(stdin))
                     .is_some();
-            if (report || to_owner || charter_edit) && only_owner(tags) {
+            if (report || to_owner || charter_edit) && only_owner(tags) && only_owner(more) {
                 return None;
             }
             return Some(
