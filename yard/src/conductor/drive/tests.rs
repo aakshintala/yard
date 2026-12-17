@@ -1074,5 +1074,5 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
         "the job is still unfinished"
     );
     assert_eq!(shared.slots("lane-host").number(&job.key), None);
-    assert!(shared.lock().unstopped.get(&job.key).is_none());
+    assert!(!shared.lock().unstopped.contains_key(&job.key));
 }
