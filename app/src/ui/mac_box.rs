@@ -1,0 +1,717 @@
+//! The box on the Mac (app.md, "The box on the Mac"): one rounded box holding the formatting
+//! row, the text and the controls row (+, Aa, emoji, @ and Send), with its keys, its paste rules
+//! and the link popover (D-938-1). The text is `rich`'s; iPhone keeps its own box (`phone_box`).
+
+use rune::prefs::Prefs;
+use rune::{Cx, El, Icon, Key, KeyEvent, Mods, TextEdit, Tx, col, el, icon, row};
+use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Placement, TextArea};
+use rune_kit::{Popover, TextInput};
+
+use super::attach::{self, Target};
+use super::rich::{self, Format, LinkForm, Tab};
+use super::{Device, State, channel, home, icons, thread};
+
+/// The prefs key that keeps whether the formatting row is shown.
+const FORMATTING: &str = "box:formatting";
+
+/// The box's icons are this many points square, in an `icons::TARGET` point square.
+const SIZE: f32 = 16.0;
+
+macro_rules! glyphs {
+    ($($name:ident = $key:literal, $body:literal;)*) => {
+        $(
+            static $name: Icon = Icon::svg(
+                $key,
+                concat!(
+                    r#"<svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">"#,
+                    $body,
+                    "</svg>"
+                ),
+            );
+        )*
+    };
+}
+
+// The mock's own (`yard/docs/design/mocks/mac/mock-mac.html`, `IC`), and B, I and S drawn as
+// strokes where the mock sets them as letters.
+glyphs! {
+    BOLD = "box-bold", r#"<path stroke-width="2.2" d="M4.5 3h4a2.5 2.5 0 0 1 0 5h-4zM4.5 8h4.8a2.5 2.5 0 0 1 0 5H4.5z"/>"#;
+    ITALIC = "box-italic", r#"<path d="M7 3h5M4 13h5M9.5 3l-3 10"/>"#;
+    STRIKE = "box-strike", r#"<path d="M11.5 4.5C11 3.6 9.8 3 8 3 6 3 4.7 4 4.7 5.5c0 3 6.8 2 6.8 5 0 1.5-1.4 2.5-3.5 2.5-1.9 0-3.2-.7-3.7-1.8M2.5 8h11"/>"#;
+    LINK = "box-link", r#"<path d="M7 9a3 3 0 0 0 4.2.3l2-2a3 3 0 0 0-4.2-4.2l-.8.8M9 7a3 3 0 0 0-4.2-.3l-2 2a3 3 0 0 0 4.2 4.2l.8-.8"/>"#;
+    NUMBERED = "box-numbered", r#"<path d="M7 4h7M7 8h7M7 12h7"/><path d="M2.5 3.2 3.5 2.6v3.2M2.3 9.6c.3-.6 1.7-.6 1.7.2 0 .6-1.7 1.4-1.7 2.2H4"/>"#;
+    BULLETED = "box-bulleted", r#"<path d="M6 4h8M6 8h8M6 12h8"/><circle cx="2.8" cy="4" r=".6"/><circle cx="2.8" cy="8" r=".6"/><circle cx="2.8" cy="12" r=".6"/>"#;
+    QUOTE = "box-quote", r#"<path d="M3 3v10M7 5h6M7 8h6M7 11h4"/>"#;
+    CODE = "box-code", r#"<path d="M5.5 4.5 2 8l3.5 3.5M10.5 4.5 14 8l-3.5 3.5"/>"#;
+    BLOCK = "box-block", r#"<rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 6.5 4.5 8 6 9.5M10 6.5 11.5 8 10 9.5"/>"#;
+    AA = "box-aa", r#"<path d="M2 12 5 4l3 8M3.1 9.5h3.8M10.5 8.4c.4-.6 1-.9 1.7-.9 1 0 1.6.6 1.6 1.6V12M13.8 10c-1.8 0-3.3.3-3.3 1.2 0 .6.5.9 1.1.9 1.2 0 2.2-.7 2.2-1.9"/>"#;
+    EMOJI = "box-emoji", r#"<circle cx="8" cy="8" r="6"/><path d="M5.5 9.5c.6 1 1.4 1.5 2.5 1.5s1.9-.5 2.5-1.5"/><circle cx="6" cy="6.5" r=".4"/><circle cx="10" cy="6.5" r=".4"/>"#;
+    AT = "box-at", r#"<circle cx="8" cy="8" r="2.6"/><path d="M10.6 8v1c0 1.1.7 1.8 1.6 1.8s1.6-.9 1.6-2.8A5.8 5.8 0 1 0 11 13"/>"#;
+}
+
+impl Format {
+    fn icon(self) -> &'static Icon {
+        match self {
+            Format::Bold => &BOLD,
+            Format::Italic => &ITALIC,
+            Format::Strike => &STRIKE,
+            Format::Link => &LINK,
+            Format::Numbered => &NUMBERED,
+            Format::Bulleted => &BULLETED,
+            Format::Quote => &QUOTE,
+            Format::Code => &CODE,
+            Format::CodeBlock => &BLOCK,
+        }
+    }
+
+    /// The last of its group: a hairline follows it.
+    fn ends_group(self) -> bool {
+        matches!(
+            self,
+            Format::Strike | Format::Link | Format::Bulleted | Format::Quote
+        )
+    }
+
+    fn slug(self) -> &'static str {
+        match self {
+            Format::Bold => "bold",
+            Format::Italic => "italic",
+            Format::Strike => "strike",
+            Format::Link => "link",
+            Format::Numbered => "numbered",
+            Format::Bulleted => "bulleted",
+            Format::Quote => "quote",
+            Format::Code => "code",
+            Format::CodeBlock => "code-block",
+        }
+    }
+}
+
+/// Whether the formatting row is shown: as Aa last left it, and shown at first.
+pub fn kept(prefs: &Prefs) -> bool {
+    prefs.get::<bool>(FORMATTING).unwrap_or(true)
+}
+
+/// The keys a box's parts are drawn under: the reply's or the new-thread box's.
+fn prefix(to: Target) -> &'static str {
+    match to {
+        Target::Reply(_) => "reply",
+        Target::NewThread => "compose",
+    }
+}
+
+/// The text field's key, which the link popover is anchored to.
+fn field_key(to: Target) -> &'static str {
+    match to {
+        Target::Reply(_) => "reply",
+        Target::NewThread => "compose-text",
+    }
+}
+
+fn send_key(to: Target) -> &'static str {
+    match to {
+        Target::Reply(_) => "send",
+        Target::NewThread => "compose-send",
+    }
+}
+
+/// The box's text, while its screen is open.
+fn edit(st: &mut State, to: Target) -> Option<&mut TextEdit> {
+    match to {
+        Target::Reply(id) => Some(thread::draft(st, id)),
+        Target::NewThread => channel::draft(st),
+    }
+}
+
+/// Keeps the draft after a change made here, as a keystroke's change is kept.
+fn changed(st: &mut State, to: Target) {
+    match to {
+        Target::Reply(id) => thread::keep_draft(st, id),
+        Target::NewThread => channel::changed(st),
+    }
+}
+
+fn send(st: &mut State, to: Target) {
+    match to {
+        Target::Reply(id) => thread::send(st, id),
+        Target::NewThread => channel::send(st),
+    }
+}
+
+/// The roles a pasted `@name` becomes a pill for.
+fn roles(st: &mut State) -> Vec<String> {
+    thread::roles(home::nav(st))
+}
+
+/// The parts the screen builds: the field, Send, and whether it is sending.
+pub struct Parts<'a> {
+    pub to: Target,
+    pub edit: &'a TextEdit,
+    pub field: El,
+    pub send: El,
+    pub sending: bool,
+}
+
+/// The field drawn plain inside the box, its keys read first. The new-thread box reads them in
+/// its own preview (`channel`), after its `@` panel.
+pub fn area(field: TextArea, to: Target) -> TextArea {
+    let field = field.plain();
+    match to {
+        Target::Reply(_) => field
+            .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| key(st, to, ev, tx)),
+        Target::NewThread => field,
+    }
+}
+
+/// One glyph control in the box.
+fn glyph(svg: &'static Icon, name: &str) -> IconButton {
+    IconButton::from_el_with(move |ink| icon(svg, SIZE).color(ink))
+        .variant(IconButtonVariant::Ghost)
+        .side(icons::TARGET)
+        .label(name)
+}
+
+fn hairline(k: &Kit) -> El {
+    el().w(1.0).h(16.0).fill(k.c.border_muted).a11y_hidden()
+}
+
+/// The box: the formatting row while shown, the field, and the controls row.
+pub fn view(parts: Parts, device: &Device, k: &Kit) -> El {
+    let Parts {
+        to,
+        edit,
+        field,
+        send,
+        sending,
+    } = parts;
+    let p = prefix(to);
+    let mut out = col()
+        .key(format!("{p}-rich"))
+        .w_full()
+        .radius(10.0)
+        .border(1.0, k.c.border_muted)
+        .fill(k.c.bg_base)
+        .px(4.0)
+        .py(2.0);
+    if device.formatting {
+        let mut fmt = row()
+            .key(format!("{p}-formatting"))
+            .w_full()
+            .gap(0.0)
+            .items_center();
+        for f in Format::ALL {
+            let name = f.name();
+            let button = glyph(f.icon(), name)
+                .help(format!("{name} ({})", f.keys()))
+                .pressed(f.active(edit))
+                .disabled(sending)
+                .on_press(move |st: &mut State, tx: &mut Tx| format(st, to, f, tx))
+                .build(k)
+                .key(format!("{p}-fmt-{}", f.slug()));
+            fmt = fmt.child(button);
+            if f.ends_group() {
+                fmt = fmt.child(hairline(k));
+            }
+        }
+        out = out.child(fmt);
+    }
+    let shown = device.formatting;
+    let controls = row()
+        .key(format!("{p}-controls"))
+        .w_full()
+        .items_center()
+        .child(attach::button(to, sending, k))
+        .child(
+            glyph(&AA, "Show formatting")
+                .help("Show formatting")
+                .pressed(shown)
+                .on_press(move |st: &mut State| {
+                    st.formatting = !shown;
+                    st.put(FORMATTING, &!shown);
+                })
+                .build(k)
+                .key(format!("{p}-aa")),
+        )
+        .child(
+            glyph(&EMOJI, "Emoji")
+                .help("Emoji (⌃⌘Space)")
+                .on_press(move |_: &mut State, tx: &mut Tx| {
+                    tx.focus(field_key(to), true);
+                    crate::platform::character_palette();
+                })
+                .build(k)
+                .key(format!("{p}-emoji")),
+        )
+        .child(
+            glyph(&AT, "Mention a role")
+                .help("Mention a role")
+                .disabled(sending)
+                .on_press(move |st: &mut State, tx: &mut Tx| mention(st, to, tx))
+                .build(k)
+                .key(format!("{p}-at")),
+        )
+        .child(el().grow(1.0))
+        .child(send);
+    out.child(field).child(controls)
+}
+
+/// A formatting control or its shortcut: Link opens the popover, the rest apply.
+fn format(st: &mut State, to: Target, f: Format, tx: &mut Tx) {
+    let Some(edit) = edit(st, to) else {
+        return;
+    };
+    if f == Format::Link {
+        let form = rich::link_form(edit);
+        let first = if form.text.text.is_empty() {
+            "link-text"
+        } else {
+            "link-url"
+        };
+        st.link = Some((to, form));
+        tx.focus_when_shown(first, true);
+        return;
+    }
+    f.apply(edit);
+    changed(st, to);
+    tx.focus(field_key(to), true);
+}
+
+/// The @ control: types `@`, which opens the role list where the box has one.
+fn mention(st: &mut State, to: Target, tx: &mut Tx) {
+    let Some(edit) = edit(st, to) else {
+        return;
+    };
+    edit.insert_user("@");
+    changed(st, to);
+    tx.focus(field_key(to), true);
+}
+
+/// The box's keys, read before the field's: the formatting shortcuts, Tab, and Return.
+pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    if st.device.phone {
+        return false;
+    }
+    if let Some(f) = Format::of(ev) {
+        format(st, to, f, tx);
+        return true;
+    }
+    let formatting = st.formatting;
+    let Some(edit) = edit(st, to) else {
+        return false;
+    };
+    match rich::tab(edit, ev) {
+        Some(Tab::Edit) => return false,
+        Some(Tab::Forward) => {
+            tx.focus(send_key(to), true);
+            return true;
+        }
+        Some(Tab::Back) => {
+            // Back through the controls: the formatting row's last, or the box's first.
+            let p = prefix(to);
+            match formatting {
+                true => tx.focus(format!("{p}-fmt-code-block"), true),
+                false => tx.focus("attach", true),
+            }
+            return true;
+        }
+        None => {}
+    }
+    let m = ev.mods;
+    if ev.key != Key::Enter || m.cmd || m.alt || m.ctrl {
+        return false;
+    }
+    if !m.shift {
+        send(st, to);
+        return true;
+    }
+    // Shift-Return: a new item inside a list, where the field's own Return makes one, and a
+    // new line in the same block elsewhere.
+    let mods = match edit.selection_in_list() {
+        true => Mods::default(),
+        false => m,
+    };
+    edit.key(
+        &KeyEvent {
+            key: Key::Enter,
+            mods,
+        },
+        None,
+    );
+    changed(st, to);
+    true
+}
+
+/// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
+/// plain text is read into the box's formatting.
+pub fn paste(st: &mut State, to: Target, c: &rune::ClipboardContent) -> bool {
+    if st.device.phone || c.text().is_empty() {
+        return false;
+    }
+    let roles = roles(st);
+    let Some(edit) = edit(st, to) else {
+        return false;
+    };
+    let taken = rich::paste_url(edit, c.text())
+        || (!c.is_rich() && rich::paste_markdown(edit, c.text(), &roles));
+    if taken {
+        changed(st, to);
+    }
+    taken
+}
+
+/// The link form, kept while the popover is open.
+fn link(st: &mut State) -> &mut LinkForm {
+    &mut st
+        .link
+        .get_or_insert_with(|| (Target::NewThread, LinkForm::default()))
+        .1
+}
+
+fn close(st: &mut State, tx: &mut Tx) {
+    if let Some((to, _)) = st.link.take() {
+        tx.focus(field_key(to), true);
+    }
+}
+
+fn apply(st: &mut State, tx: &mut Tx) {
+    let Some((to, form)) = st.link.clone() else {
+        return;
+    };
+    if let Some(edit) = edit(st, to) {
+        rich::apply_link(edit, &form);
+        changed(st, to);
+    }
+    close(st, tx);
+}
+
+fn remove(st: &mut State, tx: &mut Tx) {
+    let Some((to, form)) = st.link.clone() else {
+        return;
+    };
+    if let Some(edit) = edit(st, to) {
+        rich::remove_link(edit, &form);
+        changed(st, to);
+    }
+    close(st, tx);
+}
+
+/// The link popover (D-938-1), at the selection: Text and Link, Return applies, Escape cancels,
+/// and Remove while it edits a link. Its fields take focus from the box, so the caret's place is
+/// kept while the box has it, and the popover opens there; the field is its anchor before any.
+pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    let Some((to, form)) = &st.link else {
+        if let Some(at) = ["reply", "compose-text"]
+            .into_iter()
+            .find_map(|f| cx.caret(f))
+        {
+            st.link_at.set(Some(at));
+        }
+        return;
+    };
+    let text = TextInput::new(&form.text)
+        .label("Text")
+        .placeholder("Text")
+        .width(None)
+        .on_edit(|st: &mut State| &mut link(st).text)
+        .on_submit(apply)
+        .build(k)
+        .key("link-text");
+    let url = TextInput::new(&form.url)
+        .label("Link")
+        .placeholder("https://")
+        .width(None)
+        .on_edit(|st: &mut State| &mut link(st).url)
+        .on_submit(apply)
+        .build(k)
+        .key("link-url");
+    let mut buttons = row().w_full().gap(8.0).items_center();
+    if form.editing {
+        buttons = buttons.child(
+            Button::new("Remove")
+                .variant(ButtonVariant::Ghost)
+                .on_press(remove)
+                .build(k)
+                .key("link-remove"),
+        );
+    }
+    buttons = buttons
+        .child(el().grow(1.0))
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(close)
+                .build(k)
+                .key("link-cancel"),
+        )
+        .child(
+            Button::new("Apply")
+                .on_press(apply)
+                .build(k)
+                .key("link-apply"),
+        );
+    let popover = match st.link_at.get() {
+        Some([x, y, ..]) => Popover::new("link-popover").at(x, y),
+        None => Popover::new("link-popover").anchor_key(field_key(*to)),
+    };
+    popover
+        .placement(Placement::TopStart)
+        .label(if form.editing {
+            "Edit link"
+        } else {
+            "Add link"
+        })
+        .width(320.0)
+        .open(true)
+        .on_close_tx(close)
+        .child(
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(text)
+                .child(url)
+                .child(buttons)
+                .on_escape(close),
+        )
+        .build_overlay(k, layer);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use rune::{ClipboardContent, Key, KeyEvent, Mods, Runtime};
+
+    use super::super::thread::tests::opened;
+    use super::*;
+    use crate::fixtures::Fake;
+    use crate::ui_tests::{KEPT, MAC, has, press};
+
+    fn frame(rt: &mut Runtime<State>) {
+        rt.frame(1.0 / 60.0);
+    }
+
+    fn chord(rt: &mut Runtime<State>, key: Key, mods: Mods) {
+        rt.key(KeyEvent { key, mods });
+        frame(rt);
+    }
+
+    fn shift() -> Mods {
+        Mods {
+            shift: true,
+            ..Mods::default()
+        }
+    }
+
+    fn focused(rt: &Runtime<State>) -> Option<String> {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.focused && e.key.is_some())
+            .and_then(|e| e.key)
+    }
+
+    /// Whether the focused element is the one keyed `key` or inside it.
+    fn focus_in(rt: &Runtime<State>, key: &str) -> bool {
+        let all = rt.elements();
+        let mut at = all.iter().position(|e| e.focused);
+        while let Some(i) = at {
+            if all[i].key.as_deref() == Some(key) {
+                return true;
+            }
+            at = all[i].parent;
+        }
+        false
+    }
+
+    /// The reply's draft, as the Markdown it would send.
+    fn markdown(rt: &mut Runtime<State>) -> String {
+        rich::to_markdown(thread::draft(&mut rt.state, 10))
+    }
+
+    fn type_reply(rt: &mut Runtime<State>, words: &str) {
+        rt.click("reply");
+        frame(rt);
+        for c in words.chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    fn select_all(rt: &mut Runtime<State>) {
+        rt.update(|st, _| {
+            let e = thread::draft(st, 10);
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        frame(rt);
+    }
+
+    #[test]
+    fn the_mac_reply_box_holds_its_rows_as_named_glyphs() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        assert!(
+            has(&rt, "reply-rich") && has(&rt, "reply-formatting") && has(&rt, "reply-controls")
+        );
+        icons::assert_glyph(&rt, "attach", "Attach");
+        icons::assert_glyph(&rt, "send", "Send");
+        // Each control is named, its tooltip names it and its shortcut, and it is a full target.
+        let named = Format::ALL.map(|f| {
+            (
+                format!("reply-fmt-{}", f.slug()),
+                f.name().to_owned(),
+                format!("{} ({})", f.name(), f.keys()),
+            )
+        });
+        let controls = [
+            ("reply-aa", "Show formatting", "Show formatting"),
+            ("reply-emoji", "Emoji", "Emoji (⌃⌘Space)"),
+            ("reply-at", "Mention a role", "Mention a role"),
+        ]
+        .map(|(k, n, h)| (k.to_owned(), n.to_owned(), h.to_owned()));
+        for (key, name, help) in named.into_iter().chain(controls) {
+            let e = rt
+                .elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some(&key))
+                .unwrap_or_else(|| panic!("no {key}"));
+            assert_eq!(e.accessible_name.as_deref(), Some(name.as_str()), "{key}");
+            assert_eq!(e.help.as_deref(), Some(help.as_str()), "{key}");
+            assert!(
+                e.rect[2] >= icons::TARGET && e.rect[3] >= icons::TARGET,
+                "{key} is {:?}",
+                e.rect
+            );
+        }
+        // Aa hides the formatting row and the choice is kept for the next start.
+        rt.click("reply-aa");
+        frame(&mut rt);
+        assert!(!has(&rt, "reply-formatting") && !has(&rt, "reply-fmt-bold"));
+        assert!(!kept(&rt.state.prefs));
+        rt.click("reply-aa");
+        frame(&mut rt);
+        assert!(has(&rt, "reply-formatting"));
+        assert!(kept(&rt.state.prefs));
+        // The emoji button opens the character picker; @ types the mark that opens the roles.
+        let before = crate::platform::palettes();
+        rt.click("reply-emoji");
+        frame(&mut rt);
+        assert_eq!(crate::platform::palettes(), before + 1);
+        rt.click("reply-at");
+        frame(&mut rt);
+        assert_eq!(markdown(&mut rt), "@");
+    }
+
+    #[test]
+    fn return_sends_markdown_and_shift_return_adds_a_list_item() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        type_reply(&mut rt, "- one");
+        chord(&mut rt, Key::Enter, shift());
+        for c in "**two**".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        let draft = "- one\n- **two**";
+        assert_eq!(markdown(&mut rt), draft);
+        let saved = rt
+            .state
+            .prefs
+            .get::<String>(&format!("draft:thread:{KEPT}:10"));
+        assert_eq!(
+            saved.as_deref(),
+            Some(draft),
+            "the draft is kept as Markdown"
+        );
+        press(&mut rt, Key::Enter);
+        crate::ui_tests::until(&mut rt, |st| {
+            st.prefs
+                .get::<String>(&format!("draft:thread:{KEPT}:10"))
+                .is_none()
+        });
+        let sent: Vec<serde_json::Value> = fake
+            .written()
+            .into_iter()
+            .filter(|(_, url, _)| url.ends_with("/api/topics/10/reply"))
+            .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+            .collect();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0]["text"], draft);
+    }
+
+    #[test]
+    fn tab_goes_to_send_and_shift_tab_back_through_the_controls() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "hi");
+        press(&mut rt, Key::Tab);
+        assert_eq!(focused(&rt).as_deref(), Some("send"));
+        assert_eq!(markdown(&mut rt), "hi", "Tab types nothing");
+        rt.click("reply");
+        frame(&mut rt);
+        chord(&mut rt, Key::Tab, shift());
+        assert_eq!(focused(&rt).as_deref(), Some("reply-fmt-code-block"));
+    }
+
+    #[test]
+    fn the_link_popover_links_the_selection_edits_it_and_cancels() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let link = Mods {
+            cmd: true,
+            shift: true,
+            ..Mods::default()
+        };
+        type_reply(&mut rt, "the docs");
+        select_all(&mut rt);
+        chord(&mut rt, Key::Text("u".into()), link);
+        frame(&mut rt);
+        assert!(has(&rt, "link-popover-content") && !has(&rt, "link-remove"));
+        // At the caret (the end of the selection), not at the field's start.
+        let at = rt.state.link_at.get().expect("the caret's place");
+        let content = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.key.as_deref() == Some("link-popover-content"))
+            .expect("the popover");
+        assert!(
+            (content.rect[0] - at[0]).abs() < 40.0,
+            "opened at the caret {at:?}, not the field: {:?}",
+            content.rect
+        );
+        assert!(focus_in(&rt, "link-url"), "Text is the selection's");
+        for c in "https://x.io".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        press(&mut rt, Key::Enter);
+        assert!(
+            !has(&rt, "link-popover-content"),
+            "Return applies and closes"
+        );
+        assert_eq!(markdown(&mut rt), "[the docs](https://x.io)");
+        // With the caret in the link the popover edits it, and Remove keeps the words.
+        rt.update(|st, _| thread::draft(st, 10).set_caret(2));
+        rt.click("reply");
+        frame(&mut rt);
+        chord(&mut rt, Key::Text("u".into()), link);
+        frame(&mut rt);
+        assert!(has(&rt, "link-remove"));
+        press(&mut rt, Key::Escape);
+        assert!(!has(&rt, "link-popover-content"), "Escape cancels");
+        assert_eq!(markdown(&mut rt), "[the docs](https://x.io)");
+        chord(&mut rt, Key::Text("u".into()), link);
+        frame(&mut rt);
+        rt.click("link-remove");
+        frame(&mut rt);
+        assert_eq!(markdown(&mut rt), "the docs");
+    }
+
+    #[test]
+    fn a_url_pasted_over_a_selection_links_it() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "the docs");
+        select_all(&mut rt);
+        rt.paste_content(ClipboardContent::new("https://x.io"));
+        frame(&mut rt);
+        assert_eq!(markdown(&mut rt), "[the docs](https://x.io)");
+    }
+}

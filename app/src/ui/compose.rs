@@ -14,6 +14,7 @@ use rune::{ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 use serde::{Deserialize, Serialize};
 
+use super::rich;
 use crate::client::nav::Nav;
 use crate::client::topics::{NewThread, To};
 
@@ -75,6 +76,9 @@ pub struct Panel {
 pub struct Saved {
     text: String,
     picks: Vec<Pick>,
+    /// The Mac box's Markdown, with its marks; `text` is its plain text, which the picks index.
+    #[serde(default)]
+    markdown: Option<String>,
 }
 
 /// One row of a panel.
@@ -187,6 +191,7 @@ impl Draft {
         Saved {
             text: self.edit.text.clone(),
             picks: self.live().into_iter().cloned().collect(),
+            markdown: self.edit.is_rich().then(|| rich::to_markdown(&self.edit)),
         }
     }
 
@@ -194,12 +199,26 @@ impl Draft {
     /// it was kept is dropped.
     pub fn restored(saved: Saved) -> Draft {
         let mut d = Draft::new();
-        d.edit = TextEdit::new(saved.text.clone());
-        d.edit.anchor = saved.text.len();
-        d.edit.focus = saved.text.len();
+        d.edit = saved
+            .markdown
+            .as_deref()
+            .map(|md| rich::from_markdown(md, &[]))
+            .filter(|e| e.text == saved.text)
+            .unwrap_or_else(|| TextEdit::new(saved.text.clone()));
+        d.edit.set_caret(saved.text.len());
         d.last = saved.text;
         d.picks = saved.picks;
         d.picks = d.live().into_iter().cloned().collect();
+        if d.edit.is_rich() {
+            for p in d.picks.clone() {
+                if let Some(role) = p.named.role() {
+                    let token = p.named.token();
+                    d.edit
+                        .replace_with_pill(p.at..p.at + token.len(), role, &token);
+                }
+            }
+            d.edit.set_caret(d.last.len());
+        }
         d
     }
 
@@ -300,6 +319,10 @@ impl Draft {
     /// drops what the edit touched, and opens, narrows, picks from or closes the panel.
     /// `new_thread` lets `#` open the channels.
     pub fn changed(&mut self, names: &Names, new_thread: bool) {
+        if self.edit.is_rich() {
+            // Typed Markdown becomes marks; `@role` stays this box's own pick.
+            rich::typed(&mut self.edit, &self.last, &[]);
+        }
         let now = self.edit.text.clone();
         if now == self.last {
             return self.follow_caret();
@@ -421,7 +444,8 @@ impl Draft {
             caret
         };
         self.shift(range.start, range.end, new_end);
-        self.edit.replace_text(t.clone());
+        // Amended, not replaced, so the marks around the change stay.
+        self.edit.amend_text(t.clone());
         self.edit.anchor = caret;
         self.edit.focus = caret;
         self.last = t;
@@ -437,6 +461,15 @@ impl Draft {
             _ => ("", 0),
         };
         self.splice(range.clone(), &format!("{prefix}{token} "));
+        if self.edit.is_rich()
+            && let Some(role) = named.role()
+        {
+            // On the Mac a role is a pill (app.md, The box on the Mac), sent as its `@role`.
+            let at = range.start + offset;
+            self.edit
+                .replace_with_pill(at..at + token.len(), role, &token);
+            self.edit.set_caret(at + token.len() + 1);
+        }
         self.picks.push(Pick {
             named: named.clone(),
             at: range.start + offset,
@@ -571,7 +604,7 @@ impl Draft {
             }
         }
         cc.retain(|r| !tags.contains(r));
-        let text = self.edit.text.trim().to_owned();
+        let text = rich::to_markdown(&self.edit).trim().to_owned();
         match channel {
             Some(Some(slug)) => NewThread {
                 text,
@@ -712,37 +745,10 @@ pub fn panel<S: 'static>(
 pub struct Hooks<S> {
     pub edit: fn(&mut S) -> &mut TextEdit,
     pub changed: fn(&mut S),
-    pub key: fn(&mut S, &KeyEvent) -> bool,
+    pub key: fn(&mut S, &KeyEvent, &mut Tx) -> bool,
     pub send: fn(&mut S),
     /// A paste the box hands over first: it returns whether it took it.
     pub paste: fn(&mut S, &ClipboardContent, &mut Tx) -> bool,
-}
-
-/// The buttons that attach, the text box and Send.
-pub fn view<S: 'static>(
-    draft: &Draft,
-    sending: bool,
-    checking: bool,
-    attach: El,
-    hooks: Hooks<S>,
-    k: &Kit,
-) -> El {
-    let send = hooks.send;
-    let empty = draft.blank();
-    let field = area(draft, sending, &draft.empty_text(), hooks)
-        .auto_grow(1, 8)
-        .build(k)
-        .key("compose-text");
-    let send = super::icons::send(match (sending, checking) {
-        (true, _) => "Sending",
-        (_, true) => "Checking",
-        _ => "Send",
-    })
-    .disabled(sending || checking || empty)
-    .on_press(move |st: &mut S| send(st))
-    .build(k)
-    .key("compose-send");
-    line(attach, field, send, k).center_y().key("compose")
 }
 
 /// The text box, named "New thread", with `placeholder` while empty; the caller sizes it.
@@ -766,27 +772,9 @@ pub fn area<S: 'static>(
         .read_only(sending)
         .on_edit(edit)
         .on_change(move |st: &mut S, _| changed(st))
-        .on_key_preview(move |st: &mut S, ev: &KeyEvent, _| key(st, ev))
+        .on_key_preview(move |st: &mut S, ev: &KeyEvent, tx: &mut Tx| key(st, ev, tx))
         .on_submit(move |st: &mut S, _| send(st))
         .on_input_paste(paste)
-}
-
-/// The buttons that attach, the text box and Send on one line. Where the box would have less than
-/// a short line's width beside the buttons, the line wraps: Send, then the box, go under.
-pub(crate) fn line(attach: El, field: El, send: El, k: &Kit) -> El {
-    row()
-        .w_full()
-        .flex_wrap()
-        .gap(8.0)
-        .child(attach)
-        .child(
-            rune::el()
-                .grow(1.0)
-                .min_w(0.0)
-                .flex_basis(k.text_size(120.0))
-                .child(field),
-        )
-        .child(send)
 }
 
 #[cfg(test)]

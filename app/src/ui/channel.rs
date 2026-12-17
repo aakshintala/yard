@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mark};
+use super::{Device, Screen, State, home, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
@@ -361,7 +361,8 @@ pub(super) fn busy(st: &mut State) -> bool {
 }
 
 fn paste(st: &mut State, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
-    attach::paste(st, Target::NewThread, content, tx)
+    mac_box::paste(st, Target::NewThread, content)
+        || attach::paste(st, Target::NewThread, content, tx)
 }
 
 /// Reads the newest page again on the page's schedule, unless a read of it is out. Returns
@@ -594,11 +595,19 @@ fn step(st: &mut State, tx: &mut Tx) {
 }
 
 fn edit(st: &mut State) -> &mut TextEdit {
+    let phone = st.device.phone;
     // The box is drawn only on its screen, which is on the stack while it is drawn.
-    &mut find(st).expect("the box is drawn on its channel").draft.edit
+    let edit = &mut find(st).expect("the box is drawn on its channel").draft.edit;
+    rich::ensure(edit, phone);
+    edit
 }
 
-fn changed(st: &mut State) {
+/// The box's text, while its channel is open.
+pub(super) fn draft(st: &mut State) -> Option<&mut TextEdit> {
+    find(st).map(|c| &mut c.draft.edit)
+}
+
+pub(super) fn changed(st: &mut State) {
     if let Some(c) = find(st) {
         let names = c.names.clone();
         c.draft.changed(&names, true);
@@ -606,7 +615,7 @@ fn changed(st: &mut State) {
     keep(st);
 }
 
-fn key(st: &mut State, ev: &KeyEvent) -> bool {
+fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
     let Some(c) = find(st) else {
         return false;
     };
@@ -614,8 +623,9 @@ fn key(st: &mut State, ev: &KeyEvent) -> bool {
     let taken = c.draft.key(&names, ev);
     if taken {
         keep(st);
+        return true;
     }
-    taken
+    !st.device.phone && mac_box::key(st, Target::NewThread, ev, tx)
 }
 
 fn pick(st: &mut State, named: Named) {
@@ -1079,10 +1089,31 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     if device.phone {
         return out.child(super::phone_box::channel(c, chips, hooks, device, k));
     }
-    let attach = attach::button(Target::NewThread, c.sending, k);
     let (sending, checking) = (c.sending, c.checking());
+    let field = mac_box::area(
+        compose::area(&c.draft, sending, &c.draft.empty_text(), hooks).auto_grow(1, 8),
+        Target::NewThread,
+    )
+    .build(k)
+    .key("compose-text");
+    let send = super::icons::send(match (sending, checking) {
+        (true, _) => "Sending",
+        (_, true) => "Checking",
+        _ => "Send",
+    })
+    .disabled(sending || checking || c.draft.blank())
+    .on_press(|st: &mut State| send(st))
+    .build(k)
+    .key("compose-send");
+    let parts = mac_box::Parts {
+        to: Target::NewThread,
+        edit: &c.draft.edit,
+        field,
+        send,
+        sending,
+    };
     out.children(chips)
-        .child(compose::view(&c.draft, sending, checking, attach, hooks, k))
+        .child(mac_box::view(parts, device, k).key("compose"))
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {

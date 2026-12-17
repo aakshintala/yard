@@ -79,11 +79,13 @@ mod hide;
 pub mod icons;
 pub mod links;
 pub mod mac;
+mod mac_box;
 pub mod mark;
 mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
+pub mod rich;
 pub mod signin;
 pub mod split;
 mod system_page;
@@ -131,6 +133,8 @@ pub struct Device {
     /// The app's own text size, in percent of the device's (`text_size`): the device's first step
     /// in `State::device`, which Actual size goes back to, and the step drawn once drawn.
     pub text_size: u32,
+    /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
+    pub formatting: bool,
 }
 
 impl Device {
@@ -148,6 +152,7 @@ impl Device {
             unsaved: false,
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
+            formatting: true,
         }
     }
 }
@@ -229,6 +234,12 @@ pub struct State {
     boxed: Option<attach::Target>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
+    /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
+    formatting: bool,
+    /// The Mac box's link popover, while open: the box it edits and its fields.
+    link: Option<(attach::Target, rich::LinkForm)>,
+    /// Where the Mac box's caret was last drawn, in window points: the link popover opens there.
+    link_at: Cell<Option<[f32; 4]>>,
     /// The width the screens were last drawn in, inside the safe area: whether a thread in the
     /// rail covers the main column ([`split::Widths::beside`]) is a question of it.
     width: Cell<f32>,
@@ -293,6 +304,9 @@ impl State {
             notice: None,
             boxed: None,
             plus: None,
+            formatting: mac_box::kept(&prefs),
+            link: None,
+            link_at: Cell::new(None),
             width: Cell::new(0.0),
             menu: None,
             closed: false,
@@ -751,6 +765,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
         band,
         unsaved: st.unsaved,
         text_size: st.text_size,
+        formatting: st.formatting,
         boxed: phone_box::Focus {
             on: st.boxed,
             menu: st.plus,
@@ -794,6 +809,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     search::picker(st, &k, width, &mut layer);
     tickets::picker(st, &k, width, &mut layer);
     phone_box::menu(st, &k, &mut layer);
+    mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
     thread::menu(st, &k, &mut layer);

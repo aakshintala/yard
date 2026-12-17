@@ -80,7 +80,9 @@ target/debug/yard-app --tree tree.json
 | `src/ui/links.rs`, `no_post.rs` | Links in a post (app.md): each reference a post names, matched outside code and links and opened where its thing lives, and the "No post #<n>" page |
 | `src/ui/cards.rs` | The cards a thread draws under a post: a question's options, a form card's fields and buttons, and a permission card, each with the writes that answer it |
 | `src/ui/owner_cards.rs` | The controls on the cards `yardd` writes to the owner (Ask <role>, Let it continue, Hand to a role, Dismiss, each with its line), and Needs you's Dismiss and Dismiss alerts with its confirmation |
-| `src/ui/compose.rs` | The box at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
+| `src/ui/compose.rs` | The new-thread draft at the foot of a channel: its `@` and `#` panel, the roles and channel it names, and where the thread it starts goes |
+| `src/ui/mac_box.rs` | The reply box and the new-thread box on the Mac (app.md, The box on the Mac): the text row, the formatting row Aa hides, the controls row, their keys, paste and the link popover |
+| `src/ui/rich.rs` | The Mac box's text: Markdown to the rich `TextEdit` and back, Markdown typed becoming formatting, Tab, the formatting buttons, links and pasted Markdown or URLs |
 | `src/client/auth.rs` | Sign-in with the passkey, the fresh assertion each signed write asks for, and enrolling a passkey from a one-time code |
 | `src/ui/signin.rs` | The sign-in sheet, and the session token kept in the Keychain |
 | `src/ui/enrol.rs` | The "Enrol with a code" sheet, opened from the sign-in sheet and from Settings' "Add a device" |

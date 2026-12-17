@@ -35,7 +35,7 @@ pub use finder::Find;
 pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, links, mark};
+use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -70,6 +70,8 @@ pub struct Thread {
     /// posts" and "Newest" go on.
     last: Option<u64>,
     pub draft: TextEdit,
+    /// The draft's text as the last change left it, which typed Markdown is read against.
+    before: String,
     /// The files attached to the draft.
     pub files: Vec<Attached>,
     pub sending: bool,
@@ -290,11 +292,12 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         }
         return;
     }
-    let draft = TextEdit::new(
-        st.prefs
-            .get::<String>(&draft_key(&origin, id))
-            .unwrap_or_default(),
-    );
+    let nav = home::nav(st).cloned();
+    let kept = st
+        .prefs
+        .get::<String>(&draft_key(&origin, id))
+        .unwrap_or_default();
+    let draft = rich::restore(&kept, &roles(nav.as_ref()), st.device.phone);
     let unsure = st.prefs.get::<Unsure>(&unsure_key(&origin, id));
     // A send of this thread still on its way from another screen: Send is held until it answers.
     let sending = unsure
@@ -313,10 +316,11 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
         uid: st.opened,
         title,
         read: Read::Loading,
-        nav: home::nav(st).cloned(),
         first: None,
         last: None,
+        before: draft.text.clone(),
         draft,
+        nav,
         files,
         sending,
         error: None,
@@ -705,7 +709,7 @@ fn send_as(st: &mut State, id: u64, again: bool) {
     let Some(t) = find(st, id) else {
         return;
     };
-    let draft = t.draft.text.clone();
+    let draft = rich::to_markdown(&t.draft);
     let words = draft.trim().to_owned();
     let pick = t.cards.pick.clone();
     if (words.is_empty() && t.files.is_empty() && pick.is_none()) || t.sending || t.checking() {
@@ -887,8 +891,9 @@ fn send_as(st: &mut State, id: u64, again: bool) {
 pub(super) fn taken(st: &mut State, id: u64, sent: &str, files: &[u64], tx: &mut Tx) {
     if let Some(t) = find(st, id) {
         let origin = t.origin.clone();
-        if t.draft.text == sent {
+        if rich::to_markdown(&t.draft) == sent {
             t.draft = TextEdit::default();
+            t.before.clear();
         }
         t.quoting = None;
         attach::sent(st, Target::Reply(id), files);
@@ -919,8 +924,13 @@ fn forget(st: &mut State, origin: &str, id: u64, sent: &str) {
     }
 }
 
+/// The roles the nav names: what `@role` makes a pill of.
+pub(super) fn roles(nav: Option<&Nav>) -> Vec<String> {
+    nav.map(|n| n.roles.keys().cloned().collect()).unwrap_or_default()
+}
+
 /// The draft of thread `id`, or a spare one when the thread has closed under an edit.
-fn draft(st: &mut State, id: u64) -> &mut TextEdit {
+pub(super) fn draft(st: &mut State, id: u64) -> &mut TextEdit {
     let State {
         screens, spare, nav, ..
     } = st;
@@ -936,15 +946,25 @@ fn draft(st: &mut State, id: u64) -> &mut TextEdit {
 
 /// [`draft`] for the reply box, which wants a closure over any borrow of the state.
 fn edits(id: u64) -> impl for<'a> Fn(&'a mut State) -> &'a mut TextEdit + 'static {
-    move |st| draft(st, id)
+    move |st| {
+        let phone = st.device.phone;
+        let edit = draft(st, id);
+        rich::ensure(edit, phone);
+        edit
+    }
 }
 
-/// Keeps the draft with the app's settings, so leaving the thread or the app does not lose it.
-fn keep_draft(st: &mut State, id: u64) {
+/// Converts what was just typed (app.md, The box on the Mac), then keeps the draft with the app's
+/// settings as the Markdown it would send, so leaving the thread or the app does not lose it.
+pub(super) fn keep_draft(st: &mut State, id: u64) {
     let Some(t) = find(st, id) else {
         return;
     };
-    let words = t.draft.text.clone();
+    if t.draft.is_rich() {
+        rich::typed(&mut t.draft, &t.before, &roles(t.nav.as_ref()));
+    }
+    t.before = t.draft.text.clone();
+    let words = rich::to_markdown(&t.draft);
     let key = draft_key(&t.origin, id);
     if words.is_empty() {
         st.unset(&key);
@@ -1315,11 +1335,11 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
         .on_change(move |st: &mut State, _: &mut Tx| keep_draft(st, id))
         .on_submit(move |st: &mut State, _: &mut Tx| send(st, id))
         .on_input_paste(move |st: &mut State, c: &rune::ClipboardContent, tx: &mut Tx| {
-            attach::paste(st, to, c, tx)
+            mac_box::paste(st, to, c) || attach::paste(st, to, c, tx)
         });
     let field = match device.phone {
         true => super::phone_box::area(field, to, device),
-        false => field,
+        false => mac_box::area(field, to),
     };
     let field = field.build(k).key("reply");
     let mut out = col()
@@ -1373,7 +1393,14 @@ fn reply(t: &Thread, k: &Kit, device: &Device) -> El {
             .build(k)
             .key("send")
     };
-    out.child(super::compose::line(attach::button(to, t.sending, k), field, send, k))
+    let parts = mac_box::Parts {
+        to,
+        edit: &t.draft,
+        field,
+        send,
+        sending: t.sending,
+    };
+    out.child(mac_box::view(parts, device, k))
 }
 
 pub fn view(t: &Thread, k: &Kit, back: bool, device: &Device) -> El {
