@@ -286,6 +286,10 @@ Every ticket, open or closed, blocked and held ones included (D-713-1). No pagin
 | `tickets[].fixes_main_by` | string or null | Who marked it; `null` when unmarked | tickets.fixes_main_by |
 | `tickets[].fixes_main_why` | string or null | Why, in one line; `null` when unmarked | tickets.fixes_main_why |
 
+An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
+
+The app's open count on the Tickets row is the tickets here that are not `done`, those with `group` `null` included. The app keeps the last count while the read fails.
+
 Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 
 ### GET /api/tickets/{id}

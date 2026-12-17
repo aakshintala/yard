@@ -408,6 +408,9 @@ use receipts::{
     unpark_ruling, unparked_after_a_repair_that_changed_nothing,
 };
 
+#[path = "end_to_end/split_receipts.rs"]
+mod split_receipts;
+
 #[path = "end_to_end/ruled_parks.rs"]
 mod ruled_parks;
 

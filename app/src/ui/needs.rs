@@ -503,7 +503,8 @@ fn drawn(owed: &[Owed], held: &[(usize, Owed)]) -> Vec<Owed> {
 
 fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
     let owed = &drawn(owed, &d.writes.held);
-    let mut rows = col().w_full().pb(16.0);
+    // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
+    let mut rows = col().w_full().max_w(1000.0).pb(16.0);
     if let Some(line) = recorded(nav, k) {
         rows = rows.child(line);
     }
@@ -522,6 +523,7 @@ fn list(owed: &[Owed], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
         .w_full()
         .grow(1.0)
         .min_h(0.0)
+        .items_center()
         .scroll(ScrollSpec::default())
         .child(rows)
 }

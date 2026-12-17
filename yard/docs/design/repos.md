@@ -48,7 +48,8 @@ UNVERIFIED: the mean check time; only the median and the 90th percentile were me
 
 | Key | Default | Use |
 |---|---|---|
-| `check_timeout_secs` | `[jobs] check_timeout_secs` | The check's timeout for this repo |
+| `check_build`, `check_test` | none | A check split in two (ci-throughput.md section 5): `check_build` builds the tests and ends in an archive of their binaries at `{archive}` (a nextest archive, for one), and `check_test` runs the tests from that archive against the checkout `{source}`. Both must be set, both must name `{archive}`, and `check` is then left unset; set together with `check`, or one without the other, either fails config load. Section 3 says how they run. Unset, the repo's `check` runs as one command |
+| `check_timeout_secs` | `[jobs] check_timeout_secs` | The check's timeout for this repo; a split check's each half gets it |
 | `base_timeout_secs` | `check_timeout_secs` | The base run's own timeout (section 3) |
 | `check_env` | `[jobs] check_env` | Environment for this repo's checks; takes the placeholders of section 3 |
 | `merge_check` | none | A command run at the merge step, before the merge call, on the pushed head merged with the base branch as fetched then, as a check: under a build slot, with `check_env` and `check_timeout_secs`. A failure is a failed check on the merge with main (contracts.md, the merge step). Yard's repo sets it to `yard/scripts/repo-checks.sh`, the checks of its files as a whole (t-582), which runs `yard/scripts/merge-check.sh` first: that fails when two migrations share a version (t-398). When main has commits the PR head never built on (`origin/main` is not an ancestor of the head), the script then runs `cargo clippy --locked --all-targets -- -D warnings` on the merged tree in `yard/`, and in `app/` when the merged tree changes `app/` against main: minutes long, not seconds, and counted under the merge. A clippy failure is run again on main alone; when main fails too, the failure is main's and the check passes, otherwise it fails as above (t-626). A pass leaves a receipt keyed by the merged tree, so a retry on the same tree on that host does not run it again (pipeline.md section 5). A merge check takes the next free build slot ahead of builds (worker.md section 6). A repo that sets it merges one ticket at a time, under a merge lock (contracts.md, the merge step; t-473) |
@@ -123,6 +124,7 @@ A build tool may tie its cache to the path and the file times of the source it b
 | Before a check | The worker checks out the commit to be checked there, detached. Git rewrites only the files that differ from the last checkout, so paths never change and file times change only where content did |
 | Its source state | Before the checkout the worker runs `git reset --hard` and `git clean -fdx` there, so tracked files a check changed and files it made do not reach the next commit's check. The build directory is outside the checkout (`{slot_dir}`, under `{cache}`), so the clean does not touch it. A repo whose build writes its cache inside the source tree must move it with `check_env`, or every check is cold. After the checkout the worker reads the head; when it is not the commit asked for, or any step failed, the pass ends as a failed pass and no check runs |
 | The check | Runs in that checkout, with `check_env` filled. It checks a commit, which is what the conductor's check already does: the worktree's head, read before the check (contracts.md) |
+| A split check | With `check_build` and `check_test` set, the check is one job in one build slot, and the two run one after the other in that checkout, with the same environment and into the same log: `check_build`, and when it exits 0, `check_test`, each under its own `check_timeout_secs`. The check's `exit` is `check_build`'s when that failed (`check_test` does not run), else `check_test`'s, so the receipt is written when `check_test` passes. A whole rerun runs both again, each under `check_timeout_secs` and the two together within twice it less what the check ran for. This is a host with no test slots; test slots, which run `check_test` in a slot of its own, are ci-throughput.md section 5 and not built. Wherever a repo's check is one line (the receipt's key, a reload's comparison), a split check is `: <bytes of check_build>; <check_build> && <check_test>`, the length there so that two splits that join to the same words but break in another place are two keys |
 | The rerun | A failed check's rerun of its failed tests runs in the same slot's checkout, made ready again at the commit the check tested, with `check_env` filled for that slot and what is left of `check_timeout_secs` |
 | The base run | After a failed check, the same slot checks out the base branch and runs the check again under `base_timeout_secs`, then is free. No separate base worktree (#184, D17) |
 
@@ -133,6 +135,13 @@ A build tool may tie its cache to the path and the file times of the source it b
 | `{slot}` | The number of the build slot held, from 1 |
 | `{cache}` | `<worktrees>/.cache/<owner>/<name>`, a directory the worker makes, on the lanes disk |
 | `{slot_dir}` | `{cache}/slot-{slot}`, the slot's own directory, which the worker makes |
+
+`check_build` and `check_test` take two more, filled in the command itself, each as one quoted shell word:
+
+| Placeholder | Value |
+|---|---|
+| `{archive}` | `archive.tar.zst` in the check run's own temp dir (its `TMPDIR`), which the supervisor makes before `check_build` and removes when the check ends, so no archive outlives its check |
+| `{source}` | The checkout the check runs in, the slot's (cargo-nextest's `--workspace-remap` takes it) |
 
 A Rust repo sets `check_env = ["CARGO_TARGET_DIR={slot_dir}/target", "CARGO_INCREMENTAL=1", "RUSTC_WRAPPER=", "CARGO_BUILD_RUSTC_WRAPPER="]`. The two empty entries turn off a host's compiler wrapper for checks: sccache refuses incremental builds outright, and the slot's directory already keeps dependencies built. Incremental builds pay off here because the slot's checkout never moves: measured on the Mac, a one-line change rebuilt in 32 to 53 s with incremental on, against 137 s with it off. Cargo ties incremental state to the source path, so a warm directory used from a new path gains nothing. Incremental state makes a slot's directory about half again larger (5 to 7 GB for yard after a few builds), and `cache_max_gb` must allow for it. Yard knows nothing about cargo; any build tool with a cache directory uses the same placeholders. `{slot_dir}` is the slot's build directory: the unit of `cache_max_gb`, of the size `yard status` shows (`slot_dir_gb`), and of `build_free_gb`'s "empty or just removed". Anything else a repo puts under `{cache}` is shared by its slots: kept, removed by `yard cache clear`, and outside the per-slot cap.
 
@@ -275,6 +284,7 @@ Choosing a model by quota. Lanes on the large repo are paced by quota across sev
 
 | Where | Change |
 |---|---|
+| worker.md section 2, `launch` (t-862) | A check's order carries `split` for a repo that sets `check_build` and `check_test` |
 | contracts.md Config | The `[repos.<name>]` keys of section 2; `worker.toml` `[[disks]]`, `min_avail_mem_pct`, `max_mem_pressure`, `max_cpu_pressure`, `build_threads`, `check_env`; the same guard keys in `[hosts.<name>]` for a host that runs in process |
 | contracts.md Conductor (t-838) | A merge of main takes main's copy of conflicted generated files and regenerates them; `Git::take_main` |
 | contracts.md Config, Conductor (t-948) | `overlap_wait_minutes`; a conflict with an overlapping open ticket ahead waits for it before the repair |
