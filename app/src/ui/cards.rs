@@ -1464,8 +1464,13 @@ mod tests {
 
     #[test]
     fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
-        fn labels(rt: &Runtime<State>) -> Vec<String> {
-            rt.elements().into_iter().filter_map(|e| e.label).collect()
+        /// The labels of the elements whose key starts with `key` (other owner posts carry ticks).
+        fn labels(rt: &Runtime<State>, key: &str) -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref().unwrap_or("").starts_with(key))
+                .filter_map(|e| e.label)
+                .collect()
         }
         /// The colours rendered on the tick: `bg=… ink=…`, as the kept drawings write them.
         fn tick_colours(rt: &mut Runtime<State>) -> String {
@@ -1477,14 +1482,6 @@ mod tests {
                 .to_rgba()
                 .expect("the render has pixels");
             colours(w, h, &rgba, w as f32 / screen[2], at)
-        }
-        /// The words on the answer's tick (other owner posts in the thread carry ticks of their own).
-        fn tick_label(rt: &Runtime<State>) -> String {
-            let e = rt
-                .elements()
-                .into_iter()
-                .find(|e| e.key.as_deref() == Some("tick-35"));
-            e.and_then(|e| e.label).unwrap_or_default()
         }
         // Stored, not yet picked up: grey, "Sent", and no plain Answered check beside it.
         let fake = Arc::new(Fake::console());
@@ -1500,11 +1497,10 @@ mod tests {
             has(&rt, "tick-35"),
             "the folded row carries the answer's receipt tick"
         );
-        let l = labels(&rt);
-        assert_eq!(tick_label(&rt), "Sent");
+        assert_eq!(labels(&rt, "tick-35"), ["Sent"]);
         assert!(
-            !l.contains(&"Answered".to_owned()),
-            "the tick replaces the check: {l:?}"
+            !labels(&rt, "").contains(&"Answered".to_owned()),
+            "the tick replaces the check"
         );
         let grey = tick_colours(&mut rt);
 
@@ -1517,8 +1513,7 @@ mod tests {
             p["picked_up_by_all"] = json!(true);
         });
         let mut rt = opened(&fake, TALL, 30);
-        let l = labels(&rt);
-        let own = tick_label(&rt);
+        let own = labels(&rt, "tick-35").concat();
         // "Picked up by Surveyor, HH:MM": the role and the time, in the device's zone.
         let time_ok = |x: &String| {
             x.strip_prefix("Picked up by Surveyor, ").is_some_and(|t| {
@@ -1529,11 +1524,8 @@ mod tests {
         assert!(time_ok(&own), "{own:?}");
         // Filled blue once every role has picked it up: not the grey of the stored tick.
         let blue = tick_colours(&mut rt);
-        assert_ne!(
-            blue, grey,
-            "the picked-up tick is blue, the stored one grey"
-        );
-        assert!(!l.contains(&"Answered".to_owned()), "{l:?}");
+        assert_ne!(blue, grey, "blue is not grey");
+        assert!(!labels(&rt, "").contains(&"Answered".to_owned()));
     }
 
     #[test]
