@@ -263,6 +263,8 @@ fn in_the_band(elements: &[ElementInfo], width: f32, band: f32, image: bool) -> 
                     .is_some_and(|bar| bar.starts_with(&format!("{}/", e.path)));
             key != "window-band" && !its_page
         })
+        // What an ancestor's clip hides is not drawn: a channel's list scrolled under its header
+        // keeps its rows' places above the list, and those are not in the band.
         .filter(|e| overlap(e.visible, [0.0, 0.0, width, band]))
         .map(|e| format!("{:?} {:?} at {}", e.key, e.rect, e.path))
         .collect()
