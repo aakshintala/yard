@@ -885,8 +885,8 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    // The gated read failed at the nav; the newer one read the nav, Needs you, the tickets and System.
-    assert_eq!(gate.reads(), 5);
+    // The gated read failed at the nav; the newer one read the nav, Needs you and the tickets.
+    assert_eq!(gate.reads(), 4);
     assert!(has(&rt, "channel-general"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
@@ -1543,12 +1543,12 @@ fn the_lists_are_read_again_every_ten_seconds() {
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     let before = fake.asked().len();
-    assert_eq!(before, 4);
+    assert_eq!(before, 3);
     rt.frame(5.0);
     assert_eq!(fake.asked().len(), before, "not before ten seconds");
     rt.frame(5.5);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 4);
+    assert_eq!(fake.asked().len(), before + 3);
 }
 
 #[test]
@@ -1572,7 +1572,7 @@ fn a_pull_past_the_top_reads_again() {
     }
     rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 4, "one pull reads once");
+    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
 }
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
@@ -1724,12 +1724,6 @@ fn the_tickets_row_counts_open_tickets_and_keeps_the_last_count() {
     console.fail(&["/api/tickets"]);
     reread(&mut rt);
     assert_eq!(open_count(&mut rt), Some(open));
-    // The count is also kept when the other of its two reads fails.
-    console.fail(&[]);
-    reread(&mut rt);
-    console.fail(&["/api/system"]);
-    reread(&mut rt);
-    assert_eq!(open_count(&mut rt), Some(open));
 }
 
 fn nav_owes_eleven(url: &str, body: &mut serde_json::Value) {
@@ -1832,8 +1826,8 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     );
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),
-        4,
-        "one batch of four reads"
+        3,
+        "one batch of three reads"
     );
 }
 

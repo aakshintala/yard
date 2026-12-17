@@ -215,19 +215,12 @@ pub(super) fn tick_nav(st: &mut State) -> bool {
     true
 }
 
-/// The open tickets: those of `GET /api/tickets` that are not done, and the tickets that read
-/// leaves out, an open one blocked and unclaimed, which `GET /api/system` lists as waiting on a
-/// `blocker` (console-api.md, "GET /api/tickets"). `None` when either read fails.
+/// The open tickets: those of `GET /api/tickets` that are not done. The read lists every ticket,
+/// a blocked or held one unclaimed included, with `group` null (console-api.md, "GET
+/// /api/tickets"). `None` when the read fails.
 fn open_tickets(fetch: &dyn crate::client::Fetch, origin: &str) -> Option<u32> {
     let all = crate::client::tickets::get(fetch, origin).ok()?;
-    let system = crate::client::system::get(fetch, origin).ok()?;
-    let open = all.iter().filter(|t| t.group.as_deref() != Some("done")).count();
-    let blocked = system
-        .waiting
-        .iter()
-        .filter(|w| w.kind == "blocker" && !all.iter().any(|t| t.id == w.ticket))
-        .count();
-    Some((open + blocked) as u32)
+    Some(all.iter().filter(|t| t.group.as_deref() != Some("done")).count() as u32)
 }
 
 /// Reads the lists again and changes nothing drawn until the answer lands. The nav is the read
@@ -426,13 +419,12 @@ fn header(home: &Home, phone: bool, k: &Kit) -> El {
         false => k.ty.body_medium,
     };
     let title = text("Yard").font(font).color(k.c.text_base).key("home-title");
-    let mut top = row()
-        .w_full()
-        .gap(8.0)
-        .center_y()
-        .child(title)
-        .child(health_dot(health_of(home), k))
-        .child(el().grow(1.0));
+    let mut top = row().w_full().gap(8.0).center_y().child(title);
+    // No dot until a read has answered: before that yard is not known to run.
+    if home.down || matches!(home.read, Read::Ready(_)) {
+        top = top.child(health_dot(health_of(home), k));
+    }
+    let mut top = top.child(el().grow(1.0));
     if phone {
         top = top.child(
             super::icons::glyph_sized(&super::icons::GEAR, "Settings", super::icons::GEAR_SIZE)
@@ -1281,17 +1273,23 @@ mod tests {
     }
 
     #[test]
-    fn the_tickets_count_includes_an_open_ticket_that_is_blocked_and_unclaimed() {
+    fn the_tickets_count_includes_an_open_ticket_that_is_blocked_or_held_and_unclaimed() {
         let fake = Arc::new(Fake::console());
-        let plain = crate::fixtures::system::serve("/api/system").unwrap();
-        let mut sys: serde_json::Value = serde_json::from_str(plain).unwrap();
-        sys["waiting"] = serde_json::json!([{"ticket": "t-99999", "title": "Blocked", "kind": "blocker"}]);
-        let open = crate::client::tickets::get(&*fake, KEPT)
+        let plain = crate::fixtures::tickets::serve("/api/tickets").unwrap();
+        let mut all: serde_json::Value = serde_json::from_str(plain).unwrap();
+        let open = all["tickets"]
+            .as_array()
             .unwrap()
             .iter()
-            .filter(|t| t.group.as_deref() != Some("done"))
+            .filter(|t| t["group"] != "done")
             .count() as u32;
-        fake.serve("/api/system", sys.to_string());
+        // A held ticket with no blocker: group null, state held.
+        let mut held = all["tickets"][0].clone();
+        held["id"] = "t-99999".into();
+        held["group"] = serde_json::Value::Null;
+        held["state"] = "held".into();
+        all["tickets"].as_array_mut().unwrap().push(held);
+        fake.serve("/api/tickets", all.to_string());
         let mut rt = runtime(&fake, kept(KEPT), PHONE);
         rt.update(|st, _| refresh(st));
         until(&mut rt, home_settled);
@@ -1303,6 +1301,17 @@ mod tests {
             _ => None,
         });
         assert_eq!(count, Some(open + 1));
+    }
+
+    #[test]
+    fn no_health_dot_is_drawn_before_a_read_has_answered() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.frame(0.0);
+        assert!(!has(&rt, "home-health"), "yard is not known to run yet");
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, home_settled);
+        assert!(has(&rt, "home-health"));
     }
 
     #[test]

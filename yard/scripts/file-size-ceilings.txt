@@ -1344,7 +1344,7 @@
 # t-786: grew 1860 -> 1942 lines
 # t-786: grew 1942 -> 2009 lines
 # t-786: grew 2009 -> 2030 lines
-2030 app/src/ui_tests.rs
+2024 app/src/ui_tests.rs
 # t-819: the verify.done initializers name the new failed and refused fields
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
