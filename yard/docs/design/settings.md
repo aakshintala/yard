@@ -146,7 +146,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 `yard pause --repo <owner/name> --reason <text>` pauses launching for one repo, and `yard resume --repo <owner/name>` lifts it, so one repo can back out (move.md) while yard's other repos go on.
 
-- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes. Role activations are not per repo and are not held.
+- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes, and the next job of a pass already admitted (a check after its build) is held at its launch until the resume. Role activations are not per repo and are not held.
 - The two pauses are independent. `yard resume` with no `--repo` lifts only the global pause; `yard resume --repo X` lifts X's pause whether or not the global one holds, and the global one still holds after it.
 - Pausing a repo already paused replaces its reason and actor and keeps its since.
 - `--repo` must name a configured repo; anything else is refused with an error naming the configured repos.

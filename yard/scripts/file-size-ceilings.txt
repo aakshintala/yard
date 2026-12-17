@@ -1494,3 +1494,5 @@
 1993 yard/docs/design/console-api.md
 # t-928: the system read gains paused_repos
 1845 yard/src/service/console.rs
+# t-928: the gate holds a job launch while its repo is paused; its field is set by every test gate
+2451 yard/src/service/console/tests/writes.rs
