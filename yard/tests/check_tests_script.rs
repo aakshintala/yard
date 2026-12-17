@@ -1,73 +1,114 @@
-//! `scripts/check-tests.sh` (t-864): a libtest name runs in yard/ and, when
-//! yard/ ran no test of that name, in app/, so a failed app test's rerun and
-//! base run run it, not zero tests, and a yard test's rerun does not build
-//! app/.
+//! `scripts/check-tests.sh` (t-864): a libtest name runs in the workspace that
+//! has it. A name yard/ ran no test of runs in app/, when it exists; a yard
+//! test's rerun does not build app/. Each run is a real `cargo test` of a tiny
+//! crate, so an app/ that does not compile shows whether it was built.
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
 
-#[test]
-fn a_libtest_name_runs_in_the_workspace_that_has_it_and_a_failure_there_fails_the_script() {
+/// A repo root with the script, a `yard/` crate whose test is `store::b`, and,
+/// when `app` is given, an `app/` crate with that source.
+fn repo(app: Option<&str>) -> PathBuf {
     let root = hermetic::temp_path("check-tests-script");
-    let _ = std::fs::remove_dir_all(&root);
-    let bin = root.join("bin");
-    std::fs::create_dir_all(&bin).unwrap();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
     std::fs::create_dir_all(root.join("yard/scripts")).unwrap();
-    std::fs::create_dir_all(root.join("app")).unwrap();
     std::fs::copy(
         Path::new(CRATE).join("scripts/check-tests.sh"),
         root.join("yard/scripts/check-tests.sh"),
     )
     .unwrap();
-    // A cargo that logs where it ran and with what, prints a `test <name> ... ok`
-    // line for each name its workspace has (HAS_yard, HAS_app), and fails in
-    // the workspace FAIL_IN names.
-    let cargo = bin.join("cargo");
-    std::fs::write(
-        &cargo,
-        format!(
-            "#!/bin/sh\nw=$(basename \"$PWD\")\necho \"$w $*\" >> '{}'\nhas=$(eval echo \"\\$HAS_$w\")\nfor a in \"$@\"; do case \" $has \" in *\" $a \"*) echo \"test $a ... ok\";; esac; done\n[ \"$FAIL_IN\" = \"$w\" ] && exit 101\nexit 0\n",
-            root.join("ran").display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&cargo, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
-    let path = format!("{}:{}", bin.display(), hermetic::SYSTEM_PATH);
-    let run = |names: &[&str], fail_in: &str| {
-        let _ = std::fs::remove_file(root.join("ran"));
-        let out = hermetic::command("bash")
-            .arg(root.join("yard/scripts/check-tests.sh"))
-            .args(names)
-            .env("PATH", &path)
-            .env("HAS_yard", "store::b")
-            .env("HAS_app", "ui::cards::tests::a")
-            .env("FAIL_IN", fail_in)
-            .output()
-            .unwrap();
-        let ran = std::fs::read_to_string(root.join("ran")).unwrap_or_default();
-        (out, ran)
+    let manifest = |name: &str| {
+        format!("[package]\nname = \"{name}\"\nversion = \"0.0.0\"\nedition = \"2021\"\n")
     };
-    // One yard test and one app test: app runs only the name yard lacks.
-    let both = ["ui::cards::tests::a", "store::b"];
-    let (ok, ran) = run(&both, "");
-    assert!(ok.status.success(), "{ok:?}");
-    assert_eq!(
-        ran,
-        "yard test -- --exact ui::cards::tests::a store::b\napp test -- --exact ui::cards::tests::a\n"
+    write("yard/Cargo.toml", &manifest("tiny_yard"));
+    write(
+        "yard/src/lib.rs",
+        "#[cfg(test)]\nmod store {\n    #[test]\n    fn b() {}\n}\n",
     );
-    // A failure in app fails the script.
-    let (failed, _) = run(&both, "app");
-    assert!(!failed.status.success(), "{failed:?}");
-    // A yard test alone does not build app, so a broken app cannot fail it.
-    let (yard_only, ran) = run(&["store::b"], "app");
-    assert!(yard_only.status.success(), "{yard_only:?}");
-    assert_eq!(ran, "yard test -- --exact store::b\n");
-    // A failure in yard fails the script.
-    let (failed, _) = run(&["store::b"], "yard");
+    if let Some(source) = app {
+        write("app/Cargo.toml", &manifest("tiny_app"));
+        write("app/src/lib.rs", source);
+    }
+    root
+}
+
+/// The script run on `names` in `root`, with the real cargo the host has, or
+/// `None` when it has none.
+fn run(root: &Path, names: &[&str]) -> Option<(bool, String)> {
+    hermetic::find_tool("cargo")?;
+    let mut command = hermetic::command("bash");
+    command
+        .arg(root.join("yard/scripts/check-tests.sh"))
+        .args(names)
+        .env_clear()
+        .envs(hermetic::build_env(std::env::vars_os()))
+        .env("CARGO_TARGET_DIR", root.join("target"))
+        .env("CARGO_NET_OFFLINE", "true");
+    let out = command.output().unwrap();
+    let text =
+        String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
+    Some((out.status.success(), text))
+}
+
+const APP_OK: &str = "#[cfg(test)]\nmod ui {\n    #[test]\n    fn t() {}\n}\n";
+
+#[test]
+fn a_yard_name_reruns_in_yard_without_building_app() {
+    // An app/ that does not compile: building it would fail the script.
+    let root = repo(Some("compile_error!(\"app must not be built\");\n"));
+    let Some((ok, out)) = run(&root, &["store::b"]) else {
+        eprintln!("skipped: no cargo on PATH");
+        return;
+    };
+    assert!(ok, "{out}");
+    assert!(out.contains("test store::b ... ok"), "{out}");
+    assert!(!out.contains("app must not be built"), "{out}");
     let _ = std::fs::remove_dir_all(&root);
-    assert!(!failed.status.success(), "{failed:?}");
+}
+
+#[test]
+fn an_app_name_reruns_in_app_and_a_yard_name_beside_it_runs_in_yard() {
+    let root = repo(Some(APP_OK));
+    let Some((ok, out)) = run(&root, &["ui::t", "store::b"]) else {
+        eprintln!("skipped: no cargo on PATH");
+        return;
+    };
+    assert!(ok, "{out}");
+    assert!(out.contains("test store::b ... ok"), "{out}");
+    assert!(out.contains("test ui::t ... ok"), "{out}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_failure_in_app_fails_the_script() {
+    let root = repo(Some(
+        "#[cfg(test)]\nmod ui {\n    #[test]\n    fn t() { panic!(\"broken\"); }\n}\n",
+    ));
+    let Some((ok, out)) = run(&root, &["ui::t"]) else {
+        eprintln!("skipped: no cargo on PATH");
+        return;
+    };
+    assert!(!ok, "{out}");
+    assert!(out.contains("test ui::t ... FAILED"), "{out}");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_name_in_neither_workspace_prints_no_line_and_a_repo_without_app_skips_it() {
+    let root = repo(None);
+    let Some((ok, out)) = run(&root, &["ui::t"]) else {
+        eprintln!("skipped: no cargo on PATH");
+        return;
+    };
+    assert!(ok, "{out}");
+    assert!(!out.contains("test ui::t ... "), "{out}");
+    let _ = std::fs::remove_dir_all(&root);
 }

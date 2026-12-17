@@ -1,8 +1,7 @@
 //! t-638: a repo that sets `test_report` has its check's failed and flaky
 //! tests read from the run's JUnit report, never from its log's text.
-//! t-864: with none set, a rerun by name that runs no failed test leaves it
-//! failed, and a failure of another runner is flaky when the rerun exits 0; a
-//! `--quiet` rerun is read by its count of passed tests.
+//! t-864: with none set, a rerun passes a test only by name: a `passed_test_pattern`
+//! line (libtest's `ok` by default), or for a console name an exit of 0.
 
 use super::*;
 
@@ -153,21 +152,23 @@ fn an_unreadable_rerun_report_shows_no_flake_and_is_recorded() {
 
 /// A targeted rerun that exits zero is a pass, but a first-run failure is
 /// flaky only when the rerun's report shows it passing: one it shows skipped
-/// or does not name, or no readable report at all, gives no flake verdict.
+/// or does not name stays failed (t-864, D-864-10), and no readable report at
+/// all gives no flake verdict.
 #[test]
 fn a_successful_targeted_rerun_flakes_only_what_its_report_shows_passing() {
     let first = write_report(&junit(&["widgets::a", "widgets::b"], &[]));
     let cases = [
-        ("report-ok-passes", junit(&[], &["widgets::a", "widgets::b"]), vec!["widgets::a", "widgets::b"], None),
+        ("report-ok-passes", junit(&[], &["widgets::a", "widgets::b"]), vec!["widgets::a", "widgets::b"], vec![], None),
         (
             "report-ok-partial",
             "<testsuites><testsuite><testcase name=\"widgets::a\"/><testcase name=\"widgets::b\"><skipped/></testcase></testsuite></testsuites>\n".to_string(),
             vec!["widgets::a"],
+            vec!["widgets::b"],
             None,
         ),
-        ("report-ok-malformed", "<testsuite><testcase name=\"widgets::a\"/></testsuite>garbage\n".to_string(), vec![], Some("test report unreadable: text outside the root element")),
+        ("report-ok-malformed", "<testsuite><testcase name=\"widgets::a\"/></testsuite>garbage\n".to_string(), vec![], vec!["widgets::a", "widgets::b"], Some("test report unreadable: text outside the root element")),
     ];
-    for (name, rerun, flaky_want, problem) in cases {
+    for (name, rerun, flaky_want, failed_want, problem) in cases {
         let script = format!(
             "if [ ! -e .ran ]; then touch .ran\n{first}exit 101; fi\n{}exit 0\n",
             write_report(&rerun)
@@ -182,7 +183,7 @@ fn a_successful_targeted_rerun_flakes_only_what_its_report_shows_passing() {
         else {
             panic!("expected a check");
         };
-        assert!(failed.is_empty(), "{name}: {failed:?}");
+        assert_eq!(failed, failed_want, "{name}");
         assert_eq!(flaky, flaky_want, "{name}");
         assert_eq!(test_report.as_deref(), problem, "{name}");
     }
@@ -226,30 +227,146 @@ fn a_rerun_that_passes_without_running_a_failed_test_leaves_it_failed() {
     assert_eq!(failed, ["widgets::b"]);
 }
 
-/// A repo whose runner prints no libtest line (its own `failed_test_pattern`:
-/// nextest's `FAIL`, the console's `app.test.js: FAIL <name>`) has no `ok`
-/// line to look for: a rerun by name that exits 0 makes each such failure
-/// flaky, while a libtest failure beside them that the rerun never ran stays
-/// failed (t-864).
-#[test]
-fn a_rerun_that_passes_makes_a_failure_of_another_runner_flaky() {
-    let setup = Setup::new("check-rerun-other-runner");
+/// Run a check whose first run prints `first` and exits 101, with a
+/// `check_tests` that prints `rerun` and exits `code`, under `patterns`
+/// (failed, passed). Its `(flaky, failed)`.
+fn rerun_check(
+    first: &str,
+    rerun: &str,
+    code: i32,
+    patterns: (Option<TestPatterns>, Option<TestPatterns>),
+) -> (Vec<String>, Vec<String>) {
+    let setup = Setup::new("check-rerun-by-name");
     let lane = setup.repo();
     let mut config = setup.config();
-    config.failed_test_pattern = Some(TestPatterns::Many(vec![
-        r"^test (\S+) \.\.\. FAILED$".to_string(),
-        r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string(),
-        r"^app\.test\.js: FAIL (.+)$".to_string(),
-    ]));
+    (config.failed_test_pattern, config.passed_test_pattern) = patterns;
+    config.check = setup.script("check.sh", &format!("{first}\nexit 101\n"));
+    config.check_tests = Some(setup.script("check_tests.sh", &format!("{rerun}\nexit {code}\n")));
+    let runner = LiveJobRunner::new(config);
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        worktree: lane,
+        ..setup.spec(JobKind::Check)
+    };
+    let job = runner.start("t-3-check-1-1", &spec).unwrap();
+    runner.wait_for(&job, MINUTE).unwrap();
+    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
+        panic!("expected a check");
+    };
+    (flaky, failed)
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+fn nextest() -> (Option<TestPatterns>, Option<TestPatterns>) {
+    (
+        Some(TestPatterns::One(
+            r"^\s*FAIL \[[^\]]*\] (?:\S+ )?(\S+)$".to_string(),
+        )),
+        Some(TestPatterns::One(r"PASS \[.*\] \S+ (.+)".to_string())),
+    )
+}
+
+/// A repo with its own `passed_test_pattern` (nextest's `PASS` line) has a
+/// rerun read by it: the test the rerun names passing is flaky, and one it
+/// never names stays failed even when the rerun exits 0 (t-864, D-864-10).
+#[test]
+fn a_rerun_passes_a_test_by_the_repos_passed_test_pattern() {
+    let (flaky, failed) = rerun_check(
+        "echo '        FAIL [   0.004s] widgets store::b'; echo '        FAIL [   0.004s] widgets store::c'",
+        "echo '        PASS [   0.004s] widgets store::b'",
+        0,
+        nextest(),
+    );
+    assert_eq!(
+        (flaky, failed),
+        (names(&["store::b"]), names(&["store::c"]))
+    );
+}
+
+/// A pass line of the libtest default does not stand in for a repo's own
+/// pattern: with nextest's patterns set, an `ok` line passes nothing.
+#[test]
+fn a_rerun_line_that_is_not_the_repos_passed_pattern_passes_nothing() {
+    let (flaky, failed) = rerun_check(
+        "echo '        FAIL [   0.004s] widgets store::b'",
+        "echo 'test store::b ... ok'",
+        0,
+        nextest(),
+    );
+    assert_eq!((flaky, failed), (names(&[]), names(&["store::b"])));
+}
+
+/// A `--quiet` rerun prints dots and a count, no line naming a test: it
+/// names none passing, so the failure stays failed (t-864, D-864-10).
+#[test]
+fn a_quiet_rerun_that_names_no_test_leaves_the_failure_failed() {
+    let (flaky, failed) = rerun_check(
+        "echo 'test widgets::a ... FAILED'",
+        "echo '.'; echo 'test result: ok. 1 passed; 0 failed'",
+        0,
+        (None, None),
+    );
+    assert_eq!((flaky, failed), (names(&[]), names(&["widgets::a"])));
+}
+
+/// Two passes of one name are not a pass of the other: the test the rerun
+/// never ran stays failed (t-864, D-864-10; finding 4206).
+#[test]
+fn two_passes_of_one_name_do_not_pass_another_name_the_rerun_never_ran() {
+    let (flaky, failed) = rerun_check(
+        "echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'",
+        "echo 'test widgets::a ... ok'; echo 'test widgets::a ... ok'; echo 'test result: ok. 2 passed; 0 failed'",
+        0,
+        (None, None),
+    );
+    assert_eq!(
+        (flaky, failed),
+        (names(&["widgets::a"]), names(&["widgets::b"]))
+    );
+}
+
+/// A console name (one with a space) reruns with the whole console suite: it
+/// passes when that run exits 0 and prints no FAIL line for it, and not when
+/// the run exits non-zero or names it failing (t-864, D-864-10).
+#[test]
+fn a_console_name_passes_on_a_clean_exit_and_fails_on_a_fail_line_or_a_bad_exit() {
+    let console = Some(TestPatterns::One(r"^app\.test\.js: FAIL (.+)$".to_string()));
+    let first = "echo 'app.test.js: FAIL drawing the card'";
+    let run = |rerun: &str, code| rerun_check(first, rerun, code, (console.clone(), None));
+    assert_eq!(
+        run("echo 'app.test.js: 12 passed'", 0),
+        (names(&["drawing the card"]), names(&[]))
+    );
+    assert_eq!(
+        run("echo 'app.test.js: FAIL drawing the card'", 1),
+        (names(&[]), names(&["drawing the card"]))
+    );
+    assert_eq!(
+        run("echo 'app.test.js: 11 passed'", 1),
+        (names(&[]), names(&["drawing the card"]))
+    );
+}
+
+/// A whole rerun that fails names flaky only the first run's failed tests
+/// its log shows passing: one it never reached, because an earlier command
+/// failed first, may still fail.
+#[test]
+fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
+    let setup = Setup::new("check-rerun-early");
+    let lane = setup.repo();
+    let mut config = setup.config();
     config.check = setup.script(
         "check.sh",
-        "echo 'test widgets::a ... FAILED'; echo '        FAIL [   0.004s] widgets store::b'; \
-         echo 'app.test.js: FAIL drawing the card'; exit 101\n",
+        "if [ ! -e .ran ]; then touch .ran\n\
+         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
+         echo 'test widgets::a ... ok'\n\
+         echo 'test widgets::c ... FAILED'; exit 101\n",
     );
-    config.check_tests = Some(setup.script(
-        "check_tests.sh",
-        "echo 'running 0 tests'; echo '        PASS [   0.004s] widgets store::b'\n",
-    ));
     let runner = LiveJobRunner::new(config);
     let key = "t-3-check-1-1";
     let spec = JobSpec {
@@ -267,70 +384,6 @@ fn a_rerun_that_passes_makes_a_failure_of_another_runner_flaky() {
     let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
         panic!("expected a check");
     };
-    assert_eq!(flaky, ["store::b", "drawing the card"]);
-    assert_eq!(failed, ["widgets::a"]);
-}
-
-/// A rerun in libtest's `--quiet` mode prints dots, no `ok` line per test, so
-/// a count of passes cannot say which test passed: with one libtest failure, a
-/// `test result: ok. <n> passed` with n over 0 shows it passed; with none
-/// passed, or with several failures (two passes might be one test in two
-/// binaries), nothing is read (t-864).
-#[test]
-fn a_quiet_rerun_makes_a_failure_flaky_only_when_it_passed_that_test() {
-    let two = ["widgets::a", "widgets::b"];
-    for (first, rerun, flaky, failed) in [
-        (
-            vec!["widgets::a"],
-            "echo '.'; echo 'test result: ok. 1 passed; 0 failed'",
-            vec!["widgets::a"],
-            vec![],
-        ),
-        (
-            vec!["widgets::a"],
-            "echo 'running 0 tests'; echo 'test result: ok. 0 passed; 0 failed'",
-            vec![],
-            vec!["widgets::a"],
-        ),
-        (
-            two.to_vec(),
-            "echo '..'; echo 'test result: ok. 2 passed; 0 failed'",
-            vec![],
-            two.to_vec(),
-        ),
-    ] {
-        let setup = Setup::new("check-rerun-quiet");
-        let lane = setup.repo();
-        let mut config = setup.config();
-        let lines: String = first
-            .iter()
-            .map(|t| format!("echo 'test {t} ... FAILED'; "))
-            .collect();
-        config.check = setup.script("check.sh", &format!("{lines}exit 101\n"));
-        config.check_tests = Some(setup.script("check_tests.sh", &format!("{rerun}\n")));
-        let runner = LiveJobRunner::new(config);
-        let spec = JobSpec {
-            models: None,
-            head: None,
-            token: None,
-            worktree: lane,
-            ..setup.spec(JobKind::Check)
-        };
-        let job = runner.start("t-3-check-1-1", &spec).unwrap();
-        runner.wait_for(&job, MINUTE).unwrap();
-        let JobOutput::Check {
-            failed: got_failed,
-            flaky: got_flaky,
-            ..
-        } = runner.result(&job).unwrap().output
-        else {
-            panic!("expected a check");
-        };
-        let owned = |names: Vec<&str>| names.into_iter().map(String::from).collect::<Vec<_>>();
-        assert_eq!(
-            (got_flaky, got_failed),
-            (owned(flaky), owned(failed)),
-            "{rerun}"
-        );
-    }
+    assert_eq!(flaky, ["widgets::a"]);
+    assert_eq!(failed, ["widgets::b", "widgets::c"]);
 }

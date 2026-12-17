@@ -288,6 +288,7 @@ fn check_order(lane: &Path) -> Order {
             check_env: Vec::new(),
             base_timeout_ms: None,
             failed_test_pattern: None,
+            passed_test_pattern: None,
             cache_max_gb: None,
             running_test_pattern: None,
             test_report: None,

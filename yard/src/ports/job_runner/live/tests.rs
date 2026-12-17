@@ -151,6 +151,7 @@ impl Setup {
             check_timeout: Duration::from_secs(30),
             base_timeout: Duration::from_secs(30),
             failed_test_pattern: None,
+            passed_test_pattern: None,
             running_test_pattern: None,
             test_report: None,
             job_timeout: None,
@@ -3181,42 +3182,6 @@ fn a_check_rerun_whole_that_passes_names_no_test_flaky() {
     }
 }
 
-/// A whole rerun that fails names flaky only the first run's failed tests
-/// its log shows passing: one it never reached, because an earlier command
-/// failed first, may still fail.
-#[test]
-fn a_rerun_that_fails_early_leaves_the_tests_it_never_ran_failed() {
-    let setup = Setup::new("check-rerun-early");
-    let lane = setup.repo();
-    let mut config = setup.config();
-    config.check = setup.script(
-        "check.sh",
-        "if [ ! -e .ran ]; then touch .ran\n\
-         echo 'test widgets::a ... FAILED'; echo 'test widgets::b ... FAILED'; exit 101; fi\n\
-         echo 'test widgets::a ... ok'\n\
-         echo 'test widgets::c ... FAILED'; exit 101\n",
-    );
-    let runner = LiveJobRunner::new(config);
-    let key = "t-3-check-1-1";
-    let spec = JobSpec {
-        models: None,
-        head: None,
-        token: None,
-        worktree: lane,
-        ..setup.spec(JobKind::Check)
-    };
-    let job = runner.start(key, &spec).unwrap();
-    assert_eq!(
-        runner.wait_for(&job, MINUTE).unwrap(),
-        Some(JobState::Failed)
-    );
-    let JobOutput::Check { failed, flaky, .. } = runner.result(&job).unwrap().output else {
-        panic!("expected a check");
-    };
-    assert_eq!(flaky, ["widgets::a"]);
-    assert_eq!(failed, ["widgets::b", "widgets::c"]);
-}
-
 /// A rerun that fails a test the first run did not name leaves it failed
 /// beside the first run's own: the base run and the repair deal with both.
 #[test]
@@ -3605,6 +3570,7 @@ fn an_order_carries_its_repos_timeouts_to_the_runner() {
         check_env: Vec::new(),
         base_timeout_ms: Some(600_000),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
@@ -5791,6 +5757,7 @@ fn a_check_gets_its_share_of_the_cores_unless_check_env_names_it() {
         check_env: check_env.iter().map(|entry| entry.to_string()).collect(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,

@@ -717,69 +717,34 @@ impl LiveJobRunner {
     /// What a failed check leaves for the rest of the failed-check path
     /// after its rerun: the tests that failed again, and those that passed
     /// on the rerun (flaky). A check with no rerun keeps every test its log
-    /// names. A rerun by name that passed leaves flaky each test it shows
-    /// passing, as below. With `test_report` set it leaves none failed;
-    /// without, each libtest failure with no `ok` line stays failed: a
-    /// `check_tests` that matches none of the names runs nothing and passes. One that ran the
-    /// whole check and passed names none (the conductor records that as the
-    /// check's own flake). A rerun that failed
-    /// as a run leaves flaky each test of the check that its log shows passing
-    /// (its own `test <name> ... ok` line): a test it never reached, because
-    /// an earlier command failed first, is not shown to pass, and stays
-    /// failed. With `test_report` set, the rerun's report says which passed;
-    /// one with no readable report shows none passing. A rerun
-    /// that ended some other way (lost, timed out, stopped) leaves them all
-    /// failed. A test the rerun names failed that the first run did not goes
-    /// on beside the first run's unresolved ones. When every test is flaky
-    /// yet the rerun failed, what the rerun itself names failed goes on.
+    /// names. A test is flaky only when its rerun names it as passing
+    /// ([`LiveJobRunner::passed_in`]); a count of passes never stands in for
+    /// names, and a name the rerun does not report stays failed, whatever
+    /// the rerun's exit. A rerun that exited 0 having run the whole check
+    /// names none (the conductor records that as the check's own flake). A
+    /// rerun that ended some way other than passing or failing (lost, timed
+    /// out, stopped) leaves them all failed. A test the rerun names failed
+    /// that the first run did not goes on beside the first run's unresolved
+    /// ones. When every test is flaky yet the rerun failed, what the rerun
+    /// itself names failed goes on.
     pub(crate) fn after_rerun(&self, key: &str) -> Result<(Vec<String>, Vec<String>), PortError> {
         let first = self.check_failed(key)?;
         let rerun = rerun_key(key);
         let Some(again) = read(&self.dir(&rerun).join("exit"))? else {
             return Ok((first, Vec::new()));
         };
-        if again.trim() == "0" {
-            if self.rerun_names(key)?.is_none() {
-                return Ok((Vec::new(), Vec::new()));
-            }
-            // With a report, only a test it shows passing is flaky.
-            if let Some(report) = self.report(&rerun) {
-                return Ok((
-                    Vec::new(),
-                    first.into_iter().filter(|t| report.passes(t)).collect(),
-                ));
-            }
-            // Without one, a libtest failure with no `ok` line in the rerun's
-            // log stays failed: a `check_tests` that matches none of the
-            // names (libtest's "running 0 tests") runs nothing and exits 0.
-            // A failure another runner printed (a repo's own
-            // `failed_test_pattern`) has no libtest line to look for: the
-            // rerun's exit says it passed.
-            let first_log = read(&self.dir(key).join("stdout"))?.unwrap_or_default();
-            let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-            // A rerun in libtest's `--quiet` mode prints no line per test, so
-            // a count of passes cannot say which test passed: with one
-            // libtest failure, a pass is that test's; with more, none is read.
-            let libtest = first.iter().filter(|t| libtest_failed_in(&first_log, t));
-            let quiet = libtest.count() == 1 && quiet_passed(&log).is_some_and(|n| n >= 1);
-            let (flaky, still) = first.into_iter().partition(|test| {
-                !libtest_failed_in(&first_log, test) || quiet || passes_in(&log, test)
-            });
-            return Ok((still, flaky));
+        let passed = again.trim() == "0";
+        if passed && self.rerun_names(key)?.is_none() {
+            return Ok((Vec::new(), Vec::new()));
         }
-        if CheckEnd::of(&again) != CheckEnd::Failed {
+        if !passed && CheckEnd::of(&again) != CheckEnd::Failed {
             return Ok((first, Vec::new()));
         }
+        let (flaky, still) = self.passed_in(&rerun, passed, first)?;
+        if passed {
+            return Ok((still, flaky));
+        }
         let named = self.check_failed(&rerun)?;
-        let log = read(&self.dir(&rerun).join("stdout"))?.unwrap_or_default();
-        let report = self.report(&rerun);
-        let (flaky, still): (Vec<String>, Vec<String>) = first.into_iter().partition(|test| {
-            !named.contains(test)
-                && match &report {
-                    Some(report) => report.passes(test),
-                    None => passes_in(&log, test),
-                }
-        });
         if still.is_empty() {
             return Ok((named, flaky));
         }
@@ -790,6 +755,43 @@ impl LiveJobRunner {
             .filter(|test| !still.contains(test))
             .collect();
         Ok((still.into_iter().chain(fresh).collect(), flaky))
+    }
+
+    /// Split `tests`, the failed tests of a check, by what its rerun under
+    /// `rerun` shows: `(passed, still failed)`. A test passed only when the
+    /// rerun names it so, and not as failed:
+    /// - a console test (a name with a space): the whole console suite
+    ///   reruns, so it passed when the rerun exited 0 (`exited_ok`) and its
+    ///   log names no failure of it;
+    /// - else, with `test_report`, the rerun's report lists it passed;
+    /// - else the rerun's log has a line the repo's `passed_test_pattern`
+    ///   reads it from (default: libtest's `test <name> ... ok`).
+    pub(super) fn passed_in(
+        &self,
+        rerun: &str,
+        exited_ok: bool,
+        tests: Vec<String>,
+    ) -> Result<(Vec<String>, Vec<String>), PortError> {
+        let failed_again = self.check_failed(rerun)?;
+        let report = self.report(rerun);
+        let log = read(&self.dir(rerun).join("stdout"))?.unwrap_or_default();
+        let named = match &self.config.passed_test_pattern {
+            Some(patterns) => patterns
+                .compile_for("passed_test_pattern")
+                .map_err(failed)?
+                .failed_tests(&log),
+            None => libtest_passed(&log),
+        };
+        Ok(tests.into_iter().partition(|test| {
+            !failed_again.contains(test)
+                && if test.contains(' ') {
+                    exited_ok
+                } else if let Some(report) = &report {
+                    report.passes(test)
+                } else {
+                    named.contains(test)
+                }
+        }))
     }
 
     /// The tests a failed check's rerun runs by name, or `None` when it runs
@@ -1113,6 +1115,7 @@ impl LiveJobRunner {
                 u64::try_from(config.base_timeout.as_millis()).unwrap_or(u64::MAX),
             ),
             failed_test_pattern: config.failed_test_pattern.clone(),
+            passed_test_pattern: config.passed_test_pattern.clone(),
             cache_max_gb: config.cache_max_gb,
             running_test_pattern: config.running_test_pattern.clone(),
             test_report: config.test_report.clone(),

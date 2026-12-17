@@ -1351,6 +1351,11 @@ impl TestPatterns {
     pub fn compile(&self) -> Result<FailedTestPattern, String> {
         FailedTestPattern::all(self.list())
     }
+
+    /// As [`TestPatterns::compile`], with config key `key` named in an error.
+    pub fn compile_for(&self, key: &str) -> Result<FailedTestPattern, String> {
+        FailedTestPattern::keyed(key, self.list())
+    }
 }
 
 /// A repo's `failed_test_pattern` or `running_test_pattern`: regexes whose
