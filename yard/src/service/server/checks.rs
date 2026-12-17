@@ -205,6 +205,7 @@ pub(super) fn names_a_path(command: &Command) -> Option<&'static str> {
         | Command::GhToken(_)
         | Command::Credential(_)
         | Command::Waits(_)
+        | Command::Stats { .. }
         | Command::Flake { .. }
         | Command::Check { .. } => None,
     }

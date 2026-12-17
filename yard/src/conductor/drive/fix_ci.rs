@@ -211,8 +211,9 @@ impl Conductor<'_> {
     /// raises a run's attempt as soon as it takes a rerun, so a run past
     /// the attempt the ask recorded took it, and is waited on; a run still
     /// on it did not, and is asked again. An ask recorded with no runs
-    /// (before t-994) takes any run past its first attempt as the rerun,
-    /// and with none parks, the park letting the next pass ask afresh.
+    /// (before t-994) has no baseline to tell a landed request from
+    /// wait_ci's own rerun, so it parks, the park letting the next pass ask
+    /// afresh (t-971).
     fn replay_rerun(
         &self,
         ticket: &Ticket,
@@ -221,16 +222,8 @@ impl Conductor<'_> {
         checks: Vec<String>,
     ) -> Result<(), Halt> {
         let github = self.github.for_ticket(ticket.id);
-        let past = github.past_reruns(&ticket.repo, commit)?;
         let asked = &facts.flake_asked_runs;
         if asked.is_empty() {
-            if !past.runs.is_empty() {
-                let answer = Rerun::Requested {
-                    runs: past.runs,
-                    tests: past.tests,
-                };
-                return self.rerun_answered(ticket, commit, checks, Reruns::default(), answer);
-            }
             let lifted = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,

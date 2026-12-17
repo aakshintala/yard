@@ -104,6 +104,13 @@ pub enum Event {
         report: String,
         #[serde(flatten)]
         verdict: Option<Diagnosis>,
+        /// Why the host the verdict names was not marked for the ticket:
+        /// `yard ticket mark`'s refusal, or a hand mark naming another
+        /// host. The ticket parks `no_ci_job` at `diagnose` with it
+        /// (review-rounds.md, section 2c). Absent when it was marked, or
+        /// names no host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_refused: Option<String>,
         /// The `job` node this was the result of. Absent in records from
         /// before job nodes were named, and when it is the default
         /// pipeline's node of its brief, which is what a record with none

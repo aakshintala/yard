@@ -585,3 +585,23 @@ fn a_flake_rerun_past_attempt_one_gets_a_new_attempt() {
     assert_eq!(world.run(ticket).outcome, rerun);
     assert_eq!(world.github.reruns(), [sha("c1"), sha("c1")]);
 }
+
+/// An ask recorded before it carried a baseline (no `runs`) cannot tell a
+/// new attempt from wait_ci's own rerun, attempt 2 here: it parks.
+#[test]
+fn a_legacy_flake_rerun_ask_with_no_baseline_parks() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    // The ask again, as an older version wrote it: no `runs` field.
+    let legacy = serde_json::json!({"commit": "c1", "declined": false});
+    world
+        .store
+        .append_event(ticket, "fix_ci.rerun_asked", &legacy)
+        .unwrap();
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    assert_eq!(reruns(&world, ticket), ["c1"]);
+}

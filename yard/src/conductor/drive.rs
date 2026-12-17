@@ -85,6 +85,23 @@ pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
 
+/// The hosts a ticket may be marked for and the OS each reports: what the
+/// diagnose step reads when a diagnosis names a host (review-rounds.md,
+/// section 2c). They depend on which workers are connected and what each
+/// lists, which change during a pass, so the conductor reads them again on
+/// each use and never holds them with the config.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostFacts {
+    /// Each host in `[hosts]` and why the ticket may not be marked for it,
+    /// `None` when it may, as `yard ticket mark` refuses. A host not here
+    /// is not in `[hosts]`.
+    pub marks: std::collections::BTreeMap<String, Option<String>>,
+    /// Each host in `[hosts]` and the OS its worker reports, `None` for a
+    /// host not heard from yet or too old to say: the diagnose brief's
+    /// Hosts section names it.
+    pub kinds: std::collections::BTreeMap<String, Option<crate::config::HostKind>>,
+}
+
 pub struct Conductor<'a> {
     pub store: &'a Store,
     pub github: &'a dyn GitHub,
@@ -105,9 +122,17 @@ pub struct Conductor<'a> {
     /// during the pass; `None` where `config` is all there is.
     #[allow(clippy::type_complexity)]
     pub fresh: Option<&'a dyn Fn() -> Arc<crate::config::Config>>,
+    /// The hosts the ticket may be marked for, read again on each use;
+    /// `None` where no host is known (a direct run, most tests).
+    pub hosts: Option<&'a dyn Fn() -> HostFacts>,
 }
 
 impl Conductor<'_> {
+    /// The hosts the ticket may be marked for, as they stand now.
+    pub fn host_facts(&self) -> HostFacts {
+        self.hosts.map(|read| read()).unwrap_or_default()
+    }
+
     /// The repo's settings in force now: after a reload, the new file's.
     pub fn settings(&self) -> Settings<'_> {
         match self.fresh {
