@@ -175,3 +175,52 @@ fn a_failure_on_linux_too_is_fixed_where_it_is() {
     assert!(!fixes[0].brief.contains("CI fails only on mac"));
     assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
 }
+
+#[test]
+fn a_linux_check_that_main_also_fails_still_keeps_the_fix_on_linux() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &[MAC_CHECK, "check"], &[]);
+    // Main's own red names the Linux check, so the ticket's failure is
+    // recorded as `check-macos` alone.
+    world.github.set_main_red("m-red", &["check"]);
+
+    run_on(&world, ticket, "test-host", HOSTS);
+
+    assert_eq!(world.store.ticket(ticket).unwrap().host_mark, None);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(!fixes[0].brief.contains("CI fails only on mac"));
+}
+
+#[test]
+fn a_hand_mark_set_after_the_read_is_kept_and_the_ticket_parks() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world, &[MAC_CHECK], &["check"]);
+    // The role's mark lands after `to_mac` read the (empty) mark: the
+    // conductor's host facts are read in between.
+    let mut conductor = world.conductor("lane-a");
+    conductor.host = "test-host".to_string();
+    conductor.repo_mut().mac_checks = vec![MAC_CHECK.to_string()];
+    let store = &world.store;
+    let read = || {
+        store
+            .set_host_mark(ticket, Some("test-host"), "role")
+            .unwrap();
+        HostFacts {
+            marks: HOSTS.iter().map(|(h, _)| (h.to_string(), None)).collect(),
+            kinds: HOSTS.iter().map(|(h, k)| (h.to_string(), *k)).collect(),
+        }
+    };
+    conductor.hosts = Some(&read);
+    let report = conductor.run(ticket).unwrap();
+
+    assert_eq!(
+        world.store.ticket(ticket).unwrap().host_mark.as_deref(),
+        Some("test-host")
+    );
+    assert!(
+        matches!(report.outcome, Outcome::Park(_)),
+        "{:?}",
+        report.outcome
+    );
+}

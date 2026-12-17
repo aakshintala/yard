@@ -105,6 +105,17 @@ impl Conductor<'_> {
     /// with its reason.
     fn mark_for_mac(&self, ticket: &Ticket, host: &str) -> Result<bool, Halt> {
         let written = self.store.write_held(self.held(ticket.id), || {
+            // A role may have marked the ticket since `to_mac` read the mark:
+            // a hand mark for another host is kept (D-823-1).
+            let marked = self.store.ticket(ticket.id)?.host_mark;
+            if let Some(other) = marked.as_deref().filter(|other| *other != host) {
+                return Err(StoreError::Refused {
+                    ticket: ticket.id,
+                    reason: format!(
+                        "a role marked it host:{other}, which is not the mac host {host}"
+                    ),
+                });
+            }
             let events = self.store.events(ticket.id)?;
             match placed(&events).filter(|from| *from != host) {
                 Some(from) => {
@@ -125,7 +136,7 @@ impl Conductor<'_> {
                 step: Step::Fix,
                 reason: ParkReason::CiFailed,
                 seen: format!(
-                    "CI fails only on mac, and the move to host {host} was refused: {reason}"
+                    "CI fails only on mac, and the mark or move to host {host} was refused: {reason}"
                 ),
                 logs: Vec::new(),
             })),

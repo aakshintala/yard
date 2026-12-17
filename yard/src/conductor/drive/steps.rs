@@ -987,7 +987,15 @@ impl Conductor<'_> {
                 .is_some_and(|node| node.kind == NodeType::Job(Brief::FixCi))
         {
             // A failure only in `mac_checks` is fixed on a Mac host.
-            let brief = match self.to_mac(ticket, &failure.checks)? {
+            // Every check that failed on the head counts, also one main's
+            // own red filtered out of `failure.checks`.
+            let mut failed = failure.checks.clone();
+            for name in failed_names(at.pr) {
+                if !failed.iter().any(|known| known == name) {
+                    failed.push(name.to_string());
+                }
+            }
+            let brief = match self.to_mac(ticket, &failed)? {
                 Some(section) => format!("{brief}\n\n{section}"),
                 None => brief,
             };
