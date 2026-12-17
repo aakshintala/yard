@@ -40,6 +40,7 @@ fn utc(ms: i64) -> rune::LocalTime {
 pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
+        formatting: true,
         profile,
         info: Info {
             version: "7.8.9".into(),
@@ -1468,7 +1469,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     compare(&mut rt, "home-1000-rail");
     // The drawing leaves out the words under the rail, so the settled ink is checked on text it
     // keeps: a channel row of the left column, still unread, and two lines of the thread's card
-    // in the rail. The thread opens at its newest end, so its day line is above the view.
+    // in the rail. The thread opens at its newest end, so its first option is above the view.
     let left = (0.0, x);
     let rail = (x, x + w);
     assert_eq!(
@@ -1476,8 +1477,8 @@ fn under_1100_the_rail_covers_the_main_column() {
             &mut rt,
             &[
                 ("General", left),
-                ("Coordinator recommends this.", rail),
-                ("Create them now", rail)
+                ("Create each repo when its task first runs", rail),
+                ("Create the first 5 now and the rest later", rail)
             ]
         ),
         [

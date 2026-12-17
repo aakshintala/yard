@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mark};
+use super::{Device, Screen, State, home, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
@@ -379,7 +379,8 @@ pub(super) fn busy(st: &mut State) -> bool {
 }
 
 fn paste(st: &mut State, content: &rune::ClipboardContent, tx: &mut Tx) -> bool {
-    attach::paste(st, Target::NewThread, content, tx)
+    mac_box::paste(st, Target::NewThread, content)
+        || attach::paste(st, Target::NewThread, content, tx)
 }
 
 /// Reads the newest page again on the page's schedule, unless a read of it is out. Returns
@@ -606,11 +607,19 @@ pub(super) fn top_shown(st: &mut State) {
 }
 
 fn edit(st: &mut State) -> &mut TextEdit {
+    let phone = st.device.phone;
     // The box is drawn only on its screen, which is on the stack while it is drawn.
-    &mut find(st).expect("the box is drawn on its channel").draft.edit
+    let edit = &mut find(st).expect("the box is drawn on its channel").draft.edit;
+    rich::ensure(edit, phone);
+    edit
 }
 
-fn changed(st: &mut State) {
+/// The box's text, while its channel is open.
+pub(super) fn draft(st: &mut State) -> Option<&mut TextEdit> {
+    find(st).map(|c| &mut c.draft.edit)
+}
+
+pub(super) fn changed(st: &mut State) {
     if let Some(c) = find(st) {
         let names = c.names.clone();
         c.draft.changed(&names, true);
@@ -618,7 +627,20 @@ fn changed(st: &mut State) {
     keep(st);
 }
 
-fn key(st: &mut State, ev: &KeyEvent) -> bool {
+/// `changed` for text put in as it stands: nothing in it is read as typed.
+pub(super) fn pasted(st: &mut State) {
+    if let Some(c) = find(st) {
+        let names = c.names.clone();
+        c.draft.pasted(&names, true);
+    }
+    keep(st);
+}
+
+fn key(st: &mut State, ev: &KeyEvent, tx: &mut Tx) -> bool {
+    // On iPhone Tab is still the way to the rows' Copy buttons; only the Mac's box picks with it.
+    if st.device.phone && ev.key == rune::Key::Tab {
+        return false;
+    }
     let Some(c) = find(st) else {
         return false;
     };
@@ -626,8 +648,9 @@ fn key(st: &mut State, ev: &KeyEvent) -> bool {
     let taken = c.draft.key(&names, ev);
     if taken {
         keep(st);
+        return true;
     }
-    taken
+    !st.device.phone && mac_box::key(st, Target::NewThread, ev, tx)
 }
 
 fn pick(st: &mut State, named: Named) {
@@ -931,10 +954,33 @@ fn foot(c: &Channel, k: &Kit, device: &Device) -> El {
     if device.phone {
         return out.child(super::phone_box::channel(c, chips, hooks, device, k));
     }
-    let attach = attach::button(Target::NewThread, c.sending, k);
     let (sending, checking) = (c.sending, c.checking());
+    let field = mac_box::area(
+        compose::area(&c.draft, sending, &c.draft.empty_text(), hooks),
+        Target::NewThread,
+        1,
+        device,
+    )
+    .build(k)
+    .key("compose-text");
+    let send = super::icons::send(match (sending, checking) {
+        (true, _) => "Sending",
+        (_, true) => "Checking",
+        _ => "Send",
+    })
+    .disabled(sending || checking || c.draft.blank())
+    .on_press(|st: &mut State| send(st))
+    .build(k)
+    .key("compose-send");
+    let parts = mac_box::Parts {
+        to: Target::NewThread,
+        edit: &c.draft.edit,
+        field,
+        send,
+        sending,
+    };
     out.children(chips)
-        .child(compose::view(&c.draft, sending, checking, attach, hooks, k))
+        .child(mac_box::view(parts, device, k).key("compose"))
 }
 
 pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
@@ -966,14 +1012,14 @@ mod unread_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use rune::{Key, Runtime};
+    use rune::{ClipboardContent, Key, KeyEvent, Mods, Runtime};
     use serde_json::{Value, json};
 
     use super::*;
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
+        KEPT, MAC, PHONE, WIDE, compare, has, home_settled, kept, placeholder, press, read, rect,
         runtime, texts, until,
     };
 
@@ -1165,6 +1211,95 @@ pub(crate) mod tests {
         });
         assert_eq!(thread, Some(75));
         assert_eq!(read(&mut rt, State::depth), 3);
+    }
+
+    #[test]
+    fn the_mac_new_thread_box_grows_to_forty_percent_of_the_window_then_scrolls() {
+        let height = |size: (f32, f32), n: usize| {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, size, "channel-identities");
+            rt.update(move |st, _| {
+                if let Some(e) = draft(st) {
+                    *e = TextEdit::new("line\n".repeat(n));
+                }
+            });
+            for _ in 0..90 {
+                rt.frame(1.0 / 60.0);
+            }
+            rect(&rt, "compose-text")[3]
+        };
+        let (eight, twenty, sixty) = (height(MAC, 8), height(MAC, 20), height(MAC, 60));
+        assert!(twenty > eight + 20.0, "{eight} then {twenty}");
+        assert!(sixty <= MAC.1 * 0.4 + 0.5 && sixty > MAC.1 * 0.4 - 20.0, "{sixty}");
+        let taller = height((MAC.0, 1400.0), 60);
+        assert!(taller <= 1400.0 * 0.4 + 0.5 && taller > sixty + 100.0, "{taller}");
+    }
+
+    /// A paste, by Command-Shift-V or by the field's own, is text even of one character: with
+    /// the list open it closes it, and a pasted `@` opens none, so no name typed after it is a pick.
+    #[test]
+    fn a_paste_into_the_new_thread_box_is_never_part_of_a_name_typed_from_an_at() {
+        for by_chord in [false, true] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, MAC, "channel-identities");
+            let clip = rune::clipboard::memory();
+            rt.use_clipboard(&clip);
+            rt.click("compose-text");
+            rt.frame(1.0 / 60.0);
+            let paste = |rt: &mut Runtime<State>, text: &str| {
+                match by_chord {
+                    true => {
+                        clip.set_content(ClipboardContent::new(text));
+                        let mods = Mods { cmd: true, shift: true, ..Mods::default() };
+                        rt.key(KeyEvent { key: Key::Text("v".into()), mods });
+                    }
+                    false => rt.paste_content(ClipboardContent::new(text)),
+                }
+                for _ in 0..4 {
+                    rt.frame(1.0 / 60.0);
+                }
+            };
+            let names = |rt: &mut Runtime<State>| channel(rt, |c| (c.draft.named().len(), c.draft.panel.is_some()));
+            // `@`, a pasted `s`, then `urveyor ` typed.
+            typed(&mut rt, "@");
+            assert_eq!(names(&mut rt), (0, true));
+            paste(&mut rt, "s");
+            assert_eq!(names(&mut rt), (0, false), "the paste closes the list");
+            typed(&mut rt, "urveyor ");
+            assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "@surveyor ");
+            assert_eq!(names(&mut rt), (0, false), "chord {by_chord}");
+            // A pasted `@` opens no list: the name typed after it is text.
+            rt.update(|st, _| {
+                let e = draft(st).unwrap();
+                let n = e.text.len();
+                e.set_selection(0, n);
+            });
+            press(&mut rt, Key::Backspace);
+            paste(&mut rt, "@");
+            assert_eq!(names(&mut rt), (0, false), "a pasted @ opens no list");
+            typed(&mut rt, "surveyor ");
+            assert_eq!(names(&mut rt), (0, false), "chord {by_chord}");
+        }
+    }
+
+    #[test]
+    fn tab_picks_the_marked_role_in_the_mac_box_and_leaves_focus_where_it_is() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, "channel-identities");
+        rt.click("compose-text");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "@sur");
+        assert!(has(&rt, "compose-panel") && has(&rt, "choice-surveyor"));
+        press(&mut rt, Key::Tab);
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "compose-panel"));
+        let text = channel(&mut rt, |c| c.draft.text().to_owned());
+        assert_eq!(text, "@surveyor ");
+        // Tab with the panel shut goes on to Send, as it does in plain text.
+        typed(&mut rt, "look");
+        press(&mut rt, Key::Tab);
+        let on_send = rt.elements().iter().any(|e| e.focused && e.key.as_deref() == Some("compose-send"));
+        assert!(on_send, "the next Tab moves to Send");
     }
 
     #[test]
