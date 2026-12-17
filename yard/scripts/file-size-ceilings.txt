@@ -1546,7 +1546,8 @@
 1974 yard/tests/position_fold.rs
 # t-819: the environment-park tests give the failed command, and the no-command and malformed-command backstop tests sit beside them, after merging main's growth on top
 # t-989: grew 2548 -> 2627 lines
-2627 yard/src/cli/tests/parks.rs
+# t-989: grew 2627 -> 2630 lines
+2630 yard/src/cli/tests/parks.rs
 # t-798: the fake rebuilds the next push on the remote head, so the push.rebuilt step and its head_moved park are tested
 1568 yard/src/ports/git/fake.rs
 # t-728: the job order gains measure_build, so the order literal in the launch round trip names it
