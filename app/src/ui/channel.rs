@@ -1199,6 +1199,12 @@ pub(crate) mod tests {
         assert!(has(&rt, "message-91"));
         assert!(texts(&rt).contains(&"Coordinator".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), "Message Coordinator");
+        // A message's row draws its swipe's hidden Reply a frame after the messages land, so
+        // the drawing waits for them and one more frame, as direct_tests' `opened` does.
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.messages.is_empty()))
+        });
+        rt.frame(1.0 / 60.0);
         compare(&mut rt, "role-phone");
     }
 
