@@ -316,7 +316,7 @@ pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
 }
 
 /// Opens `place` with the thread on top beside it, on a wide window, unless it is the place here.
-fn go(st: &mut State, place: Place) -> bool {
+pub(super) fn go(st: &mut State, place: Place) -> bool {
     let to = Spot::Channel(place.clone());
     let over = st.open().any(|s| matches!(s, Screen::Search(_)));
     if !wide(st) || (!over && st.places.here.as_ref().is_some_and(|h| h.key() == to.key())) {
