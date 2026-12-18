@@ -2162,6 +2162,8 @@
 1720 yard/src/conductor/event.rs
 # t-994: the fake reruns a run past attempt 1 only for rerun_failed_jobs, reads a landed run back, and can fail before a rerun
 1887 yard/src/ports/github/fake.rs
+# t-994: the fake can refuse one named run, for the partial-refusal test
+1905 yard/src/ports/github/fake.rs
 # t-994: the port gains failed_runs and rerun_failed_jobs for fix_ci's flake rerun
 1648 yard/src/ports/github/mod.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs

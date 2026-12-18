@@ -4,7 +4,7 @@
 
 use super::super::position::CiFailure;
 use super::*;
-use crate::ports::github::FailedRuns;
+use crate::ports::github::{FailedRuns, RunAttempt};
 use crate::store::earlier_handoffs_section;
 
 /// The brief section a `fix_ci` job is added, in the briefs dir:
@@ -203,8 +203,55 @@ impl Conductor<'_> {
         self.append_all(ticket.id, &[asked])?;
         // An error says nothing of whether the request was taken: it stays
         // asked.
-        let answer = github.rerun_failed_jobs(&ticket.repo, commit, &runs)?;
-        self.rerun_answered(ticket, commit, checks, Reruns::default(), answer)
+        self.ask_runs(ticket, commit, checks, &runs)
+    }
+
+    /// Ask for each of `runs` on its own, so GitHub's answer to one never
+    /// hides another's. Every run is asked. All taken: recorded and waited
+    /// on. None taken: the ask is declined, as `rerun_answered` does. Some
+    /// taken and some not: the ask stays recorded, so the next pass reads
+    /// the taken runs back and asks the others again, and the first
+    /// refusal parks (or the first not-yet waits) (t-994).
+    fn ask_runs(
+        &self,
+        ticket: &Ticket,
+        commit: &CommitSha,
+        checks: Vec<String>,
+        runs: &[RunAttempt],
+    ) -> Result<(), Halt> {
+        let github = self.github.for_ticket(ticket.id);
+        let mut taken = Vec::new();
+        let mut named: Vec<String> = Vec::new();
+        let mut stop: Option<Rerun> = None;
+        for run in runs {
+            match github.rerun_failed_jobs(&ticket.repo, commit, std::slice::from_ref(run))? {
+                Rerun::Requested { runs, tests } => {
+                    taken.extend(runs);
+                    for test in tests {
+                        if !named.contains(&test) {
+                            named.push(test);
+                        }
+                    }
+                }
+                other => {
+                    stop.get_or_insert(other);
+                }
+            }
+        }
+        match stop {
+            None => {
+                let answer = Rerun::Requested {
+                    runs: taken,
+                    tests: named,
+                };
+                self.rerun_answered(ticket, commit, checks, Reruns::default(), answer)
+            }
+            Some(answer) if taken.is_empty() => {
+                self.rerun_answered(ticket, commit, checks, Reruns::default(), answer)
+            }
+            Some(Rerun::Refused(reason)) => Err(rerun_refused(commit, &reason)),
+            Some(_) => Err(Halt::Wait(Step::Fix, Wait::FailedRunNotDone)),
+        }
     }
 
     /// A flake rerun asked before and never answered in the record: GitHub
@@ -221,7 +268,6 @@ impl Conductor<'_> {
         commit: &CommitSha,
         checks: Vec<String>,
     ) -> Result<(), Halt> {
-        let github = self.github.for_ticket(ticket.id);
         let asked = &facts.flake_asked_runs;
         if asked.is_empty() {
             let lifted = Event::FlakeRerunAsked {
@@ -243,8 +289,7 @@ impl Conductor<'_> {
         // One ask names every run: a run past its recorded attempt took
         // the request and is read back at its attempt with no POST, a run
         // still on it is sent again. The tests named are the asked runs'.
-        let answer = github.rerun_failed_jobs(&ticket.repo, commit, asked)?;
-        self.rerun_answered(ticket, commit, checks, Reruns::default(), answer)
+        self.ask_runs(ticket, commit, checks, asked)
     }
 
     /// Record GitHub's `answer` to a flake rerun, with the runs `landed`

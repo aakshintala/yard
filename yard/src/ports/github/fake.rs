@@ -71,6 +71,7 @@ pub struct FakeGitHub {
     read_limits: RefCell<Vec<std::time::Duration>>,
     die_after_rerun: Cell<bool>,
     fail_before_rerun: Cell<bool>,
+    refused_run: RefCell<Option<(i64, String)>>,
     die_after_create: Cell<bool>,
     failed_tests: RefCell<Vec<(CommitSha, Vec<String>)>>,
     failed_logs: RefCell<Vec<(CommitSha, FailedLog)>>,
@@ -191,6 +192,7 @@ impl FakeGitHub {
             read_limits: RefCell::new(Vec::new()),
             die_after_rerun: Cell::new(false),
             fail_before_rerun: Cell::new(false),
+            refused_run: RefCell::new(None),
             die_after_create: Cell::new(false),
             failed_tests: RefCell::new(Vec::new()),
             failed_logs: RefCell::new(Vec::new()),
@@ -687,6 +689,17 @@ impl FakeGitHub {
     /// pass that died after GitHub accepted it and before it was recorded.
     pub fn die_after_next_rerun(&self) {
         self.die_after_rerun.set(true);
+    }
+
+    /// Make `rerun_failed_jobs` refuse `run` with `reason` whenever it
+    /// would send it, until [`FakeGitHub::accept_reruns`].
+    pub fn refuse_rerun_of(&self, run: i64, reason: &str) {
+        self.refused_run.replace(Some((run, reason.to_string())));
+    }
+
+    /// Stop refusing the run [`FakeGitHub::refuse_rerun_of`] named.
+    pub fn accept_reruns(&self) {
+        self.refused_run.replace(None);
     }
 
     /// Make the next `rerun_failed_jobs` fail having asked for nothing, as
@@ -1299,6 +1312,12 @@ impl GitHub for FakeGitHub {
                     })
             });
         if sends {
+            let refused = self.refused_run.borrow().clone();
+            if let Some((run, reason)) = refused
+                && runs.iter().any(|r| r.run == run)
+            {
+                return Ok(Rerun::Refused(reason));
+            }
             if let Some(answer) = self.next_rerun.take() {
                 return Ok(answer);
             }

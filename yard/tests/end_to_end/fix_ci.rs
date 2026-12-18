@@ -605,3 +605,41 @@ fn a_legacy_flake_rerun_ask_with_no_baseline_parks() {
     assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
     assert_eq!(reruns(&world, ticket), ["c1"]);
 }
+
+/// GitHub takes the rerun of one failed run and refuses another's: every run
+/// is asked, the refusal parks `ci_failed` and the ask stays owed, so after
+/// the unpark the taken run is read back, not sent again, and the refused one
+/// is asked again (F-4556, F-4558).
+#[test]
+fn a_partly_refused_flake_rerun_parks_and_asks_the_refused_run_again() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.github.add_failed_run(&sha("c1"), 2, true);
+    world.github.add_failed_run(&sha("c1"), 3, true);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.refuse_rerun_of(2, "the run is too old");
+    let Outcome::Park(park) = world.run(ticket).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(park.reason, ParkReason::CiFailed);
+    // Runs 1 and 3 were taken though run 2 was refused between them; the
+    // refusal did not stop run 3 from being asked.
+    assert_eq!(world.github.reruns(), [sha("c1"), sha("c1"), sha("c1")]);
+    assert_eq!(reruns(&world, ticket), ["c1"]);
+    world.github.accept_reruns();
+    world
+        .store
+        .append_event(ticket, "unparked", &serde_json::json!({"by": "switchyard"}))
+        .unwrap();
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(world.run(ticket).outcome, rerun);
+    // Only run 2 was sent on the replay.
+    assert_eq!(world.github.reruns().len(), 4);
+    let recorded = payloads(&world, ticket, "wait_ci.rerun");
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[1]["runs"].as_array().unwrap().len(), 3);
+    assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
