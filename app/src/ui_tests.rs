@@ -1394,6 +1394,14 @@ fn width_decides_the_layout_at_899_and_900() {
     assert!(has(&rt, "home-bar") && !has(&rt, "main"));
     compare(&mut rt, "home-899");
     let mut rt = home_ready((900.0, 800.0));
+    // The header counts threads once the channel is read: draw it only then, or it sits 6 lower.
+    for _ in 0..2000 {
+        if has(&rt, "channel-counts") {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(has(&rt, "main") && !has(&rt, "home-bar"));
     compare(&mut rt, "home-900");
 }

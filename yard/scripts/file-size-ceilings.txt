@@ -2547,5 +2547,5 @@
 2307 app/src/ui/channel.rs
 # t-943 Rune pin move
 1524 app/src/ui/settings.rs
-# t-943 Rune pin move: tests tap and read what the screen shows
-2233 app/src/ui_tests.rs
+# t-943 Rune pin move: tests tap and read what the screen shows; the 900-wide drawing waits for the channel header
+2241 app/src/ui_tests.rs
