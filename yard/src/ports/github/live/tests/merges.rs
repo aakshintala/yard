@@ -65,6 +65,7 @@ fn one_ticket_from_open_pr_to_merge_logs_twenty_one_calls() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         store: &h.store,
         github: &h.github,
         jobs: &jobs,

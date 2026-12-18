@@ -1,0 +1,4 @@
+[
+ {"repo": "example/yard", "title": "Where yard stands", "by": "flywheel", "at": 1796211600000, "state": "watch", "line": "Merges keep pace with filing, but parks per merge rose for a second week."},
+ {"repo": "example/fiber", "title": "Fiber's health", "by": "surveyor", "at": 1795942800000, "state": "good", "line": "The parser milestone is on its dates."}
+]

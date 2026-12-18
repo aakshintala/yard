@@ -50,6 +50,11 @@ impl<'a> Settings<'a> {
         Settings { config, repo }
     }
 
+    /// The config these settings read.
+    pub fn config(&self) -> Arc<Config> {
+        self.config.clone()
+    }
+
     /// The repo's own table, `None` for a repo the config does not name.
     fn repo(&self) -> Option<&Repo> {
         self.config.repos.get(self.repo)
@@ -86,6 +91,14 @@ impl<'a> Settings<'a> {
     pub fn required_checks(&self) -> Vec<String> {
         self.repo()
             .map(|repo| repo.required_checks.clone())
+            .unwrap_or_default()
+    }
+
+    /// The repo's `mac_checks`: the CI checks that run only on macOS
+    /// (repos.md section 2). None: no check is.
+    pub fn mac_checks(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.mac_checks.clone())
             .unwrap_or_default()
     }
 
@@ -152,6 +165,15 @@ impl<'a> Settings<'a> {
     /// pushed head merged with main before it merges. `None`: none runs.
     pub fn merge_check(&self) -> Option<String> {
         self.repo()?.merge_check.clone()
+    }
+
+    /// The repo's `host_checks`: checks that run on a named host before the
+    /// merge, for a head whose diff touches their paths (repos.md section
+    /// 2, t-917). Empty: none.
+    pub fn host_checks(&self) -> Vec<crate::config::HostCheck> {
+        self.repo()
+            .map(|repo| repo.host_checks.clone())
+            .unwrap_or_default()
     }
 
     /// The repo's `merge_method`: how the merge step merges the PR.

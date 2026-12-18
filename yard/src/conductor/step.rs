@@ -115,6 +115,14 @@ pub enum Wait {
     /// not recorded: holds what it waits for. A merge wait, not a park
     /// (`docs/design/move.md`, "A second review for named paths").
     SecondReview(String),
+    /// A host check the head's diff calls for has not passed on it yet:
+    /// it waits for a build slot on its host (repos.md section 2,
+    /// `host_checks`). A merge wait with no limit: a queue, not a fault.
+    HostCheck {
+        check: String,
+        host: String,
+        detail: String,
+    },
     /// Merging main conflicts in files an open ticket ahead also changes:
     /// no repair starts until it merges, closes or parks, or
     /// `overlap_wait_minutes` passes. Holds `waits for t-A (files)`. A merge
@@ -133,7 +141,9 @@ pub enum Wait {
     /// platform, and the ticket was marked for that host and moved there:
     /// this pass ends, and its build runs there (review-rounds.md, section
     /// 2c). Until that host's lane takes it, it waits under the
-    /// `host:<name>` hold, as any marked ticket does.
+    /// `host:<name>` hold, as any marked ticket does. A CI failure only in
+    /// the repo's `mac_checks` marks and moves the ticket the same way
+    /// before its fix job (t-940).
     Marked(String),
 }
 

@@ -177,6 +177,7 @@ impl World {
         Conductor {
             fresh: None,
             hosts: None,
+            others: None,
             store: &self.store,
             github: &self.github,
             jobs,
