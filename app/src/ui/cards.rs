@@ -527,6 +527,15 @@ fn show_all(st: &mut State, id: u64, post: u64, perm: &str, more: bool) {
     }
 }
 
+/// The first `INPUT` bytes of a permission's input, ended on a character.
+fn first(input: &str) -> &str {
+    let mut end = input.len().min(INPUT);
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
 fn failed(c: &mut Cards, post: u64) {
     c.all.remove(&post);
     c.whole.insert(post, Whole::Failed);
@@ -1154,10 +1163,12 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     let open = t.cards.all.contains(&post);
     let whole = t.cards.whole.get(&post);
     let cut = super::thread::cut_at(&perm.input, INPUT);
+    // Open, it shows at most the first 2,000 bytes, whether the thread read or the read of the
+    // whole input gave it (D-788-1).
     let input = match (open, whole) {
-        (true, Some(Whole::Ready(all))) => all.as_str(),
+        (true, Some(Whole::Ready(all))) => first(all),
         (false, _) => cut.unwrap_or(&perm.input),
-        _ => perm.input.as_str(),
+        _ => first(&perm.input),
     };
     out = out.child(
         col()
@@ -2062,11 +2073,28 @@ mod tests {
                 Some(Whole::Ready(_))
             )
         });
-        assert_eq!(input_of(&rt, 1), whole);
-        assert!(whole.len() > 2000 && whole.ends_with("git push origin v1.2"));
+        // Open, it shows the first 2,000 bytes of the whole input, never more (D-788-1).
+        assert!(whole.len() > 2000);
+        assert_eq!(input_of(&rt, 1), whole[..2000]);
         assert!(shows(&rt, "Show less") && !shows(&rt, "Show all"));
         click(&mut rt, "show-all-1");
         assert_eq!(input_of(&rt, 1).len(), 2000, "Show less puts the cut back");
+    }
+
+    #[test]
+    fn show_all_never_shows_more_than_2000_bytes_of_an_input_read_whole() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", SERVER_LONG);
+        fake.serve("/api/permissions/1", SERVER_WHOLE);
+        let mut rt = opened(&fake, TALL, 1);
+        click(&mut rt, "show-all-1");
+        until(&mut rt, |st| {
+            matches!(
+                shown(st).unwrap().cards.whole.get(&1),
+                Some(Whole::Ready(_))
+            )
+        });
+        assert!(input_of(&rt, 1).len() <= 2000, "{}", input_of(&rt, 1).len());
     }
 
     #[test]
@@ -2093,7 +2121,8 @@ mod tests {
                 Some(Whole::Ready(_))
             )
         });
-        assert!(input_of(&rt, 1).len() > 2000);
+        assert!(!shows(&rt, "Could not read the rest of the command"));
+        assert!(shows(&rt, "Show less"));
     }
 
     /// Thread 10 with question 18 answered, by the owner, in the words an option answer with a

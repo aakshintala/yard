@@ -2452,3 +2452,5 @@
 2006 yard/src/worker/runner.rs
 # t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
 1605 yard/tests/end_to_end/adoption_and_notes.rs
+# t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests
+2349 app/src/ui/cards.rs
