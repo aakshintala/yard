@@ -308,7 +308,7 @@
 # t-640: the Git port's stray_paths and discard_strays (the trait methods; the bodies are in live/strays.rs)
 400 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2464 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 526 yard/src/ports/github/live/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here; t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
@@ -321,10 +321,10 @@
 1678 yard/src/service/console.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: after merging main (D-644-4)
-2634 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-2622 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
@@ -587,12 +587,12 @@
 1508 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-255: merge of main; the question card (card, card_text, card_answer on a post) sits on top of main
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1866 yard/src/store/standup.rs
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-758 a resolved alert is owed by no one: the resolving event's marker and the owes_for check live beside the owing rules
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 # t-879: open-PR count for the lane cap
 2783 yard/src/store/tickets.rs
@@ -928,7 +928,7 @@
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
-2673 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
@@ -1132,7 +1132,7 @@
 # t-208 (roles.md R17): the standing topic module and the flag that keeps a triage note out of it, on top of main's growth after merging it
 1651 yard/src/store/mod.rs
 # t-208 (roles.md R17): an owner's plain note becomes a reply in the standing topic, which is never closed or idle-closed
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 # t-304: after merging main again, this branch's system tests sit on top of main's new ones
 1723 app/src/ui_tests.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
@@ -1315,7 +1315,7 @@
 # t-208 (roles.md R17): review fix: Direct keeps a standing topic with more than two members
 1874 yard/src/service/console/topics.rs
 # t-208 (roles.md R17): review fix: a removed role's note is refused before the standing rewrite
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 # t-745: the quick_check guard at start: its module, its error and its two calls in main
 755 yard/src/service/mod.rs
 # t-702: grew 9815 -> 9822 lines: check_failed calls yard's own ceiling raise, and the check step puts back a raise a dead pass left, on top of the merges of main
@@ -1422,7 +1422,7 @@
 # t-208 (roles.md R17): as merged with main, the standing_topics table's store accessors
 1653 yard/src/store/mod.rs
 # t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 # t-304: after merging main, this branch's system tests sit on top of main's growth
 1751 app/src/ui_tests.rs
 # t-304: after merging main, the park cause tests sit on top of main's new tests
@@ -1451,7 +1451,7 @@
 # t-255: merge of main; set to the size after the merge (cards 1 on top of main's changes)
 3427 yard/src/service/server.rs
 # t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 # t-255: round 9 adds the 409 on a repeat press, the signed-press and repeat-press tests, the card text on a read by id and the null card members
 2450 yard/src/service/console/tests/writes.rs
 # t-448: the test of `yard react` and its refusals, beside the other post tests
@@ -1523,7 +1523,7 @@
 # t-208 (roles.md R17): as merged with main, the standing topic accessors
 1697 yard/src/store/mod.rs
 # t-208 (roles.md R17): as merged with main, the standing-topic redirect in write_post_seen
-859 yard/src/store/posts.rs
+857 yard/src/store/posts.rs
 # t-304: a channel carries whether its Hide or Show is out, so the header turns the button off and a late answer can not undo the last press
 2060 app/src/ui/channel.rs
 # t-304: the drawing helper checks a text under the System header on the part that shows, and its test beside it
@@ -2000,7 +2000,7 @@
 # t-937: POST /api/seen?in= reads its channel from the query and takes an empty body
 1854 yard/src/service/console.rs
 # t-937: a channel's read and a role's page carry the whole channel's unread count (the rule itself is in topics/channel.rs)
-1925 yard/src/service/console/topics.rs
+1915 yard/src/service/console/topics.rs
 # t-937: the fixture-shape test holds the all-threads list and a channel read apart, since only a channel read carries unread {count, oldest}; it stays beside the shape test it extends
 2808 yard/src/service/console/tests/threads.rs
 1543 yard/src/ports/job_runner/remote.rs
@@ -2241,13 +2241,24 @@
 2022 yard/src/cli/slot_run.rs
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
+# t-994: fix_ci.rerun_asked records each failed run's attempt for the flake rerun's replay
+1720 yard/src/conductor/event.rs
+# t-994: the fake reruns a run past attempt 1 only for rerun_failed_jobs, reads a landed run back, and can fail before a rerun
+1887 yard/src/ports/github/fake.rs
+# t-994: the fake can refuse one named run, for the partial-refusal test
+1905 yard/src/ports/github/fake.rs
+# t-994: the port gains failed_runs and rerun_failed_jobs for fix_ci's flake rerun
+1648 yard/src/ports/github/mod.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
 3052 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
-1721 yard/src/conductor/event.rs
+# t-994: the rerun-asked event carries the attempt each run was on
+1727 yard/src/conductor/event.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
+# t-940: grew 1551 -> 1553 lines
+1228 yard/tests/end_to_end.rs
 1224 yard/tests/end_to_end.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 1593 yard/tests/end_to_end/adoption_and_notes.rs
@@ -2261,6 +2272,9 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-1001: the Mac box's placeholder tests (a list or quote mark, a pick, a paste, a file, a send, a Direct conversation with its paste, pick and send) and the pixel check the iPhone box's tests share
+# t-1001: grew 1750 -> 1819 lines
+1819 app/src/ui/mac_box.rs
 # t-917: merge of main; the Gated literal of the console write tests names the host_check field
 2452 yard/src/service/console/tests/writes.rs
 # t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
@@ -2297,3 +2311,9 @@
 1621 yard/src/ports/github/mod.rs
 # t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
 1729 yard/src/store/mod.rs
+# t-994: the merge of main (open_prs, 1621) with t-994's failed_runs and rerun_failed_jobs leaves the port file at its merged size
+1675 yard/src/ports/github/mod.rs
+# t-994: the merge of main with the fake's refusal of one named run leaves the fake at its merged size
+1930 yard/src/ports/github/fake.rs
+# t-994: the ask's doc says an older ask's `runs` list is not read
+1729 yard/src/conductor/event.rs

@@ -1240,6 +1240,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         fix_cancel_after_secs: 60,
         fix_cancel_max_fraction: crate::config::Fraction(0.5),
         host_for_label: Default::default(),
+        mac_checks: Vec::new(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

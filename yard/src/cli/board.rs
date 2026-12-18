@@ -863,8 +863,8 @@ pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
         .map_or("-".to_string(), |ticket| ticket.to_string());
     // A renamed thread shows its title in place of the root's first line.
     let first = match &topic.stored_title {
-        Some(title) => title.as_str(),
-        None => root.body.lines().next().unwrap_or_default(),
+        Some(title) => title.clone(),
+        None => root.headline(),
     };
     format!(
         "{}\t{}\t{ticket}\t{}\t{}\t{}",
@@ -875,7 +875,7 @@ pub(super) fn open_topic_line(topic: &Topic, name: &str) -> String {
             true => "unread",
             false => "-",
         },
-        escape(first)
+        escape(&first)
     )
 }
 

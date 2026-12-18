@@ -773,7 +773,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 
 ### Headlines
 
-A post's first line is its headline: at most 140 bytes, and a post whose first line is longer is refused, writing nothing. The console shows the headline and keeps the rest behind "Show the detail".
+A post's first line is its headline: at most 140 bytes, and a role's or a lane's post whose first line is longer, or blank, is refused, writing nothing; a question's title is held to the same. The owner's posts are fitted, not refused (D-996-1): the owner's text is stored as written, with its leading blank lines dropped so the first non-blank line is the headline, and every reader of a headline (`Post::headline`: the thread list, `topics[].headline`, `posts[].headline`, quotes, notifications, search) fits it to 140 bytes the way `yardd`'s templates are, below. A long question title of the owner's is fitted the same way. The console shows the headline and keeps the rest behind "Show the detail".
 
 `yardd` cannot check that a headline is plain. The activation preamble, `briefs/activation.md`, states the rule, with one good and one bad example: a verb, and what the reader should now know or do; and in a thread the owner is subscribed to, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The preamble's lines on posting also say, in one sentence, that a body is Markdown and that a diagram, a table aligned by spaces or a command goes inside a ``` fence; `yard post --help` says the same, and `yard post` warns on a body laid out as plain text (contracts.md, Board). The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
 
