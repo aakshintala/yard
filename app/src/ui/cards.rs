@@ -30,11 +30,11 @@ const INPUT: usize = 2000;
 const SHOWN: usize = 4;
 
 /// The narrowest a permission card's command is laid out in, in points (D-788-10): the smallest
-/// supported iPhone screen (320) less the thread's padding (2 x 16), the card's (2 x 12) and the
-/// command box's (2 x 8). Whether a command passes [`SHOWN`] lines is judged at this width, so a
+/// supported iPhone screen (320) less the thread's padding (2 x 16), a post's side column and gap
+/// (28 + 10), the card's padding (2 x 12) and the command box's (2 x 8). Whether a command passes [`SHOWN`] lines is judged at this width, so a
 /// command that might wrap past them always offers "Show all"; a wider column may offer it for a
 /// command that would have fit (measuring the real layout is t-1019).
-const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - 2.0 * 12.0 - 2.0 * 8.0;
+const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - (28.0 + 10.0) - 2.0 * 12.0 - 2.0 * 8.0;
 
 /// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face,
 /// as the text system lays it out: its own glyph widths, so full-width and fallback glyphs count
@@ -1862,6 +1862,26 @@ mod tests {
         };
         assert!(shows_all("i ".repeat(n)));
         assert!(!shows_all("i ".repeat(10)));
+    }
+
+    #[test]
+    fn a_command_wrapping_past_four_lines_in_the_320_point_post_column_offers_show_all() {
+        // The command's real width on the smallest phone is no narrower than what is judged.
+        let fake = Arc::new(Fake::console());
+        permission_with(&fake, "waiting", "cargo test");
+        let rt = opened(&fake, (320.0, 2400.0), 10);
+        let width = rect(&rt, "input-19")[2];
+        assert!(width >= NARROWEST - 0.5, "{width} against {NARROWEST}");
+        // Every command that wraps past four lines at that real width offers Show all.
+        let k = Kit::neutral(false);
+        for n in 1..120 {
+            let input = "ab ".repeat(n);
+            let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
+            let (_, all) = rune::text::measure(&input, &[], k.ty.mono, Some(width));
+            if (all / one).round() as usize > SHOWN {
+                assert!(over_shown(&input, &k), "{n} words");
+            }
+        }
     }
 
     #[test]
