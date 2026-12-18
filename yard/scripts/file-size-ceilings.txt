@@ -2439,6 +2439,9 @@
 2466 app/src/ui/cards.rs
 # t-788: the 320-point post column test for Show all
 2486 app/src/ui/cards.rs
+# t-1023: Show all is judged at the command's laid-out width, with a wide and a narrow column test
+# t-1023: grew 2522 -> 2554 lines
+2554 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
 2075 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
@@ -2490,3 +2493,5 @@
 2006 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
 1740 yard/src/store/mod.rs
+# t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
+2604 app/src/ui/cards.rs
