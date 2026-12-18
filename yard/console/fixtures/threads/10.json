@@ -368,6 +368,52 @@
   "ci_failed": null,
   "park_offer": null,
   "continued_in": [],
+  "shelf": [
+    {
+      "id": 1,
+      "kind": "file",
+      "ref": "1",
+      "title": "queue-depth.png",
+      "by": "design",
+      "at": 1796210040000,
+      "topic": 10,
+      "pinned_by": null,
+      "pinned_at": null
+    },
+    {
+      "id": 2,
+      "kind": "file",
+      "ref": "3",
+      "title": "front-door.png",
+      "by": "design",
+      "at": 1796210040000,
+      "topic": 10,
+      "pinned_by": null,
+      "pinned_at": null
+    },
+    {
+      "id": 3,
+      "kind": "file",
+      "ref": "4",
+      "title": "rollout-plan.pdf",
+      "by": "design",
+      "at": 1796210040000,
+      "topic": 10,
+      "pinned_by": null,
+      "pinned_at": null
+    },
+    {
+      "id": 4,
+      "kind": "file",
+      "ref": "2",
+      "title": "timeline.html",
+      "by": "owner",
+      "at": 1796210460000,
+      "topic": 10,
+      "pinned_by": null,
+      "pinned_at": null
+    }
+  ],
   "refs": [],
   "reading": [],
   "root_text": "Touch ID needed for every decision I send is ridiculous. What's the threat model?",

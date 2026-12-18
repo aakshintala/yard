@@ -102,6 +102,8 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod shelf;
+pub use shelf::{ShelfItem, ShelfKind};
 mod severity;
 mod supersede;
 #[cfg(test)]
