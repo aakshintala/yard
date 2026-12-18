@@ -2187,7 +2187,7 @@
 # t-917: merge of main; the Gated literal of the console write tests names the host_check field
 2452 yard/src/service/console/tests/writes.rs
 # t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
-1555 yard/tests/end_to_end.rs
+1226 yard/tests/end_to_end.rs
 # t-917: merge of main; each Conductor literal names the others field
 1595 yard/tests/end_to_end/adoption_and_notes.rs
 # t-917: the host check's scratch checkout is a Git port call, so the fake records it
