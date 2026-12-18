@@ -1434,11 +1434,11 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
     // An owed thread goes to its home, the channel, with the thread beside it (D-1004-1).
-    let start = std::time::Instant::now();
-    while has(&rt, "needs") {
-        assert!(start.elapsed().as_secs() < 10, "the thread never went home");
+    for _ in 0..600 {
+        if !has(&rt, "needs") {
+            break;
+        }
         rt.frame(1.0 / 60.0);
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
     assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert_eq!(rect(&rt, "rail")[2], 440.0);

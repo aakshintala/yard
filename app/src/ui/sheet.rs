@@ -116,7 +116,9 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
             for t in topics {
                 let (origin, id, title) = (s.origin.clone(), t.id, t.title.clone());
                 let open = move |st: &mut State| {
-                    super::thread::open(st, origin.clone(), id, title.clone());
+                    super::places::route(st, id, |st| {
+                        super::thread::open(st, origin.clone(), id, title.clone());
+                    });
                 };
                 out = out.child(
                     home::press_row(format!("sheet-thread-{}", t.id), t.title.clone(), open)

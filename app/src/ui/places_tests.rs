@@ -179,22 +179,16 @@ fn long(id: u64, n: u64) -> String {
     .to_string()
 }
 
-/// Frames until `done` holds of the runtime, or fails after ten seconds.
+/// Frames until `done` holds of the runtime, for at most 600 frames: layout and scrolling are
+/// driven by frames, not by the clock.
 fn wait(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&Runtime<State>) -> bool) {
-    let start = std::time::Instant::now();
-    loop {
+    for _ in 0..600 {
         rt.frame(1.0 / 60.0);
         if done(rt) {
             return;
         }
-        assert!(
-            start.elapsed() < std::time::Duration::from_secs(10),
-            "never settled: {what} {:?} {:?}",
-            rt.scroll_offset_f64("thread-posts"),
-            rt.scroll_max_f64("thread-posts")
-        );
-        std::thread::sleep(std::time::Duration::from_millis(5));
     }
+    panic!("never settled: {what}");
 }
 
 #[test]
@@ -307,6 +301,58 @@ fn a_thread_kept_under_search_comes_back_after_going_home_and_choosing_the_place
     rt.update(|st, _| home::go_home(st));
     rt.frame(1.0 / 60.0);
     assert_eq!(open(&mut rt), None);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+}
+
+#[test]
+fn a_ticket_page_keeps_the_thread_for_its_place_when_another_place_is_picked() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| super::ticket::open(st, "t-1".into()));
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, _| channel::open(st, Place::Role("coordinator".into())));
+    until(&mut rt, channel_ready);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+}
+
+#[test]
+fn a_thread_swapped_in_from_another_list_does_not_follow_to_its_home() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-eval");
+    let eval = first_row(&mut rt);
+    go(&mut rt, "channel-general");
+    open_first(&mut rt);
+    rt.update(move |st, _| {
+        let origin = st.kept().unwrap();
+        thread::open(st, origin, eval, "Title".into());
+    });
+    until(&mut rt, thread_ready(eval));
+    go(&mut rt, "channel-eval");
+    assert_eq!(
+        open(&mut rt),
+        None,
+        "a move closes the thread, whatever its home"
+    );
+}
+
+#[test]
+fn leaving_for_another_place_before_a_routed_thread_is_read_keeps_the_place_thread() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-eval");
+    let routed = first_row(&mut rt);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(move |st, _| {
+        let origin = st.kept().unwrap();
+        super::places::route(st, routed, |st| {
+            thread::open(st, origin, routed, "T".into())
+        });
+        channel::open(st, Place::Role("coordinator".into()));
+    });
+    until(&mut rt, channel_ready);
     go(&mut rt, "channel-general");
     until(&mut rt, thread_ready(id));
 }

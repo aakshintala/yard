@@ -114,15 +114,22 @@ pub(super) fn stash(st: &mut State) {
             || Spot::of(s).is_some_and(|p| p.key() == here.key())
     });
     let open = open_thread(st);
+    // A routed thread not read yet has no home to be kept for: it is dropped, and the thread the
+    // place kept before the route stays.
+    let pending = open.is_some_and(
+        |id| matches!(st.screen(id), Screen::Thread(t) if st.places.homing == Some(t.uid())),
+    );
+    if pending {
+        st.places.homing = None;
+    }
     drop(st.nav.pop_to_root());
     st.nav.settle();
-    if !shown {
-        st.prune();
-        return;
-    }
-    match open.and_then(|id| take(st, id)) {
-        Some(screen) => drop(st.places.kept.insert(here.key(), screen)),
-        None => drop(st.places.kept.remove(&here.key())),
+    // With no thread open, what the place kept stays: a page over it (a ticket's) held it.
+    if shown
+        && !pending
+        && let Some(screen) = open.and_then(|id| take(st, id))
+    {
+        drop(st.places.kept.insert(here.key(), screen));
     }
     st.prune();
 }
@@ -143,15 +150,6 @@ pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
     let here = st.places.here.clone();
     if here.as_ref().is_some_and(|h| h.key() == to.key()) {
         return false;
-    }
-    // A move to the open thread's own home takes it along (D-1004-1).
-    if st.places.carry.is_none()
-        && wide(st)
-        && let Some(id) = open_thread(st)
-        && let Screen::Thread(t) = st.screen(id)
-        && thread::keep::home(t).is_some_and(|p| Spot::Channel(p).key() == to.key())
-    {
-        st.places.carry = Some(id);
     }
     if st.places.carry.is_none() {
         stash(st);
