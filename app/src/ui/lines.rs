@@ -93,12 +93,19 @@ fn plain_mark(line: &str) -> Option<(usize, usize, String)> {
     let (len, next) = if digits > 0 && rest[digits..].starts_with(". ") {
         let n: u64 = rest[..digits].parse().ok()?;
         (digits + 2, format!("{}. ", n + 1))
-    } else if let Some(m) = ["- ", "* ", "+ ", "> "].iter().find(|m| rest.starts_with(**m)) {
+    } else if let Some(m) = ["- ", "* ", "+ ", "> "]
+        .iter()
+        .find(|m| rest.starts_with(**m))
+    {
         (2, m.to_string())
     } else {
         return None;
     };
-    Some((indent + len, indent, format!("{}{next}", " ".repeat(indent))))
+    Some((
+        indent + len,
+        indent,
+        format!("{}{next}", " ".repeat(indent)),
+    ))
 }
 
 fn replace(edit: &mut TextEdit, range: std::ops::Range<usize>, with: &str, caret: usize) {
@@ -123,7 +130,10 @@ pub fn plain_new_line(edit: &mut TextEdit) -> bool {
     if a == range.end && line[len..].trim().is_empty() {
         let (end, keep) = match indent {
             0 => (range.end, String::new()),
-            i => (range.end, format!("{}{}", " ".repeat(i - i.min(2)), &line[indent..])),
+            i => (
+                range.end,
+                format!("{}{}", " ".repeat(i - i.min(2)), &line[indent..]),
+            ),
         };
         replace(edit, range.start..end, &keep, range.start + keep.len());
         return true;

@@ -61,12 +61,9 @@ pub struct Parts {
 /// The text field as the box's state wants it: one line while not focused; while focused,
 /// growing with its text up to 40% of the screen's height. The box draws its own border.
 pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
-    let field = field
-        .plain()
-        .width(None)
-        .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
-            super::mac_box::key(st, to, ev, tx)
-        });
+    let field = field.plain().width(None).on_key_preview(
+        move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| super::mac_box::key(st, to, ev, tx),
+    );
     if device.boxed.on == Some(to) {
         field
             .auto_grow(1, 64)
