@@ -34,7 +34,7 @@ fn an_unpark_after_a_held_close_hand_push_records_its_sha() {
         .unpark_why(id, "switchyard", false, Some("pushed by hand"), || Ok(()))
         .unwrap();
     assert_eq!(row.payload["pushed"], "saved-1");
-    assert_eq!(row.payload["why"], "pushed by hand");
+    assert_eq!(row.payload["ruling"], "pushed by hand");
     let closed = crate::ports::git::closed_ref(id);
     assert_eq!(*asked.lock().unwrap(), [closed]);
 }

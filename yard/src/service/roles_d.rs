@@ -1247,7 +1247,7 @@ mod tests {
             .to_string();
         assert!(error.contains("scout was removed as a role"), "{error}");
         let error = request
-            .move_park(ticket, "scout", "admin", "to scout", || Ok(()))
+            .move_park(ticket, "scout", "admin", Some("to scout"), || Ok(()))
             .unwrap_err()
             .to_string();
         assert!(error.contains("scout was removed as a role"), "{error}");
@@ -1281,9 +1281,13 @@ mod tests {
         refused_for_scout(&request, ticket);
         // The owner is no configured role and still takes a park.
         request
-            .move_park(ticket, crate::store::OWNER, "admin", "to the owner", || {
-                Ok(())
-            })
+            .move_park(
+                ticket,
+                crate::store::OWNER,
+                "admin",
+                Some("to the owner"),
+                || Ok(()),
+            )
             .unwrap();
     }
 
@@ -1337,7 +1341,7 @@ mod tests {
             .add_commitment("scout", &trigger, "check it", 30)
             .unwrap();
         fresh
-            .move_park(ticket, "scout", "admin", "to scout", || Ok(()))
+            .move_park(ticket, "scout", "admin", Some("to scout"), || Ok(()))
             .unwrap();
         assert_eq!(fresh.parks().unwrap()[0].taker, "scout");
     }

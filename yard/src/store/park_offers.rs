@@ -227,7 +227,7 @@ mod tests {
             "{text}"
         );
         store
-            .move_park(id, OWNER, "flywheel", "no grant holder", || Ok(()))
+            .move_park(id, OWNER, "flywheel", Some("no grant holder"), || Ok(()))
             .unwrap();
         let root = store.open_park(id).unwrap().unwrap();
         assert!(root.body.contains(&lines[0]), "{}", root.body);
@@ -282,6 +282,6 @@ mod tests {
             .unwrap();
         assert_eq!(row.name, "unparked");
         assert_eq!(row.payload["pushed"], "c1");
-        assert_eq!(row.payload["why"], "pushed the workflow change by hand");
+        assert_eq!(row.payload["ruling"], "pushed the workflow change by hand");
     }
 }

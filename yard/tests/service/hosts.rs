@@ -442,7 +442,7 @@ fn a_forgotten_marked_ticket_runs_on_no_other_host_and_a_held_one_says_why_it_wa
     // judged where it would run now, the service host, and refused there.
     park(&world, a, "host_lost");
     world.store.release_claim(a, "run@far-host").unwrap();
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     let mut medians = yard::dispatcher::Medians::new();
     let admitted = yard::dispatcher::admit(
         &world.store,
@@ -516,7 +516,7 @@ fn a_held_marked_ticket_waiting_for_a_lane_says_it_is_held_for_its_host() {
     // a parks and frees far-host's one lane for b; unparked, it waits.
     park(&world, a, "job_failed");
     assert_eq!(world.tick(), [b]);
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     world.clock.advance(WAIT);
     // b's pass goes on; a's is refused for want of a lane.
     assert_eq!(world.tick(), [b]);

@@ -45,7 +45,10 @@ pub enum TicketCommand {
     /// Put a ticket at a node of its pipeline (`docs/design/pipeline.md`,
     /// "How the position is derived"): the walk starts there from now on.
     /// The remedy for a `pipeline_changed` park, which it releases. A role's,
-    /// under a decision recorded on the ticket. The merge guard still reads
+    /// under a decision recorded on the ticket. A ticket placed at a job
+    /// node (build, fix, repair) runs that node's job next, after any merge
+    /// of main owed first, even on a pushed head or with no open finding;
+    /// the job's brief carries the decision. The merge guard still reads
     /// the head: a ticket placed at the merge merges only a reviewed head
     /// with no open finding.
     Place(TicketPlaceArgs),
@@ -358,7 +361,7 @@ pub struct UnparkArgs {
     #[arg(
         long,
         value_parser = parse_text,
-        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "override", "model"]
+        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "override"]
     )]
     #[serde(default)]
     pub why: Option<String>,
@@ -688,9 +691,13 @@ pub struct SettleArgs {
     /// The findings settled, by id.
     #[arg(required = true)]
     pub findings: Vec<i64>,
-    /// The ruling.
-    #[arg(long)]
-    pub text: String,
+    /// The ruling: why the findings are settled, in one line. Recorded as
+    /// a `role` decision and stored as `ruling` on `findings.settled`. A
+    /// role must give it; the owner and admin need not. `--text` is its
+    /// older name.
+    #[arg(long, visible_alias = "text")]
+    #[serde(default, alias = "text")]
+    pub ruling: Option<String>,
 }
 
 /// `--to` as sent to yardd: a list, or from an older client one name or

@@ -1081,20 +1081,26 @@ impl Store {
     }
 
     /// `yard park move`: hand the park of a parked ticket to `to`, a role or
-    /// `owner`. Appends `park.moved` (`from`, `to`, `by`, `why`), resolves
+    /// `owner`. Appends `park.moved` (`from`, `to`, `by`, `ruling`), resolves
     /// a park thread of old naming the new taker and why, and sends `to` a
-    /// notice of the stop in no thread, in one transaction after `guard`. Refused for a ticket that is not parked.
+    /// notice of the stop in no thread, in one transaction after `guard`.
+    /// Refused for a ticket that is not parked. `ruling` is the reason
+    /// (console-api.md, "A ruling"): a role must give one, which the CLI
+    /// checks; an owner's or admin's move may give none. A record from
+    /// before t-1036 holds it as `why`.
     pub fn move_park(
         &self,
         ticket: TicketId,
         to: &str,
         by: &str,
-        why: &str,
+        ruling: Option<&str>,
         guard: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
-        if why.trim().is_empty() {
+        if ruling.is_some_and(|ruling| ruling.trim().is_empty()) {
             return Err(StoreError::BlankWhy);
         }
+        let ruling = ruling.map(str::trim);
+        let said = ruling.map_or(String::new(), |ruling| format!(": {ruling}"));
         if to != super::OWNER && !self.routing.roles.iter().any(|role| role == to) {
             return Err(StoreError::Refused {
                 ticket,
@@ -1119,24 +1125,26 @@ impl Store {
         };
         let stop = events[stop].clone();
         let reason = stop_reason(&stop.name, &stop.payload).unwrap_or_default();
-        let payload = serde_json::json!({
+        let mut payload = serde_json::json!({
             "from": root.addressee,
             "to": to,
             "by": by,
-            "why": why,
         });
+        if let Some(ruling) = ruling {
+            payload["ruling"] = serde_json::Value::String(ruling.to_string());
+        }
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
-        let text = format!("moved to {to} by {by}: {why}");
+        let text = format!("moved to {to} by {by}{said}");
         self.resolve_park_thread(Some(root.clone()), &text)?;
         let count = events
             .iter()
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
         let detail = self.park_body(&stop, &reason, count)?;
-        let detail = format!("{detail}\nmoved by {by}: {why}");
+        let detail = format!("{detail}\nmoved by {by}{said}");
         let moved = super::cards::Moved {
             by: by.to_string(),
-            why: why.to_string(),
+            why: ruling.unwrap_or_default().to_string(),
             at: self.now(),
         };
         let card = self.park_card(&stop, &reason, to, Some(&moved), detail)?;

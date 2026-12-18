@@ -1991,11 +1991,13 @@ pub fn execute_store_on(
                 ParkCommand::Move {
                     ticket,
                     to,
-                    why,
+                    ruling,
                     by,
                 },
         } => {
-            let row = store.move_park(*ticket, to, named(by)?, why, guard)?;
+            let by = named(by)?;
+            ruling_given(config, by, "park move", ruling.is_some())?;
+            let row = store.move_park(*ticket, to, by, ruling.as_deref(), guard)?;
             let text = event_line(&row);
             Output::new(row, text)
         }
@@ -2014,6 +2016,8 @@ pub fn execute_store_on(
             ..
         }) => {
             check_unpark_flags(command)?;
+            // The decision it runs under is the reason.
+            ruling_given(config, named(by)?, "unpark", decision.is_some())?;
             // yardd reads the pushed commits before it calls here; a store
             // run alone cannot, and so refuses a push recorded as run.
             let pushed = Err("only yardd reads a worktree's commits".to_string());
@@ -2030,7 +2034,9 @@ pub fn execute_store_on(
         Command::Unpark(UnparkArgs { model: Some(_), .. }) => {
             unpark_to_model(command, store, config, guard)
         }
-        Command::Unpark(UnparkArgs { .. }) => unpark_command(command, store, stdin, guard, on_base),
+        Command::Unpark(UnparkArgs { .. }) => {
+            unpark_command(command, store, config, stdin, (guard, on_base))
+        }
         Command::Diagnose {
             command: DiagnoseCommand::Again { ticket, by },
         } => {
@@ -2114,7 +2120,7 @@ pub fn execute_store_on(
             Output::new(done, text)
         }
         Command::Answer(AnswerArgs { .. }) => answer_command(command, store, config, stdin),
-        Command::Settle(_) => settle_command(command, store),
+        Command::Settle(_) => settle_command(command, store, config),
         Command::Finding { .. } => finding::finding_command(command, store),
     }
 }
