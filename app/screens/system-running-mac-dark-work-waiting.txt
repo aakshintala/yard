@@ -125,6 +125,6 @@ system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
 - "74% left" 432 762 64 12 bg=#202020 ink=#e0e0e0
 - "lasts, 70% to spare" 676 762 99 12 bg=#202020 ink=#a0a0a0
 - "resets in 3 h" 785 762 64 12 bg=#202020 ink=#a0a0a0
-- "Muse" 332 786 90 20 bg=#202020 ink=#e0e0e0
-- "88% left" 432 790 64 12 bg=#202020 ink=#e0e0e0
-- "resets Dec 14" 506 790 70 12 bg=#202020 ink=#606060
+- "Muse" 332 786 90 20 cut by the foot ink=#eff0f2ff
+- "88% left" 432 790 64 12 cut by the foot ink=#eff0f2ff
+- "resets Dec 14" 506 790 70 12 cut by the foot ink=#a2a5aaff
