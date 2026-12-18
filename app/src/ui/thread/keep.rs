@@ -1,0 +1,42 @@
+//! What a place keeps of the thread it had open (`places.rs`): the thread's home, and where its
+//! posts were scrolled when the place was left, so going back shows it where it was (app.md, On
+//! the Mac).
+
+use rune::{ScrollPos, Tx};
+
+use super::{Read, Thread, drawn};
+use crate::ui::channel::Place;
+
+/// The place the thread belongs to: its channel, the role of a Direct thread, or General. `None`
+/// until it is read.
+pub(in crate::ui) fn home(t: &Thread) -> Option<Place> {
+    match &t.read {
+        Read::Ready(thread) => Some(super::bar::place(t, thread).1),
+        _ => None,
+    }
+}
+
+/// Where the posts were scrolled up to when the owner had left the foot, read before the thread
+/// is drawn again; at the foot it opens at the foot, as it sticks there. Forgets the place it
+/// was laid out at, so [`restore`] waits for the next layout.
+pub(in crate::ui) fn rewind(t: &Thread) -> Option<f32> {
+    let (at, _) = t.scroll.get();
+    t.scroll.set((ScrollPos::default(), 0));
+    t.away.then_some(at.offset[1])
+}
+
+/// Scrolls the posts to `y` once they are laid out with the read; returns whether it did.
+pub(in crate::ui) fn restore(t: &Thread, y: f32, tx: &mut Tx) -> bool {
+    let laid = t.scroll.get().1;
+    if laid == 0 || laid != drawn(t) {
+        return false;
+    }
+    tx.scroll_to_instant("thread-posts", 0.0, y);
+    true
+}
+
+/// Whether the owner has scrolled up from the foot.
+#[cfg(test)]
+pub(in crate::ui) fn is_away(t: &Thread) -> bool {
+    t.away
+}

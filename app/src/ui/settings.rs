@@ -58,18 +58,20 @@ pub fn open(st: &mut State) {
     load(st);
 }
 
-/// The Mac's "Settings…" on Command-comma. From 900 points an open thread is kept, not drawn
-/// while Settings shows, and back when another place is picked (console-api.md, Moving
-/// about), as System keeps it. Below 900 it would be the only screen, so it is closed.
+/// The Mac's "Settings…" on Command-comma. An open thread is kept, not closed (app.md, On the
+/// Mac): from 900 points it is not drawn while Settings shows, and is back when another place
+/// is picked (console-api.md, Moving about), as System keeps it. Below 900 it would be the only
+/// screen, so Settings opens over it and Back returns to it.
 pub fn open_from_menu(st: &mut State, _: &mut Tx) {
-    let place = st.open().filter(|s| !super::thread(s)).last();
-    if matches!(place, Some(Screen::Settings(_))) {
+    if st.open().any(|s| matches!(s, Screen::Settings(_))) {
         return;
     }
     if st.width.get() >= super::WIDE {
         open(st);
     } else {
-        super::bar::leave(st, open);
+        let origin = st.kept().unwrap_or_default();
+        super::push(st, Screen::Settings(Settings { read: None, app_off: None, origin }));
+        load(st);
     }
 }
 
@@ -1453,6 +1455,11 @@ pub(super) mod tests {
                 st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some()))
             });
             assert!(has(&rt, "settings") && !has(&rt, "thread"), "{size:?}");
+            // Settings opens over the window: the thread stays open (app.md, On the Mac).
+            assert!(
+                crate::ui_tests::read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Thread(_)))),
+                "{size:?}"
+            );
         }
     }
 
@@ -1476,11 +1483,12 @@ pub(super) mod tests {
             // Settings fills the main column; the thread is not drawn, but kept.
             assert!(has(&rt, "settings") && !has(&rt, "rail"), "{how}");
             assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 10)));
-            // Picking another place on the left draws it again beside that place.
+            // Picking another place closes the thread: it belongs to the place it was beside
+            // (D-1004-1).
             rt.update(|st, _| super::super::home::open_needs(st));
             rt.frame(1.0 / 60.0);
-            assert!(has(&rt, "rail") && !has(&rt, "settings"), "{how}");
-            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 10)));
+            assert!(!has(&rt, "rail") && !has(&rt, "settings"), "{how}");
+            assert!(read(&mut rt, |st| !matches!(st.top(), Screen::Thread(_))));
         }
     }
 

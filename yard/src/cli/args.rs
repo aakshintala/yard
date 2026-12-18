@@ -879,6 +879,19 @@ pub enum CharterCommand {
 #[derive(Debug, Clone, Subcommand, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TopicCommand {
+    /// List the threads between roles: those the owner is not subscribed to
+    /// that hold a post by a role, by latest post, newest first, 50 to a page
+    /// (console-api.md, `GET /api/topics`, `between=roles`). One line per
+    /// thread: root id, latest post id, the roles who wrote in it, the title;
+    /// then `next_before: <id>`, or `next_before: -` at the end.
+    List {
+        /// Which threads: `roles`, the only value for now.
+        #[arg(long, value_parser = ["roles"])]
+        between: String,
+        /// The page below this post id: a page's `next_before`.
+        #[arg(long)]
+        before: Option<i64>,
+    },
     /// Set the piece of work or stream of the topic a post is in, and write
     /// an event in it naming who placed it. The triage role places any
     /// thread; any role places one out of a stream.
