@@ -44,7 +44,7 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 - "Inbox" 316 36 357 21 bg=#e0e0e0 ink=#202020
-inbox-count "4 need you, 3 unread" 316 57 357 12 bg=#e0e0e0 ink=#606060
+inbox-count "5 need you, 3 unread" 316 57 357 12 bg=#e0e0e0 ink=#606060
 needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 76 460 28 bg=#e0e0e0 ink=#808080

@@ -286,9 +286,9 @@ fn reread(st: &mut State) {
                 let count = super::mac::count(&lists.nav);
                 if let Some(n) = &lists.needs {
                     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-                    let unread = lists.unread.clone().unwrap_or_default();
+                    let unread = lists.unread.clone();
                     home.read = Read::Ready(lists);
-                    needs::land(st, &owed, &unread, &nav);
+                    needs::land(st, &owed, unread.as_deref(), &nav);
                 } else {
                     home.read = Read::Ready(lists);
                 }
@@ -572,8 +572,8 @@ pub(crate) fn open_needs(st: &mut State) {
         return refresh(st);
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());
-    let unread = lists.unread.clone().unwrap_or_default();
-    let screen = needs::Needs::new(owed, nav).with_unread(unread);
+    let mut screen = needs::Needs::new(owed, nav);
+    screen.unread = lists.unread.clone();
     super::open_place(st, Screen::Needs(screen));
 }
 

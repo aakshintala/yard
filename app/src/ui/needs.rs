@@ -31,7 +31,8 @@ const REVEAL: f32 = 40.0;
 pub struct Needs {
     pub owed: Vec<Owed>,
     /// `GET /api/inbox`'s unread threads, as Home last read them.
-    pub unread: Vec<Unread>,
+    /// `None` while no read of it has landed: unknown, not empty.
+    pub unread: Option<Vec<Unread>>,
     /// The nav read with them: the marks and the channels' names.
     nav: Nav,
     /// Its swipe, Select and their writes.
@@ -43,14 +44,14 @@ impl Needs {
         let dismiss = Dismissing::default();
         Needs {
             owed,
-            unread: Vec::new(),
+            unread: None,
             nav,
             dismiss,
         }
     }
 
     pub fn with_unread(mut self, unread: Vec<Unread>) -> Needs {
-        self.unread = unread;
+        self.unread = Some(unread);
         self
     }
 }
@@ -107,7 +108,7 @@ pub(super) fn sync(st: &mut State) {
 }
 
 /// Home's read has landed: an open Needs you list shows it, and forgets the rows that left.
-pub(super) fn land(st: &mut State, owed: &[Owed], unread: &[Unread], nav: &Nav) {
+pub(super) fn land(st: &mut State, owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav) {
     let held = |id: &u64| owed.iter().any(|t| t.id == *id);
     st.dismissals.left.retain(held);
     let sending = st.dismissals.sending.clone();
@@ -115,7 +116,7 @@ pub(super) fn land(st: &mut State, owed: &[Owed], unread: &[Unread], nav: &Nav) 
         let d = match s {
             Screen::Needs(n) => {
                 n.owed = owed.to_vec();
-                n.unread = unread.to_vec();
+                n.unread = unread.map(<[Unread]>::to_vec);
                 n.nav = nav.clone();
                 &mut n.dismiss
             }
@@ -580,7 +581,7 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
     )
 }
 
-fn list(owed: &[Owed], unread: &[Unread], nav: &Nav, d: &Dismissing, k: &Kit) -> El {
+fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: &Kit) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col()
@@ -602,6 +603,17 @@ fn list(owed: &[Owed], unread: &[Unread], nav: &Nav, d: &Dismissing, k: &Kit) ->
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
     rows = rows.child(heading("Unread", "inbox-unread", k));
+    let Some(unread) = unread else {
+        // No read of it has landed: not "All read.", which would claim what is not known.
+        return finish(rows.child(
+            text("Unread could not be read.")
+                .font(k.ty.ui)
+                .color(k.c.text_muted)
+                .key("unread-unknown")
+                .px(16.0)
+                .py(8.0),
+        ));
+    };
     let unread = others(owed, unread);
     if unread.is_empty() {
         rows = rows.child(
@@ -613,7 +625,10 @@ fn list(owed: &[Owed], unread: &[Unread], nav: &Nav, d: &Dismissing, k: &Kit) ->
                 .py(8.0),
         );
     }
-    rows = rows.children(unread.into_iter().map(|u| unread_entry(u, k)));
+    finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))))
+}
+
+fn finish(rows: El) -> El {
     col()
         .key("needs-list")
         .w_full()
@@ -698,16 +713,22 @@ pub(super) fn phone_bar(st: &State, k: &Kit) -> Option<El> {
 
 /// Inbox's count: "<n> need you, <m> unread", where `n` is every entry Needs you draws and `m`
 /// the unread threads not among them.
-fn counted(owed: &[Owed], unread: &[Unread], nav: &Nav, d: &Dismissing) -> String {
-    let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize;
-    let unread = others(owed, unread).len();
-    format!("{needs} need you, {unread} unread")
+fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) -> String {
+    let listed = owed.len() + nav.pending_answers as usize;
+    // What the nav counts beyond the rows listed (it also counts what else is owed) still needs
+    // the owner.
+    let beyond = (nav.needs_you as usize).saturating_sub(listed);
+    let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
+    match unread {
+        Some(u) => format!("{needs} need you, {} unread", others(owed, u).len()),
+        None => format!("{needs} need you"),
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn screen(
     owed: &[Owed],
-    unread: &[Unread],
+    unread: Option<&[Unread]>,
     nav: &Nav,
     d: &Dismissing,
     k: &Kit,
@@ -768,7 +789,7 @@ fn screen(
 
 pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
-    screen(&n.owed, &n.unread, &n.nav, &n.dismiss, k, back, wide)
+    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide)
 }
 
 /// The main column on the Mac before a place is picked: Needs you, from Home's read.
@@ -776,7 +797,7 @@ pub fn view_home(home: &Home, k: &Kit) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {
-                let unread = lists.unread.as_deref().unwrap_or_default();
+                let unread = lists.unread.as_deref();
                 screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true)
             }
             None => col()
