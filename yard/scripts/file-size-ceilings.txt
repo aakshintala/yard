@@ -2135,7 +2135,7 @@
 # t-949: grew 2025 -> 2100 lines
 2100 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
-1623 app/src/ui/rich.rs
+1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
 2323 yard/src/cli/tests/tickets.rs
 # t-914 adopt from another clone
@@ -2254,6 +2254,8 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-1000: the reply box tests for ending a list or quote with the new-line key and Backspace (the rules are in lines.rs); the iPhone keys (phone_key) join it
+1561 app/src/ui/mac_box.rs
 # t-1003: a failed copy of a job's files asks the worker for its list again
 1571 yard/src/ports/job_runner/remote.rs
 # t-1003: the ask again takes only a list that dropped files, and keeps what finished said
