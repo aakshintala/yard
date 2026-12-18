@@ -2524,3 +2524,11 @@
 1758 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
+# t-943 Rune pin move: the prefs bridge calls and the helpers that tap what the screen shows
+2671 app/src/ui/cards.rs
+# t-943 Rune pin move
+2307 app/src/ui/channel.rs
+# t-943 Rune pin move
+1524 app/src/ui/settings.rs
+# t-943 Rune pin move: tests tap and read what the screen shows
+2233 app/src/ui_tests.rs

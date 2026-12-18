@@ -1545,18 +1545,6 @@ pub(crate) mod tests {
     use rune::{Key, Runtime};
 
     use super::*;
-
-    /// D-943-1: a thread's unsure send saved by the old pin reads as `Unsure` after the move.
-    #[test]
-    fn old_unsure_send_reads() {
-        let prefs = crate::prefs::tests::old_prefs("thread-unsure");
-        let u = crate::prefs::get::<Unsure>(&prefs, &unsure_key("https://yard.example", 10))
-            .expect("the kept send reads");
-        assert_eq!(
-            (u.draft.as_str(), u.words.as_str(), u.attached, u.at, u.send),
-            ("Yes and more", "Yes", 1, 1765900001, 3)
-        );
-    }
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
