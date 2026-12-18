@@ -194,7 +194,7 @@ Decisions made while building:
 - A change with no changed path selects no tests, only the fixed parts. A base run on main would otherwise run the whole suite.
 - The choice is per top-level module of `src/`, the unit the 26-PR count above used.
 - The check runs `cargo test`, not nextest, so `check_tests` and the libtest `failed_test_pattern` read it as before. Section 5's split moves it to nextest.
-- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration clashes, hermetic lint) and `file-size.sh`. The one source-scan test left, the migration-version test in `store/migration_checks.rs`, is removed: `migration_clashes` reads the same list and refuses the same clashes.
+- The source scans run as scripts, before the build, in every local check and in `merge_check`: `repo-checks.sh` (migration names, hermetic lint) and `file-size.sh`. The migration-version test in `store/migration_checks.rs` and the version check that replaced it are gone: a new migration carries its ticket in its name, so two never clash (contracts.md, Migrations; DECISION-migname-1). `migration_names` refuses a migration not on main without its ticket.
 - A `src/<module>` that does not exist, or has no `cfg(test)` and no `tests/<module>.rs`, selects every test, since a filter on it could run none.
 - The check's receipt keys on the head's commit and the base, as well as its tree (pipeline.md section 5). A `command` node and `merge_check` key on the tree.
 - The base is `Git::merge_base`, the commit where the head left `origin/<main>` as the clone last fetched it. It joins the receipt's command hash as `base=<sha>` for the `check` node only. A `command` node and `merge_check` diff nothing, so their keys are unchanged.

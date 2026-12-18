@@ -8,8 +8,8 @@
 # Usage, from the repo root (the dir holding yard/):
 #   sh yard/scripts/repo-checks.sh [<check>...]
 # Each check named runs, default all, in this order:
-#   merge-check  no two migrations at one version (`migration_clashes`, below),
-#                then scripts/merge-check.sh's clippy on the merged tree when
+#   merge-check  each migration not on main carries its ticket
+#                (`migration_names`, below), then scripts/merge-check.sh's clippy on the merged tree when
 #                main has moved (its header has the rule; CARGO names its cargo)
 #   leak-scan    `leak_scan`, below, on harness/tests/streams
 #   deploy       the systemd units and deploy/INSTALL.md say what yardd and
@@ -29,9 +29,9 @@
 # It prints each failure as `<file>:<line>: <what>`, then each check's result
 # and time, and exits 1 naming the checks that failed (2 on a usage error).
 #
-# `leak_scan` and `migration_clashes` are functions here, which
-# harness/scripts/leak-scan.sh and scripts/merge-check.sh source (with
-# REPO_CHECKS_LIB set, which stops this file after the functions) to run alone.
+# `leak_scan` and `migration_names` are functions here. harness/scripts/
+# leak-scan.sh sources this file for `leak_scan` (with REPO_CHECKS_LIB set,
+# which stops this file after the functions) to run it alone.
 #
 # The files are listed once (git's tracked and untracked-not-ignored files,
 # less those deleted; outside a clone, every file but target/ and .git/), and
@@ -121,59 +121,24 @@ leak_scan() {
   return "$leak_status"
 }
 
-# Two migrations at one version fail, unless a group in SHARED_VERSIONS (in
-# the checks file) lists exactly their slugs: two branches that each add one
-# pass their own CI, and only the merged tree shows the clash (t-398).
-# `migration_clashes <dir> <checks file> <names>`: <dir> is where the
-# migrations are, as shown in the failure; <names> a file naming the
-# migration files, one per line, from the caller's list. The block of the
-# checks file is read in order, its quoted strings and its `&[` and `]`,
-# past its first line (the type and the outer `&[`): the version, then the
-# slugs between `&[` and `]`, then the reason, skipped. One sed, one grep, one
-# awk. Prints each clash and its files; returns 1 on one.
-migration_clashes() {
-  clash_dir=$1
-  clash_names=$3
-  {
-    sed -n '/^const SHARED_VERSIONS/,/^];/p' "$2" | sed 1d | grep -o '"[^"]*"\|&\[\|\]' | sed 's/^/L /'
-    sed 's/^/N /' "$clash_names"
-  } | awk -v dir="$clash_dir" '
-    function key(v, slugs,    n, a, i, j, t, k) {
-      n = split(slugs, a, " ")
-      for (i = 1; i <= n; i++) for (j = i + 1; j <= n; j++) if (a[j] < a[i]) { t = a[i]; a[i] = a[j]; a[j] = t }
-      k = v
-      for (i = 1; i <= n; i++) k = k " " a[i]
-      return k
+# A new dated migration carries its ticket: `<YYYYMMDDHHMM>_t<N>_<slug>.sql`
+# (contracts.md, Migrations; DECISION-migname-1). Names are unique in the
+# directory, so two branches that add one at the same minute no longer clash:
+# they sort by ticket. A name already on main keeps its form, ticket or none.
+# `migration_names <dir> <names> <main names>`: <dir> is where the migrations
+# are, as shown in the failure; <names> and <main names> files naming the
+# migration files of the tree and of main, one per line. A name that does not
+# start with twelve digits and `_` is no dated migration and is not read.
+# Prints each refused file as `<file>:1: <what>`; returns 1 on one.
+migration_names() {
+  awk -v dir="$1" '
+    FILENAME == main { on_main[$0] = 1; next }
+    /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_/ && !($0 in on_main) && !/^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]_t[0-9]+_[a-z0-9_]+\.sql$/ {
+      print dir "/" $0 ":1: a new migration is named <YYYYMMDDHHMM>_t<N>_<slug>.sql, N its ticket (contracts.md, Migrations)"
+      failed = 1
     }
-    $1 == "L" {
-      tok = substr($0, 3)
-      if (tok == "&[") { inside = 1; slugs = ""; next }
-      if (tok == "]") {
-        if (inside && version != "") listed[key(version, slugs)] = 1
-        inside = 0; version = ""; next
-      }
-      text = substr(tok, 2, length(tok) - 2)
-      if (inside) { slugs = slugs " " text; next }
-      if (text ~ /^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]$/) version = text
-      next
-    }
-    $1 == "N" {
-      f = substr($0, 3)
-      v = f; sub(/_.*/, "", v)
-      slug = f; sub(/^[^_]*_/, "", slug); sub(/\.sql$/, "", slug)
-      files[v] = files[v] "\n  " dir "/" f
-      slugs_of[v] = slugs_of[v] " " slug
-      count[v]++
-    }
-    END {
-      for (v in count) {
-        if (count[v] < 2 || key(v, slugs_of[v]) in listed) continue
-        print "migration version " v " is in more than one file:" files[v]
-        failed = 1
-      }
-      exit failed
-    }
-  '
+    END { exit failed }
+  ' main="$3" "$3" "$2"
 }
 
 # A script that sources this file for the functions above sets REPO_CHECKS_LIB.
@@ -422,13 +387,18 @@ check_merge_check() {
     echo "yard/src/store/migrations:1: no migrations"
     return 1
   fi
-  if ! migration_clashes yard/src/store/migrations yard/src/store/migration_checks.rs "$scratch/migrations"; then
-    echo "Rename the newer migration to a version after every migration on the base branch:"
-    echo "the UTC time it is written, as YYYYMMDDHHMM (contracts.md, Migrations)."
-    return 1
+  # Which names main holds: origin/main's. Outside a clone, or with no
+  # origin/main, there is no main to tell a new name from, and no name check.
+  if [ -e .git ] && git rev-parse -q --verify 'refs/remotes/origin/main^{tree}' >/dev/null; then
+    git ls-tree --name-only refs/remotes/origin/main -- yard/src/store/migrations/ |
+      sed 's|.*/||' >"$scratch/main-migrations"
+    migration_names yard/src/store/migrations "$scratch/migrations" "$scratch/main-migrations" ||
+      return 1
+    echo "repo-checks.sh: every migration not on main carries its ticket"
+  else
+    echo "repo-checks.sh: no origin/main, so no migration name check"
   fi
-  echo "merge-check.sh: no two migrations share a version outside SHARED_VERSIONS"
-  MERGE_CHECK_VERSIONS_DONE=1 sh yard/scripts/merge-check.sh yard
+  sh yard/scripts/merge-check.sh yard
 }
 
 check_leak_scan() {

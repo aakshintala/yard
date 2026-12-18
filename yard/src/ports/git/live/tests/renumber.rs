@@ -12,14 +12,11 @@ fn migrations_rule() -> Migrations {
     }
 }
 
-/// Main holds one migration and the file `merge-check.sh` reads its
-/// shared versions from; another branch then merges a migration at
+/// Main holds one migration; another branch then merges a migration at
 /// `202612111100`. The ticket's branch, made before that, adds its own
 /// at the same version, read by `src/store/search.rs`, and merges main.
 fn two_branches_at_one_version() -> (Sandbox, Worktree, CommitSha, CommitSha) {
     let sandbox = Sandbox::new();
-    let checks = "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n";
-    sandbox.push_to_main("checks", "src/store/migration_checks.rs", checks);
     let base = format!("{MIGRATIONS}/202612111000_base.sql");
     sandbox.push_to_main("base", &base, "CREATE TABLE base (id INTEGER);\n");
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
@@ -70,8 +67,6 @@ fn clippy_runs(sandbox: &Sandbox) -> Vec<String> {
 #[test]
 fn the_merge_check_skips_the_clippy_recheck_when_main_has_not_moved() {
     let sandbox = Sandbox::new();
-    let checks = "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n";
-    sandbox.push_to_main("checks", "src/store/migration_checks.rs", checks);
     let base = format!("{MIGRATIONS}/202612111000_base.sql");
     sandbox.push_to_main("base", &base, "CREATE TABLE base (id INTEGER);\n");
     let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
@@ -102,11 +97,6 @@ fn a_merge_of_main_renumbers_the_branchs_migration_that_shares_mains_version() {
     let (sandbox, worktree, mine, merged) = two_branches_at_one_version();
     let path = &worktree.path;
     let main = CommitSha(sandbox.remote_head("main"));
-    let clash = merge_check(&sandbox, path);
-    assert!(
-        !clash.status.success(),
-        "the clash shows before the renumber"
-    );
 
     let done = sandbox
         .git

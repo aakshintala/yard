@@ -1,8 +1,9 @@
 //! Checks on the migrations as a set: that none loses a column or a row it
-//! was not meant to, and that no two share a version. Git shows no conflict
-//! when two branches each add a migration, so these catch what a merge hides:
-//! a table rebuild written before another branch added a column to the table,
-//! and two files that took the same version.
+//! was not meant to. Git shows no conflict when two branches each add a
+//! migration, so this catches what a merge hides: a table rebuild written
+//! before another branch added a column to the table. Two migrations may
+//! share a time: names carry their ticket, so they never clash
+//! (contracts.md, Migrations).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -55,62 +56,6 @@ const MEMBERS: &str = "a thread's members became its subscribers, muted ones dro
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[];
-
-/// The versions that two or more migrations already share:
-/// `(version, slugs, why it is harmless)`. Each group touches different
-/// tables or adds different columns, so either order gives the same schema.
-/// This list never grows: a new migration takes a version no other has. A
-/// squash empties it with the migrations it lists.
-const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
-    // Empty since the squash into `0000_baseline` (t-603).
-];
-
-// That no two migrations share a version but the listed ones is checked by
-// `migration_clashes` in scripts/repo-checks.sh (ci-throughput.md section 4),
-// before the build, locally and in CI; `shared_versions` is tested below.
-
-#[test]
-fn a_new_shared_version_fails() {
-    let migrations: &[(&str, &str)] = &[
-        ("202612032000_action_posts", ""),
-        ("202612032000_other", ""),
-        ("202612031900_job_tier", ""),
-        ("202612031900_topic_members", ""),
-        ("202612031900_third", ""),
-    ];
-    assert_eq!(
-        shared_versions(migrations),
-        [
-            "202612031900 is shared by job_tier, topic_members, third: rename the newer to a version after every migration on main",
-            "202612032000 is shared by action_posts, other: rename the newer to a version after every migration on main",
-        ]
-    );
-}
-
-/// Each version more than one of `migrations` has, unless listed with
-/// exactly those slugs in [`SHARED_VERSIONS`].
-fn shared_versions(migrations: &[(&str, &str)]) -> Vec<String> {
-    let mut by_version: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-    for (name, _) in migrations {
-        let (version, slug) = name.split_once('_').unwrap();
-        by_version.entry(version).or_default().push(slug);
-    }
-    by_version
-        .into_iter()
-        .filter(|(version, slugs)| {
-            slugs.len() > 1
-                && !SHARED_VERSIONS
-                    .iter()
-                    .any(|(listed, listed_slugs, _)| listed == version && listed_slugs == slugs)
-        })
-        .map(|(version, slugs)| {
-            format!(
-                "{version} is shared by {}: rename the newer to a version after every migration on main",
-                slugs.join(", ")
-            )
-        })
-        .collect()
-}
 
 /// Per table: its columns, its row count, the columns that name a row, and
 /// for each row (by those columns' values) the columns that hold a value.

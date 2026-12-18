@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut out = String::from("&[\n");
     for name in &names {
         if !well_named(name) {
-            return Err(format!("migration {name}.sql: name it <YYYYMMDDHHMM>_<slug>.sql").into());
+            return Err(format!("migration {name}.sql: name it <YYYYMMDDHHMM>_t<N>_<slug>.sql").into());
         }
         let path = dir.join(format!("{name}.sql"));
         writeln!(

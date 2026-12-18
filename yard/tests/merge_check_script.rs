@@ -1,119 +1,16 @@
-//! `scripts/merge-check.sh`, yard's repo's `merge_check`: it fails, naming
-//! both files, when two migrations share a version outside SHARED_VERSIONS,
-//! and, when main has moved past the PR head, when clippy fails on the merge
-//! with main and passes on main (DECISION-mergerecheck-1).
+//! `scripts/merge-check.sh`, yard's repo's `merge_check`: when main has moved
+//! past the PR head, it fails when clippy fails on the merge with main and
+//! passes on main (DECISION-mergerecheck-1).
 
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
 
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Output;
 
 const CRATE: &str = env!("CARGO_MANIFEST_DIR");
-
-fn script(crate_dir: &Path) -> Output {
-    // A cargo that passes: this tree's own clippy is CI's to run.
-    hermetic::command("sh")
-        .arg(Path::new(CRATE).join("scripts/merge-check.sh"))
-        .arg(crate_dir)
-        .env("CARGO", "true")
-        .output()
-        .unwrap()
-}
-
-/// A crate dir under the temp dir holding the real `migration_checks.rs`
-/// and an empty migration file for each of `names`. Removed on drop.
-struct Crate(PathBuf);
-
-impl Crate {
-    fn with(name: &str, names: &[&str]) -> Crate {
-        let root = hermetic::temp_path(&format!("merge-check-{name}"));
-        let _ = std::fs::remove_dir_all(&root);
-        let migrations = root.join("src/store/migrations");
-        std::fs::create_dir_all(&migrations).unwrap();
-        std::fs::copy(
-            Path::new(CRATE).join("src/store/migration_checks.rs"),
-            root.join("src/store/migration_checks.rs"),
-        )
-        .unwrap();
-        for name in names {
-            std::fs::write(migrations.join(format!("{name}.sql")), "").unwrap();
-        }
-        Crate(root)
-    }
-}
-
-impl Drop for Crate {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-#[test]
-fn the_migrations_in_this_tree_pass() {
-    let output = script(Path::new(CRATE));
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(output.status.success(), "{text}");
-}
-
-#[test]
-fn two_files_with_one_version_fail_naming_both() {
-    let tree = Crate::with(
-        "clash",
-        &[
-            "0001_tickets",
-            "202612071600_role_alerts",
-            "202612071600_ticket_waits",
-            "202612071601_search",
-        ],
-    );
-
-    let output = script(&tree.0);
-
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("202612071600_role_alerts.sql"), "{text}");
-    assert!(text.contains("202612071600_ticket_waits.sql"), "{text}");
-    assert!(!text.contains("202612071601_search.sql"), "{text}");
-}
-
-/// A `SHARED_VERSIONS` block listing one group, as `migration_checks.rs`
-/// writes it. The real list is empty since the squash (t-603).
-const LISTED_CHECKS: &str = r#"const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[
-    (
-        "202612031900",
-        &["job_tier", "topic_members"],
-        "one changes jobs, the other rebuilds posts",
-    ),
-];
-"#;
-
-/// [`Crate::with`], its `migration_checks.rs` listing [`LISTED_CHECKS`].
-fn listed_crate(name: &str, names: &[&str]) -> Crate {
-    let tree = Crate::with(name, names);
-    std::fs::write(tree.0.join("src/store/migration_checks.rs"), LISTED_CHECKS).unwrap();
-    tree
-}
-
-#[test]
-fn a_listed_shared_version_passes_and_a_third_file_at_it_fails() {
-    let listed = ["202612031900_job_tier", "202612031900_topic_members"];
-    let tree = listed_crate("listed", &listed);
-    let output = script(&tree.0);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-
-    let tree = listed_crate("third", &[listed[0], listed[1], "202612031900_third"]);
-    let output = script(&tree.0);
-    assert_eq!(output.status.code(), Some(1));
-    let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("202612031900_third.sql"), "{text}");
-}
 
 /// A cargo whose clippy logs where it ran to `$CLIPPY_LOG` and fails when
 /// the tree holds `broken`, or both `half1` and `half2`: two changes that
@@ -138,8 +35,7 @@ if [ -e broken ] || { [ -e half1 ] && [ -e half2 ]; }; then
 fi
 "#;
 
-/// A clone whose `yard/` crate holds the real `migration_checks.rs`, an
-/// `app/` crate, and an `origin/main`, with a fake cargo beside it.
+/// A clone whose `yard/` crate holds a migration, an `app/` crate, and an `origin/main`, with a fake cargo beside it.
 struct Clone {
     root: hermetic::TempDir,
     tools: hermetic::TempDir,
@@ -151,12 +47,6 @@ impl Clone {
         let tools = hermetic::TempDir::new("merge-recheck-tools", name);
         std::fs::write(tools.join("cargo"), FAKE_CARGO).unwrap();
         std::fs::set_permissions(tools.join("cargo"), Permissions::from_mode(0o755)).unwrap();
-        std::fs::create_dir_all(root.join("yard/src/store/migrations")).unwrap();
-        std::fs::copy(
-            Path::new(CRATE).join("src/store/migration_checks.rs"),
-            root.join("yard/src/store/migration_checks.rs"),
-        )
-        .unwrap();
         write(&root, "yard/src/store/migrations/0001_tickets.sql");
         write(&root, "app/Cargo.toml");
         let clone = Clone { root, tools };

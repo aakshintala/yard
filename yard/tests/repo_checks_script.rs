@@ -458,27 +458,55 @@ fn a_leaked_marker_in_a_stream_fails_the_leak_scan() {
     assert!(!text.contains("clean.jsonl:"), "{text}");
 }
 
-/// Two migrations at one version fail the merge check, naming both files.
+/// Runs git in `root`, failing the test when git fails.
+fn git(root: &Path, args: &[&str]) {
+    let output = hermetic::command(hermetic::git())
+        .current_dir(root)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A migration not on main carries its ticket (DECISION-migname-1). Two at
+/// one minute, each with its ticket, pass the merge check: names are unique,
+/// so they do not clash. A name on main keeps its form; a new one with no
+/// `_t<N>_` fails, naming the file.
 #[test]
-fn two_migrations_at_one_version_fail_the_merge_check() {
+fn a_new_migration_without_its_ticket_fails_the_merge_check() {
     let tree = Tree::new("migrations");
     tree.write(
         "scripts/merge-check.sh",
         &std::fs::read_to_string(Path::new(CRATE).join("scripts/merge-check.sh")).unwrap(),
     );
-    tree.write(
-        "src/store/migration_checks.rs",
-        "const SHARED_VERSIONS: &[(&str, &[&str], &str)] = &[\n];\n",
-    );
-    tree.write("src/store/migrations/202601010000_a.sql", "-- a\n");
+    tree.write("src/store/migrations/202612171300_repo_pauses.sql", "-- a\n");
+    tree.write("src/store/migrations/202612171300_t910_y.sql", "-- b\n");
+    git(&tree.0, &["init", "-q", "-b", "main"]);
+    git(&tree.0, &["add", "-A"]);
+    git(&tree.0, &["commit", "-q", "-m", "main"]);
+    git(&tree.0, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+
+    tree.write("src/store/migrations/202612171300_t697_x.sql", "-- c\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(passed, "{text}");
-    tree.write("src/store/migrations/202601010000_b.sql", "-- b\n");
+    assert!(
+        text.contains("every migration not on main carries its ticket"),
+        "{text}"
+    );
+
+    tree.write("src/store/migrations/202612171400_untagged.sql", "-- d\n");
     let (passed, text) = script(&tree.0, &["merge-check"]);
     assert!(!passed, "{text}");
-    assert!(text.contains("migration version 202601010000"), "{text}");
-    assert!(text.contains("202601010000_a.sql"), "{text}");
-    assert!(text.contains("202601010000_b.sql"), "{text}");
+    assert!(
+        text.contains("yard/src/store/migrations/202612171400_untagged.sql:1: a new migration is named <YYYYMMDDHHMM>_t<N>_<slug>.sql"),
+        "{text}"
+    );
+    assert!(!text.contains("202612171300_repo_pauses.sql:"), "{text}");
+    assert!(!text.contains("202612171300_t697_x.sql:"), "{text}");
 }
 
 /// A dev-dependency that turns on a feature of a package the normal build
