@@ -2462,7 +2462,8 @@
 # t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
 # t-1004: grew 2063 -> 2075 lines
 # t-1044: grew 2075 -> 2100 lines
-2100 app/src/ui/search.rs
+# t-1044: grew 2100 -> 2108 lines
+2108 app/src/ui/search.rs
 # t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
 # t-1004: grew 1514 -> 1522 lines
 1522 app/src/ui/settings.rs
@@ -2570,4 +2571,5 @@
 # t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
 2173 app/src/ui_tests.rs
 # t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)
-2182 app/src/ui_tests.rs
+# t-1044: grew 2182 -> 2190 lines
+2190 app/src/ui_tests.rs
