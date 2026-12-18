@@ -624,3 +624,48 @@ fn value_for(create: &str, column: &Column) -> String {
     }
     .to_string()
 }
+
+/// Seeds findings 1..=3 (and the review they hang on), deletes `gone` of
+/// them, runs `branch_cause`, and returns the id the next finding takes.
+fn next_finding_after_branch_cause(gone: &[i64]) -> i64 {
+    let (_, sql) = MIGRATIONS
+        .iter()
+        .find(|(name, _)| *name == "202612181400_branch_cause")
+        .unwrap();
+    let conn = Connection::open_in_memory().unwrap();
+    conn.execute_batch(
+        "CREATE TABLE tickets (id INTEGER PRIMARY KEY);
+         CREATE TABLE reviews (id INTEGER PRIMARY KEY);
+         CREATE TABLE misses (finding_id INTEGER REFERENCES findings (id));
+         CREATE TABLE findings (
+             id INTEGER PRIMARY KEY AUTOINCREMENT, review_id INTEGER NOT NULL,
+             body TEXT NOT NULL, state TEXT NOT NULL, cause TEXT,
+             blocks_main INTEGER NOT NULL DEFAULT 0, follow_up INTEGER,
+             unasked INTEGER NOT NULL DEFAULT 0, severity TEXT) STRICT;
+         INSERT INTO reviews (id) VALUES (1);
+         INSERT INTO findings (review_id, body, state) VALUES (1, 'a', 'open'), (1, 'b', 'open'), (1, 'c', 'open');",
+    )
+    .unwrap();
+    for id in gone {
+        conn.execute("DELETE FROM findings WHERE id = ?1", [id])
+            .unwrap();
+    }
+    conn.execute_batch(&format!("BEGIN; {sql} COMMIT;"))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO findings (review_id, body, state, cause) VALUES (1, 'd', 'open', 'branch')",
+        [],
+    )
+    .unwrap();
+    conn.last_insert_rowid()
+}
+
+#[test]
+fn the_branch_cause_rebuild_keeps_the_findings_counter() {
+    // The highest id deleted: it must not come back.
+    assert_eq!(next_finding_after_branch_cause(&[3]), 4);
+    // Every finding deleted: an empty table keeps its counter.
+    assert_eq!(next_finding_after_branch_cause(&[1, 2, 3]), 4);
+    // None deleted.
+    assert_eq!(next_finding_after_branch_cause(&[]), 4);
+}

@@ -425,6 +425,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "owner-line-60",
         "needs-select",
         "needs-done",
+        "inbox-title",
+        "inbox-counts",
+        "inbox-unread",
+        "all-read",
+        "unread-50",
         "swipe-215-content",
         "row-line-215",
         "select-215",
@@ -733,7 +738,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         until(&mut rt, field_settled);
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
-        // Home reads Needs you and the tickets after the field's check.
+        // Home reads Needs you, the tickets and the inbox after the field's check.
         until(&mut rt, |st| st.landed == 2);
         assert!(has(&rt, "home-tickets") && !has(&rt, "owed-2"));
         compare(&mut rt, name);
@@ -743,6 +748,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         "nav",
         "needs-you",
         "tickets",
+        "inbox",
         "system",
         "topics?general=1&state=any&order=started",
     ]
@@ -928,8 +934,9 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    // The gated read failed at the nav; the newer one read the nav, Needs you and the tickets.
-    assert_eq!(gate.reads(), 4);
+    // The gated read failed at the nav; the newer one read the nav, Needs you, the tickets and
+    // the inbox.
+    assert_eq!(gate.reads(), 5);
     assert!(has(&rt, "channel-general"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
@@ -1586,12 +1593,12 @@ fn the_lists_are_read_again_every_ten_seconds() {
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     let before = fake.asked().len();
-    assert_eq!(before, 3);
+    assert_eq!(before, 4);
     rt.frame(5.0);
     assert_eq!(fake.asked().len(), before, "not before ten seconds");
     rt.frame(5.5);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3);
+    assert_eq!(fake.asked().len(), before + 4);
 }
 
 #[test]
@@ -1615,7 +1622,7 @@ fn a_pull_past_the_top_reads_again() {
     }
     rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+    assert_eq!(fake.asked().len(), before + 4, "one pull reads once");
 }
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
@@ -1869,8 +1876,8 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     );
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),
-        3,
-        "one batch of three reads"
+        4,
+        "one batch of four reads"
     );
 }
 

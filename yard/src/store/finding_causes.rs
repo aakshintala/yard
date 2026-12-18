@@ -263,6 +263,7 @@ mod tests {
             preexisting: &[],
             causes: &causes,
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
         let (name, payload) = Event::Parked(ParkReport {
