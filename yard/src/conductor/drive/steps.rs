@@ -243,7 +243,6 @@ impl Conductor<'_> {
             return Ok(());
         }
         let commit = commit.clone();
-        self.discard_interrupted_raise(ticket, worktree, &commit)?;
         // A check job a dead pass left running is reattached to, not
         // answered by a receipt: it may be running yet. Its command
         // and `check_env` are the ones it started under, which this

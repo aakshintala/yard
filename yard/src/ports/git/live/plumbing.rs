@@ -369,8 +369,7 @@ impl LiveGit {
 
     /// Run `command`, shown in errors as `shown`, as [`LiveGit::run_env`]
     /// runs git: no inherited `GIT_` name, this yard's git settings, `env`,
-    /// and the adapter's timeout. The clamp of the file-size ceilings runs
-    /// its script this way, so the git the script calls is set as ours.
+    /// and the adapter's timeout.
     pub(super) fn run_command(
         &self,
         mut command: Command,

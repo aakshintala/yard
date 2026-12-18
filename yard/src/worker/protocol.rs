@@ -266,10 +266,6 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
-    ClampCeilings {
-        worktree: Worktree,
-        merge: CommitSha,
-    },
     TakeMain {
         worktree: Worktree,
         paths: Vec<String>,
@@ -506,7 +502,6 @@ impl GitCall {
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
-            | GitCall::ClampCeilings { worktree, .. }
             | GitCall::TakeMain { worktree, .. }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }

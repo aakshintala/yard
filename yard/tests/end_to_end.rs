@@ -11,10 +11,6 @@ mod adoption_and_notes;
 mod branch_findings;
 #[path = "end_to_end/cache_suspect.rs"]
 mod cache_suspect;
-#[path = "end_to_end/ceilings_clamp.rs"]
-mod ceilings_clamp;
-#[path = "end_to_end/ceilings_raise.rs"]
-mod ceilings_raise;
 #[path = "end_to_end/check_failures.rs"]
 mod check_failures;
 #[path = "end_to_end/ci_fix.rs"]
