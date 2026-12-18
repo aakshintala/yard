@@ -2073,7 +2073,8 @@
 2998 app/src/ui/thread.rs
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
-2025 app/src/ui_tests.rs
+# t-949: grew 2025 -> 2100 lines
+2100 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
 1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
@@ -2102,6 +2103,9 @@
 1218 yard/tests/end_to_end.rs
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs
+# t-949: a test that the drawing's colour count by runs matches a count of each pixel
+# t-949: grew 2002 -> 2003 lines
+2003 app/src/ui_tests.rs
 # t-860: grew 1568 -> 1570 lines: main's two added lines on top of the fix_ci end-to-end world
 1224 yard/tests/end_to_end.rs
 # t-860: grew 2003 -> 2004 lines: main's added line on top of the fix_ci console rows
