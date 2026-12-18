@@ -653,9 +653,19 @@ mod tests {
             serve_threads(fake, "flaky-tests", 75)
         });
         rt.update(|st, _| home::refresh(st));
-        until(&mut rt, |st| {
-            matches!(st.measure.as_ref().map(|r| r.step), Some(Step::In { .. }))
-        });
+        // Bounded by frames, not seconds: on a loaded host each frame takes longer, not more of
+        // them. The trip takes 600 frames on an idle host.
+        const FRAMES: usize = 6000;
+        let mut n = 0;
+        let mut frame = |rt: &mut Rt| {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            n += 1;
+            n < FRAMES
+        };
+        while !matches!(step_of(&mut rt), Step::In { .. }) {
+            assert!(frame(&mut rt), "the channel never opened");
+        }
         assert_eq!(
             open_channel(&mut rt).1,
             30,
@@ -663,13 +673,10 @@ mod tests {
         );
         // The list is sent back to the foot only with every page in and the list at its top.
         let offset = |rt: &mut Rt| rt.scroll_offset_f64("channel-list").map(|o| o.1);
-        let start = std::time::Instant::now();
         let mut before = offset(&mut rt);
         while !matches!(step_of(&mut rt), Step::In { up: true, .. }) {
             before = offset(&mut rt);
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            assert!(start.elapsed().as_secs() < 60, "never turned round");
+            assert!(frame(&mut rt), "never turned round");
         }
         assert_eq!(open_channel(&mut rt).1, 75);
         assert!(
