@@ -18,10 +18,10 @@ use rune::{
     Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row,
     text,
 };
-use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
+use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
-use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
+use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 
 mod bar;
 mod finder;
@@ -1132,15 +1132,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         Some((s, mark)) => (s, Some(mark)),
         None => (shown, None),
     };
-    let mut markdown = Markdown::new(&shown)
-        .highlights(marks(t, p, &shown))
-        .scroll_wide(true)
-        .html_as_text(true)
-        .wrap_anywhere(true)
-        .missing_image(MissingImage::AltText)
-        .selectable(true)
-        .on_link_tx(links::press)
-        .link_pill(links::pill);
+    let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
     if let Some(mark) = ticked {
         markdown = tick::hook(markdown, t, p, k, mark);
     }

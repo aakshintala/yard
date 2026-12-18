@@ -2164,7 +2164,7 @@
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
-3060 app/src/ui/thread.rs
+3052 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
