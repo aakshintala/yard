@@ -1375,10 +1375,11 @@ impl Conductor<'_> {
                 if !open.contains(&finding.id) {
                     open.push(finding.id);
                 }
+                causes.retain(|(id, _)| *id != finding.id);
+                causes.push((finding.id, crate::store::Cause::Implementation));
+                let id = finding.id.0;
                 warnings.push(format!(
-                    "finding {} cites code the branch added, not at the merge-base; \
-                     kept open on this ticket",
-                    finding.id.0
+                    "finding {id} cites code the branch added, not at the merge-base; kept open"
                 ));
             } else if self.holds_on_main(worktree, &finding.body)? {
                 let title = given_title(&titles, TitleKey::Finding(finding.id));
@@ -1400,8 +1401,7 @@ impl Conductor<'_> {
         for (n, text) in elsewhere.into_iter().enumerate() {
             if self.branch_added(worktree, &commit, &text)? {
                 warnings.push(format!(
-                    "elsewhere:{n} cites code the branch added, not at the merge-base; \
-                     no ticket filed: {text}"
+                    "elsewhere:{n} cites code the branch added, not at the merge-base; no ticket filed: {text}"
                 ));
             } else if self.holds_on_main(worktree, &text)? {
                 let title = given_title(&titles, TitleKey::Elsewhere(n));

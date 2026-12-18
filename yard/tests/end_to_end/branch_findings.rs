@@ -65,3 +65,32 @@ fn a_finding_on_code_the_branch_added_stays_on_the_ticket() {
     }
     assert!(!warning.contains("finding 3"), "{warning}");
 }
+
+/// t-1024: a cited range is checked whole, and every `<path>:<line>` a
+/// finding cites is checked, not the first alone.
+#[test]
+fn a_range_and_a_second_citation_are_checked_whole() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world
+        .git
+        .set_branch_adds(&["src/widget.rs:250", "src/new.rs:12"]);
+    verify_files(
+        &world,
+        &[
+            "src/widget.rs:1-300: the loop leaks a handle",
+            "src/old.rs:4: calls src/new.rs:12, which leaks",
+            "src/widget.rs:1-300000: the whole file is slow",
+            "src/old.rs:4: crashes on an empty list",
+        ],
+        &[],
+        &[],
+    );
+
+    drive(&world, ticket);
+
+    let filed = world.store.list_tickets().unwrap();
+    let bodies: Vec<&str> = filed[1..].iter().map(|t| t.body.as_str()).collect();
+    assert_eq!(bodies.len(), 1, "{bodies:?}");
+    assert!(bodies[0].starts_with("src/old.rs:4: crashes"), "{bodies:?}");
+}

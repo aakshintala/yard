@@ -419,8 +419,9 @@ pub(super) fn citation(text: &str) -> (Vec<String>, Vec<Cited>) {
     (paths, quotes)
 }
 
-/// The most lines of a cited range checked against the merge-base.
-pub(super) const CITED_LINES_MAX: usize = 200;
+/// The widest cited range checked line by line against the merge-base; a
+/// wider one is a whole region and is kept on the ticket, not filed.
+pub(super) const CITED_LINES_MAX: u32 = 5000;
 
 /// The spans of code among `cited`.
 pub(super) fn code_of(cited: &[Cited]) -> Vec<String> {
@@ -436,7 +437,7 @@ pub(super) fn code_of(cited: &[Cited]) -> Vec<String> {
 /// The file and lines of a `<path>:<line>` at the start of `text`, as
 /// [`path_line`] reads it: `<line>` alone, or a range `<from>-<to>`; a
 /// column after the line is not a line.
-fn cited_lines(text: &str) -> Option<(String, u32, u32)> {
+pub(super) fn cited_lines(text: &str) -> Option<(String, u32, u32)> {
     let (path, _) = path_line(text)?;
     let after = &text[path.len() + 1..];
     let number = |text: &str| -> Option<(u32, usize)> {

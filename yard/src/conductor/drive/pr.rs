@@ -46,15 +46,32 @@ impl Conductor<'_> {
         text: &str,
     ) -> Result<bool, ConductorError> {
         let (paths, cited) = citation(text);
-        let mut lines = Vec::new();
-        for item in &cited {
-            if let Cited::Lines(from, to) = item {
-                // A range wider than this is a whole region, not a line.
-                lines.extend((*from..=*to).take(CITED_LINES_MAX));
+        // Every `<path>:<line>` the text cites is checked, not only the
+        // first: a later one may be the branch's.
+        let mut sites: Vec<(String, u32, u32)> = text
+            .split_whitespace()
+            .filter_map(|word| {
+                let word = word
+                    .trim_matches(|c: char| "`'\"()[]{},;".contains(c))
+                    .trim_end_matches(['.', ':']);
+                cited_lines(word)
+            })
+            .collect();
+        if let Some(first) = cited_lines(text.trim().trim_start_matches('`')) {
+            sites.push(first);
+        }
+        for (path, from, to) in &sites {
+            // A range wider than this cannot be shown to be old.
+            if to - from >= CITED_LINES_MAX {
+                return Ok(true);
+            }
+            let lines: Vec<u32> = (*from..=*to).collect();
+            if !self.git.base_holds(worktree, commit, path, &lines, &[])? {
+                return Ok(true);
             }
         }
         for path in &paths {
-            if !self.git.base_holds(worktree, commit, path, &lines, &[])? {
+            if !self.git.base_holds(worktree, commit, path, &[], &[])? {
                 return Ok(true);
             }
         }

@@ -237,6 +237,12 @@ impl LiveGit {
         lines: &[u32],
         quotes: &[String],
     ) -> Result<bool, PortError> {
+        // Main as it is now: a stale ref gives an old base, and main's
+        // newer lines then read as the branch's.
+        {
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
         let Some(base) = self.merge_base(worktree, commit)? else {
             return Ok(false);
         };
