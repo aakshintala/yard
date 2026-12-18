@@ -8,6 +8,11 @@
 //! `hidden` hides the window (Rune's `AppHandle::hide`), not the app as Command-H does: Rune has
 //! no call for that (`app.md`, The toolkit), so the hidden footprint stays OPEN.
 //!
+//! `hidden` and `minimised` ask only once the window has been still for [`SETTLE`] after Home's
+//! first read, as a person's hide of an idle window is. Asked in the frame the read lands in, the
+//! hide came while that frame's drawable was still in flight, and Rune's shrink on hide then left
+//! two drawables, not one, in 4 of 6 runs (t-1012; `app-footprint.md`, Hidden and minimised).
+//!
 //! `scrolling` takes the longest channel that scrolls from its foot to its real top (every older
 //! page read) and back, or exits 3 when no list scrolls. The window calls go through the [`Window`]
 //! trait so a test records them.
@@ -32,6 +37,9 @@ const FOOT: f32 = 1.0e9;
 const CHECK: f64 = 0.1;
 /// A list that scrolls less than this (points) does not scroll.
 const SCROLLS: f32 = 1.0;
+/// How long after Home's first read a hide or a minimise is asked: the frames that draw the read
+/// have been presented by then, so no drawable is in flight when the window goes.
+pub(crate) const SETTLE: f64 = 5.0;
 
 /// What the run does to the world: the window, the line on stderr and the exit. A test stands in
 /// for it, since a headless runtime carries out no window request.
@@ -87,6 +95,8 @@ enum Step {
     Waiting,
     /// Scrolling only: a channel is open and its threads are being read and laid out.
     Opened,
+    /// Hidden or minimised: Home has read, and the window is asked at this time, once still.
+    Settling { at: f64 },
     /// Hidden or minimised: the window was asked, and is not yet seen in the state.
     Asked,
     /// Scrolling: in the state. The next trip's start, and whether it goes up.
@@ -123,15 +133,10 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                 return false;
             };
             match state {
-                Measure::Hidden => {
-                    window.hide();
-                    set(st, Step::Asked);
-                    false
-                }
-                Measure::Minimised => {
-                    window.minimise(tx);
-                    set(st, Step::Asked);
-                    tx.wake_at(now + CHECK);
+                Measure::Hidden | Measure::Minimised => {
+                    let at = now + SETTLE;
+                    set(st, Step::Settling { at });
+                    tx.wake_at(at);
                     false
                 }
                 Measure::Scrolling => {
@@ -145,6 +150,20 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                     true
                 }
             }
+        }
+        Step::Settling { at } => {
+            if now < at {
+                tx.wake_at(at);
+                return false;
+            }
+            if state == Measure::Hidden {
+                window.hide();
+            } else {
+                window.minimise(tx);
+                tx.wake_at(now + CHECK);
+            }
+            set(st, Step::Asked);
+            false
         }
         Step::Opened => {
             let Some(([_, reach], more)) = channel::list_reach(st) else {
@@ -458,9 +477,9 @@ mod tests {
         assert_eq!(rec.exit.get(), None);
     }
 
-    /// `hidden` and `minimised` each ask the window once, only after Home's first read, and say
-    /// the line only once Rune shows the window in the state, so a script that waits for the line
-    /// measures the state.
+    /// `hidden` and `minimised` each ask the window once, only after Home's first read and
+    /// [`SETTLE`] seconds of stillness after it, and say the line only once Rune shows the window
+    /// in the state, so a script that waits for the line measures the state.
     #[test]
     fn hidden_and_minimised_ask_once_and_say_when_the_state_is_seen() {
         for state in [Measure::Hidden, Measure::Minimised] {
@@ -470,6 +489,15 @@ mod tests {
             assert!(rec.asked.borrow().is_empty(), "{state:?} before the read");
             rt.update(|st, _| home::refresh(st));
             until(&mut rt, home_settled);
+            until(&mut rt, |st| {
+                matches!(st.measure.as_ref().unwrap().step, Step::Settling { .. })
+            });
+            // Not in the frame the read lands in, nor before the window has been still for SETTLE.
+            frames(&mut rt, (SETTLE * 60.0) as usize - 30);
+            assert!(
+                rec.asked.borrow().is_empty(),
+                "{state:?} asked before settled"
+            );
             until(&mut rt, |st| {
                 st.measure.as_ref().unwrap().step == Step::Asked
             });
