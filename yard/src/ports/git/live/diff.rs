@@ -226,6 +226,51 @@ impl LiveGit {
         Ok(numstat.lines().any(|line| line.starts_with("-\t-\t")))
     }
 
+    /// [`Git::base_holds`]: the file at the merge-base of `commit`
+    /// holds every quote, and the diff from that base to `commit` adds none
+    /// of `lines`.
+    pub(super) fn holds_at_base(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        lines: &[u32],
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        // Main as it is now: a stale ref gives an old base, and main's
+        // newer lines then read as the branch's.
+        {
+            let _clone = self.lock_clone_of(worktree)?;
+            self.git(&worktree.path, &["fetch", "--quiet", REMOTE, &self.main])?;
+        }
+        let Some(base) = self.merge_base(worktree, commit)? else {
+            return Ok(false);
+        };
+        let Some(text) = self.file_at(worktree, &base.0, path)? else {
+            return Ok(false);
+        };
+        if !quotes.iter().all(|quote| text.contains(quote.trim())) {
+            return Ok(false);
+        }
+        if lines.is_empty() {
+            return Ok(true);
+        }
+        // A cited line the commit's copy does not have is no code the base
+        // holds.
+        let Some(head) = self.file_at(worktree, &commit.0, path)? else {
+            return Ok(false);
+        };
+        let length = u32::try_from(head.lines().count()).unwrap_or(u32::MAX);
+        if lines.iter().any(|at| *at == 0 || *at > length) {
+            return Ok(false);
+        }
+        let changes = self.changes(worktree, &base.0, &commit.0, &git_path(path))?;
+        Ok(!changes
+            .added
+            .iter()
+            .any(|(at, _)| u32::try_from(*at).is_ok_and(|at| lines.contains(&at))))
+    }
+
     /// `git diff -U0` of `file` from `from` to `to`.
     pub(super) fn changes(
         &self,

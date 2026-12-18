@@ -684,6 +684,22 @@ pub trait Git {
         quotes: &[String],
     ) -> Result<bool, PortError>;
 
+    /// Whether what a finding cites at `commit` predates the branch (t-1024):
+    /// file `path` is at the merge-base of `commit` with main (as
+    /// `merge_base` gives it) and holds every one of `quotes`, each trimmed
+    /// and found anywhere in its text, and none of `lines` (numbered in the
+    /// file at `commit`) is one the branch added or changed since that base.
+    /// No merge-base holds nothing. An unreadable commit is an error. No
+    /// fetch.
+    fn base_holds(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        lines: &[u32],
+        quotes: &[String],
+    ) -> Result<bool, PortError>;
+
     /// Each regular file directly in directory `dir` at main as it is now
     /// (`origin/<main>`, fetched first under the clone lock; nothing is
     /// merged), as its name and its text, in name order. A directory main

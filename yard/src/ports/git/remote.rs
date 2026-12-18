@@ -453,6 +453,25 @@ impl Git for RemoteGit {
         })
     }
 
+    fn base_holds(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        lines: &[u32],
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        let (commit, path) = (commit.clone(), path.to_string());
+        let (lines, quotes) = (lines.to_vec(), quotes.to_vec());
+        self.in_worktree(worktree, |worktree| GitCall::BaseHolds {
+            worktree,
+            commit,
+            path,
+            lines,
+            quotes,
+        })
+    }
+
     fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {
         let dir = dir.to_string();
         self.in_worktree(worktree, |worktree| GitCall::MainDir { worktree, dir })
