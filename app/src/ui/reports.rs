@@ -56,6 +56,14 @@ fn read(st: &mut State, origin: String) {
     );
 }
 
+/// What the tests wait on: no open list is still on its first read.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    !st.screens
+        .iter()
+        .any(|(_, s)| matches!(s, Screen::Reports(r) if matches!(r.read, Read::Loading)))
+}
+
 /// Reads the list again on Home's schedule while it is open, and the reports open with it.
 pub(super) fn tick(st: &mut State) -> bool {
     let open = st
