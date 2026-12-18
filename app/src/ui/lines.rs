@@ -93,13 +93,11 @@ fn plain_mark(line: &str) -> Option<(usize, usize, String)> {
     let (len, next) = if digits > 0 && rest[digits..].starts_with(". ") {
         let n: u64 = rest[..digits].parse().ok()?;
         (digits + 2, format!("{}. ", n + 1))
-    } else if let Some(m) = ["- ", "* ", "+ ", "> "]
-        .iter()
-        .find(|m| rest.starts_with(**m))
-    {
-        (2, m.to_string())
     } else {
-        return None;
+        let m = ["- ", "* ", "+ ", "> "]
+            .iter()
+            .find(|m| rest.starts_with(**m))?;
+        (2, m.to_string())
     };
     Some((
         indent + len,
