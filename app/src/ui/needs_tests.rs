@@ -570,16 +570,41 @@ fn pressing_an_unread_thread_opens_that_thread() {
 }
 
 #[test]
-fn the_count_leaves_out_unread_threads_already_in_needs_you() {
+fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     let fake = Arc::new(Fake::console());
-    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
-    let mut owed = inbox["unread"][0].clone();
-    owed["id"] = 215.into();
-    inbox["unread"].as_array_mut().unwrap().push(owed);
-    fake.serve("/api/inbox", inbox.to_string());
     let mut rt = needs(&fake, PHONE);
-    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"));
     assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+    click(&mut rt, "unread-50");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+    for _ in 0..90 {
+        rt.frame(1.0 / 60.0);
+    }
+    until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/topics/50/seen")));
+    // The console's next read no longer holds it.
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    inbox["unread"].as_array_mut().unwrap().retain(|u| u["id"] != 50);
+    fake.serve("/api/inbox", inbox.to_string());
+    reread_home(&mut rt);
+    rt.update(|st, _| super::super::back(st));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "unread-50") && has(&rt, "unread-30"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt), "6 need you, 2 unread");
+}
+
+#[test]
+fn unread_lists_every_thread_the_inbox_read_gives_whatever_needs_you_holds() {
+    // The server leaves Needs you's threads out of `unread`; a thread it gives is listed even when
+    // an older (or failed) Needs you read still holds its id.
+    let console = crate::ui_tests::Console::new(|url, body| {
+        if url.ends_with("/api/inbox") {
+            let mut more = body["unread"][0].clone();
+            more["id"] = 215.into();
+            body["unread"].as_array_mut().unwrap().push(more);
+        }
+    });
+    let mut rt = over_console(&console);
+    assert!(has(&rt, "owed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
 }
 
 #[test]

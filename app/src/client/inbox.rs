@@ -1,6 +1,6 @@
 //! `GET /api/inbox`: Inbox's two sections, Needs you and Unread (console-api.md, Read endpoints,
 //! Inbox). The app reads its `unread` list; Needs you still comes from `GET /api/needs-you`.
-//! The server read is t-485's; until it lands a console answers 404 and Unread is drawn empty.
+//! The server read is t-485's; until it lands a console answers 404 and Unread reads as unknown.
 
 use serde::Deserialize;
 
@@ -15,7 +15,6 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Inbox, ReadError> {
 pub struct Inbox {
     /// Every other thread the owner is subscribed to that holds an unread post, the latest post
     /// first.
-    #[serde(default)]
     pub unread: Vec<Unread>,
 }
 
@@ -54,5 +53,12 @@ mod tests {
         assert_eq!(inbox.unread[0].place, "#console");
         assert_eq!(inbox.unread[0].last.by, "surveyor");
         assert!(inbox.unread[0].last.line.starts_with("Found it"));
+    }
+
+    #[test]
+    fn an_answer_with_no_unread_list_is_a_failed_read() {
+        let fake = Fake::console();
+        fake.serve("/api/inbox", r#"{"needs":[]}"#);
+        assert!(get(&fake, "https://yard.example.ts.net").is_err());
     }
 }

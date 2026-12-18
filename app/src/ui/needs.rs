@@ -530,14 +530,6 @@ fn heading(words: &str, key: &str, k: &Kit) -> El {
         .pb(4.0)
 }
 
-/// The unread threads Unread lists: those of `GET /api/inbox` that are not in Needs you.
-fn others<'a>(owed: &[Owed], unread: &'a [Unread]) -> Vec<&'a Unread> {
-    unread
-        .iter()
-        .filter(|u| !owed.iter().any(|t| t.id == u.id))
-        .collect()
-}
-
 /// The root's text at the device's own size: cut at two lines, and whole at a larger one, so
 /// large text loses no words.
 fn two_lines(t: El, k: &Kit) -> El {
@@ -610,7 +602,7 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
             quiet("Unread could not be read.", k).key("unread-unknown"),
         ));
     };
-    let unread = others(owed, unread);
+    
     if unread.is_empty() {
         rows = rows.child(quiet("All read.", k).key("all-read"));
     }
@@ -710,7 +702,7 @@ fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) 
     let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
     let need = if needs == 1 { "needs" } else { "need" };
     match unread {
-        Some(u) => format!("{needs} {need} you, {} unread", others(owed, u).len()),
+        Some(u) => format!("{needs} {need} you, {} unread", u.len()),
         None => format!("{needs} {need} you"),
     }
 }
