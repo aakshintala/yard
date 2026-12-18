@@ -134,19 +134,36 @@ pub struct Hit {
 impl Hit {
     /// The snippet without its brackets, and the byte ranges they held: the words found.
     pub fn marked(&self) -> (String, Vec<std::ops::Range<usize>>) {
-        let mut out = String::new();
-        let mut ranges = Vec::new();
-        let mut open = None;
-        for c in self.snippet.chars() {
+        // A `]` closes the nearest `[` before it; a bracket the text itself holds stays in the text.
+        let chars: Vec<char> = self.snippet.chars().collect();
+        let mut open = Vec::new();
+        let mut pairs = std::collections::HashMap::new();
+        for (i, c) in chars.iter().enumerate() {
             match c {
-                '[' if open.is_none() => open = Some(out.len()),
-                ']' if open.is_some() => {
-                    let start = open.take().unwrap_or_default();
-                    if start < out.len() {
-                        ranges.push(start..out.len());
+                '[' => open.push(i),
+                ']' => {
+                    if let Some(o) = open.pop() {
+                        pairs.insert(o, i);
                     }
                 }
-                c => out.push(c),
+                _ => {}
+            }
+        }
+        // A pair that holds another is the text's own brackets around the found words.
+        let all: Vec<(usize, usize)> = pairs.iter().map(|(o, c)| (*o, *c)).collect();
+        pairs.retain(|o, c| !all.iter().any(|(o2, c2)| o < o2 && c2 < c));
+        let closes: std::collections::HashSet<usize> = pairs.values().copied().collect();
+        let (mut out, mut ranges, mut starts) = (String::new(), Vec::new(), Vec::new());
+        for (i, c) in chars.iter().enumerate() {
+            if pairs.contains_key(&i) {
+                starts.push(out.len());
+            } else if closes.contains(&i) {
+                let start = starts.pop().unwrap_or_default();
+                if start < out.len() {
+                    ranges.push(start..out.len());
+                }
+            } else {
+                out.push(*c);
             }
         }
         (out, ranges)
@@ -193,6 +210,22 @@ mod tests {
             fake.asked().last().unwrap(),
             &format!("{ORIGIN}/api/sessions/14/events?after=3")
         );
+    }
+
+    #[test]
+    fn a_snippet_with_its_own_brackets_marks_only_the_found_word() {
+        let hit = |snippet: &str| Hit {
+            snippet: snippet.into(),
+            ..serde_json::from_str(r#"{"run":1,"n":1,"at":1}"#).unwrap()
+        };
+        let (text, words) = hit("see [0, [parser]] now").marked();
+        assert_eq!(text, "see [0, parser] now");
+        assert_eq!(
+            words.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),
+            ["parser"]
+        );
+        let (text, words) = hit("a ] b [x[y]").marked();
+        assert_eq!((text.as_str(), words.len()), ("a ] b [xy", 1));
     }
 
     #[test]

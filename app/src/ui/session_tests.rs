@@ -232,3 +232,71 @@ fn any_kind_with_no_token_still_lists_threads_and_tickets() {
     assert!(!has(&rt, "search-sign-in"));
     assert!(!has(&rt, "result-s14-1"));
 }
+
+/// A run of `count` said events, `ended` or running, as the events read gives it.
+fn long_run(run: i64, count: i64, ended: Option<i64>, from: i64) -> String {
+    let base = serde_json::from_str::<Value>(crate::fixtures::sessions::RUNS[2].1).unwrap()["run"].clone();
+    let mut meta = base;
+    meta["id"] = json!(run);
+    meta["ended_at"] = ended.map_or(Value::Null, Value::from);
+    let events: Vec<Value> = (from..count)
+        .map(|n| json!({"run": run, "n": n, "at": 1765380600000_i64 + n, "kind": "said", "text": format!("Line {n} of the log, long enough to take a row of its own."), "meta": {}}))
+        .collect();
+    json!({"run": meta, "events": events}).to_string()
+}
+
+fn inside(rt: &Runtime<State>, key: &str) -> bool {
+    let (view, e) = (crate::ui_tests::rect(rt, "session-events"), crate::ui_tests::rect(rt, key));
+    e[1] >= view[1] - 1.0 && e[1] + e[3] <= view[1] + view[3] + 1.0
+}
+
+#[test]
+fn a_search_hit_opens_the_run_scrolled_to_its_event() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/sessions/20/events", long_run(20, 80, Some(1765390000000), 0));
+    let mut rt = home(&fake, PHONE, true);
+    rt.update(|st, _| open(st, 20, Some(50)));
+    until(&mut rt, settled);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "event-50"));
+    assert!(inside(&rt, "event-50"), "{:?}", crate::ui_tests::rect(&rt, "event-50"));
+    assert!(!has(&rt, "event-0") || !inside(&rt, "event-0"), "an ended run holds its place, not its top");
+}
+
+#[test]
+fn a_running_run_follows_its_end_unless_read_higher_up() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/sessions/20/events", long_run(20, 80, None, 0));
+    let mut rt = opened(&fake, PHONE, 20, true);
+    rt.frame(1.0 / 60.0);
+    assert!(inside(&rt, "event-79"), "a running run opens at its end");
+    fake.serve("/api/sessions/20/events?after=79", long_run(20, 83, None, 80));
+    ticked(&mut rt, |s| last(s) == 82);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(inside(&rt, "event-82"), "the end stays in view as events are added");
+}
+
+#[test]
+fn a_late_answer_from_before_the_end_does_not_reopen_the_run() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 14, true);
+    let (ended, older) = (long_run(14, 3, Some(1765380700000), 3), long_run(14, 3, None, 3));
+    let log = |body: &str| serde_json::from_str::<Log>(body).unwrap();
+    let (ended, older) = (log(&ended), log(&older));
+    rt.update(move |st, _| {
+        landed(st, st.screens.last().unwrap().0, Ok(ended), &mut Tx::default());
+        landed(st, st.screens.last().unwrap().0, Ok(older), &mut Tx::default());
+        assert!(!tick(st), "an ended run is not read again");
+    });
+}
+
+#[test]
+fn all_kinds_ask_sessions_with_a_place_or_sender_set() {
+    let fake = Arc::new(Fake::console());
+    fake.set_token(KEPT, Some("tok".into()));
+    let query = Query { words: "parser".into(), kind: None, place: Some("general".into()), from: Some("owner".into()) };
+    let (_, held) = found(&*fake, KEPT, &query).unwrap();
+    assert_eq!(held.len(), 3);
+}

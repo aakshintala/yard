@@ -92,7 +92,10 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
         (Ok(new), Read::Ready(log)) => {
             let last = log.events.last().map_or(-1, |e| e.n);
             log.events.extend(new.events.into_iter().filter(|e| e.n > last));
-            log.run = new.run;
+            // A late answer from before the run ended does not take that back.
+            if log.run.ended_at.is_none() || new.run.ended_at.is_some() {
+                log.run = new.run;
+            }
             s.notice = None;
         }
         (Ok(log), _) => {
@@ -322,7 +325,7 @@ fn capital(s: &str) -> String {
 }
 
 /// Search's first page for `query`, and the session hits to add after its last page. Sessions
-/// alone ask only the sessions' search; all kinds, with no place or sender set, ask both, and a
+/// alone ask only the sessions' search; all kinds ask both (In and From narrow posts only), and a
 /// sessions' search that fails leaves the threads and tickets as they are.
 pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page, Vec<Found>), search::Failed> {
     let hits = |f: &dyn Fetch| {
@@ -337,7 +340,7 @@ pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page,
             })?;
             Ok((Page { results, next_before: None }, Vec::new()))
         }
-        None if query.place.is_none() && query.from.is_none() => {
+        None => {
             let page = search::get(f, origin, query, None)?;
             Ok((page, hits(f).unwrap_or_default()))
         }
