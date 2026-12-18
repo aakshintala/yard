@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The event a `yardd` notice about a ticket records, for its Activity.
+const NOTICE_SENT: &str = "notice.sent";
+
 impl Store {
     /// Write `body` as an alert from `yardd` to `owner` unless an earlier
     /// one's body holds `key`, so a condition alerts once across restarts.
@@ -82,6 +85,16 @@ impl Store {
             card_text: None,
             card_answer: None,
         })?;
+        if let Some(ticket) = post.ticket {
+            // The notice is a line on the ticket's Activity too
+            // (console-api.md, Notices live on the ticket).
+            let headline = post.body.lines().next().unwrap_or_default();
+            self.append_event(
+                ticket,
+                NOTICE_SENT,
+                &serde_json::json!({"to": to, "post": post.id, "headline": headline}),
+            )?;
+        }
         self.fire_on_post(&post)?;
         if self.routing.activating.contains_key(&to) {
             self.queue_activation(

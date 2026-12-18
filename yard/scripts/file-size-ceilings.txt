@@ -2302,3 +2302,5 @@
 2153 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
+# t-697: the ticket Activity draws a notice to a role
+1505 yard/src/service/console/tickets.rs

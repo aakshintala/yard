@@ -474,3 +474,24 @@ fn a_yardd_notice_to_the_owner_wakes_nobody() {
     };
     assert!(store.yardd_notice(&nobody).is_err());
 }
+
+/// A notice about a ticket is a line on the ticket's Activity too: the
+/// event names its taker and its headline (console-api.md, Notices live on
+/// the ticket).
+#[test]
+fn a_yardd_notice_about_a_ticket_records_an_activity_event() {
+    let (store, _) = store();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]);
+    let notice = store
+        .yardd_notice(&NewPost {
+            ticket: Some(ticket.id),
+            body: "Repeated conflicts\n\nthe files".to_string(),
+            ..note("yardd", "coordinator")
+        })
+        .unwrap();
+    let rows = store.events(ticket.id).unwrap();
+    let row = rows.iter().find(|r| r.name == "notice.sent").unwrap();
+    assert_eq!(row.payload["to"], "coordinator");
+    assert_eq!(row.payload["headline"], "Repeated conflicts");
+    assert_eq!(row.payload["post"], notice.id);
+}

@@ -1138,7 +1138,7 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 | Item | Rule |
 |---|---|
-| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel |
+| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel. A notice `yardd` writes about a ticket (a repeated-conflict report, outside comments) records a `notice.sent` event with its taker and headline in the same transaction, and the ticket's Activity draws it as "Notice to <taker>: <headline>" |
 | A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
 | A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket follows "One rule for every card to the owner" |
 

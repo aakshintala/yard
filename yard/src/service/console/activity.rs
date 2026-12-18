@@ -120,7 +120,7 @@ const HOLD_PASSED: &str = "main.hold_passed";
 fn unpark_detail(payload: &Value) -> String {
     let mut text = String::new();
     if let Some(sha) = payload["pushed"].as_str() {
-        text += &format!(", {sha} pushed by hand");
+        text += &format!(", {} pushed by hand", short(sha));
     }
     if let Some(why) = payload["why"].as_str() {
         text += &format!(": {why}");
@@ -245,5 +245,13 @@ mod tests {
             [(TicketId(56), 2), (TicketId(7), 10)]
         );
         assert!(decision_names("no decision here").is_empty());
+    }
+
+    #[test]
+    fn a_hand_push_shows_seven_characters_of_its_sha() {
+        let detail = unpark_detail(
+            &serde_json::json!({"pushed": "0123456789abcdef0123456789abcdef01234567", "why": "by hand"}),
+        );
+        assert_eq!(detail, ", 0123456 pushed by hand: by hand");
     }
 }
