@@ -656,6 +656,12 @@ impl Pipeline {
                     State::Run(Step::Diagnose)
                 }
             }
+            // A walk placed here starts here: its first visit runs the
+            // build until one has ended since the placement, whatever the
+            // head (t-1037).
+            NodeType::Job(Brief::Build) if self.placed_owed(node, facts, visit) => {
+                State::Run(Step::Build)
+            }
             NodeType::Job(Brief::Build) => match head {
                 Some(_) if runs("build") => State::Done("done"),
                 _ => State::Run(Step::Build),
@@ -670,8 +676,10 @@ impl Pipeline {
             {
                 State::Done("done")
             }
-            // Otherwise reached only on a check failed on the head: the
-            // check step runs the repair.
+            // Otherwise reached only on a check failed on the head, or on a
+            // placement here: the check step runs the repair, on the
+            // failure, or on the placement's decision once the head's check
+            // passed (t-1037).
             NodeType::Job(Brief::Repair) => State::Run(Step::Check),
             NodeType::Job(Brief::Fix) if facts.fix_unverified && runs("fix") => State::Done("done"),
             // The walk came round to a fix whose claims no verify has read
@@ -688,6 +696,11 @@ impl Pipeline {
                     && facts.placed.as_deref() == Some(node.name.as_str()) =>
             {
                 State::Done("done")
+            }
+            // Until then it runs, with no open finding too: the placement's
+            // decision is what it answers (t-1037).
+            NodeType::Job(Brief::Fix) if self.placed_owed(node, facts, visit) => {
+                State::Run(Step::Fix)
             }
             // A fix answers open findings or a failing check (D-803-1): with
             // neither, on a head whose CI passed, it has nothing to answer
@@ -784,6 +797,38 @@ impl Pipeline {
             // Released: the walk checked the unparks before it asked.
             NodeType::Park => State::Done("released"),
             NodeType::Merge => State::Run(self.guard(facts)),
+        }
+    }
+
+    /// Whether a walk placed at job node `node` must run its job on this
+    /// visit: it is the first, and no job of it has ended since the
+    /// placement (t-1037).
+    fn placed_owed(&self, node: &Node, facts: &Facts, visit: u32) -> bool {
+        if visit != 1 || facts.placed.as_deref() != Some(node.name.as_str()) {
+            return false;
+        }
+        match node.kind {
+            NodeType::Job(Brief::Build) => !facts.placed_built,
+            NodeType::Job(Brief::Fix) => !facts.placed_fixed,
+            NodeType::Job(Brief::Repair) => !facts.placed_repaired,
+            _ => false,
+        }
+    }
+
+    /// The decision a job the walk stops at for `step` answers: the
+    /// placement's, when the ticket was placed at that job node and its job
+    /// has not ended since (t-1037).
+    pub fn placed_job_decision<'f>(
+        &self,
+        shape: Shape,
+        facts: &'f Facts,
+        step: Step,
+    ) -> Option<&'f str> {
+        match self.walk_to(shape, facts) {
+            (found, Some(node)) if found == step && self.placed_owed(node, facts, 1) => {
+                facts.placed_decision.as_deref()
+            }
+            _ => None,
         }
     }
 

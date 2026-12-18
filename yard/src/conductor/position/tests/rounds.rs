@@ -1142,11 +1142,7 @@ fn a_fix_step_with_every_finding_settled_and_a_green_head_starts_no_job() {
         by: "flywheel".to_string(),
         cause: Some(Cause::Disputed),
     });
-    events.push(Event::TicketPlaced {
-        node: "fix".to_string(),
-        by: "coordinator".to_string(),
-        decision: "D-1-1".to_string(),
-    });
+    // Not placed at fix: a placement runs the fix whatever is open (t-1037).
     let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }

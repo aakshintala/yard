@@ -194,8 +194,19 @@ impl Conductor<'_> {
                 }));
             }
         }
+        // A placement at a repair node on a head whose check passed: a
+        // repair on the placement's decision alone; a head with no check
+        // result is checked first (t-1037).
+        let shape = self.shape(ticket);
+        let placed = (facts.check_failed.is_none()
+            && facts.checked.as_ref() == Some(commit)
+            && shape
+                .pipeline
+                .placed_job_decision(shape, facts, step)
+                .is_some())
+        .then(|| placed_repair(commit));
         // The head's job is sent back to repair a failed check.
-        if let Some(failure) = facts.check_failed.as_ref() {
+        if let Some(failure) = facts.check_failed.as_ref().or(placed.as_ref()) {
             let authors = authors.to_vec();
             return self.repair(
                 ticket,

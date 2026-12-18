@@ -45,7 +45,10 @@ pub enum TicketCommand {
     /// Put a ticket at a node of its pipeline (`docs/design/pipeline.md`,
     /// "How the position is derived"): the walk starts there from now on.
     /// The remedy for a `pipeline_changed` park, which it releases. A role's,
-    /// under a decision recorded on the ticket. The merge guard still reads
+    /// under a decision recorded on the ticket. A ticket placed at a job
+    /// node (build, fix, repair) runs that node's job next, after any merge
+    /// of main owed first, even on a pushed head or with no open finding;
+    /// the job's brief carries the decision. The merge guard still reads
     /// the head: a ticket placed at the merge merges only a reviewed head
     /// with no open finding.
     Place(TicketPlaceArgs),

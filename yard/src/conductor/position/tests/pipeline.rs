@@ -1004,3 +1004,95 @@ fn a_new_placement_at_fix_runs_the_fix_again() {
     events.push(placed);
     assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
 }
+
+/// t-1037: a ticket with a pushed head placed at a job node runs that
+/// node's job next.
+#[test]
+fn a_pushed_ticket_placed_at_a_job_node_runs_that_job() {
+    for (node, step) in [("build", Step::Build), ("fix", Step::Fix)] {
+        let mut events = up_to_review(&[]);
+        events.push(Event::TicketPlaced {
+            node: node.to_string(),
+            by: "coordinator".to_string(),
+            decision: "D-1-1".to_string(),
+        });
+        let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+        assert_eq!(at(&events, Some(&green)), Position::Run(step), "{node}");
+    }
+}
+
+fn placed_at(node: &str) -> Event {
+    Event::TicketPlaced {
+        node: node.to_string(),
+        by: "coordinator".to_string(),
+        decision: "D-1-1".to_string(),
+    }
+}
+
+/// The decision the job the walk stops at for `step` answers.
+fn placing_decision(events: &[Event], step: Step) -> Option<String> {
+    let facts = Facts::fold(events);
+    Pipeline::default_pipeline()
+        .placed_job_decision(TicketKind::Task.into(), &facts, step)
+        .map(str::to_string)
+}
+
+/// t-1037: a pushed ticket placed at the build runs the build, told the
+/// decision; once a build has ended the walk goes on.
+#[test]
+fn a_pushed_ticket_placed_at_build_runs_the_build_once() {
+    let mut events = up_to_review(&[]);
+    events.push(placed_at("build"));
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Build));
+    assert_eq!(
+        placing_decision(&events, Step::Build).as_deref(),
+        Some("D-1-1")
+    );
+    events.push(Event::Built {
+        job: JobId(7),
+        commit: sha("b2"),
+        node: Some("build".to_string()),
+    });
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Check);
+    assert_eq!(placing_decision(&events, Step::Check), None);
+}
+
+/// t-1037: a pushed ticket whose reviews passed, placed at the fix with
+/// no open finding, runs the fix, told the decision; once a fix has ended
+/// the walk goes on.
+#[test]
+fn a_ticket_placed_at_fix_with_no_open_finding_runs_the_fix_with_the_decision() {
+    let mut events = up_to_review(&[]);
+    events.push(placed_at("fix"));
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert!(Facts::fold(&events).open_findings.is_empty());
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Fix));
+    assert_eq!(
+        placing_decision(&events, Step::Fix).as_deref(),
+        Some("D-1-1")
+    );
+    events.push(fix_only(1));
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Check);
+    assert_eq!(placing_decision(&events, Step::Check), None);
+}
+
+/// t-1037: a pushed ticket placed at the repair, with no failed check,
+/// stops at the check step, which starts the repair on the placement's
+/// decision; once a repair has ended the walk goes on to the check.
+#[test]
+fn a_pushed_ticket_placed_at_repair_runs_the_repair_once() {
+    let mut events = up_to_review(&[]);
+    events.push(placed_at("repair"));
+    let green = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Check));
+    assert_eq!(
+        placing_decision(&events, Step::Check).as_deref(),
+        Some("D-1-1")
+    );
+    events.push(Event::CheckUnchanged {
+        job: JobId(7),
+        commit: sha("c1"),
+    });
+    assert_eq!(placing_decision(&events, Step::Check), None);
+}

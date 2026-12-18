@@ -2491,7 +2491,8 @@
 # t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests; a test that a thread-read input over 2,000 bytes with input_more false is capped on a character; the merge of main added its own card code beside it
 2664 app/src/ui/cards.rs
 # t-1024: the verify's pre-existing filing check against the merge-base (branch_added, its fix routing and warnings) sits in the verify step
-1504 yard/src/conductor/drive/steps.rs
+# t-1037: a repair placed on a head whose check passed is sent back on the placement's decision, in the check step
+1515 yard/src/conductor/drive/steps.rs
 # t-1024: the Git port's base_holds call is carried to a remote worker
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
