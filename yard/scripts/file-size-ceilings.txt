@@ -2298,3 +2298,7 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-697: the last merge of main with t-697's tests
+2153 app/src/ui_tests.rs
+# t-697: the last merge of main with t-697's unparked fields
+1740 yard/src/conductor/event.rs
