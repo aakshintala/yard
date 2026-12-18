@@ -3,7 +3,8 @@
 -- `event` (nor an old `closed` post, left out of reads) at rowid `id * 2`,
 -- and a row per ticket at rowid `id * 2 + 1`. A post's `title` is the title
 -- its thread is known by when it is a root (the stored title, else the
--- first line of its body, or of a question's title); its `text` is its
+-- first line of its body, or of a question's title, fitted to 140 bytes
+-- as Post::headline() fits it); its `text` is its
 -- body, a question's text values, and the names of its files that are not
 -- removed. A ticket's `title` is its id and title; its `text` its body.
 -- Case and accents are folded by the tokenizer. The triggers keep it in
@@ -17,11 +18,13 @@ CREATE VIRTUAL TABLE board_text USING fts5 (
 
 CREATE VIEW board_post_rows (id, title, text) AS
 SELECT id,
-       coalesce(title, substr(head, 1, instr(head || char(10), char(10)) - 1)),
+       coalesce(title, CASE WHEN length(CAST(line AS BLOB)) > 140
+                         THEN CAST(substr(CAST(line AS BLOB), 1, 137) AS TEXT) ELSE line END),
        coalesce(text, '')
          || coalesce((SELECT ' ' || group_concat(f.name, ' ') FROM files f
                       WHERE f.post = q.id AND f.removed = 0), '')
 FROM (
+    SELECT id, title, head, text, trim(substr(head, 1, instr(head || char(10), char(10)) - 1)) AS line FROM (
     SELECT p.id, p.title,
            CASE WHEN p.kind = 'question' AND json_valid(p.body)
                 THEN coalesce(json_extract(p.body, '$.title'), '')
@@ -32,6 +35,7 @@ FROM (
                 ELSE p.body END AS text
     FROM posts p
     WHERE p.kind NOT IN ('event', 'closed')
+    )
 ) q;
 
 CREATE VIEW board_ticket_rows (id, title, text) AS

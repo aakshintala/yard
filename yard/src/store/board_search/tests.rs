@@ -286,3 +286,47 @@ fn a_question_is_searched_by_its_text_and_titled_by_its_title() {
     let line = store.match_line(id, &words("tooltip")).unwrap().unwrap();
     assert!(line.contains("Tooltip"), "{line}");
 }
+
+#[test]
+fn a_word_past_the_fitted_headline_is_a_body_match_and_not_a_title_match() {
+    let (store, _) = store();
+    let long = format!("{}needle", "ordinary ".repeat(20));
+    let a = root(&store, "owner", &long);
+    let b = root(&store, "surveyor", "Needle in the body");
+    let hits = store.search_topics(&words("needle"), None).unwrap();
+    let of = |id: i64| hits.iter().find(|hit| hit.root == id).unwrap();
+    assert!(!of(a).in_title, "needle is past byte 140 of the headline");
+    assert!(of(b).in_title);
+    let near = root(&store, "owner", &format!("Short needle\n\n{long}"));
+    let hits = store.search_topics(&words("needle"), None).unwrap();
+    assert!(hits.iter().find(|hit| hit.root == near).unwrap().in_title);
+}
+
+#[test]
+fn separate_messages_of_a_direct_conversation_are_separate_results() {
+    let (store, _) = store();
+    store.open_standing_topic("flywheel").unwrap();
+    let say = |body: &str| {
+        store
+            .new_post(&NewPost {
+                sender: "owner".to_string(),
+                addressee: Some("flywheel".to_string()),
+                kind: PostKind::Post,
+                ticket: None,
+                reply_to: None,
+                body: body.to_string(),
+            })
+            .unwrap()
+            .id
+    };
+    let a = say("alpha apple");
+    let b = say("beta banana");
+    let reply = reply(&store, "flywheel", a, "gamma grape");
+    assert!(roots(&store, "alpha beta").is_empty(), "two threads");
+    assert_eq!(roots(&store, "alpha"), [a]);
+    assert_eq!(roots(&store, "beta"), [b]);
+    assert_eq!(roots(&store, "alpha gamma"), [a], "a thread's reply");
+    let hit = &store.search_topics(&words("gamma"), None).unwrap()[0];
+    assert_eq!((hit.root, hit.posts.clone()), (a, vec![reply]));
+    assert!(hit.last_at > 0);
+}

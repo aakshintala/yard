@@ -205,7 +205,7 @@ pub fn answer(
     let mut found: Vec<(Key, Found)> = Vec::new();
     if search.topics {
         for hit in store.search_topics(&search.words, search.from.as_deref())? {
-            let thread = Thread::read(store, store.topic(hit.root)?)?;
+            let thread = Thread::read(store, super::dm::thread_of(store, hit.root)?)?;
             if search
                 .place
                 .as_ref()

@@ -14,7 +14,14 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rusqlite::{OptionalExtension, params};
 
-use super::{Store, StoreError};
+use super::posts::thread_tops;
+use super::{PostKind, Store, StoreError};
+
+/// A standing topic's posts and the threads they are in.
+struct Standing {
+    tops: HashMap<i64, i64>,
+    replies: Vec<super::Post>,
+}
 
 /// A thread whose title and posts hold every word.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,10 +146,11 @@ impl Store {
         let mut threads: Option<HashSet<i64>> = None;
         let mut posts: HashMap<i64, HashMap<i64, usize>> = HashMap::new();
         let mut titled: Option<HashSet<i64>> = None;
+        let mut standings: HashMap<i64, Option<Standing>> = HashMap::new();
         for i in 0..words.len() {
             let mut found = HashSet::new();
             let mut statement = self.conn.prepare(
-                "SELECT p.id, coalesce(p.topic, p.id), p.sender
+                "SELECT p.id, coalesce(p.topic, p.id), p.sender, p.topic
                  FROM board_text JOIN posts p ON p.id = board_text.rowid / 2
                  WHERE board_text MATCH ?1 AND board_text.rowid % 2 = 0",
             )?;
@@ -151,10 +159,17 @@ impl Store {
                     row.get::<_, i64>(0)?,
                     row.get::<_, i64>(1)?,
                     row.get::<_, String>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
                 ))
             })?;
-            for row in rows {
-                let (post, thread, sender) = row?;
+            let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
+            for (post, thread, sender, stored) in rows {
+                // A post of a standing topic is in the message thread its
+                // `reply_to` reaches, as the Direct read has it.
+                let thread = match stored {
+                    Some(standing) => self.standing_thread(&mut standings, standing, post)?,
+                    None => thread,
+                };
                 if from.is_some_and(|from| from != sender) {
                     continue;
                 }
@@ -189,19 +204,7 @@ impl Store {
         let mut roots: Vec<i64> = threads.unwrap_or_default().into_iter().collect();
         roots.sort_unstable();
         for root in roots {
-            let last_at: Option<i64> = self
-                .conn
-                .query_row(
-                    "SELECT (SELECT max(at) FROM posts
-                             WHERE (id = r.id OR topic = r.id) AND kind NOT IN ('event', 'closed'))
-                     FROM posts r
-                     WHERE r.id = ?1 AND r.topic IS NULL
-                       AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)",
-                    [root],
-                    |row| row.get(0),
-                )
-                .optional()?
-                .flatten();
+            let last_at = self.thread_last_at(&mut standings, root)?;
             let Some(last_at) = last_at else { continue };
             let held = posts.remove(&root).unwrap_or_default();
             let best = held
@@ -218,6 +221,93 @@ impl Store {
             });
         }
         Ok(hits)
+    }
+
+    /// The thread of post `post`, which is in the stored topic `standing`:
+    /// the top-level message it is in when `standing` is a standing topic,
+    /// else `standing`.
+    fn standing_thread(
+        &self,
+        standings: &mut HashMap<i64, Option<Standing>>,
+        standing: i64,
+        post: i64,
+    ) -> Result<i64, StoreError> {
+        Ok(match self.standing_of(standings, standing)? {
+            Some(held) => held.tops.get(&post).copied().unwrap_or(post),
+            None => standing,
+        })
+    }
+
+    fn standing_of<'a>(
+        &self,
+        standings: &'a mut HashMap<i64, Option<Standing>>,
+        standing: i64,
+    ) -> Result<Option<&'a Standing>, StoreError> {
+        if let std::collections::hash_map::Entry::Vacant(slot) = standings.entry(standing) {
+            let held = match self.is_standing_topic(standing)? {
+                true => {
+                    let replies = self.topic_replies(standing)?;
+                    Some(Standing {
+                        tops: thread_tops(standing, &replies),
+                        replies,
+                    })
+                }
+                false => None,
+            };
+            slot.insert(held);
+        }
+        Ok(standings[&standing].as_ref())
+    }
+
+    /// The time of the latest post that is not an `event` of thread `root`
+    /// (a topic's root, or a top-level message of a standing topic); none
+    /// when `root` is neither.
+    fn thread_last_at(
+        &self,
+        standings: &mut HashMap<i64, Option<Standing>>,
+        root: i64,
+    ) -> Result<Option<i64>, StoreError> {
+        let last_at: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT (SELECT max(at) FROM posts
+                         WHERE (id = r.id OR topic = r.id) AND kind NOT IN ('event', 'closed'))
+                 FROM posts r
+                 WHERE r.id = ?1 AND r.topic IS NULL
+                   AND EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = r.id)",
+                [root],
+                |row| row.get(0),
+            )
+            .optional()?
+            .flatten();
+        if last_at.is_some() {
+            return Ok(last_at);
+        }
+        let stored: Option<i64> = self
+            .conn
+            .query_row("SELECT topic FROM posts WHERE id = ?1", [root], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .flatten();
+        let Some(standing) = stored else {
+            return Ok(None);
+        };
+        let Some(held) = self.standing_of(standings, standing)? else {
+            return Ok(None);
+        };
+        if held.tops.contains_key(&root) {
+            return Ok(None);
+        }
+        Ok(held
+            .replies
+            .iter()
+            .filter(|post| {
+                (post.id == root || held.tops.get(&post.id) == Some(&root))
+                    && post.kind != PostKind::Event
+            })
+            .map(|post| post.at.0)
+            .max())
     }
 
     /// The tickets whose id, title and body hold every one of `words`,
