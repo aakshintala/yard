@@ -1148,6 +1148,11 @@ pub(crate) mod testing {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
     }
 
+    /// Makes every later read of a piece of work fail with a database error.
+    pub(crate) fn break_works(store: &Store) {
+        store.conn.execute_batch("DROP TABLE works").unwrap();
+    }
+
     /// Make post `post` name `replaces` as the post it replaces, past the
     /// store's refusal of a second replacement: data from before it.
     pub(crate) fn set_replaces(store: &Store, post: i64, replaces: i64) {

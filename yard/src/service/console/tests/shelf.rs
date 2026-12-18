@@ -246,3 +246,25 @@ fn a_thread_lists_its_part_of_the_shelf_and_a_ticket_its_shelves() {
         json!([])
     );
 }
+
+#[test]
+fn a_database_error_reading_the_work_is_an_error_not_a_404() {
+    let (world, _phone) = enrolled_with("shelf-error", false);
+    open_work(&world, "kiln", "The kiln");
+    assert!(
+        crate::service::console::shelf::channel(&world.store, Some("kiln"))
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        crate::service::console::shelf::channel(&world.store, Some("nowhere"))
+            .unwrap()
+            .is_none()
+    );
+    crate::store::testing::break_works(&world.store);
+    let error = crate::service::console::shelf::channel(&world.store, Some("kiln")).unwrap_err();
+    assert!(
+        matches!(error, crate::store::StoreError::Sqlite(_)),
+        "{error}"
+    );
+}
