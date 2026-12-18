@@ -251,6 +251,11 @@ fn stands_out(
         || matches!(event, Event::Other { name, .. } if name == SPEND_STOPPED)
     {
         step["stands_out"] = json!("park");
+    } else if let Event::Other { name, payload } = event
+        && name == "notice.sent"
+    {
+        // The notice's post, for the reader who wants it whole.
+        step["post"] = payload["post"].clone();
     } else if let Some((by, reason)) = action(event) {
         step["stands_out"] = json!("action");
         step["source"] = json!(by);
@@ -332,7 +337,22 @@ fn file(line: &str) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::file;
+    use super::{entry, file, stands_out};
+    use crate::conductor::Event;
+    use crate::types::Timestamp;
+    use serde_json::json;
+
+    #[test]
+    fn a_notice_step_links_its_post() {
+        let event = Event::Other {
+            name: "notice.sent".to_string(),
+            payload: json!({"to": "coordinator", "post": 42, "headline": "h", "body": "h"}),
+        };
+        let mut step = entry(Timestamp(1), "notice.sent", "h".to_string());
+        let store = crate::store::testing::store().0;
+        stands_out(&store, &Default::default(), &event, &mut step).unwrap();
+        assert_eq!(step["post"], 42);
+    }
 
     #[test]
     fn a_findings_file_is_the_path_its_first_line_starts_with() {

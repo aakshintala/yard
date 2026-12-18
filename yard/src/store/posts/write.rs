@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The event a `yardd` notice about a ticket records, for its Activity.
+const NOTICE_SENT: &str = "notice.sent";
+
 impl Store {
     /// Write `body` as an alert from `yardd` to `owner` unless an earlier
     /// one's body holds `key`, so a condition alerts once across restarts.
@@ -48,6 +51,67 @@ impl Store {
             tx.commit()?;
         }
         Ok(true)
+    }
+
+    /// `yardd`'s notice `new` to one name, like a stop's: it opens no
+    /// thread, and a role it is to is woken on it (console-api.md, What
+    /// `yardd` posts). For the caller's transaction or its own.
+    pub fn yardd_notice(&self, new: &NewPost) -> Result<Post, StoreError> {
+        let Some(to) = new.addressee.clone() else {
+            return Err(StoreError::Board("a notice is to one name".to_string()));
+        };
+        check_name(&to)?;
+        if new.body.trim().is_empty() {
+            return Err(StoreError::BlankPost);
+        }
+        let tx = self.join()?;
+        if let Some(ticket) = new.ticket {
+            self.ticket(ticket)?;
+        }
+        let post = self.insert_unrooted(Post {
+            id: 0,
+            at: self.now(),
+            sender: super::super::commitments::YARDD.to_string(),
+            addressee: to.clone(),
+            kind: PostKind::Post,
+            ticket: new.ticket,
+            reply_to: None,
+            body: new.body.clone(),
+            topic: None,
+            tags: Vec::new(),
+            decision: None,
+            detail: None,
+            card: None,
+            card_text: None,
+            card_answer: None,
+        })?;
+        if let Some(ticket) = post.ticket {
+            // The notice is a line on the ticket's Activity too
+            // (console-api.md, Notices live on the ticket).
+            let headline = post.body.lines().next().unwrap_or_default();
+            self.append_event(
+                ticket,
+                NOTICE_SENT,
+                &serde_json::json!({"to": to, "post": post.id, "headline": headline, "body": post.body}),
+            )?;
+        }
+        self.fire_on_post(&post)?;
+        if self.routing.activating.contains_key(&to) {
+            self.queue_activation(
+                &to,
+                super::super::lessons::Subject::of(
+                    super::super::lessons::SubjectKind::Post,
+                    Some(post.id),
+                ),
+                post.ticket,
+                false,
+                super::super::commitments::YARDD,
+            )?;
+        }
+        if let Some(tx) = tx {
+            tx.commit()?;
+        }
+        Ok(post)
     }
 
     /// Write a post and return it with its id: [`Store::new_post_with`]

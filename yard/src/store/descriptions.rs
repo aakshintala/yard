@@ -34,9 +34,11 @@ impl ParkRouting {
 
 impl Store {
     /// [`Store::append_held_all`], and in the same transaction, when `note`
-    /// is given, one `note` post from `yardd` holding it, to the ticket's
-    /// filer as [`ParkRouting::note_to`] gives. Returns the note written:
-    /// none for a ticket `yardd` filed.
+    /// is given, `yardd`'s notice holding it to the ticket's filer as
+    /// [`ParkRouting::note_to`] gives: it asks the filer to mend the ticket,
+    /// so it is a notice in no thread, like a stop's (console-api.md, What
+    /// `yardd` posts). Returns the note written: none for a ticket `yardd`
+    /// filed.
     pub fn append_held_noting(
         &self,
         held: Held<'_>,
@@ -51,7 +53,7 @@ impl Store {
             let (Some(body), Some(to)) = (note, self.routing.note_to(&filer)) else {
                 return Ok(None);
             };
-            let post = self.new_post(&NewPost {
+            let post = self.yardd_notice(&NewPost {
                 sender: YARDD.to_string(),
                 addressee: Some(to),
                 kind: PostKind::Post,

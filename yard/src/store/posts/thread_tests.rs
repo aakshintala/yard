@@ -430,3 +430,69 @@ fn a_post_to_all_in_no_topic_reaches_every_role() {
         assert_eq!(read_for(&store, role), vec![report.id, due.id], "{role}");
     }
 }
+
+/// `yardd`'s notice to a role, like a stop's (t-697): it opens no thread,
+/// adds to no open topic, and wakes the role on it.
+#[test]
+fn a_yardd_notice_opens_no_thread_and_wakes_its_role() {
+    let mut routing = crate::store::ParkRouting::default();
+    routing.activating.insert(
+        "coordinator".to_string(),
+        crate::store::Activating {
+            wake_on: Vec::new(),
+            max_parallel: 3,
+            max_minutes: 30,
+            max_tokens_per_day: None,
+            improve_every_hours: 0,
+            always_max_bytes: 8000,
+        },
+    );
+    let store = store().0.with_routing(routing);
+    let notice = store.yardd_notice(&note("yardd", "coordinator")).unwrap();
+    assert_eq!(notice.topic, None);
+    assert!(matches!(
+        store.topic(notice.id),
+        Err(StoreError::NotInTopic(_))
+    ));
+    assert!(store.open_topics("coordinator").unwrap().is_empty());
+    let woken = store.startable_activations().unwrap();
+    assert_eq!(woken.len(), 1, "{woken:?}");
+    assert_eq!(woken[0].role, "coordinator");
+    assert_eq!(woken[0].subject, format!("post:{}", notice.id));
+}
+
+/// A notice to a name with no activations wakes nobody, and one to no
+/// name is refused.
+#[test]
+fn a_yardd_notice_to_the_owner_wakes_nobody() {
+    let (store, _) = store();
+    store.yardd_notice(&note("yardd", "owner")).unwrap();
+    assert!(store.startable_activations().unwrap().is_empty());
+    let nobody = NewPost {
+        addressee: None,
+        ..note("yardd", "owner")
+    };
+    assert!(store.yardd_notice(&nobody).is_err());
+}
+
+/// A notice about a ticket is a line on the ticket's Activity too: the
+/// event names its taker and its headline (console-api.md, Notices live on
+/// the ticket).
+#[test]
+fn a_yardd_notice_about_a_ticket_records_an_activity_event() {
+    let (store, _) = store();
+    let ticket = crate::store::testing::ticket(&store, "t", &[]);
+    let notice = store
+        .yardd_notice(&NewPost {
+            ticket: Some(ticket.id),
+            body: "Repeated conflicts\n\nthe files".to_string(),
+            ..note("yardd", "coordinator")
+        })
+        .unwrap();
+    let rows = store.events(ticket.id).unwrap();
+    let row = rows.iter().find(|r| r.name == "notice.sent").unwrap();
+    assert_eq!(row.payload["to"], "coordinator");
+    assert_eq!(row.payload["headline"], "Repeated conflicts");
+    assert_eq!(row.payload["post"], notice.id);
+    assert_eq!(row.payload["body"], "Repeated conflicts\n\nthe files");
+}

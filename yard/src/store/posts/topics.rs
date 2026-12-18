@@ -240,22 +240,25 @@ impl Store {
         }
     }
 
-    /// Whether `post`, in no topic, is a root: a question, a park or a
-    /// permission request, or a post, decision or alert recorded as a root
-    /// when written (an alert to the owner written since topics had
-    /// members, or one from `yardd` to a role written since Amendment 15).
-    /// A post recording a press of a button is no root.
+    /// Whether `post`, in no topic, is a root: a question or a permission
+    /// request, or a post, decision, alert or park recorded as a root when
+    /// written (an alert to the owner written since topics had members, one
+    /// from `yardd` to a role written since Amendment 15, a park written
+    /// before a park's notice went in no thread). A post recording a press
+    /// of a button is no root, and nor is a park's notice since then.
     pub fn is_root(&self, post: &Post) -> Result<bool, StoreError> {
         Ok(post.topic.is_none()
             && match post.kind {
-                PostKind::Question | PostKind::Park | PostKind::Permission => true,
+                PostKind::Question | PostKind::Permission => true,
                 // A decision written since R19 (roles.md section 2b) is a
                 // root: its ratification and objections reply in it.
-                PostKind::Post | PostKind::Decision | PostKind::Alert => self.conn.query_row(
-                    "SELECT EXISTS (SELECT 1 FROM topic_roots WHERE root = ?1)",
-                    [post.id],
-                    |row| row.get(0),
-                )?,
+                PostKind::Post | PostKind::Decision | PostKind::Alert | PostKind::Park => {
+                    self.conn.query_row(
+                        "SELECT EXISTS (SELECT 1 FROM topic_roots WHERE root = ?1)",
+                        [post.id],
+                        |row| row.get(0),
+                    )?
+                }
                 _ => false,
             })
     }

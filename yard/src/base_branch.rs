@@ -173,6 +173,12 @@ mod tests {
             "yardd(change.at, \"main\"",
             "label",
         ),
+        // The same label for a fix passing a hold.
+        (
+            "service/console/activity.rs",
+            "HOLD_PASSED => \"main\"",
+            "label",
+        ),
     ];
 
     fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
