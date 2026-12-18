@@ -524,3 +524,154 @@ fn a_check_whose_wait_fails_after_its_exit_still_finishes() {
     assert_eq!(again.matches("waiting on it after failed").count(), 1);
     let _ = fs::remove_dir_all(&dir);
 }
+
+/// A real yardd listener and worker, a store ticket with a check job
+/// reserved, and the yardd-side runner: the job's key, its row, and the parts.
+struct CheckRig {
+    dir: TempDir,
+    shared: Arc<Shared>,
+    store: Store,
+    ticket: TicketId,
+    job: crate::store::Job,
+    runner: crate::ports::job_runner::remote::RemoteJobRunner,
+    worker: Arc<Worker>,
+    serving: Serving,
+}
+
+fn check_rig(name: &str, check: &str) -> CheckRig {
+    let dir = temp_dir(name);
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let (ticket, run) = placed_ticket(&store);
+    store
+        .claim(ticket, "lane-host", Duration::from_secs(600))
+        .unwrap();
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker.clone())),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    // Reserved after the worker registered: a job the host lacks at its
+    // register is ended as lost.
+    let job = store.new_job(run, ticket, JobKind::Check).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    fs::create_dir_all(dir.join("yardd-side")).unwrap();
+    let runner = crate::ports::job_runner::remote::RemoteJobRunner {
+        workers: shared.workers.clone(),
+        host: "lane-host".to_string(),
+        lane_token: crate::ports::job_runner::remote::no_lane_token(),
+        policy: crate::ports::job_runner::live::LiveJobRunner::new(
+            worker_config(&dir.join("yardd-side"), "127.0.0.1:1", RIGHT).live(),
+        ),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    // The lane is no git repo: the check's base run cannot be made.
+    let mut order = check_order(&lane);
+    order.ticket = ticket;
+    let spec = order.check.as_mut().unwrap();
+    spec.check = check.to_string();
+    spec.check_tests = Some("true".to_string());
+    let connection = shared.workers.get("lane-host").unwrap();
+    let key = job.key.clone();
+    let reply = connection
+        .call_for("job_runner", |id| Message::Launch {
+            id,
+            key,
+            order: Box::new(order),
+            token: None,
+        })
+        .unwrap();
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    CheckRig {
+        dir,
+        shared,
+        store,
+        ticket,
+        job,
+        runner,
+        worker,
+        serving,
+    }
+}
+
+/// Wait, within the bound, for yardd's runner to see the job end.
+fn ended_in_yardd(rig: &CheckRig) -> crate::ports::job_runner::JobState {
+    use crate::ports::job_runner::JobRunner;
+    let handle = JobHandle(rig.job.key.clone());
+    let mut state = None;
+    wait_until("yardd to see the check end", || {
+        state = rig
+            .runner
+            .wait_for(&handle, Duration::from_millis(200))
+            .ok()
+            .flatten();
+        state.is_some()
+    });
+    state.unwrap()
+}
+
+/// t-1032: yardd's side of a check whose wait fails after its exit: the
+/// runner sees it end failed, the job's result carries the diagnostic, and
+/// recording it in the store leaves no unfinished job on the ticket.
+#[test]
+fn yardd_ends_a_check_whose_wait_failed_after_its_exit() {
+    use crate::ports::job_runner::{JobRunner, JobState};
+    let rig = check_rig("check-wait-fails-yardd", "echo 'test a::b ... FAILED'; exit 101");
+    assert_eq!(ended_in_yardd(&rig), JobState::Failed);
+    let result = rig.runner.result(&JobHandle(rig.job.key.clone())).unwrap();
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(log.contains("waiting on it after failed"), "{log}");
+    assert!(rig.store.unfinished_jobs(rig.ticket).unwrap().len() == 1);
+    rig.store
+        .finish_job(rig.job.id, JobState::Failed, "stdout", result.tokens)
+        .unwrap();
+    assert!(rig.store.unfinished_jobs(rig.ticket).unwrap().is_empty());
+    let row = rig.store.jobs(rig.ticket).unwrap();
+    assert_eq!(row[0].state, Some(JobState::Failed));
+    let _ = fs::remove_dir_all(&rig.dir);
+}
+
+/// t-1032: the connection drops while the check runs and the worker's watch
+/// ends it with nobody connected; yardd reconnects and still learns it ended
+/// failed, within the bound.
+#[test]
+fn a_check_that_fails_its_wait_while_yardd_is_away_still_ends_after_reconnect() {
+    use crate::ports::job_runner::JobState;
+    let rig = check_rig(
+        "check-wait-fails-away",
+        "sleep 2; echo 'test a::b ... FAILED'; exit 101",
+    );
+    let mut rig = rig;
+    let to = rig.serving.relay.target();
+    rig.serving.relay.cut(None);
+    wait_until("the link to leave the table", || {
+        rig.shared.workers.get("lane-host").is_none()
+    });
+    let state = rig.worker.config.state.join(&rig.job.key);
+    wait_until("the check's exit", || state.join("exit").exists());
+    wait_until("the watch to give up its base-wait", || {
+        !state.join("base-wait").exists()
+            && !runner_for(&rig.worker.config)
+                .jobs()
+                .iter()
+                .any(|job| job.key == rig.job.key && job.state == JobDirState::Running)
+    });
+    // The worker's serve loop returned when the link dropped: serve again.
+    rig.serving.thread.take().unwrap().join().unwrap();
+    rig.serving.relay.cut(to.as_deref());
+    rig.serving.thread = Some(serve_in_thread(rig.worker.clone()));
+    wait_until("the worker registers again", || {
+        rig.shared.workers.get("lane-host").is_some()
+    });
+    assert_eq!(ended_in_yardd(&rig), JobState::Failed);
+    let _ = fs::remove_dir_all(&rig.dir);
+}
