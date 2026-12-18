@@ -338,12 +338,17 @@ impl LiveGitHub {
             object: Object,
         }
         let what = format!("read the head of {branch}");
+        // A full ref (`refs/yard/closed/<ticket>`) is read as it is named.
+        let path = match branch.strip_prefix("refs/") {
+            Some(full) => full.to_string(),
+            None => format!("heads/{branch}"),
+        };
         let answer = self.call(
             App::Agents,
             repo,
             "GET",
             "/repos/{owner}/{repo}/git/ref/{ref}",
-            &format!("/repos/{repo}/git/ref/heads/{branch}"),
+            &format!("/repos/{repo}/git/ref/{path}"),
             None,
         )?;
         if answer.status == 404 {

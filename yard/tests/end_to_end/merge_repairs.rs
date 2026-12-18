@@ -828,6 +828,8 @@ fn a_blocked_merge_repair_gets_a_new_job_after_the_unpark() {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             },
         );
         conflict_against(&world, 1);

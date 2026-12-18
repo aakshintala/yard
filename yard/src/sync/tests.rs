@@ -162,25 +162,26 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
     // A second poll posts nothing again.
     assert!(run_poll(&store, &github).topics.is_empty());
 
-    for subject in [format!("topic:{}", post.id), format!("post:{}", post.id)] {
-        let brief = build(
-            &store,
-            "surveyor",
-            &Role::default(),
-            Subject::parse(&subject).unwrap(),
-            "",
-            "",
-            "",
-            &crate::brief::Triage::default(),
-        )
-        .unwrap();
-        let text: String = brief.parts.iter().map(|part| part.text.as_str()).collect();
-        assert!(!text.contains(SECRET), "{subject} brief: {text}");
-        assert!(
-            text.contains("Outside comments on #1"),
-            "{subject} brief: {text}"
-        );
-    }
+    // The triage post is a notice in no thread (t-697).
+    assert!(store.topic(post.id).is_err());
+    let subject = format!("post:{}", post.id);
+    let brief = build(
+        &store,
+        "surveyor",
+        &Role::default(),
+        Subject::parse(&subject).unwrap(),
+        "",
+        "",
+        "",
+        &crate::brief::Triage::default(),
+    )
+    .unwrap();
+    let text: String = brief.parts.iter().map(|part| part.text.as_str()).collect();
+    assert!(!text.contains(SECRET), "{subject} brief: {text}");
+    assert!(
+        text.contains("Outside comments on #1"),
+        "{subject} brief: {text}"
+    );
 }
 
 #[test]

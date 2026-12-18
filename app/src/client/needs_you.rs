@@ -19,11 +19,23 @@ pub struct NeedsYou {
 /// One thread the owner owes.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Owed {
+    /// The thread; none for a park, which opens no thread.
+    #[serde(default)]
     pub id: u64,
     pub title: String,
-    /// The role whose post the owner owes.
+    /// The role whose post the owner owes; none for a park.
+    #[serde(default)]
     pub asked_by: String,
+    #[serde(default)]
     pub last_at: i64,
+    /// A park the owner takes: its ticket, why it stopped and when it parked
+    /// (`kind` is `park`). It opens the ticket's page.
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    #[serde(default)]
+    pub since: Option<i64>,
     /// Its piece of work or stream; none for General.
     #[serde(default)]
     pub work: Option<String>,
@@ -35,6 +47,11 @@ pub struct Owed {
 impl Owed {
     pub fn alert(&self) -> bool {
         self.kind == "alert"
+    }
+
+    /// A park the owner takes, which opens its ticket and no thread.
+    pub fn park(&self) -> bool {
+        self.kind == "park"
     }
 }
 
@@ -67,6 +84,24 @@ mod tests {
             .map(|t| t.id)
             .collect();
         assert_eq!(alerts, [215]);
+    }
+
+    #[test]
+    fn a_park_the_owner_takes_reads_beside_the_threads() {
+        let mut body: serde_json::Value =
+            serde_json::from_str(crate::fixtures::needs_you::NEEDS_YOU).unwrap();
+        body["topics"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({"kind": "park", "ticket": "t-49", "title": "A parked ticket",
+                "reason": "ci_failed", "since": 1700}),
+        );
+        let n: NeedsYou = serde_json::from_value(body).unwrap();
+        assert_eq!(n.topics.len(), 4);
+        let park = &n.topics[0];
+        assert!(park.park() && !park.alert());
+        assert_eq!(park.ticket.as_deref(), Some("t-49"));
+        assert_eq!(park.since, Some(1700));
+        assert_eq!(n.topics[1].id, 2);
     }
 
     #[test]
