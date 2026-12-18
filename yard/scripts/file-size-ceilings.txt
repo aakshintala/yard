@@ -305,7 +305,7 @@
 # t-640: the Git port's stray_paths and discard_strays (the trait methods; the bodies are in live/strays.rs)
 400 yard/src/ports/git/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
-2464 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 526 yard/src/ports/github/live/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here; t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
@@ -318,10 +318,10 @@
 1678 yard/src/service/console.rs
 # t-644: main was already past this ceiling; plus this ticket's lines (squash commit_title/commit_message)
 # t-644: after merging main (D-644-4)
-2634 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # t-664: #1161 grew it before the ratchet saw it; rate-limit guard fix
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
-2622 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-649: briefs per repo; raised to the size after the change
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
@@ -924,7 +924,7 @@
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # t-565: a bounded PR read (fetch_pr_within) cuts each request to the time left
-2673 yard/src/ports/github/live.rs
+391 yard/src/ports/github/live.rs
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
@@ -2176,12 +2176,21 @@
 2022 yard/src/cli/slot_run.rs
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
+# t-994: fix_ci.rerun_asked records each failed run's attempt for the flake rerun's replay
+1720 yard/src/conductor/event.rs
+# t-994: the fake reruns a run past attempt 1 only for rerun_failed_jobs, reads a landed run back, and can fail before a rerun
+1887 yard/src/ports/github/fake.rs
+# t-994: the fake can refuse one named run, for the partial-refusal test
+1905 yard/src/ports/github/fake.rs
+# t-994: the port gains failed_runs and rerun_failed_jobs for fix_ci's flake rerun
+1648 yard/src/ports/github/mod.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
 3052 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
-1721 yard/src/conductor/event.rs
+# t-994: the rerun-asked event carries the attempt each run was on
+1727 yard/src/conductor/event.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 # t-940: grew 1551 -> 1553 lines
 1228 yard/tests/end_to_end.rs
@@ -2242,3 +2251,9 @@
 2813 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
 2020 yard/docs/design/console-api.md
+# t-994: the merge of main (open_prs, 1621) with t-994's failed_runs and rerun_failed_jobs leaves the port file at its merged size
+1675 yard/src/ports/github/mod.rs
+# t-994: the merge of main with the fake's refusal of one named run leaves the fake at its merged size
+1930 yard/src/ports/github/fake.rs
+# t-994: the ask's doc says an older ask's `runs` list is not read
+1729 yard/src/conductor/event.rs
