@@ -1250,7 +1250,7 @@ impl Conductor<'_> {
             Some(&commit),
         )?;
         let JobOutput::Verify {
-            open,
+            mut open,
             new,
             blocks_main,
             surveyor,
@@ -1363,13 +1363,24 @@ impl Conductor<'_> {
         // ticket only when the code it cites is on main as it says: a
         // branch behind main can make main's later changes read as the
         // branch's (D-506-1). One that fails stays on this ticket, closed,
-        // and the verify's event says it was not found on main.
+        // and the verify's event says it was not found on main. One citing
+        // code the merge-base lacks is this branch's: it stays open here, or,
+        // as an `elsewhere` string, is not filed (t-1024).
         let mut filed_preexisting = Vec::new();
         for finding in findings
             .iter()
             .filter(|finding| preexisting.contains(&finding.id))
         {
-            if self.holds_on_main(worktree, &finding.body)? {
+            if self.branch_added(worktree, &commit, &finding.body)? {
+                if !open.contains(&finding.id) {
+                    open.push(finding.id);
+                }
+                warnings.push(format!(
+                    "finding {} cites code the branch added, not at the merge-base; \
+                     kept open on this ticket",
+                    finding.id.0
+                ));
+            } else if self.holds_on_main(worktree, &finding.body)? {
                 let title = given_title(&titles, TitleKey::Finding(finding.id));
                 filed_preexisting
                     .push((finding.id, preexisting_ticket(ticket, finding, title, max)));
@@ -1387,7 +1398,12 @@ impl Conductor<'_> {
         let preexisting = filed_preexisting;
         let mut filed_elsewhere = Vec::new();
         for (n, text) in elsewhere.into_iter().enumerate() {
-            if self.holds_on_main(worktree, &text)? {
+            if self.branch_added(worktree, &commit, &text)? {
+                warnings.push(format!(
+                    "elsewhere:{n} cites code the branch added, not at the merge-base; \
+                     no ticket filed: {text}"
+                ));
+            } else if self.holds_on_main(worktree, &text)? {
                 let title = given_title(&titles, TitleKey::Elsewhere(n));
                 let new = sighting_ticket(ticket, &text, title, max);
                 filed_elsewhere.push((text, new));

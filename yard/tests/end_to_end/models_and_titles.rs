@@ -370,7 +370,12 @@ fn a_preexisting_behaviour_finding_closes_with_a_ticket_of_its_own() {
 
 /// A behaviour review that finds `texts`, then a verify that judges every
 /// one pre-existing, sees `elsewhere` and gives `titles`.
-fn verify_files(world: &World, texts: &[&str], elsewhere: &[&str], titles: &[(&str, &str)]) {
+pub(super) fn verify_files(
+    world: &World,
+    texts: &[&str],
+    elsewhere: &[&str],
+    titles: &[(&str, &str)],
+) {
     let review = JobOutput::Review {
         blocks_main: Vec::new(),
         findings: texts

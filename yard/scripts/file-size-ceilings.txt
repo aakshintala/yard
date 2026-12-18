@@ -2332,3 +2332,11 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
+2075 yard/src/ports/git/fake.rs
+# t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
+1712 yard/src/ports/git/live/port.rs
+# t-1024: grew 1655 -> 1663 lines: the BaseHolds call crosses the worker protocol
+1663 yard/src/worker/protocol.rs
+# t-1024: grew 1959 -> 1968 lines: the worker runs the BaseHolds call
+1968 yard/src/worker/runner.rs

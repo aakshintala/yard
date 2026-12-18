@@ -72,6 +72,36 @@ fn main_holds_reads_the_file_at_main_not_the_branch() {
     assert!(!holds("src", &[]));
 }
 
+/// t-1024: the merge-base holds a citation when the file is there with
+/// every quote, and no cited line of the commit's copy is one the branch
+/// added or changed; a file only the branch has is not held.
+#[test]
+fn base_holds_reads_the_merge_base_and_the_branch_s_added_lines() {
+    let sandbox = Sandbox::new();
+    sandbox.push_to_main("other", "src/a.rs", "fn f() {\n    let n = parse(s);\n}\n");
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    sandbox.write(
+        &worktree.path,
+        "src/a.rs",
+        "fn f() {\n    check(s);\n    let n = parse(s);\n}\n",
+    );
+    sandbox.write(&worktree.path, "src/b.rs", "branch only\n");
+    let head = sandbox.git.commit(&worktree, "t-7: check").unwrap();
+    let holds = |path: &str, lines: &[u32], quotes: &[&str]| {
+        let quotes: Vec<String> = quotes.iter().map(|q| q.to_string()).collect();
+        let git = &sandbox.git;
+        git.base_holds(&worktree, &head, path, lines, &quotes)
+            .unwrap()
+    };
+    assert!(holds("src/a.rs", &[], &[]));
+    assert!(holds("src/a.rs", &[1, 3, 4], &["parse(s)"]));
+    assert!(!holds("src/a.rs", &[2], &[]));
+    assert!(!holds("src/a.rs", &[1, 2], &[]));
+    assert!(!holds("src/a.rs", &[], &["check(s)"]));
+    assert!(!holds("src/b.rs", &[], &[]));
+    assert!(!holds("src/b.rs", &[1], &[]));
+}
+
 /// D-506-1: main is read as it is when asked, not as the lane last
 /// fetched it: code main removed since, or a file it added since, is
 /// judged on what main has now.
