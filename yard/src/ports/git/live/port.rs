@@ -1324,6 +1324,17 @@ impl Git for LiveGit {
         Ok(quotes.iter().all(|quote| text.contains(quote.trim())))
     }
 
+    fn base_holds(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        path: &str,
+        lines: &[u32],
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        self.holds_at_base(worktree, commit, path, lines, quotes)
+    }
+
     fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {
         {
             // The fetch writes the shared `origin/<main>` ref: queue behind

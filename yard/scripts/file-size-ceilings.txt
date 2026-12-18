@@ -2433,6 +2433,14 @@
 1729 yard/src/conductor/event.rs
 # t-1016: the merge of main with the card panes leaves channel.rs at its merged size
 2303 app/src/ui/channel.rs
+# t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
+2075 yard/src/ports/git/fake.rs
+# t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
+1712 yard/src/ports/git/live/port.rs
+# t-1024: grew 1655 -> 1663 lines: the BaseHolds call crosses the worker protocol
+1663 yard/src/worker/protocol.rs
+# t-1024: grew 1959 -> 1968 lines: the worker runs the BaseHolds call
+1968 yard/src/worker/runner.rs
 # t-485: GET /api/inbox, its section with a field table and Fixture line: grew 2020 -> 2029 lines
 # t-485: grew 2029 -> 2030 lines
 2030 yard/docs/design/console-api.md
@@ -2465,3 +2473,9 @@
 1605 yard/tests/end_to_end/adoption_and_notes.rs
 # t-1016: the test device gains `card: None`, one line past the last ceiling
 2154 app/src/ui_tests.rs
+# t-1024: the verify's pre-existing filing check against the merge-base (branch_added, its fix routing and warnings) sits in the verify step
+1504 yard/src/conductor/drive/steps.rs
+# t-1024: the Git port's base_holds call is carried to a remote worker
+1708 yard/src/worker/protocol.rs
+# t-1024: the worker runs the base_holds git call
+2015 yard/src/worker/runner.rs
