@@ -270,6 +270,16 @@ The table is the unencrypted notification. An encrypted one adds the title and t
 | Badge | The Needs you count, on the icon |
 | On the Mac | The same, through the Mac's notification centre |
 
+### Turning them on
+
+- The Notifications sheet has one press, "Turn on notifications" (D-302-1). It asks the system for permission. The system shows its prompt once, and the app never asks again.
+- Once allowed, the app registers for a push address and sends it to `POST /api/push/subscriptions` with `kind` `apns`. It sends it again at each launch that reads permission as allowed, and the console keeps one subscription per address. The sheet then says "Notifications are on for this device".
+- The device's label is its name as the system gives it, cut to 40 characters. t-306 adds the label field and the device list.
+- When the system refuses, or permission is later turned off in system settings, the app registers no address. A launch that reads the setting as off removes the device the app registered before (`DELETE /api/push/subscriptions/<id>`). The sheet says "Notifications are off in system settings" and has one press, "Open settings". It opens the app's page in iOS Settings, or System Settings, Notifications on the Mac.
+- A press on a notification opens its thread, named by the notification's id `thread-<n>` or its `thread` field, whether the app is running, in the background or closed. On the Mac it brings the app to the front first.
+- The badge follows the Needs you count while the app runs. With the app closed, it is the notification's own count.
+- Permission, the press and the badge go through `rune-notify` on both platforms. The address comes from Rune's hook on iPhone and from the two added methods on the Mac (The toolkit, above).
+
 ### Encrypted notifications
 
 - They need a notification extension for the app, in Rust or as the Swift fallback. Until one is built, every notification is the unencrypted one.

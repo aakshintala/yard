@@ -38,6 +38,9 @@ emojis = "0.9.1"
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", features = ["std", "NSString", "NSURL", "NSError", "NSArray", "NSItemProvider", "NSData", "block2"] }
 block2 = "0.6"
+# Notifications: permission, the shown notification, a press on one and the iPhone's badge
+# (`src/platform/notify.rs`). Apple only: on Linux it pulls D-Bus, which the app does not use.
+rune-notify = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c3895614c952bd644e22b5" }
 
 [dev-dependencies]
 # The icon test renders each of the Icon Composer file's layers (tests/install.rs). Rune already

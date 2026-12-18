@@ -3017,6 +3017,27 @@ version = "0.1.0"
 source = "git+https://github.com/anomalyco/rune?rev=208e42b8fc03918161c3895614c952bd644e22b5#208e42b8fc03918161c3895614c952bd644e22b5"
 
 [[package]]
+name = "rune-notify"
+version = "0.0.1"
+source = "git+https://github.com/anomalyco/rune?rev=208e42b8fc03918161c3895614c952bd644e22b5#208e42b8fc03918161c3895614c952bd644e22b5"
+dependencies = [
+ "async-channel",
+ "async-io",
+ "block2 0.6.2",
+ "futures-lite",
+ "jni-sys 0.3.1",
+ "js-sys",
+ "objc2 0.6.5",
+ "rune-core",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "windows",
+ "windows-core",
+ "windows-registry",
+ "zbus",
+]
+
+[[package]]
 name = "rune-paint"
 version = "0.0.1"
 source = "git+https://github.com/anomalyco/rune?rev=208e42b8fc03918161c3895614c952bd644e22b5#208e42b8fc03918161c3895614c952bd644e22b5"
@@ -4825,6 +4846,7 @@ dependencies = [
  "ring",
  "rune",
  "rune-kit",
+ "rune-notify",
  "serde",
  "serde_json",
  "ureq",
