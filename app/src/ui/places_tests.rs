@@ -7,7 +7,7 @@ use super::channel::{self, Place};
 use super::thread::Read as ThreadRead;
 use super::{Screen, State, home, thread};
 use crate::fixtures::Fake;
-use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, read, rect, runtime, until};
+use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, read, rect, runtime};
 
 fn home(size: (f32, f32)) -> Runtime<State> {
     home_with(&std::sync::Arc::new(Fake::console()), size)
@@ -191,6 +191,25 @@ fn wait(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&Runtime<State
     panic!("never settled: {what}");
 }
 
+/// Every wait in this file counts frames: no clock and no sleep.
+fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    wait_state(rt, "the read landed", done);
+}
+
+/// Draws frames until `done` holds on the state, by a count of frames and no clock: a read runs
+/// off the UI thread, so the thread gives up its turn between frames and the cap is large.
+fn wait_state(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+    for _ in 0..200_000 {
+        rt.frame(1.0 / 60.0);
+        if read(rt, &done) {
+            rt.frame(1.0 / 60.0);
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("never settled: {what}");
+}
+
 #[test]
 fn a_thread_comes_back_scrolled_where_it_was() {
     let fake = std::sync::Arc::new(Fake::console());
@@ -211,8 +230,9 @@ fn a_thread_comes_back_scrolled_where_it_was() {
         rt.scroll_offset_f64("thread-posts")
             .is_some_and(|o| o.1 < max - 30.0)
     });
-    until(
+    wait_state(
         &mut rt,
+        "the thread is away from the foot",
         |st| matches!(st.top(), Screen::Thread(t) if thread::keep::is_away(t)),
     );
     let mut last = f64::NAN;
@@ -229,7 +249,7 @@ fn a_thread_comes_back_scrolled_where_it_was() {
 
     go(&mut rt, "channel-eval");
     go(&mut rt, "channel-general");
-    until(&mut rt, thread_ready(id));
+    wait_state(&mut rt, "the thread is read", thread_ready(id));
     wait(&mut rt, "restored", |rt| {
         rt.scroll_offset_f64("thread-posts")
             .is_some_and(|o| (o.1 - at).abs() < 1.0)
