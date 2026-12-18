@@ -1,5 +1,5 @@
 //! The topic reads of the console API: `GET /api/needs-you`,
-//! `GET /api/topics` and `GET /api/topics/{id}`
+//! `GET /api/inbox` (in `inbox`), `GET /api/topics` and `GET /api/topics/{id}`
 //! (`docs/design/console-api.md`). The console shows only topics the owner
 //! takes part in, as the board counts taking part.
 
@@ -18,6 +18,7 @@ use crate::types::{TicketId, Timestamp};
 
 pub mod channel;
 pub mod dm;
+pub mod inbox;
 pub mod search;
 
 /// Closed topics to a page of `GET /api/topics`.

@@ -743,6 +743,13 @@ impl Console {
                     None => answer,
                 }
             }
+            "/api/inbox" => {
+                let config = self.config.get();
+                let roles = config.role_names();
+                self.read("/api/inbox", |store| {
+                    topics::inbox::inbox(store, &roles).map(Some)
+                })
+            }
             "/api/topics" => match topics::Query::parse(query_of(target)) {
                 Some(query) => {
                     let config = self.config.get();
@@ -1494,7 +1501,7 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 11] = [
+    const READS: [&str; 12] = [
         "/api/system",
         "/api/settings",
         "/api/status",
@@ -1503,6 +1510,7 @@ fn routed(path: &str) -> bool {
         "/api/roles",
         "/api/rounds",
         "/api/needs-you",
+        "/api/inbox",
         "/api/topics",
         "/api/nav",
         "/api/search",

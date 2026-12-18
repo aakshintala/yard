@@ -43,30 +43,41 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 803 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 316 36 803 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 316 57 803 12 bg=#e0e0e0 ink=#606060
 needs-done "" 1127 40 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 1139 42 33 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 84 868 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 760 20 bg=#e0e0e0 ink=#606060
-- "Switchyard in General" 350 142 760 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1120 131 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 763 20 bg=#e0e0e0 ink=#606060
-- "Surveyor in General" 350 192 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1123 181 61 12 bg=#e0e0e0 ink=#808080
-select-215 "" 300 212 900 50 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
-- "✓" 322 231 10 12 bg=#2080e0 ink=#e0e0e0
-- "t-38 parked twice on the same step: merge conflict after updating from main." 382 220 731 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 242 731 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 231 61 12 bg=#e0e0e0 ink=#808080
-- "t-61 has waited 3 hours for a lane" 382 270 731 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 292 731 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 281 61 12 bg=#e0e0e0 ink=#808080
-select-217 "" 300 312 900 50 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
-- "✓" 322 331 10 12 bg=#2080e0 ink=#e0e0e0
-- "Fiber's main is red" 382 320 731 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 342 731 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 331 61 12 bg=#e0e0e0 ink=#808080
+- "Needs you" 300 76 900 32 bg=#e0e0e0 ink=#606060
+needs-recorded "" 300 108 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 116 868 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 152 760 20 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 350 174 760 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1120 163 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 202 763 20 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 350 224 763 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1123 213 61 12 bg=#e0e0e0 ink=#808080
+select-215 "" 300 244 900 50 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
+- "✓" 322 263 10 12 bg=#2080e0 ink=#e0e0e0
+- "t-38 parked twice on the same step: merge conflict after updating from main." 382 252 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 274 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 263 61 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 382 302 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 324 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 313 61 12 bg=#e0e0e0 ink=#808080
+select-217 "" 300 344 900 50 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
+- "✓" 322 363 10 12 bg=#2080e0 ink=#e0e0e0
+- "Fiber's main is red" 382 352 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 374 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 363 61 12 bg=#e0e0e0 ink=#808080
+- "Unread" 300 394 900 32 bg=#e0e0e0 ink=#606060
+- "#General" 316 434 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 438 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 316 470 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 474 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 316 506 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 510 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 316 542 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 546 4 12 bg=#e0e0e0 ink=#606060
 select-bar "" 300 759 900 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 770 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1100 768 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"

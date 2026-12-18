@@ -273,6 +273,12 @@ fn job_endings_questions_claim_to_merge_receipts_and_ci_failures_after_a_passed_
     event(
         &store,
         ticket,
+        "job.retried",
+        json!({"job": build, "kind": "review", "rule": "no_verdict"}),
+    );
+    event(
+        &store,
+        ticket,
         "parked",
         json!({"step": "build", "reason": "job_failed",
                "seen": "the build job ended its turn twice with no result recorded"}),
@@ -325,8 +331,13 @@ fn job_endings_questions_claim_to_merge_receipts_and_ci_failures_after_a_passed_
     let stats = store.pipeline_stats(None, since).unwrap();
     let all = &stats.trial.all;
     assert_eq!(
-        (all.model_jobs, all.no_result_retries, all.no_result_parks),
-        (1, 1, 1)
+        (
+            all.model_jobs,
+            all.no_result_retries,
+            all.no_verdict_retries,
+            all.no_result_parks
+        ),
+        (1, 1, 1, 1)
     );
     assert_eq!((all.questions, all.question_median_secs), (1.0, Some(600)));
     assert_eq!(all.claim_to_merge_median_secs, Some(1_000));

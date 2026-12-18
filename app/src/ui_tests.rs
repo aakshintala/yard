@@ -323,6 +323,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-foot",
         "settings-version",
         "settings-yardd",
+        "settings-origin",
         "settings-address",
         "text-size",
         "text-size-sample",
@@ -2062,6 +2063,17 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn t788_inbox_tab_is_not_the_stub() {
+    let mut rt = home_ready(PHONE);
+    rt.click("bar-inbox");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        shown_stub(&mut rt).is_none(),
+        "the Inbox tab opens the 'Not built yet' stub"
+    );
 }
 
 /// A drawing's colours count runs of one colour (t-949); they name the same two colours a count

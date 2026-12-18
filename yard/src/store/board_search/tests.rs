@@ -81,12 +81,20 @@ fn a_decomposed_accent_stays_in_its_word() {
 fn a_line_is_cut_around_the_match_and_not_from_its_start() {
     let (store, _) = store();
     let long = "abcdefghijklmnop ".repeat(30);
-    let a = root(&store, "surveyor", &format!("Long line\n{long}needle {long}"));
+    let a = root(
+        &store,
+        "surveyor",
+        &format!("Long line\n{long}needle {long}"),
+    );
     let line = store.match_line(a, &words("needle")).unwrap().unwrap();
     assert!(line.contains("needle"), "{line}");
     assert!(line.len() <= 140, "{}", line.len());
     let wide = "é".repeat(100);
-    let b = root(&store, "surveyor", &format!("Wide line\n{wide} needle {wide}"));
+    let b = root(
+        &store,
+        "surveyor",
+        &format!("Wide line\n{wide} needle {wide}"),
+    );
     let line = store.match_line(b, &words("needle")).unwrap().unwrap();
     assert!(line.contains("needle") && line.len() <= 140, "{line}");
 }

@@ -1,49 +1,58 @@
 use super::*;
 use crate::config::EnvironmentHint;
 
-/// D-506-1: a finding cites the file of its first `<path>:<line>`, else
-/// any file name in it, and quotes every backtick, single-quoted or
-/// double-quoted span that names no file.
+/// D-506-1 and t-1024: a finding cites the file of its first
+/// `<path>:<line>` and that line (or range), else any file name in it, and
+/// quotes every backtick, single-quoted or double-quoted span that names no
+/// file. A cited line shows as `:<line>` here.
 #[test]
 fn a_citation_is_the_file_cited_and_the_first_code_quoted() {
     let cite = |text: &str| {
         let (paths, quotes) = citation(text);
+        let quotes: Vec<String> = quotes
+            .into_iter()
+            .map(|cited| match cited {
+                Cited::Lines(from, to) if from == to => format!(":{from}"),
+                Cited::Lines(from, to) => format!(":{from}-{to}"),
+                Cited::Code(code) => code,
+            })
+            .collect();
         (paths.join("|"), quotes.join("|"))
     };
     let pair = |paths: &str, quotes: &str| (paths.to_string(), quotes.to_string());
     assert_eq!(
         cite("src/widget.rs:12-40: `let n = list[0];` panics on an empty list"),
-        pair("src/widget.rs", "let n = list[0];")
+        pair("src/widget.rs", ":12-40|let n = list[0];")
     );
     assert_eq!(
         cite("`yard/src/config.rs:88`: `test_threads` is refused, see `deny_unknown`"),
-        pair("yard/src/config.rs", "test_threads|deny_unknown")
+        pair("yard/src/config.rs", ":88|test_threads|deny_unknown")
     );
     assert_eq!(
         cite("The check drops `RUST_TEST_THREADS` (src/check.rs:9)."),
-        pair("src/check.rs", "RUST_TEST_THREADS")
+        pair("src/check.rs", ":9|RUST_TEST_THREADS")
     );
     assert_eq!(
         cite("src/list.rs:9: the list loses its last item"),
-        pair("src/list.rs", "")
+        pair("src/list.rs", ":9")
     );
     // Every quoted span is code to find: a later one is checked too.
     assert_eq!(
         cite("src/widget.rs:4: `parse()` calls `old_call()` without checking it"),
-        pair("src/widget.rs", "parse()|old_call()")
+        pair("src/widget.rs", ":4|parse()|old_call()")
     );
     // Single and double quotes quote code too; an apostrophe does not.
     assert_eq!(
         cite("src/widget.rs:4: 'let n = list[0];' panics on an empty list"),
-        pair("src/widget.rs", "let n = list[0];")
+        pair("src/widget.rs", ":4|let n = list[0];")
     );
     assert_eq!(
         cite("src/widget.rs:4: \"let n = list[0];\" panics on the user's list"),
-        pair("src/widget.rs", "let n = list[0];")
+        pair("src/widget.rs", ":4|let n = list[0];")
     );
     assert_eq!(
         cite("src/widget.rs:4: the users' list isn't checked"),
-        pair("src/widget.rs", "")
+        pair("src/widget.rs", ":4")
     );
     // No line number: the file names in the text, the span that is not one.
     assert_eq!(
@@ -57,6 +66,11 @@ fn a_citation_is_the_file_cited_and_the_first_code_quoted() {
     assert_eq!(
         cite("src/gone.rs leaks a handle; see src/other.rs"),
         pair("src/gone.rs|src/other.rs", "")
+    );
+    // A column after the line is not a line.
+    assert_eq!(
+        cite("src/a.rs:42:7: the loop never ends"),
+        pair("src/a.rs", ":42")
     );
     // Nothing that reads as a file: nothing to check.
     assert_eq!(
@@ -1240,4 +1254,17 @@ fn t967_reserve_unfinished_ends_a_remote_job_stopped_with_no_files() {
         assert_eq!(slots.number(key), None);
         assert!(!shared.lock().unstopped.contains_key(key));
     }
+}
+
+/// t-1024: a finding that cites only `<path>:<line>` and quotes no code
+/// leaves `holds_on_main` nothing but the file's presence on main to check,
+/// so a line the branch added to a file main has passes as on main.
+#[test]
+fn a_line_only_citation_leaves_a_branch_added_line_unchecked() {
+    let (paths, quotes) = citation("src/a.rs:42: the new loop never ends");
+    assert_eq!(paths, vec!["src/a.rs".to_string()]);
+    assert!(
+        !quotes.is_empty(),
+        "nothing is checked on main beyond the file's presence"
+    );
 }
