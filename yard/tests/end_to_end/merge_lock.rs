@@ -289,15 +289,12 @@ fn merge_checks(world: &World) -> Vec<JobSpec> {
 
 /// [`merge_checked`] claiming as `holder`.
 fn merge_checked_as<'a>(world: &'a World, holder: &str) -> Conductor<'a> {
-    let conductor = world.conductor(holder);
-    Conductor {
-        config: Config {
-            merge_check: Some("scripts/merge-check.sh".to_string()),
-            migrations: None,
-            ..conductor.config.clone()
-        },
-        ..conductor
-    }
+    let mut conductor = world.conductor(holder);
+    let repo = conductor.repo_mut();
+    repo.merge_check = Some("scripts/merge-check.sh".to_string());
+    repo.migrations = None;
+    repo.generated = Vec::new();
+    conductor
 }
 
 pub(super) const MERGE_LOCK: Duration = Duration::from_secs(60);
@@ -319,15 +316,10 @@ fn waits_on_merge_lock(outcome: &Outcome, repo: &str, holder: TicketId) -> bool 
 
 /// A merge-checking conductor whose merge lock lasts `lease`.
 fn merge_checked_for<'a>(world: &'a World, lease: Duration) -> Conductor<'a> {
-    let conductor = merge_checked(world);
-    Conductor {
-        config: Config {
-            merge_lock_lease: lease,
-            pull_requests: Default::default(),
-            ..conductor.config.clone()
-        },
-        ..conductor
-    }
+    let mut conductor = merge_checked(world);
+    conductor.config_mut().merge_lock_lease_override = Some(lease);
+    conductor.repo_mut().pull_requests = Default::default();
+    conductor
 }
 
 /// The fake clock runs on in steps inside the lease, `steps` of them, and
@@ -380,6 +372,7 @@ fn two_tickets_merging_into_one_repo_check_and_merge_one_after_the_other() {
                 github: FakeGitHub::new(),
                 jobs: FakeJobRunner::new(),
                 git: FakeGit::new(),
+                pipelines: Default::default(),
             };
             // The local check, then the merge check, during which the clock
             // runs on past the lease.
@@ -717,14 +710,11 @@ fn a_hold_set_while_the_merge_check_runs_stops_the_merge() {
         started: &started,
         wait: &|| Ok(()),
     };
-    let conductor = Conductor {
-        config: Config {
-            merge_check: Some("scripts/merge-check.sh".to_string()),
-            migrations: None,
-            ..world.conductor("lane-a").config
-        },
-        ..world.conductor_over("lane-a", &jobs)
-    };
+    let mut conductor = world.conductor_over("lane-a", &jobs);
+    let repo = conductor.repo_mut();
+    repo.merge_check = Some("scripts/merge-check.sh".to_string());
+    repo.migrations = None;
+    repo.generated = Vec::new();
 
     assert_eq!(drive_with(&world, &conductor, ticket), merge_held());
 
@@ -909,6 +899,8 @@ fn a_merge_check_on_a_tree_it_passed_before_is_answered_by_its_receipt() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..merge_checked(&world)
     };
@@ -952,6 +944,8 @@ fn a_merge_check_on_the_same_tree_from_another_main_runs_again() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..merge_checked(&world)
     };
@@ -1019,7 +1013,7 @@ const SHARED_VERSION: &str = "migration version 202612071600 is in two files:\n 
 
 #[test]
 fn a_merge_check_that_fails_on_the_merge_with_main_sends_the_build_back_with_its_output() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     // The build's check passes, the merge check on the merge with main
     // fails, and after the repair both pass.
@@ -1145,17 +1139,11 @@ fn a_merge_of_main_that_renumbers_a_migration_is_the_head_that_merges() {
         to: "202612111101_widgets.sql".to_string(),
         files: vec!["src/store/migration_checks.rs".to_string()],
     }]);
-    let conductor = merge_checked(&world);
-    let conductor = Conductor {
-        config: Config {
-            migrations: Some(Migrations {
-                dir: "src/store/migrations".to_string(),
-                version: VersionFormat::Minute,
-            }),
-            ..conductor.config.clone()
-        },
-        ..conductor
-    };
+    let mut conductor = merge_checked(&world);
+    conductor.repo_mut().migrations = Some(Migrations {
+        dir: "src/store/migrations".to_string(),
+        version: VersionFormat::Minute,
+    });
     let reviews_before = |record: &[String]| {
         let at = record.iter().position(|name| name == "wait_ci.merged_main");
         record[..at.expect("a merge of main")]

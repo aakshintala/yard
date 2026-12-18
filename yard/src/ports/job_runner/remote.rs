@@ -22,7 +22,9 @@ use crate::ports::PortError;
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, Store};
 use crate::types::{CommitSha, TicketId};
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, JobTools, Message, ToolsAt};
+use crate::worker::protocol::{
+    Ended, FILES, Fetched, JobFile, JobTools, Message, TestCall, ToolsAt,
+};
 
 const PORT: &str = "job_runner";
 
@@ -102,6 +104,9 @@ pub struct Capacity {
     /// The `RUST_TEST_THREADS` each model job gets (worker.md section 6c),
     /// 0 for none; `None` from an older worker.
     pub test_threads: Option<u32>,
+    /// The host's OS as the worker reports it (`mac`, `linux`); `None`
+    /// from an older worker.
+    pub os: Option<String>,
 }
 
 impl Connection {
@@ -377,6 +382,7 @@ impl Connection {
                 refuse_harness,
                 check_env,
                 test_threads,
+                os,
             } => {
                 let capacity = Capacity {
                     lanes: *lanes,
@@ -387,6 +393,7 @@ impl Connection {
                     refuse_harness: refuse_harness.clone(),
                     check_env: check_env.clone(),
                     test_threads: *test_threads,
+                    os: os.clone(),
                 };
                 *self.capacity.lock().unwrap_or_else(PoisonError::into_inner) = Some(capacity);
                 return;
@@ -439,6 +446,12 @@ impl Connection {
         {
             return Ok(Some(ended.clone()));
         }
+        self.asked_ended(key)
+    }
+
+    /// How the job ended, asked of its worker now: the files it has now,
+    /// not those its `finished` listed.
+    fn asked_ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
         let key = key.to_string();
         match self.call(|id| Message::Result { id, key })? {
             Message::Reply { ok, .. } if ok.is_null() => Ok(None),
@@ -479,6 +492,9 @@ pub struct Workers {
     /// What each host's worker last sent of itself in this run, kept after
     /// it drops: `worker` on `GET /api/system`.
     sent: Mutex<HashMap<String, WorkerSent>>,
+    /// Each host's latest `only_marked` in this run, kept after its worker
+    /// drops: a stop while it is down reads it (worker.md section 5).
+    marked: Mutex<HashMap<String, bool>>,
     /// Where connect and disconnect times come from; the wall clock unless a
     /// test sets one.
     stamp: Mutex<Option<Arc<dyn Fn() -> i64 + Send + Sync>>>,
@@ -493,10 +509,9 @@ pub struct Workers {
 pub struct WorkerSent {
     pub version: String,
     pub threads: Option<u32>,
-    /// The commit and protocol its `register` named (t-719); `None` where
-    /// only the version is known.
+    /// The commit its `register` named (t-719); `None` where only the
+    /// version is known.
     pub build: Option<String>,
-    pub protocol: Option<u32>,
     /// Why `yardd` refused its last `register`, once its token was proven:
     /// the host is not connected, and this says why.
     pub refused: Option<String>,
@@ -514,6 +529,7 @@ impl Default for Workers {
             addrs: Mutex::default(),
             up: Mutex::default(),
             sent: Mutex::default(),
+            marked: Mutex::default(),
             stamp: Mutex::new(None),
             pinning: AtomicBool::new(false),
             job_tools: Mutex::default(),
@@ -612,11 +628,38 @@ impl Workers {
         self.lock_sent().insert(host.to_string(), sent);
     }
 
-    /// Note the `test_threads` of `host`'s worker's latest `capacity`.
-    pub fn note_threads(&self, host: &str, threads: Option<u32>) {
+    /// `note_capacity` of `message`, if it is a `capacity` from `host`.
+    pub fn heard(&self, host: &str, message: &Message) {
+        if let Message::Capacity {
+            test_threads,
+            only_marked,
+            ..
+        } = *message
+        {
+            self.note_capacity(host, test_threads, only_marked);
+        }
+    }
+
+    /// Note the `test_threads` and `only_marked` of `host`'s worker's latest
+    /// `capacity`.
+    pub fn note_capacity(&self, host: &str, threads: Option<u32>, only_marked: bool) {
         if let Some(entry) = self.lock_sent().get_mut(host) {
             entry.threads = threads;
         }
+        self.marked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(host.to_string(), only_marked);
+    }
+
+    /// The `only_marked` of `host`'s worker's latest `capacity` in this run,
+    /// connected or not; `None` if none was heard.
+    pub fn marked(&self, host: &str) -> Option<bool> {
+        self.marked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(host)
+            .copied()
     }
 
     /// What `host`'s worker last sent of itself in this run, connected or
@@ -960,6 +1003,28 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.lanes.check_command()
     }
 
+    /// A check runs on the lane runner, which says whether it splits.
+    fn splits_checks(&self) -> bool {
+        self.lanes.splits_checks()
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).awaits_test(job)
+    }
+
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.by_key(&job.0).test_slot_of(job)
+    }
+
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.by_key(&job.0).start_test(job, slot, threads)
+    }
+
     fn pick(&self, spec: &JobSpec) -> Option<Pick> {
         self.by_kind(Some(spec.kind)).pick(spec)
     }
@@ -1017,6 +1082,14 @@ impl<R: JobRunner> JobRunner for ReviewRouter<'_, R> {
         self.by_key(&job.0).can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.by_key(&job.0).recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.by_key(key).supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.by_key(&job.0).same_harness(job, model)
     }
@@ -1065,7 +1138,12 @@ impl RemoteJobRunner {
     /// lane host's worker. Called after a `find` found no job under `key`,
     /// so an earlier launch's nonce is replaced only by a launch that goes
     /// out.
-    fn for_review(&self, order: &mut Order, spec: &JobSpec, key: &str) -> Result<(), PortError> {
+    pub(crate) fn for_review(
+        &self,
+        order: &mut Order,
+        spec: &JobSpec,
+        key: &str,
+    ) -> Result<(), PortError> {
         let Some(repo) = &self.review else {
             return Ok(());
         };
@@ -1085,6 +1163,8 @@ impl RemoteJobRunner {
             repo: repo.clone(),
             commit,
             base_branch: self.policy.check_order().base_branch,
+            wip_ref: Some(crate::ports::git::wip_ref(&format!("yard/{}", spec.ticket))),
+            published: spec.lane.head_published,
             fetch_token: None,
             nonce,
         });
@@ -1156,6 +1236,21 @@ fn refused(connection: &Connection) -> Vec<String> {
         .capacity()
         .map(|capacity| capacity.refuse_harness)
         .unwrap_or_default()
+}
+
+impl RemoteJobRunner {
+    /// One call on the test half of the split check `job`; the reply's value.
+    fn test_call(&self, job: &JobHandle, call: TestCall) -> Result<serde_json::Value, PortError> {
+        let key = job.0.clone();
+        check_key(&key)?;
+        match self
+            .connection()?
+            .call(|id| Message::Test { id, key, call })?
+        {
+            Message::Reply { ok, .. } => Ok(ok),
+            other => Err(failed(format!("unexpected reply to test: {other:?}"))),
+        }
+    }
 }
 
 impl JobRunner for RemoteJobRunner {
@@ -1231,6 +1326,12 @@ impl JobRunner for RemoteJobRunner {
 
     fn can_resume(&self, job: &JobHandle) -> bool {
         key_kind(&job.0).is_some_and(|kind| kind != JobKind::Check)
+    }
+
+    /// The copy of the job's `exit` says `lost`: `result` writes it last.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        let exit = self.policy.state().join(&job.0).join("exit");
+        fs::read_to_string(exit).is_ok_and(|exit| exit.trim() == super::supervise::LOST)
     }
 
     fn resume(
@@ -1320,6 +1421,41 @@ impl JobRunner for RemoteJobRunner {
             .map(|ended| ended.state))
     }
 
+    /// Whether the check's build can run alone on this host: the repo's
+    /// `check_build` and `check_test` are set, as for a check whole on the
+    /// host. The hand-off runs on the worker, inside the gate (D-874-1).
+    fn splits_checks(&self) -> bool {
+        self.policy.splits_checks()
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.test_call(job, TestCall::Awaits)
+            .ok()
+            .and_then(|ok| ok.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        let slot = self.test_call(job, TestCall::SlotOf).ok()?.as_u64()?;
+        u32::try_from(slot).ok()
+    }
+
+    /// The worker starts the test job and waits on the check again. What
+    /// this side took in as the check's `finished`, the build's, no longer
+    /// is: the check ends with its test job.
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.test_call(job, TestCall::Start { slot, threads })?;
+        let connection = self.connection()?;
+        connection.lock_finished().remove(&job.0);
+        connection.changed.notify_all();
+        Ok(())
+    }
+
     /// The worker writes the message to the job's supervisor and answers
     /// with its word. A host with `send_mid_run` false, or a job seen to end,
     /// is answered `ended` here.
@@ -1369,33 +1505,33 @@ impl JobRunner for RemoteJobRunner {
         let key = job.0.as_str();
         check_key(key)?;
         let connection = self.connection()?;
-        let ended = connection.ended(key)?;
-        let ended = ended.ok_or_else(|| failed(format!("job {key} has not ended")))?;
-        let named = |name: &str| FILES.contains(&name);
-        if let Some(bad) = ended
-            .files
-            .iter()
-            .map(|f| f.name.as_str())
-            .find(|n| !named(n))
-        {
-            return Err(failed(format!("job {key}: {bad:?} is not a job file")));
-        }
-        if !named(&ended.log) {
-            return Err(failed(format!(
-                "job {key}: {:?} is not a job file",
-                ended.log
-            )));
-        }
-        let dir = self.policy.state().join(key);
-        for file in &ended.files {
-            copy(&connection, key, file, &dir)?;
-        }
-        // Last, so a copy made in part is not taken as whole: the mark that
-        // the job ended, as its own dir has one, which the tick's removal of
-        // a closed ticket's job dirs reads (D21).
-        let exit = dir.join("exit");
-        fs::write(&exit, &ended.exit).map_err(|e| failed(format!("{}: {e}", exit.display())))?;
+        let unended = || failed(format!("job {key} has not ended"));
+        let ended = connection.ended(key)?.ok_or_else(unended)?;
+        let ended = match self.collect(&connection, key, &ended) {
+            Ok(()) => ended,
+            // `finished` listed the files the job had as it ended; one gone
+            // since, as a job dir emptied while yardd was down, fails every
+            // copy of that list (t-1003). The worker's list now copies, but
+            // only a list that dropped files: a file that is still there with
+            // another size was cut short, and that stays an error. The rest
+            // of `finished` (its output, tokens, cut) is kept as it was.
+            Err(error) => {
+                let now = connection.asked_ended(key)?.ok_or_else(unended)?;
+                let only_dropped = now.files.len() < ended.files.len()
+                    && now.files.iter().all(|file| ended.files.contains(file));
+                if !only_dropped {
+                    return Err(error);
+                }
+                let kept = Ended {
+                    files: now.files,
+                    ..ended
+                };
+                self.collect(&connection, key, &kept)?;
+                kept
+            }
+        };
         // A worker that predates the check's `exit` still sends it here.
+        let dir = self.policy.state().join(key);
         let mut output = ended.output;
         if let JobOutput::Check { exit, .. } = &mut output
             && exit.is_empty()
@@ -1415,6 +1551,51 @@ impl JobRunner for RemoteJobRunner {
             errors,
             cut: ended.cut || ended.exit.trim() == super::supervise::LOST,
         })
+    }
+}
+
+impl RemoteJobRunner {
+    /// Copy the files `ended` lists from the worker into this side's job
+    /// dir, then write its `exit`.
+    fn collect(&self, connection: &Connection, key: &str, ended: &Ended) -> Result<(), PortError> {
+        let named = |name: &str| FILES.contains(&name);
+        if let Some(bad) = ended
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .find(|n| !named(n))
+        {
+            return Err(failed(format!("job {key}: {bad:?} is not a job file")));
+        }
+        if !named(&ended.log) {
+            return Err(failed(format!(
+                "job {key}: {:?} is not a job file",
+                ended.log
+            )));
+        }
+        // A job its worker ended before it wrote anything, `lost`, `stopped`
+        // or any other end, has no files to copy: it is collected all the
+        // same, and its copy of `exit` says how it ended (D-883-1, t-967, t-920).
+        // An error here would leave its job `running`, failing every pass
+        // and every stop the same way.
+        let dir = self.policy.state().join(key);
+        for file in &ended.files {
+            copy(connection, key, file, &dir)?;
+        }
+        // Last, so a copy made in part is not taken as whole: the mark that
+        // the job ended, as its own dir has one, which the tick's removal of
+        // a closed ticket's job dirs reads (D21).
+        // A job that left no files has no dir here yet.
+        let exit = dir.join("exit");
+        fs::create_dir_all(&dir)
+            .and_then(|()| fs::write(&exit, &ended.exit))
+            .map_err(|e| {
+                failed(format!(
+                    "copy of job {key} from worker {}: {}: {e}",
+                    self.host,
+                    exit.display()
+                ))
+            })
     }
 }
 

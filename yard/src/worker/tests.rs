@@ -52,6 +52,15 @@ impl Drop for TempDir {
 }
 
 pub(crate) fn temp_dir(name: &str) -> TempDir {
+    // The worker refuses a bare root below a directory others can write, and
+    // many tests make their own `worker/` with create_dir_all, which a
+    // group-writable umask (0002) leaves 0775. Every test here runs under
+    // 022, whatever umask the run began with.
+    static UMASK: std::sync::Once = std::sync::Once::new();
+    // SAFETY: umask cannot fail.
+    UMASK.call_once(|| unsafe {
+        libc::umask(0o022);
+    });
     // The guard's counter keeps two tests that pick the same name from
     // sharing a directory or the runner socket derived from it.
     temp_dir_in(crate::testing::TempDir::new("worker", name))
@@ -272,6 +281,7 @@ fn check_order(lane: &Path) -> Order {
         check: Some(CheckOrder {
             builds: None,
             build_threads: None,
+            split: None,
             check: "touch ran; sleep 30".to_string(),
             check_tests: None,
             base_branch: "main".to_string(),
@@ -279,13 +289,17 @@ fn check_order(lane: &Path) -> Order {
             check_env: Vec::new(),
             base_timeout_ms: None,
             failed_test_pattern: None,
+            passed_test_pattern: None,
             cache_max_gb: None,
             running_test_pattern: None,
             test_report: None,
+            phase: None,
+            failed_first: Vec::new(),
         }),
         job_timeout_ms: None,
         resume: None,
         env: Vec::new(),
+        thread_env: Vec::new(),
         start_within_secs: Some(60),
         harness: None,
         permission: None,
@@ -340,6 +354,7 @@ fn listen_with(dir: &Path, shared: Arc<Shared>, silence: Duration) -> (Config, S
         shared,
 
         silence,
+        register_timeout: crate::service::workers::REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     (config, addr)
@@ -452,8 +467,14 @@ fn git(dir: &Path, args: &[&str]) {
 }
 
 /// A bare `remote.git` in `dir` with one commit on main, and the worker's
-/// clone of it as `example/widgets`.
+/// clone of it as `example/widgets`: copied from one made per process
+/// ([`seed::from_template`]).
 fn seed_repo(dir: &Path) {
+    seed::from_template(dir, seed_repo_fresh);
+}
+
+/// [`seed_repo`] made with git in `dir`, as the template is.
+fn seed_repo_fresh(dir: &Path) {
     let dir = dir.to_path_buf();
     git(
         &dir,
@@ -488,7 +509,11 @@ fn seed_bare(dir: &Path) {
     let root = dir.join("worker/bare");
     let bare = root.join("example/widgets");
     fs::create_dir_all(bare.parent().unwrap()).unwrap();
-    fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
+    // The worker's dir too, whatever the umask: bare_root checks every
+    // directory above its root.
+    for private in [root.parent().unwrap(), &root] {
+        fs::set_permissions(private, fs::Permissions::from_mode(0o700)).unwrap();
+    }
     git(dir, &["init", "--quiet", "--bare", bare.to_str().unwrap()]);
     let remote = dir.join("remote.git");
     git(
@@ -500,6 +525,8 @@ fn seed_bare(dir: &Path) {
 /// yardd's side of one ticket on `example/widgets` whose jobs and git run in
 /// a worker on the same host, with a fake GitHub.
 struct Lane {
+    /// The build slots' clock: it passes a start spacing at each job start.
+    spacing: Arc<crate::ports::clock::fake::FakeClock>,
     /// The worker serving the lane, until a test replaces it.
     worker: Arc<Worker>,
     /// The relay the worker reaches yardd through, when the lane has one.
@@ -531,6 +558,19 @@ impl Lane {
 
     /// [`Lane::open`], with the worker told yardd's network API is at `url`.
     fn open_at(name: &str, check: &str, harness: &str, relayed: bool, url: Option<String>) -> Lane {
+        Lane::open_split(name, check, None, harness, relayed, url)
+    }
+
+    /// [`Lane::open_at`] for a repo that may split its check into the
+    /// `(check_build, check_test)` pair `split`.
+    fn open_split(
+        name: &str,
+        check: &str,
+        split: Option<(&str, &str)>,
+        harness: &str,
+        relayed: bool,
+        url: Option<String>,
+    ) -> Lane {
         let dir = temp_dir(name);
         seed_repo(&dir);
         let claude = dir.join("bin/claude");
@@ -542,12 +582,24 @@ impl Lane {
         // yardd's listener, and a worker on the same host.
         let shared = Arc::new(Shared::new(1));
         shared.lock().awaiting.insert("lane-host".to_string());
+        // The 30 seconds between build starts on a host that reads its CPU
+        // pressure are on a fake clock that `EndsItself` moves on by one
+        // spacing before it starts each job, so no test waits them out.
+        let spacing = Arc::new(crate::ports::clock::fake::FakeClock::new(
+            crate::types::Timestamp(0),
+        ));
+        shared.slots("lane-host").set_clock(spacing.clone());
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let mut config = yard_config(&dir, &addr);
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         config.harness.get_mut("claude").unwrap().program = claude.display().to_string();
-        config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
+        let repo = config.repos.get_mut("example/widgets").unwrap();
+        repo.check = check.to_string();
+        if let Some((build, test)) = split {
+            repo.check_build = Some(build.to_string());
+            repo.check_test = Some(test.to_string());
+        }
         let workers = shared.workers.clone();
         let listener = Listener {
             config: crate::config::Live::from(config.clone()),
@@ -555,6 +607,8 @@ impl Lane {
             shared: shared.clone(),
 
             silence: crate::service::workers::SILENCE,
+
+            register_timeout: crate::service::workers::REGISTER_TIMEOUT,
         };
         std::thread::spawn(move || listener.serve(tcp));
         let relay = relayed.then(|| Relay::new(&addr));
@@ -563,7 +617,10 @@ impl Lane {
             .map_or(addr.clone(), |relay| relay.addr.clone());
         let mut worker_config = worker_config(&dir, &to, RIGHT);
         worker_config.url = url;
-        let worker = Arc::new(Worker::new(worker_config).unwrap());
+        let mut worker = Worker::new(worker_config).unwrap();
+        worker.backoff_min = Duration::from_millis(10);
+        worker.backoff_max = Duration::from_millis(200);
+        let worker = Arc::new(worker);
         let state = worker.config.state.clone();
         let serving = worker.clone();
         match relayed {
@@ -605,6 +662,7 @@ impl Lane {
             workers: workers.clone(),
             host: "lane-host".to_string(),
             main: "main".to_string(),
+            home: live.git,
         };
         let jobs = RemoteJobRunner {
             lane_token: no_lane_token(),
@@ -616,6 +674,7 @@ impl Lane {
             send_mid_run: true,
         };
         Lane {
+            spacing,
             worker,
             relay,
             dir,
@@ -636,6 +695,7 @@ impl Lane {
             jobs: &self.jobs,
             store: &self.store,
             ticket: self.ticket,
+            spacing: &self.spacing,
         };
         let ports = Ports {
             store: &self.store,
@@ -670,6 +730,8 @@ struct EndsItself<'a> {
     jobs: &'a RemoteJobRunner,
     store: &'a Store,
     ticket: TicketId,
+    /// The build slots' clock, moved on a start spacing before each start.
+    spacing: &'a crate::ports::clock::fake::FakeClock,
 }
 
 impl EndsItself<'_> {
@@ -709,6 +771,7 @@ impl JobRunner for EndsItself<'_> {
         self.jobs.pick(spec)
     }
     fn start(&self, key: &str, spec: &JobSpec) -> Result<JobHandle, PortError> {
+        self.spacing.advance(crate::gauges::START_SPACING);
         self.jobs.start(key, spec)
     }
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
@@ -962,7 +1025,6 @@ fn register_raw_with(dir: &Path, addr: &str, token: &str) -> FakeYardd {
         host: config.host,
         token: token.to_string(),
         version: protocol::VERSION.to_string(),
-        protocol: protocol::PROTOCOL,
         build: protocol::BUILD.to_string(),
         clones: config.clones,
         worktrees: config.worktrees,
@@ -1164,8 +1226,10 @@ mod restarts;
 mod results;
 mod review;
 mod rotation;
+mod seed;
 mod serving;
 mod start_notes;
+mod test_hand_off;
 mod tool_versions;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.

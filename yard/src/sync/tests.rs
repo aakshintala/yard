@@ -162,25 +162,26 @@ fn an_outside_comment_is_archived_and_topiced_and_in_no_brief() {
     // A second poll posts nothing again.
     assert!(run_poll(&store, &github).topics.is_empty());
 
-    for subject in [format!("topic:{}", post.id), format!("post:{}", post.id)] {
-        let brief = build(
-            &store,
-            "surveyor",
-            &Role::default(),
-            Subject::parse(&subject).unwrap(),
-            "",
-            "",
-            "",
-            &crate::brief::Triage::default(),
-        )
-        .unwrap();
-        let text: String = brief.parts.iter().map(|part| part.text.as_str()).collect();
-        assert!(!text.contains(SECRET), "{subject} brief: {text}");
-        assert!(
-            text.contains("Outside comments on #1"),
-            "{subject} brief: {text}"
-        );
-    }
+    // The triage post is a notice in no thread (t-697).
+    assert!(store.topic(post.id).is_err());
+    let subject = format!("post:{}", post.id);
+    let brief = build(
+        &store,
+        "surveyor",
+        &Role::default(),
+        Subject::parse(&subject).unwrap(),
+        "",
+        "",
+        "",
+        &crate::brief::Triage::default(),
+    )
+    .unwrap();
+    let text: String = brief.parts.iter().map(|part| part.text.as_str()).collect();
+    assert!(!text.contains(SECRET), "{subject} brief: {text}");
+    assert!(
+        text.contains("Outside comments on #1"),
+        "{subject} brief: {text}"
+    );
 }
 
 #[test]
@@ -689,7 +690,7 @@ fn a_ticket_closed_at_once_with_an_issue_gets_its_issue_noted_and_closed() {
     let number = store.ticket(id).unwrap().github_issue.unwrap();
     let payload = serde_json::json!({"reason": "dup", "by": "surveyor"});
     let done = store
-        .close_or_request(id, "close.requested", &payload, || Ok(()))
+        .close_or_request(id, None, "close.requested", &payload, || Ok(()))
         .unwrap();
     assert!(matches!(done, crate::store::CloseDone::Closed { .. }));
     assert_eq!(store.ticket(id).unwrap().state, TicketState::Closed);
@@ -1035,7 +1036,7 @@ fn a_close_that_parked_and_was_unparked_is_asked_again_by_a_close_on_github() {
         )
         .unwrap();
     store
-        .append_event(id, "parked", &json!({"step": "close", "reason": "unsaved"}))
+        .append_event(id, "parked", &json!({"step": "after_merge", "reason": "x"}))
         .unwrap();
     store
         .append_event(id, crate::dispatcher::UNPARKED, &json!({}))
@@ -1105,11 +1106,7 @@ fn text_written_over_after_triage_is_shown_to_triage_and_out_of_briefs() {
             .posts_since(crate::types::Timestamp(0))
             .unwrap()
             .into_iter()
-            .filter(|post| {
-                post.headline
-                    .as_deref()
-                    .is_some_and(|headline| headline.starts_with("Outside text replaced on #1"))
-            })
+            .filter(|post| post.headline().starts_with("Outside text replaced on #1"))
             .collect()
     };
     let posts = replaced(&store);
@@ -1873,11 +1870,7 @@ fn a_repo_without_import_triage_uses_the_console_triage_role() {
         .posts_since(crate::types::Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| {
-            post.headline
-                .as_deref()
-                .is_some_and(|headline| headline.starts_with("Outside text replaced on #1"))
-        })
+        .filter(|post| post.headline().starts_with("Outside text replaced on #1"))
         .collect();
     assert_eq!(replaced.len(), 1);
     assert_eq!(replaced[0].addressee, "switchyard");
@@ -1912,11 +1905,7 @@ fn a_publish_tells_the_console_triage_role_when_the_repo_sets_none() {
         .posts_since(crate::types::Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| {
-            post.headline
-                .as_deref()
-                .is_some_and(|h| h.starts_with("Outside text replaced"))
-        })
+        .filter(|post| post.headline().starts_with("Outside text replaced"))
         .collect();
     assert_eq!(told.len(), 1);
     assert_eq!(told[0].addressee, "switchyard");

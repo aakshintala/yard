@@ -640,7 +640,7 @@ fn replaced(repo: &str, issue: &Issue, updated_at: &str) -> ArchiveRow {
 /// an outside comment.
 const YARD_MARK: &str = "<!-- yard:";
 
-/// One topic from `yardd` to the triage role holding the new comments of
+/// One notice from `yardd` to the triage role holding the new comments of
 /// people outside the team (D-165-1, item 1). A brief shows its headline
 /// only.
 fn outside_topic(
@@ -678,8 +678,9 @@ fn outside_topic(
     )?))
 }
 
-/// A topic from `yardd` to the triage role about `ticket`, with outside
-/// text in `body` and `headline` for a brief to show.
+/// A notice from `yardd` to the triage role about `ticket`, in no thread
+/// (console-api, What `yardd` posts): the role acts on the outside text
+/// in `body`, and a brief shows `headline`, the notice's first line.
 fn triage_topic(
     store: &Store,
     triage: &str,
@@ -687,24 +688,19 @@ fn triage_topic(
     body: String,
     headline: &str,
 ) -> Result<i64, SyncError> {
-    let post = store.new_post_headed(
-        &NewPost {
-            sender: YARDD.to_string(),
-            addressee: Some(triage.to_string()),
-            kind: PostKind::Note,
-            ticket: Some(ticket),
-            reply_to: None,
-            body,
-        },
-        &[],
-        &[],
-        Some(headline),
-    )?;
+    let post = store.yardd_notice(&NewPost {
+        sender: YARDD.to_string(),
+        addressee: Some(triage.to_string()),
+        kind: PostKind::Post,
+        ticket: Some(ticket),
+        reply_to: None,
+        body: crate::store::headed(headline, &body),
+    })?;
     Ok(post.id)
 }
 
 /// Keep the text of `issue` that yard is about to write over, and tell the
-/// triage role in a topic, once: a retry of the same edit finds the archive
+/// triage role in a notice, once: a retry of the same edit finds the archive
 /// row and posts nothing more.
 fn keep_replaced(
     store: &Store,

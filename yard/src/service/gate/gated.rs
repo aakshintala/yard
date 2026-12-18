@@ -42,6 +42,14 @@ pub struct Gated<'a> {
     pub retry: Duration,
     /// `limits.spend_factor` as the pass began with it (D-265-1).
     pub spend_factor: u32,
+    /// The host check (its name, then its host) these jobs run for, when
+    /// the pass runs one on another host (repos.md section 2): its jobs
+    /// count on that host, and a wait for its slot reads as the check's.
+    pub host_check: Option<(&'a str, &'a str)>,
+    /// The repo this pass runs for, when launching is paused for it alone:
+    /// a job already running finishes, but no job starts after the pause
+    /// (settings.md, "A pause for one repo").
+    pub paused: &'a dyn Fn() -> Option<String>,
 }
 
 impl Gated<'_> {
@@ -264,6 +272,14 @@ impl JobRunner for Gated<'_> {
         self.jobs.can_resume(job)
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.jobs.recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.jobs.supervisor_gone(key)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         self.jobs.same_harness(job, model)
     }
@@ -302,6 +318,7 @@ impl JobRunner for Gated<'_> {
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
         self.slots.stop(self.jobs, key)?;
+        self.slots.free_test(key);
         if let Some(review) = self.review_slots {
             review.free_key(key);
         }
@@ -310,16 +327,33 @@ impl JobRunner for Gated<'_> {
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         let state = self.jobs.wait(job)?;
-        self.free_handle(job);
-        Ok(state)
+        if !self.built_alone(job, state) {
+            self.free_handle(job);
+            self.slots.end_split(job);
+            return Ok(state);
+        }
+        loop {
+            if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
+                return Ok(state);
+            }
+        }
     }
 
+    /// A split check's build that passed frees its build slot here, and its
+    /// tests start in a test slot once one is free to them, within
+    /// `timeout`; the wait goes on to their end (ci-throughput.md section 5).
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
-        let state = self.jobs.wait_for(job, timeout)?;
-        if state.is_some() {
-            self.free_handle(job);
+        let begun = Instant::now();
+        let Some(state) = self.jobs.wait_for(job, timeout)? else {
+            return Ok(None);
+        };
+        self.free_handle(job);
+        if !self.built_alone(job, state) {
+            self.slots.end_split(job);
+            return Ok(Some(state));
         }
-        Ok(state)
+        self.start_tests(job, timeout.saturating_sub(begun.elapsed()))?;
+        Ok(None)
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
@@ -328,6 +362,46 @@ impl JobRunner for Gated<'_> {
 }
 
 impl Gated<'_> {
+    /// Whether `job` ended in `state` as a split check's build that passed,
+    /// whose tests have not started.
+    fn built_alone(&self, job: &JobHandle, state: JobState) -> bool {
+        state == JobState::Succeeded && self.jobs.awaits_test(job)
+    }
+
+    /// Take a test slot for the split check `job` within `bound` and start
+    /// its tests there. While a full pool or a guard holds it the ticket's
+    /// wait row names the cause, as a build slot's wait does; at the bound
+    /// nothing starts, and the next wait asks again.
+    fn start_tests(&self, job: &JobHandle, bound: Duration) -> Result<(), PortError> {
+        let (key, need) = self.slots.split_of(job);
+        let waited = std::cell::Cell::new(false);
+        let noted = |why: &HeldBack| {
+            if let Some(ticket) = need.ticket {
+                waited.set(true);
+                self.note_build_wait(ticket, why);
+            }
+        };
+        let Ok(number) = self.slots.take_test(&key, &need, bound, &noted) else {
+            return Ok(());
+        };
+        if waited.get()
+            && let Some(ticket) = need.ticket
+            && let Err(error) = self.store.wait_end(ticket)
+        {
+            eprintln!("yardd: ending {ticket}'s wait: {error}");
+        }
+        // The check may have been stopped while it waited for the slot.
+        if !self.jobs.awaits_test(job) {
+            self.slots.free_test(&key);
+            return Ok(());
+        }
+        let started = self.jobs.start_test(job, number, self.slots.test_threads());
+        if started.is_err() {
+            self.slots.free_test(&key);
+        }
+        started
+    }
+
     /// Free the slots the job `job` held, on the host and on the review
     /// worker.
     fn free_handle(&self, job: &JobHandle) {
@@ -359,6 +433,17 @@ impl Gated<'_> {
         spec: &JobSpec,
         go: impl FnOnce(&JobSpec, Option<bool>) -> Result<JobHandle, PortError>,
     ) -> Result<JobHandle, PortError> {
+        if let Some(repo) = (self.paused)() {
+            return Err(PortError::RateLimited {
+                port: "yardd",
+                wait: self.retry,
+                message: format!(
+                    "launching is paused for {repo}, so the {} job waits for `yard resume --repo {repo}`",
+                    spec.kind
+                ),
+                held_by: HeldBy::RepoPaused(repo),
+            });
+        }
         self.brake(key, spec)?;
         let slot = takes_a_slot(spec.kind);
         let job = takes_a_job(spec.kind);
@@ -404,6 +489,14 @@ impl Gated<'_> {
             self.note_build_wait(spec.ticket, why);
         };
         let mut number = None;
+        // A split check builds alone in its build slot and tests in a test
+        // slot once the build passes, on a host with test slots
+        // (ci-throughput.md section 5); the merge step's check runs whole.
+        let build_only = slot
+            && spec.kind == JobKind::Check
+            && spec.command.is_none()
+            && self.slots.test_cap() > 0
+            && self.jobs.splits_checks();
         if slot {
             (self.clear)();
             // The merge step's check goes ahead of builds waiting.
@@ -510,6 +603,7 @@ impl Gated<'_> {
                         // The cap `apply_caps` set above, as placement reads
                         // it: a check divides its host's cores by it.
                         builds: slot.then(|| self.slots.cap()),
+                        build_only,
                         ..spec.clone()
                     },
                     route,
@@ -520,6 +614,10 @@ impl Gated<'_> {
             Ok(handle) => {
                 self.slots.bind(key, &handle);
                 job_slots.bind(key, &handle);
+                if build_only {
+                    self.slots
+                        .mark_split(&handle, key, (self.need)(spec.ticket));
+                }
                 // A job runs: the ticket waits on nothing.
                 if let Err(error) = self.store.wait_end(spec.ticket) {
                     eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
@@ -564,17 +662,26 @@ impl Gated<'_> {
 
     /// The host the pass runs on, named by its holder.
     fn host(&self) -> &str {
-        self.holder.strip_prefix("run@").unwrap_or(self.holder)
+        match self.host_check {
+            Some((_, host)) => host,
+            None => self.holder.strip_prefix("run@").unwrap_or(self.holder),
+        }
     }
 
     /// Record that `ticket`'s job waits for a build slot, held by `why`, on
     /// the pass's host. A failed write is logged: it never holds the job.
     pub(super) fn note_build_wait(&self, ticket: TicketId, why: &HeldBack) {
-        let waiting = Waiting::new(Reason::BuildSlot)
-            .on(self.host())
-            .cause(why.cause())
-            .detail(why.to_string())
-            .holding(true);
+        let waiting = match self.host_check {
+            Some((check, host)) => Waiting::new(Reason::Merge)
+                .on(host)
+                .cause("host_check")
+                .detail(format!("{check}: {why}")),
+            None => Waiting::new(Reason::BuildSlot)
+                .on(self.host())
+                .cause(why.cause())
+                .detail(why.to_string()),
+        }
+        .holding(true);
         if let Err(error) = crate::dispatcher::write_wait(self.store, ticket, Some(&waiting)) {
             eprintln!("yardd: recording {ticket}'s wait for a build slot: {error}");
         }

@@ -141,13 +141,43 @@ impl LiveGitHub {
             }
         }
         let mut checks = Vec::new();
+        let mut finished_runs: HashMap<i64, Option<String>> = HashMap::new();
         for run in &runs {
-            let state = run.state();
+            let mut state = run.state();
+            let mut conclusion = run.conclusion.clone();
             let actions = run.app.as_ref().is_some_and(|app| app.slug == ACTIONS);
             let (run_attempt, platform) = match state {
                 CheckState::Failed if actions => self.job_run(repo, run.id)?,
-                CheckState::Pending if actions && pending => self.job_run(repo, run.id)?,
+                CheckState::Pending if actions => self.job_run(repo, run.id)?,
                 _ => (None, None),
+            };
+            // A job of a finished run has finished, whatever its own status
+            // says: it fails unless its run's conclusion passed it.
+            if state == CheckState::Pending
+                && let Some(attempt) = &run_attempt
+            {
+                let conclusion_of_run = match finished_runs.get(&attempt.run) {
+                    Some(known) => known.clone(),
+                    None => {
+                        let read = self.run_conclusion(repo, attempt.run)?;
+                        finished_runs.insert(attempt.run, read.clone());
+                        read
+                    }
+                };
+                if let Some(ended) = conclusion_of_run {
+                    state = if matches!(ended.as_str(), "success" | "neutral" | "skipped") {
+                        CheckState::Passed
+                    } else {
+                        CheckState::Failed
+                    };
+                    // The verdict came from the run: carry how it ended.
+                    conclusion = Some(ended);
+                }
+            }
+            let (run_attempt, platform) = if state == CheckState::Pending && !pending {
+                (None, None)
+            } else {
+                (run_attempt, platform)
             };
             checks.push(Check {
                 name: run.name.clone(),
@@ -155,10 +185,7 @@ impl LiveGitHub {
                 run: run_attempt,
                 queued: run.queued(),
                 platform,
-                conclusion: match run.status.as_str() {
-                    "completed" => run.conclusion.clone(),
-                    _ => None,
-                },
+                conclusion,
             });
         }
         let statuses = statuses.iter().map(|status| Check {
@@ -171,6 +198,25 @@ impl LiveGitHub {
             conclusion: None,
         });
         Ok(checks.into_iter().chain(statuses).collect())
+    }
+
+    /// The conclusion of Actions run `id`, or `None` while the run has not
+    /// finished. A finished run with no conclusion reads `cancelled`.
+    fn run_conclusion(&self, repo: &str, id: i64) -> Result<Option<String>, PortError> {
+        let what = format!("read Actions run {id}");
+        let run: CiRun = self
+            .call(
+                App::Agents,
+                repo,
+                "GET",
+                "/repos/{owner}/{repo}/actions/runs/{run_id}",
+                &format!("/repos/{repo}/actions/runs/{id}"),
+                None,
+            )?
+            .expect_ok(&what)?
+            .json(&what)?;
+        Ok(finished(&run.status, run.conclusion.as_deref())
+            .then(|| run.conclusion.unwrap_or_else(|| "cancelled".to_string())))
     }
 
     /// The run and attempt of the Actions job behind check run `id`, and the
@@ -292,12 +338,17 @@ impl LiveGitHub {
             object: Object,
         }
         let what = format!("read the head of {branch}");
+        // A full ref (`refs/yard/closed/<ticket>`) is read as it is named.
+        let path = match branch.strip_prefix("refs/") {
+            Some(full) => full.to_string(),
+            None => format!("heads/{branch}"),
+        };
         let answer = self.call(
             App::Agents,
             repo,
             "GET",
             "/repos/{owner}/{repo}/git/ref/{ref}",
-            &format!("/repos/{repo}/git/ref/heads/{branch}"),
+            &format!("/repos/{repo}/git/ref/{path}"),
             None,
         )?;
         if answer.status == 404 {
@@ -373,7 +424,8 @@ impl LiveGitHub {
         for job in self
             .jobs(repo, run.id, 1)?
             .iter()
-            .filter(|job| failed_conclusion(&job.status, job.conclusion.as_deref()))
+            // The first attempt has finished: the run is past it or failed.
+            .filter(|job| job.failed(true))
         {
             let log = self.call(
                 App::Agents,

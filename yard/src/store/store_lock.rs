@@ -17,6 +17,17 @@
 //!
 //! `yardd` opens the store itself many times, so a process that holds the
 //! lock is let through (`docs/contracts.md`, Rules 1).
+//!
+//! Holds: The store's owner lock. `Store::own` (`yardd` takes it before it
+//! touches the store; the kernel drops it when `yardd` dies) and
+//! `Store::open_configured`, which in a process that does not hold the lock
+//! refuses while `yardd` owns it, else keeps a shared lock on it for as long as
+//! the returned `Store` lives, so `yardd` cannot start beside a writer that
+//! opened first. A process that holds the lock is let through, because `yardd`
+//! opens the store many times itself.
+//!
+//! Edit it for: A change to who may open the store. `Store::open` takes no
+//! lock, for tests.
 
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};

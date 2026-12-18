@@ -162,26 +162,53 @@ pub(super) fn workflow_sent_back(paths: &[String]) -> String {
     )
 }
 
+/// The name a close's saved commit is kept under in yardd's clone, in place
+/// of a lane branch: [`crate::ports::git::parked_ref`] of it.
+pub(super) fn closed_parked(ticket: TicketId) -> String {
+    format!("closed/{ticket}")
+}
+
+/// `text` single-quoted for a POSIX shell: a branch name or a path may hold
+/// a space or `$(...)`, and a role copies these commands.
+pub(super) fn shell_quote(text: &str) -> String {
+    format!("'{}'", text.replace('\'', r"'\''"))
+}
+
 /// The `seen` of the `workflow_edit` park a close's save opens: the ref, the
-/// commit and the paths, and what the taker does.
+/// commit and the paths, and what the taker does. `kept` is where yardd's
+/// clone keeps the commit as `parked`, or why it does not (D-816-1).
 pub(super) fn close_workflow_seen(
     ticket: TicketId,
     reference: &str,
     commit: &CommitSha,
     paths: &[String],
     refusal: Option<&str>,
+    kept: Result<(&Path, &str), &str>,
 ) -> String {
     let paths = match paths.is_empty() {
         true => "a workflow".to_string(),
         false => paths.join(", "),
     };
-    let mut seen = format!(
+    let head = format!(
         "The close saves the worktree to {reference}, and commit {} edits {paths}, which no \
-         token without `workflows` may push. Get it with `yard park bundle {ticket} --out \
-         <file>`, push it to {reference} with `yard gh-token --workflows`, then `yard unpark \
-         {ticket}`: yardd saves the worktree again and the close goes on.",
+         token without `workflows` may push.",
         commit.0
     );
+    let mut seen = match kept {
+        Ok((clone, parked)) => format!(
+            "{head} yardd's clone holds it as {parked}. On yardd's host, a role whose \
+             credential has `workflows` (`yard gh-token --workflows`) runs `git -C {} push \
+             origin {}`, then `yard unpark {ticket}`: yardd saves the worktree again and the \
+             close goes on.",
+            shell_quote(&clone.display().to_string()),
+            shell_quote(&format!("{parked}:{reference}"))
+        ),
+        Err(error) => format!(
+            "{head} yardd's clone could not keep it ({error}): get it with `yard park bundle \
+             {ticket} --out <file>`, push it to {reference} with `yard gh-token --workflows`, \
+             then `yard unpark {ticket}`: yardd saves the worktree again and the close goes on."
+        ),
+    };
     if let Some(refusal) = refusal {
         seen.push_str(&format!("\nGitHub refused the save: {refusal}"));
     }
@@ -190,23 +217,41 @@ pub(super) fn close_workflow_seen(
 
 /// The park of a push held because it edits a workflow: what the taker
 /// pushes and how it releases it.
+///
+/// `kept` is where yardd's clone keeps the head (parks.md section 3b,
+/// D-816-1), or why it does not.
 pub(super) fn workflow_edit(
     step: Step,
     head: &CommitSha,
     edits: &super::super::WorkflowEdits,
     question: Option<i64>,
+    branch: &str,
+    kept: Result<PathBuf, String>,
 ) -> ParkReport {
     let paths = match edits.paths.is_empty() {
         true => "a workflow".to_string(),
         false => edits.paths.join(", "),
     };
-    let mut seen = format!(
-        "The push of {head} edits {paths}. The commit may be on the lane's host only: get it \
-         into your own clone with `yard park bundle <ticket> --out <file>`, which works for a \
-         lane on any host. Push {head} from there to the branch with `yard gh-token \
-         --workflows`, then `yard unpark`; yardd checks the remote branch is at it.",
-        head = head.0
-    );
+    let sha = &head.0;
+    let mut seen = match kept {
+        Ok(clone) => {
+            let parked = crate::ports::git::parked_ref(branch);
+            format!(
+                "The push of {sha} edits {paths}. yardd's clone holds it as {parked} at {sha}. \
+                 On yardd's host, a role whose credential has `workflows` (`yard gh-token \
+                 --workflows`) runs `git -C {} push origin {}`, then `yard unpark`; yardd \
+                 checks the remote branch is at it.",
+                shell_quote(&clone.display().to_string()),
+                shell_quote(&format!("{parked}:refs/heads/{branch}"))
+            )
+        }
+        Err(error) => format!(
+            "The push of {sha} edits {paths}. yardd's clone could not keep it ({error}): get it \
+             into your own clone with `yard park bundle <ticket> --out <file>`, which works for \
+             a lane on any host. Push {sha} from there to {branch} with `yard gh-token \
+             --workflows`, then `yard unpark`; yardd checks the remote branch is at it."
+        ),
+    };
     if let Some(question) = question {
         seen.push_str(&format!(
             "\nIt changes the `permissions:` of {}: push only after the owner approves \
@@ -319,44 +364,92 @@ pub(super) fn sighting_ticket(
     filed(from, filed_title(title, text, max), body)
 }
 
-/// The files `text` may cite and the code it quotes, for the on-main check
-/// (D-506-1). The file is the first `<path>:<line>` (as titles read it,
-/// [`path_line`]): the text's opening one, else the first word that is one,
-/// stripped of quotes and brackets. With none, every word that reads as a
-/// file name (a `/` in it, or a `.` and an extension) is a candidate, for
+/// What a citation names in its file beside the file itself (D-506-1,
+/// t-1024): the lines of its `<path>:<line>` (a range `12-40` is both ends
+/// and every line between), or a span of code it quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Cited {
+    Lines(u32, u32),
+    Code(String),
+}
+
+/// The files `text` may cite and what it cites in them, for the on-main and
+/// merge-base checks (D-506-1, t-1024). The file is the first
+/// `<path>:<line>` (as titles read it, [`path_line`]): the text's opening
+/// one, else the first word that is one, stripped of quotes and brackets;
+/// its line (or range) is cited. With none, every word that reads as a file
+/// name (a `/` in it, or a `.` and an extension) is a candidate, for
 /// `` `test_threads` in worker.toml is refused ``. The code is every span
 /// quoted in backticks, single quotes or double quotes that does not name a
 /// candidate file: each must be on main, so one that is gone from main is
 /// caught wherever it stands in the text. No candidate means the citation
 /// cannot be checked.
-pub(super) fn citation(text: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn citation(text: &str) -> (Vec<String>, Vec<Cited>) {
     let strip = |word: &str| {
         word.trim_matches(|c: char| "`'\"()[]{},;".contains(c))
             .trim_end_matches(['.', ':'])
             .to_string()
     };
     let cited = |word: &str| path_line(&strip(word)).map(|(path, _)| path.to_string());
-    let first = path_line(text.trim())
-        .map(|(path, _)| path.trim_matches('`').to_string())
-        .or_else(|| text.split_whitespace().find_map(cited));
-    let mut paths: Vec<String> = first.into_iter().collect();
-    if paths.is_empty() {
+    let first = cited_lines(text.trim().trim_start_matches('`')).or_else(|| {
+        text.split_whitespace()
+            .find_map(|word| cited_lines(&strip(word)))
+    });
+    let mut paths: Vec<String> = Vec::new();
+    let mut quotes: Vec<Cited> = Vec::new();
+    if let Some((path, from, to)) = first {
+        paths.push(path);
+        quotes.push(Cited::Lines(from, to));
+    } else {
         for word in text.split_whitespace().map(strip) {
             if looks_like_file(&word) && !paths.contains(&word) {
                 paths.push(word);
             }
         }
     }
-    let mut quotes: Vec<String> = Vec::new();
     for span in quoted_spans(text) {
         let span = span.trim();
         let names_file = paths.iter().any(|path| path == span)
             || cited(span).is_some_and(|path| paths.contains(&path));
-        if !span.is_empty() && !names_file && !quotes.iter().any(|known| known == span) {
-            quotes.push(span.to_string());
+        let code = Cited::Code(span.to_string());
+        if !span.is_empty() && !names_file && !quotes.contains(&code) {
+            quotes.push(code);
         }
     }
     (paths, quotes)
+}
+
+/// The widest cited range checked line by line against the merge-base; a
+/// wider one is a whole region and is kept on the ticket, not filed.
+pub(super) const CITED_LINES_MAX: u32 = 5000;
+
+/// The spans of code among `cited`.
+pub(super) fn code_of(cited: &[Cited]) -> Vec<String> {
+    cited
+        .iter()
+        .filter_map(|item| match item {
+            Cited::Code(code) => Some(code.clone()),
+            Cited::Lines(..) => None,
+        })
+        .collect()
+}
+
+/// The file and lines of a `<path>:<line>` at the start of `text`, as
+/// [`path_line`] reads it: `<line>` alone, or a range `<from>-<to>`; a
+/// column after the line is not a line.
+pub(super) fn cited_lines(text: &str) -> Option<(String, u32, u32)> {
+    let (path, _) = path_line(text)?;
+    let after = &text[path.len() + 1..];
+    let number = |text: &str| -> Option<(u32, usize)> {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        Some((text[..digits].parse().ok()?, digits))
+    };
+    let (from, used) = number(after)?;
+    let to = after[used..]
+        .strip_prefix('-')
+        .and_then(number)
+        .map_or(from, |(to, _)| to.max(from));
+    Some((path.trim_matches('`').to_string(), from, to))
 }
 
 /// The spans of `text` between a pair of backticks, single quotes or double
@@ -486,30 +579,7 @@ pub(super) fn fallback_title(text: &str, max: usize) -> String {
     if words.is_empty() {
         return "Review finding".chars().take(max.max(1)).collect();
     }
-    let whole = words.join(" ");
-    if chars(&whole) <= max {
-        return whole;
-    }
-    let keep = max.saturating_sub(1).max(1);
-    let mut title = String::new();
-    for word in &words {
-        let next = match title.is_empty() {
-            true => chars(word),
-            false => chars(&title) + 1 + chars(word),
-        };
-        if next > keep {
-            break;
-        }
-        if !title.is_empty() {
-            title.push(' ');
-        }
-        title.push_str(word);
-    }
-    if title.is_empty() {
-        title = words[0].chars().take(keep).collect();
-    }
-    title.push('…');
-    title
+    crate::subjects::one_line(&words.join(" "), max)
 }
 
 /// The path of text that opens `<path>:<line>` (a run of non-space
@@ -575,7 +645,14 @@ mod workflow_edit_text_tests {
             permissions: Vec::new(),
             changes: Vec::new(),
         };
-        let report = workflow_edit(Step::Push, &CommitSha("abc".to_string()), &edits, None);
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "yard/t-1",
+            Err("no clone".to_string()),
+        );
         let seen = &report.seen;
         assert!(
             seen.contains("`yard park bundle <ticket> --out <file>`"),
@@ -586,5 +663,97 @@ mod workflow_edit_text_tests {
         for banned in ["git -C", "in the lane", "lane's worktree", "cd "] {
             assert!(!seen.contains(banned), "{banned}: {seen}");
         }
+    }
+
+    #[test]
+    fn a_kept_head_park_names_yardds_clone_and_the_push() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/yard.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "yard/t-1",
+            Ok(PathBuf::from("clones/repo")),
+        );
+        let seen = &report.seen;
+        assert!(seen.contains("refs/yard/parked/yard/t-1"), "{seen}");
+        assert!(
+            seen.contains(
+                "git -C 'clones/repo' push origin 'refs/yard/parked/yard/t-1:refs/heads/yard/t-1'"
+            ),
+            "{seen}"
+        );
+        assert!(!seen.contains("yard park bundle"), "{seen}");
+    }
+
+    /// A role copies the command: a clone path with a space stays one
+    /// argument, and a branch such as `$(id)` is text, not a substitution.
+    #[test]
+    fn the_push_command_quotes_the_clone_path_and_the_branch() {
+        let edits = super::super::super::WorkflowEdits {
+            paths: vec![".github/workflows/yard.yml".to_string()],
+            permissions: Vec::new(),
+            changes: Vec::new(),
+        };
+        let report = workflow_edit(
+            Step::Push,
+            &CommitSha("abc".to_string()),
+            &edits,
+            None,
+            "$(id)'x",
+            Ok(PathBuf::from("my clones/repo")),
+        );
+        let seen = &report.seen;
+        assert!(
+            seen.contains(
+                r"git -C 'my clones/repo' push origin 'refs/yard/parked/$(id)'\''x:refs/heads/$(id)'\''x'"
+            ),
+            "{seen}"
+        );
+    }
+
+    #[test]
+    fn a_close_park_names_the_kept_ref_and_the_quoted_push_or_the_bundle_route() {
+        let paths = vec![".github/workflows/ci.yml".to_string()];
+        let commit = CommitSha("abc".to_string());
+        let clone = Path::new("my clones/repo");
+        let kept = close_workflow_seen(
+            TicketId(7),
+            "refs/yard/closed/t-7",
+            &commit,
+            &paths,
+            None,
+            Ok((clone, "refs/yard/parked/closed/t-7")),
+        );
+        assert!(
+            kept.contains(
+                "git -C 'my clones/repo' push origin \
+                 'refs/yard/parked/closed/t-7:refs/yard/closed/t-7'"
+            ),
+            "{kept}"
+        );
+        assert!(!kept.contains("yard park bundle"), "{kept}");
+        let lost = close_workflow_seen(
+            TicketId(7),
+            "refs/yard/closed/t-7",
+            &commit,
+            &paths,
+            None,
+            Err("never arrived"),
+        );
+        assert!(lost.contains("yard park bundle t-7"), "{lost}");
+        assert!(lost.contains("never arrived"), "{lost}");
+    }
+
+    #[test]
+    fn shell_quote_keeps_one_argument() {
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), r"'it'\''s'");
+        assert_eq!(shell_quote("$(id)"), "'$(id)'");
     }
 }

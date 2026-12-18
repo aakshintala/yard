@@ -6,8 +6,8 @@ impl Conductor<'_> {
     /// Take the repo's merge lock for this pass, or the wait on the ticket
     /// that holds it.
     pub(super) fn merge_lock<'a>(&'a self, ticket: &'a Ticket) -> Result<MergeLock<'a>, Halt> {
-        let lease = self.config().merge_lock_lease;
-        let holder = &self.config.holder;
+        let lease = self.settings().merge_lock_lease();
+        let holder = &self.holder;
         if let Some(other) = self
             .store
             .take_merge_lock(&ticket.repo, ticket.id, holder, lease)?
@@ -31,8 +31,8 @@ impl Conductor<'_> {
     pub(super) fn held(&self, ticket: TicketId) -> Held<'_> {
         Held {
             ticket,
-            holder: &self.config.holder,
-            lease: self.config().lease,
+            holder: &self.holder,
+            lease: self.settings().lease(),
         }
     }
 
@@ -89,14 +89,24 @@ impl Conductor<'_> {
     /// the job's commits after it, the renumber is a commit of its own on
     /// top (t-802). With no renumber needed, or none that can be done
     /// mechanically, the head stays `head` and a clash fails the check as
-    /// before.
+    /// before. First, when `merged` changed the ceilings file, its entries
+    /// above their files' sizes are clamped, in an amend of the merge when
+    /// it is the head and in a commit on top otherwise (t-896; pipeline.md
+    /// section 5), which the renumber then amends or builds on in turn.
     pub(super) fn renumber(
         &self,
         worktree: &Worktree,
         merged: &CommitSha,
         head: &CommitSha,
     ) -> Result<(CommitSha, Vec<Event>), ConductorError> {
-        let Some(migrations) = &self.config.migrations else {
+        // Amended when the merge is the head, else on top of the job's commits.
+        let clamped = self.git.clamp_ceilings(worktree, merged)?;
+        let (merged, head) = match &clamped {
+            Some(clamped) if merged == head => (clamped, clamped),
+            Some(clamped) => (merged, clamped),
+            None => (merged, head),
+        };
+        let Some(migrations) = &self.started().migrations() else {
             return Ok((head.clone(), Vec::new()));
         };
         let Some(done) = self.git.renumber_migrations(worktree, migrations, merged)? else {
@@ -117,13 +127,16 @@ impl Conductor<'_> {
 
     /// Merge main into the worktree before a check runs again: a clean
     /// merge is recorded as [`Event::MainMergedBeforeRerun`], and a conflict
-    /// goes to the merge repair, the merge left in progress for its job.
+    /// goes to the merge repair, the merge left in progress for its job, or
+    /// waits at `step` for an overlapping ticket ahead.
     /// `false` when the branch already holds main's head.
     pub(super) fn merge_main_before_rerun(
         &self,
         ticket: TicketId,
+        step: Step,
         worktree: &Worktree,
-    ) -> Result<bool, ConductorError> {
+    ) -> Result<bool, Halt> {
+        self.settle_overlap(ticket)?;
         match self.git.merge_main(worktree)? {
             MergeMain::Merged(commit) => {
                 self.append_new_merge(ticket, worktree, &commit, |commit| {
@@ -132,7 +145,7 @@ impl Conductor<'_> {
                 Ok(true)
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket, main, paths)?;
+                self.start_merge_repair(ticket, step, worktree, main, paths)?;
                 Ok(true)
             }
             MergeMain::UpToDate => Ok(false),
@@ -157,6 +170,7 @@ impl Conductor<'_> {
         facts: &Facts,
         pushed: &CommitSha,
         command: &str,
+        step: Step,
     ) -> Result<bool, Halt> {
         let worktree = need(&facts.worktree, "a worktree")?;
         // A merge of main a pass made for an earlier merge check and died
@@ -170,14 +184,16 @@ impl Conductor<'_> {
             }
             self.git.reset(worktree, pushed)?;
         }
+        self.settle_overlap(ticket.id)?;
         let (commit, base) = match self.git.merge_main(worktree)? {
             MergeMain::UpToDate => (pushed.clone(), None),
             MergeMain::Merged(commit) => {
-                // A merge that renumbers the branch's migrations is a head
-                // GitHub's merge of the pushed one would not give: it is
-                // recorded, and checked, pushed and merged in its turn.
+                // A merge that renumbers the branch's migrations, or clamps
+                // its ceilings, is a head GitHub's merge of the pushed one
+                // would not give: it is recorded, and checked, pushed and
+                // merged in its turn.
                 let (head, renumbered) = self.renumber(worktree, &commit, &commit)?;
-                if !renumbered.is_empty() {
+                if head != commit {
                     let resolved = self
                         .merge_resolved(worktree, &commit)?
                         .map(|resolved| resolved_at(resolved, &head));
@@ -190,7 +206,7 @@ impl Conductor<'_> {
                 (commit, Some(base))
             }
             MergeMain::Conflict { main, paths } => {
-                self.start_merge_repair(ticket.id, main, paths)?;
+                self.start_merge_repair(ticket.id, step, worktree, main, paths)?;
                 return Ok(false);
             }
         };
@@ -243,6 +259,8 @@ impl Conductor<'_> {
             command: Some(crate::ports::job_runner::CheckCommand::new(command)),
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
@@ -330,14 +348,28 @@ impl Conductor<'_> {
     }
 
     /// Record that merging `main` conflicted in `files`, with the ticket's
-    /// newest job, so the repair adopts only a job started after it.
+    /// newest job, so the repair adopts only a job started after it. A
+    /// conflicted file the repo's `generated` matches is first resolved to
+    /// main's copy, never merged as text: the repair regenerates it
+    /// (repos.md section 2).
+    ///
+    /// An open ticket ahead that changes one of the other files holds the
+    /// repair: the merge is dropped and the ticket waits at `step`
+    /// (conductor-holes.md section 4, "Overlap waits for the ticket ahead").
     pub(super) fn start_merge_repair(
         &self,
         ticket: TicketId,
+        step: Step,
+        worktree: &Worktree,
         main: CommitSha,
         files: Vec<String>,
-    ) -> Result<(), ConductorError> {
+    ) -> Result<(), Halt> {
+        self.overlap_gate(ticket, step, worktree, &files)?;
+        let generated = self.generated_files(&files);
         let after_job = self.store.jobs(ticket)?.last().map(|job| job.id);
+        // Recorded before the index changes: a pass that stops after this
+        // row finds the generated paths and takes main's copy again
+        // (`take_main` is idempotent while the merge is in progress).
         self.append(
             ticket,
             &Event::MergeRepairStarted {
@@ -346,6 +378,9 @@ impl Conductor<'_> {
                 after_job,
             },
         )?;
+        if !generated.is_empty() {
+            self.git.take_main(worktree, &generated)?;
+        }
         Ok(())
     }
 
@@ -369,7 +404,7 @@ impl Conductor<'_> {
         match report {
             Some(post) => self
                 .store
-                .append_held_all_posting(self.held(ticket), &rows, &post)?,
+                .append_held_all_noticing(self.held(ticket), &rows, &post)?,
             None => self.store.append_held_all(self.held(ticket), &rows)?,
         }
         Ok(())
@@ -409,7 +444,7 @@ impl Conductor<'_> {
             None if follow_up.commits.is_empty() => return Ok(None),
             None => Resolution::default(),
         };
-        let measured = measure(&resolution, &follow_up.files, &self.config().merge);
+        let measured = measure(&resolution, &follow_up.files, &self.settings().merge());
         Ok(Some(Event::MergeResolved {
             commit: head.clone(),
             conflicted: resolution.conflicted,
@@ -449,11 +484,11 @@ impl Conductor<'_> {
                     && snapshot.state == PrState::Open
                     && !snapshot.conflicting()
                 {
-                    let config = self.config();
+                    let settings = self.settings();
                     snapshot.expect(
-                        config
-                            .pull_requests
-                            .expected(&config.required_checks, snapshot.draft),
+                        settings
+                            .pull_requests()
+                            .expected(&settings.required_checks(), snapshot.draft),
                     );
                 }
                 Ok(Some(read))

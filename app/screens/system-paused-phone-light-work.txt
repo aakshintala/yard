@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "System" 79 14 50 21 bg=#e0e0e0 ink=#202020
-- "paused" 137 14 45 20 bg=#e0e0e0 ink=#606060
-- "⋯" 353 14 9 20 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "System" 68 14 50 21 bg=#e0e0e0 ink=#202020
+- "paused" 126 14 45 20 bg=#e0e0e0 ink=#606060
 system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "‖" 20 74 6 12 bg=#808080 ink=#e0e0e0
 - "Yard is paused: you paused it, “Upgrading the box tonight”. Nothing new starts; running jobs finish." 38 48 254 63 bg=#e0e0e0 ink=#202020
@@ -54,36 +52,21 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "Nothing is running." 16 713 358 20 bg=#e0e0e0 ink=#606060
 - "Fuel" 16 749 28 21 bg=#e0e0e0 ink=#202020
 - "0 of 2 run out before their reset" 52 754 322 12 bg=#e0e0e0 ink=#606060
-- "Codex" 16 778 90 20 under the bar
-- "44% left" 116 782 64 12 under the bar
-- "resets Fri 00:00" 190 782 82 12 under the bar
-- "Claude" 16 806 90 20 under the bar
-- "58% left" 116 810 64 12 under the bar
-- "resets Mon 09:00" 190 810 92 12 under the bar
-- "Answers recorded for you" 16 842 358 21 under the bar
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 879 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 943 334 20 empty
-- "Yes, ship it without the flag." 28 971 334 22 empty
-- "Covers" 28 1001 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1001 226 40 empty
-- "Lasts" 28 1049 96 20 empty
-- "Once" 136 1049 226 20 empty
-- "Recorded by" 28 1077 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1077 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1105 334 20 empty
-- "Which disk should nightly backups go to?" 28 1165 334 20 empty
-- "Use the second disk for backups." 28 1193 334 22 empty
-- "Covers" 28 1224 96 40 empty
-- "pointing nightly backups at the second disk." 136 1224 226 40 empty
-- "Lasts" 28 1272 96 20 empty
-- "Once" 136 1272 226 20 empty
-- "Recorded by" 28 1300 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1300 226 20 empty
-- "Not what I said" 28 1328 334 20 empty
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+- "Claude" 16 779 90 20 under the bar
+- "58% left" 116 783 64 12 under the bar
+- "now" 190 788 134 12 under the bar
+- "reset" 324 788 26 12 under the bar
+- "lasts, 17% to spare" 16 810 97 12 under the bar
+- "resets Mon 09:00" 123 810 92 12 under the bar
+- "Codex" 16 830 90 20 under the bar
+- "44% left" 116 834 64 12 under the bar
+- "lasts, 32% to spare" 16 860 100 12 empty
+- "resets Fri 00:00" 126 860 82 12 empty
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060

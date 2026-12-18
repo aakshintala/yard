@@ -5,15 +5,11 @@ fn note(sender: &str, to: &str, body: &str) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(to.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: body.to_string(),
     }
-}
-
-fn headed(store: &Store, new: &NewPost, headline: Option<&str>) -> Result<Post, StoreError> {
-    store.new_post_headed(new, &[], &[], headline)
 }
 
 fn refused(result: Result<Post, StoreError>, words: &str) {
@@ -26,58 +22,45 @@ fn refused(result: Result<Post, StoreError>, words: &str) {
 const LONG: &str = "First line.\nThe detail behind it.";
 
 #[test]
-fn a_roles_post_needs_a_headline_unless_its_body_is_one_short_line() {
+fn a_posts_first_line_is_its_headline() {
     let (store, _clock) = store();
-    refused(
-        headed(&store, &note("surveyor", "owner", LONG), None),
-        "--headline",
-    );
-    let long_line = "x".repeat(141);
-    refused(
-        headed(&store, &note("surveyor", "owner", &long_line), None),
-        "--headline",
-    );
-    // A lane is held to the role's rule.
-    refused(
-        headed(&store, &note("lane-t-3", "surveyor", LONG), None),
-        "--headline",
-    );
-    assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
-
-    let given = headed(
-        &store,
-        &note("surveyor", "owner", LONG),
-        Some("Merged the fix"),
-    );
-    assert_eq!(given.unwrap().headline.as_deref(), Some("Merged the fix"));
-    let short = headed(&store, &note("surveyor", "owner", "Merged the fix"), None).unwrap();
-    assert_eq!(short.headline.as_deref(), Some("Merged the fix"));
+    let made = store.new_post(&note("surveyor", "owner", LONG)).unwrap();
+    assert_eq!(made.headline(), "First line.");
+    assert_eq!(made.body, LONG, "the body is kept whole");
+    assert_eq!(store.post(made.id).unwrap().headline(), "First line.");
+    let owner = store
+        .new_post(&note("owner", "surveyor", "Merge it"))
+        .unwrap();
+    assert_eq!(owner.headline(), "Merge it");
     let at_limit = "y".repeat(140);
-    let own = headed(&store, &note("surveyor", "owner", &at_limit), None).unwrap();
-    assert_eq!(own.headline.as_deref(), Some(at_limit.as_str()));
-    assert_eq!(store.post(own.id).unwrap().headline, own.headline);
+    let own = store
+        .new_post(&note("surveyor", "owner", &at_limit))
+        .unwrap();
+    assert_eq!(own.headline(), at_limit);
 }
 
 #[test]
-fn a_body_with_surrounding_newlines_or_whitespace_past_the_limit_is_not_its_own_headline() {
+fn a_first_line_over_140_bytes_or_blank_is_refused_and_nothing_is_written() {
     let (store, _clock) = store();
-    for body in [
-        "First line\n".to_string(),
-        "\n\nDone\n\n".to_string(),
-        "\nDone".to_string(),
-        format!("{} ", "x".repeat(140)),
-        format!(" {}", "x".repeat(140)),
-    ] {
-        refused(
-            headed(&store, &note("surveyor", "owner", &body), None),
-            "--headline",
-        );
+    // Roles and lanes are held to it; the owner's are fitted instead.
+    for sender in ["surveyor", "lane-t-3"] {
+        let long = format!("{}\nThe rest.", "x".repeat(141));
+        refused(store.new_post(&note(sender, "owner", &long)), "140 bytes");
     }
+    // 141 bytes in 47 characters: counted in bytes, over.
+    refused(
+        store.new_post(&note("surveyor", "owner", &"…".repeat(47))),
+        "140 bytes",
+    );
+    refused(
+        store.new_post(&note("surveyor", "owner", "\n\nDone")),
+        "blank",
+    );
     assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
 }
 
 #[test]
-fn a_role_questions_title_over_140_bytes_or_holding_a_newline_is_refused() {
+fn a_questions_headline_is_its_title_held_to_140_bytes() {
     let (store, _clock) = store();
     let question = |title: &str| NewPost {
         kind: PostKind::Question,
@@ -91,55 +74,14 @@ fn a_role_questions_title_over_140_bytes_or_holding_a_newline_is_refused() {
             .to_string(),
         )
     };
-    refused(
-        headed(&store, &question(&"t".repeat(141)), None),
-        "140 bytes",
-    );
-    refused(headed(&store, &question("two\nlines"), None), "newline");
+    refused(store.new_post(&question(&"t".repeat(141))), "140 bytes");
     assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
-    let made = headed(&store, &question(&"t".repeat(140)), None).unwrap();
-    assert_eq!(made.headline, Some("t".repeat(140)));
+    let made = store.new_post(&question(&"t".repeat(140))).unwrap();
+    assert_eq!(made.headline(), "t".repeat(140));
 }
 
 #[test]
-fn a_given_headline_over_140_bytes_blank_or_holding_a_newline_is_refused() {
-    let (store, _clock) = store();
-    let new = note("surveyor", "owner", LONG);
-    refused(headed(&store, &new, Some(&"z".repeat(141))), "140 bytes");
-    refused(headed(&store, &new, Some("two\nlines")), "newline");
-    refused(headed(&store, &new, Some("  ")), "blank");
-    // 141 bytes in 47 characters: counted in bytes, over.
-    let wide = "…".repeat(47);
-    refused(headed(&store, &new, Some(&wide)), "140 bytes");
-    assert_eq!(store.posts_since(Timestamp(0)).unwrap(), []);
-}
-
-#[test]
-fn a_questions_headline_is_its_title_and_refuses_one_given() {
-    let (store, _clock) = store();
-    let body = r#"{"topic":"t","keep_list":false,"title":"Which tier?","context":[],"options":[],"recommendation":"r"}"#;
-    let question = NewPost {
-        kind: PostKind::Question,
-        ..note("surveyor", "owner", body)
-    };
-    refused(headed(&store, &question, Some("Which tier?")), "its title");
-    let made = headed(&store, &question, None).unwrap();
-    assert_eq!(made.headline.as_deref(), Some("Which tier?"));
-}
-
-#[test]
-fn the_owners_posts_carry_none() {
-    let (store, _clock) = store();
-    let made = headed(&store, &note("owner", "surveyor", LONG), None).unwrap();
-    assert_eq!(made.headline, None);
-    refused(
-        headed(&store, &note("owner", "surveyor", LONG), Some("x")),
-        "owner",
-    );
-}
-
-#[test]
-fn a_template_is_fitted_not_refused() {
+fn a_template_is_fitted_not_refused_and_written_as_the_first_line() {
     assert_eq!(fit_headline("one\ntwo"), "one two");
     let fitted = fit_headline(&"é".repeat(100));
     assert!(fitted.len() <= HEADLINE_MAX, "{}", fitted.len());
@@ -148,59 +90,123 @@ fn a_template_is_fitted_not_refused() {
     let (store, _clock) = store();
     let alert = NewPost {
         kind: PostKind::Alert,
-        ..note(
-            "yardd",
-            "owner",
-            "Main of a/b is red: merges into it are held\nmore",
-        )
+        ..note("yardd", "owner", "The check failed on abc.")
     };
-    let made = headed(&store, &alert, Some(MAIN_RED_HEADLINE)).unwrap();
-    assert_eq!(made.headline.as_deref(), Some(MAIN_RED_HEADLINE));
+    let made = store
+        .new_post_headed(&alert, &[], MAIN_RED_HEADLINE)
+        .unwrap();
+    assert_eq!(made.headline(), MAIN_RED_HEADLINE);
+    assert_eq!(
+        made.body,
+        format!("{MAIN_RED_HEADLINE}\n\nThe check failed on abc.")
+    );
+    // A template longer than 140 bytes is cut, not refused.
+    let long = "w".repeat(200);
+    let made = store.new_post_headed(&alert, &[], &long).unwrap();
+    assert_eq!(made.headline(), fit_headline(&long));
+    // A body already led by its headline is not led twice.
+    let led = NewPost {
+        kind: PostKind::Alert,
+        ..note("yardd", "owner", "Same line\n\nMore.")
+    };
+    let made = store.new_post_headed(&led, &[], "Same line").unwrap();
+    assert_eq!(made.body, "Same line\n\nMore.");
 }
 
 #[test]
-fn closes_and_events_carry_template_headlines() {
+fn a_resolution_is_an_event_whose_headline_is_its_text() {
     let (store, _clock) = store();
-    let root = headed(&store, &note("owner", "surveyor", "look"), None)
+    let root = store
+        .new_post(&note("flywheel", "surveyor", "look"))
         .unwrap()
         .id;
-    let reply = NewPost {
-        addressee: None,
-        kind: PostKind::Reply,
-        reply_to: Some(root),
-        ..note("owner", "all", "and you")
-    };
-    store
-        .new_post_headed(&reply, &["flywheel".to_string()], &[], None)
+    let resolved = store
+        .resolve_topic(root, crate::store::YARDD, Some("The cause ended"))
         .unwrap();
-    let topic = store.topic(root).unwrap();
-    let event = topic
-        .replies
-        .iter()
-        .find(|post| post.kind == PostKind::Event)
-        .unwrap();
-    assert_eq!(event.headline.as_deref(), Some("flywheel added by owner"));
-    let closed = store.close_topic(root, "owner", None).unwrap();
-    assert_eq!(closed.headline.as_deref(), Some("You closed this"));
+    assert_eq!(resolved.kind, PostKind::Event);
+    assert!(crate::store::resolves(&resolved));
+    assert_eq!(resolved.headline(), "The cause ended");
+    let other = store
+        .new_post(&note("flywheel", "surveyor", "x"))
+        .unwrap()
+        .id;
+    assert_eq!(
+        store
+            .resolve_topic(other, crate::store::YARDD, None)
+            .unwrap()
+            .headline(),
+        "Resolved"
+    );
+}
 
-    let other = headed(&store, &note("flywheel", "surveyor", "x"), None)
-        .unwrap()
-        .id;
-    let closed = store.close_topic(other, "flywheel", Some(LONG)).unwrap();
-    assert_eq!(closed.headline.as_deref(), Some("flywheel closed this"));
-    let third = headed(&store, &note("flywheel", "surveyor", "y"), None)
-        .unwrap()
-        .id;
-    let noted = NewPost {
-        addressee: None,
-        kind: PostKind::Reply,
-        reply_to: Some(third),
-        ..note("surveyor", "all", "noted")
-    };
-    store.new_post(&noted).unwrap();
-    let closed = store
-        .close_topic(third, "surveyor", Some("Done here"))
+#[test]
+fn an_owners_post_with_a_300_byte_first_line_is_stored_not_refused() {
+    let (store, _clock) = store();
+    let long = format!("{}\nThe rest.", "x".repeat(300));
+    let made = store
+        .new_post(&note("owner", "surveyor", &long))
+        .expect("the owner's post is never refused for its headline");
+    assert_eq!(made.body, long);
+    assert_eq!(made.headline(), fit_headline(&"x".repeat(300)));
+}
+
+#[test]
+fn an_owners_leading_blank_lines_are_dropped_so_the_first_non_blank_line_heads_it() {
+    let (store, _clock) = store();
+    let made = store
+        .new_post(&note(
+            "owner",
+            "surveyor",
+            "\n  \nMerge it\n\nThen tell me.\n\n",
+        ))
         .unwrap();
-    assert_eq!(closed.headline.as_deref(), Some("Done here"));
-    assert_eq!(closed_headline("yardd", None), "This thread is closed");
+    assert_eq!(made.body, "Merge it\n\nThen tell me.\n\n");
+    assert_eq!(made.headline(), "Merge it");
+    assert_eq!(store.post(made.id).unwrap().headline(), "Merge it");
+}
+
+#[test]
+fn a_long_question_title_is_fitted_on_read() {
+    // The owner writes no questions (a question is a root to the owner), so
+    // a long title is read here from a role's question rewritten in hand.
+    let (store, _clock) = store();
+    let body = |title: &str| {
+        serde_json::json!({
+            "topic": "t", "keep_list": false, "title": title,
+            "context": [], "options": [], "recommendation": "r"
+        })
+        .to_string()
+    };
+    let mut made = store
+        .new_post(&NewPost {
+            kind: PostKind::Question,
+            ..note("surveyor", "owner", &body("Short"))
+        })
+        .unwrap();
+    let title = "q".repeat(200);
+    made.body = body(&title);
+    assert_eq!(made.headline(), fit_headline(&title));
+}
+
+#[test]
+fn an_owners_question_with_a_long_title_is_stored_and_a_roles_is_refused() {
+    let (store, _clock) = store();
+    let title = "q".repeat(200);
+    let body = serde_json::json!({
+        "topic": "t", "keep_list": false, "title": title,
+        "context": [], "options": [], "recommendation": "r"
+    })
+    .to_string();
+    let question = |sender: &str| NewPost {
+        kind: PostKind::Question,
+        ..note(sender, "owner", &body)
+    };
+    let made = store.new_post(&question("owner")).unwrap();
+    assert_eq!(made.body, body, "the body is stored whole");
+    assert_eq!(made.headline(), fit_headline(&title));
+    assert_eq!(
+        store.post(made.id).unwrap().headline(),
+        fit_headline(&title)
+    );
+    assert!(store.new_post(&question("surveyor")).is_err());
 }

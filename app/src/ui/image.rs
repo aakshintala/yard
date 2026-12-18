@@ -7,11 +7,12 @@
 //! which opens the console's viewer in the system's browser.
 
 use crate::ui::Fit as _;
+use super::icons::{RETRY, glyph};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use rune::{El, Pixels, SurfaceFit, Tx, col, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit, Stage, StageZoom};
+use rune_kit::{Kit, Stage, StageZoom};
 
 use super::{Device, Screen, State, attach};
 use crate::client::files::{self, File};
@@ -260,11 +261,7 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
         .center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar = bar.child(
@@ -309,8 +306,7 @@ pub fn view(i: &Image, k: &Kit, back: bool, device: &Device) -> El {
                             .key("image-failed"),
                     )
                     .child(
-                        Button::new("Retry")
-                            .variant(ButtonVariant::Ghost)
+                        glyph(&RETRY, "Retry")
                             .on_press(move |st: &mut State| want_full(st, &origin, id))
                             .build(k)
                             .key("image-retry"),
@@ -420,6 +416,11 @@ fn file_row(origin: &str, f: &File, k: &Kit) -> El {
                 .font(k.ty.small)
                 .color(k.c.text_muted),
         )
+}
+
+/// Whether the post draws an image tile: its text then ends above a block that is not text.
+pub fn has_tile(list: &[File]) -> bool {
+    list.iter().any(|f| f.image().is_some() && !f.removed && !f.missing)
 }
 
 /// The files on a post: its images in a wrapping row, then a row for each other file.

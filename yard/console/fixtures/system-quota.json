@@ -38,7 +38,6 @@
       "worker": {
         "version": "0.1.0",
         "build": "1232c6ff",
-        "protocol": 1,
         "refused": null,
         "threads": 4
       },
@@ -67,7 +66,6 @@
       "worker": {
         "version": "0.1.0",
         "build": "1232c6ff",
-        "protocol": 1,
         "refused": null,
         "threads": 2
       },
@@ -82,6 +80,7 @@
     "reason": null,
     "since": null
   },
+  "paused_repos": [],
   "merging": {
     "now": 0,
     "waiting": 0
@@ -105,17 +104,29 @@
     {
       "name": "Claude",
       "left": 58,
-      "reset": "resets Mon 09:00"
+      "reset": "resets Mon 09:00",
+      "resets_at": 1796608800000,
+      "rate_per_day": 9.0,
+      "at_reset": 18,
+      "runs_out_at": null
     },
     {
       "name": "Codex",
       "left": 12,
-      "reset": "resets Fri 00:00"
+      "reset": "resets Fri 00:00",
+      "resets_at": 1796392800000,
+      "rate_per_day": 10.0,
+      "at_reset": -8,
+      "runs_out_at": 1796323680000
     },
     {
       "name": "Muse",
       "left": 17,
-      "reset": "resets Dec 14"
+      "reset": "resets Dec 14",
+      "resets_at": 1797256800000,
+      "rate_per_day": 4.0,
+      "at_reset": -31,
+      "runs_out_at": 1796587200000
     }
   ],
   "models": {

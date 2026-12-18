@@ -25,6 +25,26 @@ use crate::client::thread::{
 /// A permission's input longer than this shows its first part and "Show all" (Amendment 8).
 const INPUT: usize = 2000;
 
+/// A permission's command shows this many lines, then "Show all" (D-788-1): a permission is
+/// answered at a glance, so Allow once and Deny stay close under it on a phone's first screen.
+const SHOWN: usize = 4;
+
+/// The narrowest a permission card's command is laid out in, in points (D-788-10): the smallest
+/// supported iPhone screen (320) less the thread's padding (2 x 16), a post's side column and gap
+/// (28 + 10), the card's padding (2 x 12) and the command box's (2 x 8). Whether a command passes [`SHOWN`] lines is judged at this width, so a
+/// command that might wrap past them always offers "Show all"; a wider column may offer it for a
+/// command that would have fit (measuring the real layout is t-1019).
+const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - (28.0 + 10.0) - 2.0 * 12.0 - 2.0 * 8.0;
+
+/// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face,
+/// as the text system lays it out: its own glyph widths, so full-width and fallback glyphs count
+/// as wide as they are drawn.
+fn over_shown(input: &str, k: &Kit) -> bool {
+    let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
+    let (_, all) = rune::text::measure(input, &[], k.ty.mono, Some(NARROWEST));
+    one > 0.0 && (all / one).round() as usize > SHOWN
+}
+
 /// What the owner has done to a thread's cards and not sent.
 #[derive(Default)]
 pub struct Cards {
@@ -762,7 +782,8 @@ fn option(p: &Post, q: &Question, o: &QuestionOption, a: Option<&Answer>, k: &Ki
 
 /// A question's card, in place of its post's text: the question in bold, the context, each
 /// option, then the answer buttons while the owner owes it. Answered, it folds to one row: a
-/// tick, the question, the option chosen, and Show. A form card on it draws under it.
+/// tick (the owner's answer's receipt tick), the question, the option chosen, and Show. A form
+/// card on it draws under it.
 pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: &Kit) -> El {
     let id = t.id;
     let a = answer_of(p, q, &thread.posts);
@@ -774,25 +795,23 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
         .filter(|a| !a.note.is_empty())
         .map(|a| md(&a.note, format!("qnote-{}", p.id), k));
     if answered && form.is_none() && !t.cards.unfolded.contains(&p.id) {
-        let mut head = row()
-            .w_full()
-            .gap(8.0)
-            .center_y()
-            .child(
-                text("✓")
-                    .font(k.ty.ui_medium)
-                    .color(k.c.success.fg)
-                    .role("image")
-                    .label("Answered"),
-            )
-            .child(
-                text(p.text.clone())
-                    .font(k.ty.ui_medium)
-                    .color(k.c.text_base)
-                    .wrap()
-                    .grow(1.0)
-                    .min_w(0.0),
-            );
+        // The owner's own answer is folded into the card, so its receipt tick stands here in
+        // place of the plain check (app.md, How the app draws cards).
+        let tick = match a.as_ref().map(|a| a.post) {
+            Some(x) if x.sender == "owner" => super::thread::tick_mark(t, x, k),
+            _ => rune::icon(&super::icons::CHECK, super::icons::GLYPH)
+                .color(k.c.success.fg)
+                .role("image")
+                .label("Answered"),
+        };
+        let mut head = row().w_full().gap(8.0).center_y().child(tick).child(
+            text(p.text.clone())
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .wrap()
+                .grow(1.0)
+                .min_w(0.0),
+        );
         if let Some(o) = a.as_ref().and_then(|a| a.opt) {
             head = head.child(
                 el().px(8.0)
@@ -919,7 +938,15 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     )),
             );
         }
-        out = out.child(picks);
+        // The note is the reply box's draft, sent with the option (`answer_of`): Add a note
+        // takes the owner there.
+        out = out.child(picks).child(
+            Button::new("Add a note")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|_: &mut State, tx: &mut Tx| tx.focus("reply", true))
+                .build(k)
+                .key(format!("add-note-{}", p.id)),
+        );
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
             line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
@@ -1108,7 +1135,7 @@ fn field(f: &Field, form: &Form, on: bool, id: u64, post: u64, k: &Kit) -> El {
         }
         Field::Pick { options, .. } => {
             let now = form.value(key);
-            let mut list = col().gap(6.0).child(small(label, k));
+            let mut list = col().w_full().min_w(0.0).gap(6.0).child(small(label, k));
             for o in options {
                 let ticked = now.as_array().is_some_and(|a| a.contains(&o.value));
                 let (key, v) = (key.to_owned(), o.value.clone());
@@ -1155,10 +1182,15 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     let open = t.cards.all.contains(&post);
     let whole = t.cards.whole.get(&post);
     let cut = super::thread::cut_at(&perm.input, INPUT);
+    // Open or closed, the command the thread read holds is cut at INPUT bytes (D-788-1). The rest
+    // of one the console cut (`input_more`) is read whole on Show all (app.md, Cards).
+    fn capped(s: &str) -> &str {
+        super::thread::cut_at(s, INPUT).unwrap_or(s)
+    }
     let input = match (open, whole) {
         (true, Some(Whole::Ready(all))) => all.as_str(),
         (false, _) => cut.unwrap_or(&perm.input),
-        _ => perm.input.as_str(),
+        _ => capped(&perm.input),
     };
     out = out.child(
         col()
@@ -1173,18 +1205,23 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .font(k.ty.mono)
                     .color(k.c.text_muted),
             )
-            .child(
-                text(input.to_owned())
+            .child({
+                let shown = text(input.to_owned())
                     .font(k.ty.mono)
                     .color(k.c.text_base)
-                    .wrap()
                     .w_full()
-                    .key(format!("input-{post}")),
-            ),
+                    .key(format!("input-{post}"));
+                if open {
+                    shown.wrap()
+                } else {
+                    shown.max_lines(SHOWN)
+                }
+            }),
     );
-    // The thread read cuts a long input and says so (`input_more`): the rest is read when the
-    // owner asks, so Allow once is never pressed on a command the owner could not read.
-    if perm.input_more || cut.is_some() {
+    // Closed, the command shows its first lines (D-788-1). The thread read cuts a long input and
+    // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
+    // pressed on a command the owner could not read.
+    if perm.input_more || cut.is_some() || over_shown(&perm.input, k) {
         let (perm_id, more) = (perm.key(), perm.input_more);
         out = out.child(row().child(ghost(
             if open { "Show less" } else { "Show all" },
@@ -1332,7 +1369,8 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::fixtures::thread::THREADS;
     use crate::ui_tests::{
-        KEPT, PHONE, compare, has, home_settled, kept, press, read, runtime, texts, until,
+        KEPT, PHONE, colours, compare, has, home_settled, kept, press, read, rect, runtime, texts,
+        until,
     };
 
     /// Tall enough that a thread's last posts and the reply box are all in sight.
@@ -1382,6 +1420,15 @@ mod tests {
         until(rt, settled);
     }
 
+    /// Frames until the card's height stops moving: Show all and Show less animate it.
+    fn still(rt: &mut Runtime<State>) {
+        for _ in 0..120 {
+            if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+                break;
+            }
+        }
+    }
+
     fn typed(rt: &mut Runtime<State>, key: &str, words: &str) {
         click(rt, key);
         for c in words.chars() {
@@ -1416,6 +1463,17 @@ mod tests {
             Some((18, "B".into()))
         );
         assert!(shows(&rt, "Send answer"));
+        // Add a note sits at the card's foot, under the choices, and takes the owner to the
+        // reply box, whose draft goes with the answer as its note.
+        let (picks, note) = (rect(&rt, "pick-18-B"), rect(&rt, "add-note-18"));
+        assert!(note[1] >= picks[1] + picks[3], "{picks:?} {note:?}");
+        click(&mut rt, "add-note-18");
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("reply")));
         typed(&mut rt, "reply", "Only for approvals");
         click(&mut rt, "send");
         assert_eq!(
@@ -1460,6 +1518,72 @@ mod tests {
         assert!(!has(&rt, "pick-34-A"));
         click(&mut rt, "unfold-34");
         assert!(!has(&rt, "option-34-A"));
+    }
+
+    #[test]
+    fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
+        /// The labels of the elements whose key starts with `key` (other owner posts carry ticks).
+        fn labels(rt: &Runtime<State>, key: &str) -> Vec<String> {
+            rt.elements()
+                .into_iter()
+                .filter(|e| e.key.as_deref().unwrap_or("").starts_with(key))
+                .filter_map(|e| e.label)
+                .collect()
+        }
+        /// The colours rendered on the tick: `bg=… ink=…`, as the kept drawings write them.
+        fn tick_colours(rt: &mut Runtime<State>) -> String {
+            let screen = rect(rt, "kit-root");
+            let at = rect(rt, "tick-35");
+            let (w, h, rgba) = rt
+                .capture_subtree_pixels("kit-root")
+                .expect("the screen renders with no window")
+                .to_rgba()
+                .expect("the render has pixels");
+            colours(w, h, &rgba, w as f32 / screen[2], at)
+        }
+        // Stored, not yet picked up: grey, "Sent", and no plain Answered check beside it.
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 30, |t| {
+            let p = post(t, 35);
+            p["sender"] = json!("owner");
+            p["picked_up"] = json!([]);
+            p["picked_up_by_all"] = json!(false);
+        });
+        let mut rt = opened(&fake, TALL, 30);
+        assert!(has(&rt, "chip-34"), "the question is folded");
+        assert!(
+            has(&rt, "tick-35"),
+            "the folded row carries the answer's receipt tick"
+        );
+        assert_eq!(labels(&rt, "tick-35"), ["Sent"]);
+        assert!(
+            !labels(&rt, "").contains(&"Answered".to_owned()),
+            "the tick replaces the check"
+        );
+        let grey = tick_colours(&mut rt);
+
+        // Picked up by every role: the tick says by whom and when.
+        let fake = Arc::new(Fake::console());
+        serve(&fake, 30, |t| {
+            let p = post(t, 35);
+            p["sender"] = json!("owner");
+            p["picked_up"] = json!([{"role": "surveyor", "at": 1_796_209_810_000u64}]);
+            p["picked_up_by_all"] = json!(true);
+        });
+        let mut rt = opened(&fake, TALL, 30);
+        let own = labels(&rt, "tick-35").concat();
+        // "Picked up by Surveyor, HH:MM": the role and the time, in the device's zone.
+        let time_ok = |x: &String| {
+            x.strip_prefix("Picked up by Surveyor, ").is_some_and(|t| {
+                let b = t.as_bytes();
+                b.len() == 5 && b[2] == b':' && [0, 1, 3, 4].iter().all(|&i| b[i].is_ascii_digit())
+            })
+        };
+        assert!(time_ok(&own), "{own:?}");
+        // Filled blue once every role has picked it up: not the grey of the stored tick.
+        let blue = tick_colours(&mut rt);
+        assert_ne!(blue, grey, "blue is not grey");
+        assert!(!labels(&rt, "").contains(&"Answered".to_owned()));
     }
 
     #[test]
@@ -1645,7 +1769,12 @@ mod tests {
 
     /// Thread 10 with post 19, a permission card from switchyard, in `state`.
     fn permission_thread(fake: &Fake, state: &str) {
-        let state = state.to_owned();
+        permission_with(fake, state, "systemctl --user restart yard-queue");
+    }
+
+    /// [`permission_thread`] asking to run `input`.
+    fn permission_with(fake: &Fake, state: &str, input: &str) {
+        let (state, input) = (state.to_owned(), input.to_owned());
         serve(fake, 10, move |t| {
             let mut p = post(t, 17).clone();
             p["id"] = json!(19);
@@ -1654,13 +1783,116 @@ mod tests {
             p["text"] = json!("Switchyard wants to run a command");
             p["permission"] = json!({
                 "id": 7, "tool": "Bash", "reason": "Restart the queue on the box.",
-                "input": "systemctl --user restart yard-queue", "hidden": 1,
+                "input": input, "hidden": 1,
                 "asked_at": 1796213200000_i64, "expires_at": 1796213800000_i64, "state": state,
                 "note": if state == "denied" { json!("Not during the merge.") } else { json!(null) },
                 "asked_before": 2, "answered_at": 1796213300000_i64
             });
             t["posts"].as_array_mut().unwrap().push(p);
         });
+    }
+
+    #[test]
+    fn a_long_command_shows_four_lines_then_show_all_with_its_buttons_close_under_it() {
+        let fake = Arc::new(Fake::console());
+        let long: Vec<String> = (1..=30).map(|i| format!("echo step {i}")).collect();
+        permission_with(&fake, "waiting", &long.join("\n"));
+        let mut rt = opened(&fake, TALL, 10);
+        let line = |rt: &Runtime<State>| rect(rt, "input-19")[3];
+        let closed = line(&rt);
+        // Four lines of the monospace face, not thirty.
+        assert!(closed > 3.0 * 13.0 && closed < 5.0 * 20.0, "{closed}");
+        assert!(has(&rt, "show-all-19") && shows(&rt, "Show all"));
+        // Allow once sits close under the command, not a long scroll below it.
+        let (input, allow) = (rect(&rt, "input-19"), rect(&rt, "allow-19"));
+        assert!(
+            allow[1] - (input[1] + input[3]) < 200.0,
+            "{input:?} {allow:?}"
+        );
+        // Show all opens it in place, and Show less clamps it again.
+        click(&mut rt, "show-all-19");
+        still(&mut rt);
+        assert!(line(&rt) > 20.0 * 13.0, "{}", line(&rt));
+        assert!(shows(&rt, "Show less"));
+        click(&mut rt, "show-all-19");
+        still(&mut rt);
+        assert!((line(&rt) - closed).abs() < 0.5, "{closed} {}", line(&rt));
+        assert!(shows(&rt, "Show all"));
+        // A command of four lines or fewer has no Show all.
+        let fake = Arc::new(Fake::console());
+        permission_with(
+            &fake,
+            "waiting",
+            "cd yard\ncargo build\ncargo test\ngit status",
+        );
+        let rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "input-19") && !has(&rt, "show-all-19"));
+    }
+
+    #[test]
+    fn show_all_follows_how_the_command_wraps_not_its_character_count() {
+        let shows_all = |input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let rt = opened(&fake, TALL, 10);
+            has(&rt, "show-all-19")
+        };
+        // One short line fits; one long line of words wraps past four lines.
+        assert!(!shows_all("cargo test --lib"));
+        assert!(shows_all(&"word ".repeat(120)));
+        // 100 full-width characters are 300 bytes and 100 chars, yet each is a whole em wide
+        // and wraps past four lines at the narrowest column.
+        assert!(shows_all(&"漢".repeat(100)));
+        // The same 100 characters in narrow glyphs fit on a few lines.
+        assert!(!shows_all(&"i".repeat(100)));
+    }
+
+    #[test]
+    fn a_command_just_over_four_lines_at_the_narrowest_width_offers_show_all() {
+        let k = Kit::neutral(false);
+        let fits = |n: usize| !over_shown(&"i ".repeat(n), &k);
+        let n = (1..2000).find(|&n| !fits(n)).expect("a long line wraps");
+        assert!(n > 4 && fits(n - 1), "{n}");
+        // One line never does, and the card draws the control for the first command past it.
+        assert!(fits(10));
+        let shows_all = |input: String| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", &input);
+            has(&opened(&fake, TALL, 10), "show-all-19")
+        };
+        assert!(shows_all("i ".repeat(n)));
+        assert!(!shows_all("i ".repeat(10)));
+    }
+
+    #[test]
+    fn a_command_wrapping_past_four_lines_in_the_320_point_post_column_offers_show_all() {
+        // The command's real width on the smallest phone is no narrower than what is judged.
+        let fake = Arc::new(Fake::console());
+        permission_with(&fake, "waiting", "cargo test");
+        let rt = opened(&fake, (320.0, 2400.0), 10);
+        let width = rect(&rt, "input-19")[2];
+        assert!(width >= NARROWEST - 0.5, "{width} against {NARROWEST}");
+        // Every command that wraps past four lines at that real width offers Show all.
+        let k = Kit::neutral(false);
+        for n in 1..120 {
+            let input = "ab ".repeat(n);
+            let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
+            let (_, all) = rune::text::measure(&input, &[], k.ty.mono, Some(width));
+            if (all / one).round() as usize > SHOWN {
+                assert!(over_shown(&input, &k), "{n} words");
+            }
+        }
+    }
+
+    #[test]
+    fn show_all_opens_no_more_than_the_first_two_thousand_bytes() {
+        let fake = Arc::new(Fake::console());
+        let long = format!("{}\n{}", "a".repeat(1990), "z".repeat(1000));
+        permission_with(&fake, "waiting", &long);
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "show-all-19");
+        rt.frame(1.0 / 60.0);
+        assert!(!shows(&rt, "zzzz"));
     }
 
     #[test]
@@ -1728,6 +1960,7 @@ mod tests {
         t["owes"] = json!([]);
     }
 
+    const ANSWER: &str = "POST /api/questions/18/answer";
     /// What `GET /api/topics/{id}` really gives for a waiting permission request: a thread the
     /// server's own test wrote (`yard/src/service/console/tests/topics.rs`).
     const SERVER_PERMISSION: &str = include_str!(concat!(
@@ -1803,7 +2036,7 @@ mod tests {
     fn an_answer_the_console_took_but_did_not_confirm_settles_to_answered_on_the_next_read() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", edited(10, answered_elsewhere));
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_elsewhere));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         click(&mut rt, "send");
@@ -2042,7 +2275,7 @@ mod tests {
     fn an_option_answer_taken_whose_reply_was_lost_clears_the_note_it_sent_from_the_reply_box() {
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", edited(10, answered_with_note));
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
@@ -2079,7 +2312,7 @@ mod tests {
         // Another client answered it, in other words: the owner's note was not sent.
         let fake = Arc::new(Fake::console());
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", edited(10, answered_elsewhere));
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_elsewhere));
         let mut rt = opened(&fake, TALL, 10);
         click(&mut rt, "pick-18-B");
         typed(&mut rt, "reply", "Only for approvals");
@@ -2134,7 +2367,7 @@ mod tests {
         typed(&mut rt, "reply", "Only for approvals");
         // The console stores the answer, but its reply is lost, and the owner leaves first.
         fake.lose_writes(true);
-        fake.after_write("/api/topics/10", edited(10, answered_with_note));
+        fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         fake.hold_writes();
         rt.click("send");
         rt.frame(1.0 / 60.0);

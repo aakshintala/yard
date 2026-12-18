@@ -12,6 +12,7 @@ pub mod pin;
 pub mod reading;
 pub mod remote;
 pub mod slots;
+pub mod split;
 pub mod supervise;
 pub mod test_report;
 
@@ -20,6 +21,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+
+pub use split::{ARCHIVE, CheckPhase, CheckSplit, SOURCE};
 
 use super::PortError;
 use crate::store::{Cause, Finding, TicketKind};
@@ -204,6 +207,18 @@ pub struct JobSpec {
     /// stops it once its turns reach this (a summary job's reserve,
     /// `console-api.md`, Summarise). `None`: no limit.
     pub token_limit: Option<u64>,
+    /// For a check the gate splits across two slots (ci-throughput.md
+    /// section 5): run the repo's `check_build` alone and keep its archive,
+    /// for the gate to start `check_test` in a test slot once the build
+    /// passes ([`JobRunner::start_test`]). Set by the gate; false for every
+    /// other job, and where the repo does not split its check.
+    pub build_only: bool,
+    /// For a check, the tests the ticket's last failed check named, which
+    /// it runs first, so a fix that did not work fails in seconds
+    /// (ci-throughput.md section 5, "Order of tests"): the check's command
+    /// gets them as `YARD_FAILED_FIRST`, one per line. Empty for every
+    /// other job.
+    pub failed_first: Vec<String>,
 }
 
 /// What an author's job carries for the lane's session.
@@ -223,6 +238,11 @@ pub struct LaneJob {
     pub restore: Option<String>,
     /// The context size the harness compacts the session at.
     pub compact_window_tokens: Option<u64>,
+    /// For a review or verify job: whether a push already carried its head
+    /// to the branch. A head not yet pushed is only on its wip ref, and the
+    /// review worker refuses it when the ref is missing or at another
+    /// commit; a published head may be fetched by its sha.
+    pub head_published: bool,
 }
 
 /// The quota readings as a pick reads them. A reading is keyed by its
@@ -346,6 +366,22 @@ impl fmt::Debug for LaneToken {
 pub struct MergeConflict {
     pub main: crate::types::CommitSha,
     pub files: Vec<String>,
+    /// The conflicted files the repo's `generated` matches, taken from
+    /// main's copy and not in `files`: the job regenerates them once the
+    /// rest is resolved (repos.md section 2). Empty for most merges.
+    pub generated: Vec<Regenerate>,
+}
+
+/// Generated files a merge of main took from main's copy, and the command
+/// that writes them again from the merged code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Regenerate {
+    /// The `generated` entry's glob, as written in the repo's settings.
+    pub glob: String,
+    /// The conflicted files it matched.
+    pub paths: Vec<String>,
+    /// The entry's `regenerate`, a shell command run in the worktree.
+    pub command: String,
 }
 
 /// A failed local check, as a repair job is told of it.
@@ -362,12 +398,14 @@ pub struct CheckFailure {
 }
 
 /// The entry a job runs on: the model at its effort, written
-/// `<model>:<effort>`, its family and the provider it draws on.
+/// `<model>:<effort>`, its family, the provider it draws on and, when the
+/// runner knows it at the pick, the `[harness.<name>]` that serves it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JobModel {
     pub model: String,
     pub family: String,
     pub provider: String,
+    pub harness: Option<String>,
 }
 
 impl JobModel {
@@ -377,6 +415,7 @@ impl JobModel {
             model: model.to_string(),
             family: family.to_string(),
             provider: format!("model:{model}"),
+            harness: None,
         }
     }
 }
@@ -557,6 +596,13 @@ pub struct BuildMeasure {
     pub run_ms: Option<u32>,
     #[serde(default)]
     pub base_ms: Option<u32>,
+    /// A split check's test half (ci-throughput.md section 7, measure 7):
+    /// the most memory its test job's process group held, MB, and the bytes
+    /// of the test slot's checkout when the check's result was read, MB.
+    #[serde(default)]
+    pub test_peak_mem_mb: Option<u32>,
+    #[serde(default)]
+    pub test_disk_mb: Option<u32>,
 }
 
 // A cost is read from JSON, which has no NaN.
@@ -585,6 +631,15 @@ pub struct Quote {
     pub line: String,
     #[serde(default)]
     pub why: String,
+}
+
+/// One slice of a split ticket: the ticket yardd files for it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slice {
+    pub title: String,
+    pub body: String,
+    /// What the slice leaves working once it merges.
+    pub leaves: String,
 }
 
 /// The part of a job's result the conductor parses.
@@ -663,6 +718,14 @@ pub enum JobOutput {
         description: Description,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
+        /// The job's estimate of the lines the ticket changes, as the split
+        /// rule counts them; `None` when it gave none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        estimate: Option<u32>,
+        /// The slices, in order, when the job split the ticket instead of
+        /// letting it build (pipeline.md, "Splitting a big ticket").
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        split: Vec<Slice>,
     },
     /// A local check: the tests that failed, and of those and `running` the
     /// ones that fail on the base commit too. Both empty when the log names
@@ -722,6 +785,13 @@ pub enum JobOutput {
     MainRed {
         what: String,
     },
+    /// A fix job that ended `blocked` with kind `flake`: a failing CI test
+    /// it could not make fail locally, whose log shows no cause in the
+    /// change (ci-throughput.md, section 3). `what` is the form's
+    /// `details`. The job failed; a `fix_ci` job reruns CI once on it.
+    Flake {
+        what: String,
+    },
     /// A job that ended `blocked` with kind `environment` or `denied`: the
     /// host or a tool stopped it, or a guard refused a command it needs
     /// (`docs/design/parks.md`, section 2). It parks.
@@ -736,7 +806,8 @@ pub enum JobOutput {
 pub enum Diagnosis {
     /// The cause, where it is, and a reproduction that fails now: a test,
     /// a command, or both. `local` says whether it fails where the repo's
-    /// local check runs; `ci_job` names the CI job that runs where it does.
+    /// local check runs; `ci_job` names the CI job that runs where it does,
+    /// or `host` the host in `[hosts]` whose local check does (section 2c).
     /// `written`: the diagnosis wrote the test itself; `test_patch` is the
     /// worktree's diff that holds it, which the conductor reads after the
     /// job (review-rounds.md, section 2e).
@@ -750,6 +821,8 @@ pub enum Diagnosis {
         local: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         ci_job: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         written: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -944,12 +1017,41 @@ impl JobRunner for FreshJobs<'_> {
         self.held.check_command()
     }
 
+    fn splits_checks(&self) -> bool {
+        self.launching(|runner| runner.splits_checks())
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.held.awaits_test(job)
+    }
+
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.held.test_slot_of(job)
+    }
+
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.held.start_test(job, slot, threads)
+    }
+
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held.ends_through_tool(kind)
     }
 
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.held.can_resume(job)
+    }
+
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held.recorded_lost(job)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.held.supervisor_gone(key)
     }
 
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
@@ -1058,6 +1160,48 @@ pub trait JobRunner {
         None
     }
 
+    /// Whether this runner runs a split check's two halves as two jobs when
+    /// the gate asks ([`JobSpec::build_only`]): only a runner on the host the
+    /// check runs on, with the repo's `check_build` and `check_test` set
+    /// (ci-throughput.md section 5). `false` runs the whole check in its
+    /// build slot, as with `test_slots = 0`.
+    fn splits_checks(&self) -> bool {
+        false
+    }
+
+    /// Whether `job`, a check launched [`JobSpec::build_only`], has ended
+    /// its build in success and waits for its test job, which
+    /// [`JobRunner::start_test`] starts: its wait said it succeeded, but the
+    /// check is not over.
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// The test slot the test half of the split check `job` runs in, when
+    /// it is running: how a restarted yardd restores the slot's hold.
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        let _ = job;
+        None
+    }
+
+    /// Start the test half of the split check `job`, whose build passed, in
+    /// test slot `slot` with `threads` as `NEXTEST_TEST_THREADS`. Waits on
+    /// `job` go on to wait for the test job, and its result is the check's.
+    /// Started once: a second call starts nothing.
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        let _ = (slot, threads);
+        Err(PortError::Failed {
+            port: "job runner",
+            message: format!("{} cannot run a check's tests on their own", job.0),
+        })
+    }
+
     /// Whether this runner's model jobs of `kind` can run `yard job end`, as
     /// a job on a host with the CLI and a lane token can. The conductor
     /// requires an author's job to record its result through the tool only
@@ -1081,6 +1225,23 @@ pub trait JobRunner {
     /// new prompt reaches the same model with what it already did.
     fn can_resume(&self, job: &JobHandle) -> bool {
         let _ = job;
+        false
+    }
+
+    /// Whether the job ended `lost`: its supervisor died with no `exit`
+    /// written, so no failure counts for it and its step runs again
+    /// (D-883-1). Read from the job's own `exit`, so it is no part of a
+    /// result, and worker messages stay as they were. Default: no.
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        let _ = job;
+        false
+    }
+
+    /// Whether the job `key` has a lock naming a supervisor that no longer
+    /// runs and no `exit`: a stop of it ends it lost, not stopped (t-888,
+    /// D-883-1). Default: no.
+    fn supervisor_gone(&self, key: &str) -> bool {
+        let _ = key;
         false
     }
 

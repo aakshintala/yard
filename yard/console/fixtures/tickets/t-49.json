@@ -2,6 +2,7 @@
   "after": null,
   "blocked_by": [],
   "blocks": [],
+  "closed_at": null,
   "decisions": [],
   "done_when": [],
   "findings": [],
@@ -24,6 +25,70 @@
     "step": "questions",
     "who": "surveyor"
   },
+  "phases": [
+    {
+      "from": 1796190000000,
+      "name": "Filed",
+      "outcome": "Filed",
+      "state": "done",
+      "steps": [
+        {
+          "at": 1796190000000,
+          "finding": null,
+          "kind": "filed",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Filed"
+        }
+      ],
+      "to": 1796208000000
+    },
+    {
+      "from": 1796208000000,
+      "name": "Build",
+      "outcome": "Parked: waiting on answers to its questions",
+      "state": "parked",
+      "steps": [
+        {
+          "at": 1796208000000,
+          "finding": null,
+          "kind": "claim.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Claimed on box"
+        },
+        {
+          "at": 1796208000000,
+          "finding": null,
+          "kind": "questions.done",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": null,
+          "text": "Questions: 1 found"
+        },
+        {
+          "at": 1796208000000,
+          "finding": null,
+          "kind": "parked",
+          "post": null,
+          "reason": null,
+          "run": null,
+          "source": "yardd",
+          "stands_out": "park",
+          "text": "Parked: waiting on answers to its questions"
+        }
+      ],
+      "to": null
+    }
+  ],
   "position": "parked: waiting on answers to its questions",
   "pr": null,
   "pr_url": null,
@@ -67,30 +132,7 @@
       }
     ]
   },
-  "steps": [
-    {
-      "at": 1796208000000,
-      "state": "done",
-      "text": "Claimed on box"
-    },
-    {
-      "at": 1796208000000,
-      "state": "done",
-      "text": "Questions: 1 found"
-    },
-    {
-      "at": 1796208000000,
-      "state": "bad",
-      "text": "Parked: waiting on answers to its questions"
-    }
-  ],
-  "threads": [
-    {
-      "place": "General",
-      "title": "t-49 stopped in questions: The builder has questions before it can go on",
-      "topic": 1
-    }
-  ],
+  "threads": [],
   "title": "Renamed panes",
   "tone": "warn",
   "waiting": null

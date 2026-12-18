@@ -108,7 +108,7 @@ impl Conductor<'_> {
             // The repo's `close_issue` may leave the issue open: the note
             // above says what yard did, and nothing is recorded, so the
             // sync neither closes the issue nor reads it as reopened.
-            if !facts.issue_closed && self.config().close_issue.closes(merged) {
+            if !facts.issue_closed && self.settings().close_issue().closes(merged) {
                 let how = match merged {
                     true => IssueClose::Completed,
                     false => IssueClose::NotPlanned,
@@ -125,11 +125,39 @@ impl Conductor<'_> {
             self.append(ticket.id, &Event::WorktreeRemoved { path })?;
         }
         // Last, so the PR closed above can no longer reopen onto a deleted branch.
+        // The branch's delete removes its wip ref too. A save in it that the
+        // pushed head does not hold was never laid over for a job (parks.md
+        // section 3): `after_merge.save_unused` records it before the delete,
+        // so a retry after the ref is gone still has it, and Activity shows
+        // it once; it asks nothing, so it is no post (console-api.md, What
+        // `yardd` posts). A failed look is an error: the ref stays until a
+        // retry reads it.
         if !facts.branch_deleted {
+            if !facts.save_unused
+                && let Some(save) =
+                    self.git
+                        .unused_save(&ticket.repo, ticket.id, facts.pushed.as_ref())?
+            {
+                let row = Event::SaveUnused {
+                    commit: save.clone(),
+                }
+                .to_record()
+                .map_err(StoreError::Json)?;
+                self.store.append_held_all(self.held(ticket.id), &[row])?;
+            }
             let imported = ticket.branch.as_deref();
             let branch = self.git.delete_branch(&ticket.repo, ticket.id, imported)?;
             self.append(ticket.id, &Event::BranchDeleted { branch })?;
         }
+        // A held push's head yardd's clone kept is dropped with the ticket.
+        let branch = match (&ticket.branch, &facts.worktree) {
+            (Some(branch), _) => branch.clone(),
+            (None, Some(lane)) => lane.branch.clone(),
+            (None, None) => format!("yard/{}", ticket.id),
+        };
+        self.git.delete_parked(&ticket.repo, &branch, None)?;
+        self.git
+            .delete_parked(&ticket.repo, &closed_parked(ticket.id), None)?;
         // Closing, the event and the release are one transaction: a closed
         // ticket with no `after_merge.done` could never be claimed again to
         // finish.
@@ -157,10 +185,19 @@ impl Conductor<'_> {
             let commit = commit.unwrap_or_else(|| CommitSha("the worktree as it stands".into()));
             self.store
                 .hold_close(self.held(ticket.id), &commit, &reference, &paths)?;
+            // The commit goes to yardd's clone, so the taker pushes it from
+            // there and never needs the lane's host (D-816-1).
+            let name = closed_parked(ticket.id);
+            let parked = crate::ports::git::parked_ref(&name);
+            let kept = self.keep_head(ticket, &commit, &name)?;
+            let kept = match &kept {
+                Ok(clone) => Ok((clone.as_path(), parked.as_str())),
+                Err(error) => Err(error.as_str()),
+            };
             let mut report = ParkReport {
                 step: Step::AfterMerge,
                 reason: ParkReason::WorkflowEdit,
-                seen: close_workflow_seen(ticket.id, &reference, &commit, &paths, refusal),
+                seen: close_workflow_seen(ticket.id, &reference, &commit, &paths, refusal, kept),
                 logs: Vec::new(),
             };
             let (name, payload) = self.parked_row(&mut report)?;
@@ -313,20 +350,34 @@ impl Conductor<'_> {
             if retried {
                 continue;
             }
-            return Err(self.job_failed(step, spec, result)?);
+            return Err(self.job_failed(step, spec, job, result)?);
         }
     }
 
-    /// The park for a `kind` job that failed with `result` and is not
-    /// retried. `Ok` is the park to return; `Err` is a read that failed.
+    /// The park for a `kind` job, `job`, that failed with `result` and is
+    /// not retried. `Ok` is the park to return; `Err` is a read that failed.
     pub(super) fn job_failed(
         &self,
         step: Step,
         spec: &JobSpec,
+        job: JobId,
         result: JobResult,
     ) -> Result<Halt, Halt> {
         let kind = spec.kind;
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let events = self.events(spec.ticket)?;
+        let facts = Facts::fold(&events);
+        // The job the retry under `rule` on this head started again.
+        let first = |rule: &str| {
+            events.iter().rev().find_map(|event| match event {
+                Event::JobRetried {
+                    job,
+                    kind: k,
+                    rule: r,
+                    commit,
+                } if *k == kind && *commit == facts.head && r == rule => Some(*job),
+                _ => None,
+            })
+        };
         let cut = result.cut;
         let logs = vec![result.log];
         let retried = facts
@@ -335,25 +386,49 @@ impl Conductor<'_> {
             .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
-        let seen = match retried.first() {
+        // The retry that spent the shared budget (`no_result`, `cut` or
+        // `no_verdict`), not an unrelated startup retry before it.
+        let rule = retried
+            .iter()
+            .find(|rule| unfinished(rule))
+            .or(retried.first());
+        let both = |rule: &str| {
+            let first =
+                first(rule).map_or_else(|| "not recorded".to_string(), |job| job.0.to_string());
+            format!(
+                "(job {first}), retried once ({rule}), and the retry (job {})",
+                job.0
+            )
+        };
+        let seen = match rule {
             Some(rule) if rule == CUT => format!(
                 "the {kind} job was cut short with no end recorded (a restart, a kill or \
-                 a lost worker), retried once ({CUT}) with the same input, and the retry \
-                 {}",
+                 a lost worker) {} {}",
+                both(CUT),
                 if cut {
                     "was cut short too"
                 } else {
                     "failed too"
                 }
             ),
+            Some(rule) if rule == NO_VERDICT => format!(
+                "the {kind} job failed with no verdict {} {}",
+                both(NO_VERDICT),
+                if cut {
+                    "was cut short with no end recorded"
+                } else {
+                    "failed too"
+                }
+            ),
             Some(rule) if rule == NO_RESULT && cut => format!(
-                "the {kind} job ended its turn with no result recorded, retried once \
-                 ({NO_RESULT}) with the same input, and the retry was cut short with no \
-                 end recorded (a restart, a kill or a lost worker)"
+                "the {kind} job ended its turn with no result recorded {} was cut short \
+                 with no end recorded (a restart, a kill or a lost worker)",
+                both(NO_RESULT)
             ),
             Some(rule) if rule == NO_RESULT => format!(
-                "the {kind} job ended its turn twice with no result recorded: \
-                 retried once ({NO_RESULT})"
+                "the {kind} job ended its turn with no result recorded {} did not finish \
+                 either",
+                both(NO_RESULT)
             ),
             Some(rule) => format!(
                 "the {kind} job failed, retried once after its first run never reached a \

@@ -1,5 +1,7 @@
 //! Credentials, yard's global git config and the host's identity.
 
+use std::sync::Arc;
+
 use super::*;
 
 #[test]
@@ -450,6 +452,19 @@ fn a_hosts_ssh_login_cannot_reach_a_remote_through_yards_git() {
     assert!(!used.exists(), "the host's ssh was run");
 }
 
+/// t-905: an adapter given neither a URL nor a config, as a test's is,
+/// removes `YARD_URL` (and under test `YARD_CONFIG`), so its helper never reaches a
+/// `yardd` named by the environment it inherited (a lane's: the live one).
+#[test]
+fn git_with_neither_url_nor_config_inherits_no_yardd() {
+    let mut sandbox = Sandbox::new();
+    sandbox.git.url = None;
+    sandbox.git.credential_config = None;
+    let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
+    assert_eq!(env["YARD_URL"], None);
+    assert_eq!(env["YARD_CONFIG"], None);
+}
+
 #[test]
 fn on_a_host_reached_by_url_git_carries_the_url_and_the_lanes_token() {
     let mut sandbox = Sandbox::new();
@@ -477,10 +492,66 @@ fn on_a_host_reached_by_socket_git_carries_the_lanes_token_too() {
     sandbox.git.token = Some("yard_lane_x".to_string());
     let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
     assert_eq!(env["YARD_TOKEN"], Some(OsString::from("yard_lane_x")));
-    // No URL: nothing says where yardd is but the config the helper reads.
-    assert!(!env.contains_key("YARD_URL"));
+    // No URL: nothing says where yardd is but the config the helper reads,
+    // never an inherited `YARD_URL` (t-905).
+    assert_eq!(env["YARD_URL"], None);
     // With no token, a socket host's git leaves `YARD_TOKEN` as it is.
     sandbox.git.token = None;
     let env: HashMap<_, _> = sandbox.git.env().unwrap().into_iter().collect();
     assert!(!env.contains_key("YARD_TOKEN"));
+}
+
+/// A lane job's git may read the worktree's config while yard sets its
+/// helper again after a deploy. The file must go from the old helper to the
+/// new in one step: never with no helper, nor the empty reset alone.
+#[test]
+fn setting_the_worktree_helper_again_never_shows_a_file_with_no_helper() {
+    let mut sandbox = Sandbox::new();
+    sandbox.git.yard = Some(PathBuf::from("/old/yard"));
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let file = sandbox.run(
+        &worktree.path,
+        &[
+            "rev-parse",
+            "--path-format=absolute",
+            "--git-path",
+            "config.worktree",
+        ],
+    );
+    let file = PathBuf::from(file);
+    sandbox.git.yard = Some(PathBuf::from("/new/yard"));
+
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let reader = {
+        let (done, file) = (done.clone(), file.clone());
+        std::thread::spawn(move || {
+            let mut states = std::collections::BTreeSet::new();
+            while !done.load(std::sync::atomic::Ordering::SeqCst) {
+                if let Ok(text) = fs::read_to_string(&file) {
+                    let helper = if text.contains("/new/yard") {
+                        "new"
+                    } else if text.contains("/old/yard") {
+                        "old"
+                    } else {
+                        "none"
+                    };
+                    states.insert(helper);
+                }
+            }
+            states
+        })
+    };
+    sandbox
+        .git
+        .set_worktree_credentials(&worktree.path)
+        .unwrap();
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
+    let states = reader.join().unwrap();
+    assert!(!states.contains("none"), "seen: {states:?}");
+    let text = fs::read_to_string(&file).unwrap();
+    assert!(
+        text.contains("/new/yard") && !text.contains("/old/yard"),
+        "{text}"
+    );
+    assert!(!file.with_file_name("config.worktree.lock").exists());
 }

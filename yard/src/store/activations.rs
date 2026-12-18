@@ -4,6 +4,12 @@
 //! (`crate::activations`) starts and ends them. Which queued ones may start,
 //! how one ended and whether it starts again are decided here, from the
 //! store, so every rule reads the same rows the writes do.
+//!
+//! Holds: Activations queued on a subject event in the store call that writes
+//! it; topics attached to a session.
+//!
+//! Edit it for: `yard activation list`, `show`, `cost`; `yard topic attach`,
+//! `detach` (`docs/design/roles.md`, sections 3, 5, 6, 7 and 8).
 
 use std::collections::BTreeSet;
 
@@ -461,20 +467,16 @@ impl Store {
     }
 
     /// Queue the activations `post` starts (section 3): a `post` subject
-    /// for a `note` from `owner`, or an `alert` or `decision` outside a
-    /// topic, addressed to the role; a `topic` subject for each role the
-    /// post makes owe the next post in its topic, unless a live session is
+    /// for a `post` from `owner`, or an `alert` or `decision` outside a
+    /// topic, addressed to the role; a `topic` subject for each role
+    /// subscribed to its topic but its writer, unless a live session is
     /// attached to it; the park subject for a post in a parked ticket's
     /// park topic (D-169-1, 4); and a `due` subject for a `wake_on` match.
     /// For the caller's transaction.
     pub(super) fn activate_on_post(&self, post: &Post) -> Result<(), StoreError> {
-        // A quiet reply asks no one and starts no one (section 3).
         if self.routing.activating.is_empty()
-            || post.quiet
-            || matches!(
-                post.kind,
-                PostKind::Event | PostKind::Action | PostKind::Due | PostKind::Park
-            ) && post.topic.is_none()
+            || matches!(post.kind, PostKind::Event | PostKind::Due | PostKind::Park)
+                && post.topic.is_none()
         {
             return Ok(());
         }
@@ -496,7 +498,7 @@ impl Store {
         let addressed = startable(&post.addressee) && post.sender != post.addressee;
         // A post addressed to a role that starts it as a `post` subject is
         // one activation of it: its `wake_on` match adds none.
-        let owner_note = post.kind == PostKind::Note && post.sender == OWNER;
+        let owner_note = post.kind == PostKind::Post && post.sender == OWNER;
         let starts_addressee = post.topic.is_none()
             && addressed
             && (owner_note || matches!(post.kind, PostKind::Alert | PostKind::Decision));
@@ -506,6 +508,9 @@ impl Store {
         // tags, who owe a reply too.
         let mut started: Option<&str> = None;
         if post.topic.is_none() {
+            // A press of a button, and `yardd`'s item for a reaction, are
+            // `post`s that start no thread.
+            let root = post.kind.opens_topic() && self.is_root(post)?;
             if starts_addressee {
                 self.queue_activation(
                     &post.addressee,
@@ -514,16 +519,16 @@ impl Store {
                     owner_note,
                     YARDD,
                 )?;
-                if !(owner_note && post.kind.opens_topic()) {
+                if !(owner_note && root) {
                     return Ok(());
                 }
                 started = Some(&post.addressee);
-            } else if !post.kind.opens_topic() {
+            } else if !root {
                 return Ok(());
             }
         }
         let topic = self.topic(post.id)?;
-        if !topic.open || matches!(post.kind, PostKind::Event | PostKind::Action) {
+        if !topic.open || post.kind == PostKind::Event {
             return Ok(());
         }
         // While a live session is attached, nothing starts for the topic,
@@ -534,9 +539,11 @@ impl Store {
         if topic.root.kind == PostKind::Park {
             return self.activate_in_park(&topic.root, post);
         }
-        let owes = topic.owes.clone().unwrap_or_default();
-        for role in owes.split(',').filter(|role| !role.is_empty()) {
-            if role != post.sender && started != Some(role) && startable(role) {
+        let all = topic.root.id == post.id && post.addressee == "all";
+        let extra =
+            (self.routing.starting.iter()).filter(|role| all && !topic.subscribers.contains(role));
+        for role in topic.subscribers.iter().chain(extra) {
+            if *role != post.sender && started != Some(role.as_str()) && startable(role) {
                 self.queue_activation(
                     role,
                     Subject::of(SubjectKind::Topic, Some(topic.root.id)),
@@ -623,6 +630,28 @@ impl Store {
                 YARDD,
             )?;
         }
+        // A park moved to a role: its notice is no thread's post, so the
+        // move wakes the new taker, on the stop it now holds.
+        if event.name == super::parks::PARK_MOVED
+            && let Some(taker) = event.payload["to"].as_str()
+            && self.activating(taker).is_some()
+        {
+            let stop: Option<i64> = self.conn.query_row(
+                "SELECT MAX(seq) FROM events
+                 WHERE ticket_id = ?1 AND name IN ('parked', 'spend.stopped')",
+                [event.ticket.0],
+                |row| row.get(0),
+            )?;
+            if let Some(seq) = stop {
+                self.queue_activation(
+                    taker,
+                    Subject::of(SubjectKind::Park, Some(seq)),
+                    Some(event.ticket),
+                    false,
+                    YARDD,
+                )?;
+            }
+        }
         for (role, activating) in &self.routing.activating {
             let woken = activating.wake_on.iter().any(|written| {
                 WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, Some(event), None))
@@ -674,7 +703,9 @@ impl Store {
     }
 
     /// The park topic of the park `event` belongs to: the first `park` post
-    /// on its ticket at or after the run of stops with its reason began.
+    /// on its ticket at or after the run of stops with its reason began,
+    /// when that post opened a thread. A park writes its notice in no thread
+    /// (console-api.md, "A stop's notice"), so only a park of old has one.
     /// The same reason again keeps the topic it opened (parks.md), so the
     /// topic may be older than `event`.
     pub fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
@@ -685,7 +716,7 @@ impl Store {
             }
             None => event.at,
         };
-        Ok(self
+        let first: Option<i64> = self
             .conn
             .query_row(
                 "SELECT id FROM posts WHERE kind = 'park' AND ticket = ?1 AND at >= ?2
@@ -693,7 +724,18 @@ impl Store {
                 params![event.ticket.0, since.0],
                 |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        Ok(match first {
+            Some(id) => self
+                .conn
+                .query_row(
+                    "SELECT root FROM topic_roots WHERE root = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            None => None,
+        })
     }
 
     /// The ticket and text of the record a `wake_on` trigger matched.
@@ -788,7 +830,7 @@ impl Store {
         let owner_note = match (subject.kind, subject.id) {
             (SubjectKind::Post, Some(id)) => {
                 let post = self.post(id)?;
-                post.kind == PostKind::Note && post.sender == OWNER
+                post.kind == PostKind::Post && post.sender == OWNER
             }
             _ => false,
         };
@@ -1031,7 +1073,7 @@ impl Store {
                 continue;
             }
             let back = super::cards::tokens_back(role);
-            self.close_topic(root, YARDD, Some(&back))?;
+            self.resolve_topic(root, YARDD, Some(&back))?;
         }
         for key in self.open_alert_keys(super::alerts::AlertKind::TokenCap)? {
             let Some((role, day)) = key
@@ -1456,9 +1498,13 @@ impl Store {
                 }
                 !topic.open
             }
+            // A post nobody can reply to (no topic, not a root: a notice)
+            // settles on the clean exit; any other, on the role's reply.
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
-                                AND (reply_to = ?2 OR topic = ?2))",
+                                AND (reply_to = ?2 OR topic = ?2))
+                     OR EXISTS (SELECT 1 FROM posts p WHERE p.id = ?2 AND p.topic IS NULL
+                                AND p.id NOT IN (SELECT root FROM topic_roots))",
                 params![row.role, id],
                 |row| row.get(0),
             )?,
@@ -1496,7 +1542,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT id FROM posts
              WHERE sender = ?1 AND ticket = ?2 AND topic IS NULL AND at >= ?3
-               AND kind IN ('question', 'note')",
+               AND kind IN ('question', 'post')",
         )?;
         let roots = statement
             .query_map(params![row.role, ticket.0, started.0], |row| {
@@ -1667,7 +1713,7 @@ impl Store {
         let tx = self.transaction()?;
         if !new.kind.opens_topic() {
             return Err(StoreError::Activation(format!(
-                "a {} post opens no topic: give --kind question or note",
+                "a {} post opens no topic: give --kind post, or question to the owner",
                 new.kind.word()
             )));
         }

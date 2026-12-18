@@ -5,6 +5,13 @@
 //! `RATIFIED <id>`; until then the decision it replaces stays live. Every
 //! decision written since R19 is a topic root, so its ratification and its
 //! objections are replies in its topic.
+//!
+//! Holds: Minor and major decisions: `--major`, the default ratifier, the `Read
+//! at` line, `RATIFIED` and `OBJECTION` replies and whether a decision stands;
+//! the charter-change record and the unified-diff parser
+//! (`major/charter_diff.rs`).
+//!
+//! Edit it for: Minor and major decisions (`docs/design/roles.md`, section 2b).
 
 mod charter_changes;
 pub mod charter_diff;
@@ -74,11 +81,66 @@ impl DecisionVerdict {
     }
 }
 
+/// The decision a verdict line names: by post id (`<n>` or `P-<n>`), or by
+/// the name its text gives it, `DECISION-<word>-<n>` (t-1010).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecisionRef {
+    Post(i64),
+    Name(String),
+}
+
+impl DecisionRef {
+    /// Whether `root` is the decision this names: its id, or a name its
+    /// thread title or body carries as a whole token (D-1010-1). `title` is
+    /// the thread's stored title, `""` when a rename never set one.
+    pub fn names(&self, root: &Post, title: &str) -> bool {
+        match self {
+            DecisionRef::Post(id) => root.id == *id,
+            DecisionRef::Name(name) => decision_names(title)
+                .chain(decision_names(&root.body))
+                .any(|carried| carried == name),
+        }
+    }
+}
+
+impl std::fmt::Display for DecisionRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            DecisionRef::Post(id) => write!(f, "P-{id}"),
+            DecisionRef::Name(name) => f.write_str(name),
+        }
+    }
+}
+
+/// Whether `id` is a decision name: `DECISION-<word>-<n>`, the word of
+/// letters, digits and dashes (any of them, dashes included), and `<n>` a
+/// positive number.
+fn is_decision_name(id: &str) -> bool {
+    let Some(rest) = id.strip_prefix("DECISION-") else {
+        return false;
+    };
+    let Some((word, n)) = rest.rsplit_once('-') else {
+        return false;
+    };
+    !word.is_empty()
+        && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        && !n.is_empty()
+        && n.bytes().all(|b| b.is_ascii_digit())
+        && n.bytes().any(|b| b != b'0')
+}
+
+/// The decision names `text` carries as whole tokens: runs of letters,
+/// digits and dashes that are decision names.
+fn decision_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|token| is_decision_name(token))
+}
+
 /// The verdict a reply's first line gives and the decision it names, when
 /// its first word is `RATIFIED` or `OBJECTION`; an error when the rest of
-/// the line is not one decision id (`<n>` or `P-<n>`). `None` for any other
-/// reply.
-pub fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, i64), String>> {
+/// the line is not one decision id (`<n>`, `P-<n>` or
+/// `DECISION-<word>-<n>`). `None` for any other reply.
+pub fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, DecisionRef), String>> {
     let first = body
         .lines()
         .next()
@@ -91,16 +153,21 @@ pub fn verdict_line(body: &str) -> Option<Result<(DecisionVerdict, i64), String>
         _ if first == "OBJECTION" => (DecisionVerdict::Objection, ""),
         _ => return None,
     };
-    let id = rest
-        .strip_prefix("P-")
-        .unwrap_or(rest)
-        .parse::<i64>()
-        .ok()
-        .filter(|id| *id > 0 && !rest.starts_with('+'));
+    let id = if is_decision_name(rest) {
+        Some(DecisionRef::Name(rest.to_string()))
+    } else {
+        rest.strip_prefix("P-")
+            .unwrap_or(rest)
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0 && !rest.starts_with('+'))
+            .map(DecisionRef::Post)
+    };
     Some(id.map(|id| (verdict, id)).ok_or_else(|| {
         format!(
-            "a first line {} must be exactly `{} <decision id>`, such as `{} P-12`; \
-             to say something else, start the reply with another line",
+            "a first line {} must be exactly `{} <decision id>`, such as `{} P-12` or \
+             `{} DECISION-boxcap-1`; to say something else, start the reply with another line",
+            verdict.word(),
             verdict.word(),
             verdict.word(),
             verdict.word()
@@ -114,21 +181,21 @@ pub fn conditions(body: &str) -> &str {
     body.split_once('\n').map_or("", |(_, rest)| rest.trim())
 }
 
-/// Whether `body`'s first line is the `Read at` line every decision from an
-/// activation opens with: `Read at <12 hex>.` or `Read at: none.`.
+/// Whether `body` carries the `Read at` line every decision from an
+/// activation has: `Read at <12 hex>.` or `Read at: none.`, the line under
+/// its headline (the first line is the headline, console-api.md, The
+/// board). A decision written with the line first is taken too.
 pub fn reads_at(body: &str) -> bool {
-    let first = body
-        .lines()
-        .next()
-        .unwrap_or_default()
-        .trim_end_matches('\r');
-    if first == "Read at: none." {
-        return true;
-    }
-    first
-        .strip_prefix("Read at ")
-        .and_then(|rest| rest.strip_suffix('.'))
-        .is_some_and(|sha| sha.len() == 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    body.lines().take(2).any(|line| {
+        let line = line.trim_end_matches('\r');
+        line == "Read at: none."
+            || line
+                .strip_prefix("Read at ")
+                .and_then(|rest| rest.strip_suffix('.'))
+                .is_some_and(|sha| {
+                    sha.len() == 12 && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                })
+    })
 }
 
 /// Whether a decision stands now (section 2b).
@@ -219,7 +286,7 @@ impl Store {
     ) -> Result<(NewPost, bool), StoreError> {
         if self.activation_of(&new.sender).is_some() && !reads_at(&new.body) {
             return Err(refused(
-                "a decision's first line is `Read at <12 hex characters of the commit>.`, \
+                "a decision's line under its headline is `Read at <12 hex characters of the commit>.`, \
                  or `Read at: none.` when you read no code",
             ));
         }
@@ -318,18 +385,27 @@ impl Store {
         &self,
         new: &NewPost,
         root: &Post,
-        (verdict, id): (DecisionVerdict, i64),
-        quiet: bool,
+        (verdict, id): (DecisionVerdict, &DecisionRef),
     ) -> Result<String, StoreError> {
         let word = verdict.word();
-        let refuse = |why: String| Err(StoreError::Board(format!("{word} P-{id} refused: {why}")));
-        if root.kind != PostKind::Decision || root.id != id {
+        let refuse = |why: String| Err(StoreError::Board(format!("{word} {id} refused: {why}")));
+        let title = self.stored_title(root.id)?;
+        if root.kind != PostKind::Decision || !id.names(root, &title) {
+            // A name the root does not carry: say which it does (D-1010-1).
+            let carried = (root.kind == PostKind::Decision)
+                .then(|| {
+                    decision_names(&title)
+                        .chain(decision_names(&root.body))
+                        .next()
+                })
+                .flatten()
+                .map_or(String::new(), |name| {
+                    format!(" (this thread's decision is {name}, or P-{})", root.id)
+                });
             return refuse(format!(
-                "this thread is not about decision P-{id}; reply in the decision's own thread"
+                "this thread is not about decision {id}{carried}; reply in the decision's own \
+                 thread"
             ));
-        }
-        if quiet {
-            return refuse("a ratification or an objection is never --quiet".to_string());
         }
         let sender = new.sender.as_str();
         if !self.is_role(sender) {
@@ -396,9 +472,8 @@ impl Store {
         }
     }
 
-    /// Record `post`'s verdict, bring its writer and addressee into the
-    /// decision's topic, and reopen the topic when it was closed, so the
-    /// one the verdict goes to owes a reply.
+    /// Record `post`'s verdict and subscribe its writer to the decision's
+    /// topic; the one the verdict is sent to is tagged, so subscribed too.
     pub(super) fn record_verdict(
         &self,
         post: &Post,
@@ -411,10 +486,8 @@ impl Store {
         let Some(root) = post.topic else {
             return Ok(());
         };
-        for name in [&post.sender, &post.addressee] {
-            if name != OWNER && name != "all" && !self.is_member(root, name)? {
-                self.add_member(root, name, &post.sender)?;
-            }
+        if post.sender != OWNER {
+            self.subscribe(root, &post.sender)?;
         }
         Ok(())
     }
@@ -435,7 +508,7 @@ impl Store {
             .replies
             .iter()
             .rev()
-            .find(|post| matches!(post.kind, PostKind::Closed | PostKind::Answer))
+            .find(|post| post.kind == PostKind::Answer || super::resolves(post))
         else {
             return Ok(());
         };
@@ -487,6 +560,39 @@ mod tests {
         })
     }
 
+    /// t-1010: a verdict line names a decision by `DECISION-<word>-<n>` as
+    /// well as by `P-<n>`; an empty or space-containing id is still refused.
+    #[test]
+    fn verdict_line_takes_a_decision_name_id() {
+        for word in ["RATIFIED", "OBJECTION"] {
+            for id in [
+                "P-12",
+                "DECISION-boxcap-1",
+                "DECISION-mig-name-2",
+                "DECISION-topic--1",
+                "DECISION--boxcap-1",
+                "DECISION-boxcap--1",
+            ] {
+                let line = format!("{word} {id}");
+                assert!(
+                    matches!(verdict_line(&line), Some(Ok(_))),
+                    "{line} is refused: {:?}",
+                    verdict_line(&line)
+                );
+            }
+            for id in [
+                "",
+                "DECISION-a b-1",
+                "DECISION-boxcap-",
+                "DECISION--1",
+                "DECISION-1",
+            ] {
+                let line = format!("{word} {id}");
+                assert!(matches!(verdict_line(&line), Some(Err(_))), "{line} taken");
+            }
+        }
+    }
+
     fn decision(sender: &str, to: Option<&str>, ticket: Option<TicketId>, body: &str) -> NewPost {
         NewPost {
             sender: sender.to_string(),
@@ -525,7 +631,7 @@ mod tests {
             &NewPost {
                 sender: sender.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(decision),
                 body: body.to_string(),
@@ -539,10 +645,8 @@ mod tests {
         )
     }
 
-    const HEADLINE: &str = "Decide the rule";
-
     fn headed(store: &Store, new: &NewPost, asked: Option<&NewReach>) -> Result<Post, StoreError> {
-        store.new_post_with(new, &[], &[], Some(HEADLINE), (None, None), asked)
+        store.new_post_with(new, &[], (None, None), asked)
     }
 
     fn post(store: &Store, new: &NewPost) -> Result<Post, StoreError> {
@@ -553,8 +657,9 @@ mod tests {
         result.unwrap_err().to_string()
     }
 
-    fn owes(store: &Store, root: i64) -> Option<String> {
-        store.topic(root).unwrap().owes
+    /// Whether a post in the thread waits on `name`'s reply.
+    fn waits(store: &Store, root: i64, name: &str) -> bool {
+        store.topic(root).unwrap().waiting_on(name).is_some()
     }
 
     #[test]
@@ -725,10 +830,10 @@ mod tests {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), Some(major())).unwrap();
         assert_eq!(
-            store.post_activations(&post),
+            store.post_activations(&post).unwrap(),
             [PostActivation::Starts("flywheel".to_string())]
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert!(waits(&store, post.id, "flywheel"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Awaiting("flywheel".to_string())
@@ -740,15 +845,17 @@ mod tests {
             &format!("RATIFIED {}", post.id),
         )
         .unwrap();
-        assert_eq!(ratified.addressee, "surveyor");
-        assert_eq!(owes(&store, post.id), None);
+        assert_eq!(
+            (ratified.addressee.as_str(), &ratified.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
+        assert!(!waits(&store, post.id, "flywheel"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
-        // A minor decision makes no one owe.
+        // A minor decision stands without a ratify.
         let minor = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
-        assert_eq!(owes(&store, minor.id), None);
         assert_eq!(
             store.decision_standing(&minor).unwrap(),
             DecisionStanding::Stands
@@ -780,6 +887,165 @@ mod tests {
             )
             .unwrap();
         assert_eq!(verdict.as_deref(), Some("ratified"));
+    }
+
+    /// D-1010-1: a `DECISION-<word>-<n>` verdict binds to the thread's root
+    /// only when the root's text carries that name as a whole token; a
+    /// mismatch is refused and names the decision the root carries.
+    #[test]
+    fn a_decision_name_verdict_binds_only_to_a_root_carrying_that_name() {
+        let store = roles_store();
+        let id = ticket(&store, "subject", &[]).id;
+        let named = |body: &str| {
+            headed(
+                &store,
+                &decision("surveyor", Some("flywheel"), Some(id), body),
+                Some(&major()),
+            )
+            .unwrap()
+        };
+        let root = named("DECISION-boxcap-1: cap the box at four lanes.");
+        // A longer name that starts with this one is not this one.
+        let error = refusal(reply(
+            &store,
+            "flywheel",
+            root.id,
+            "RATIFIED DECISION-boxcap-12",
+        ));
+        assert!(
+            error.contains("not about decision DECISION-boxcap-12"),
+            "{error}"
+        );
+        assert!(
+            error.contains("this thread's decision is DECISION-boxcap-1"),
+            "{error}"
+        );
+        let error = refusal(reply(
+            &store,
+            "switchyard",
+            root.id,
+            "OBJECTION DECISION-other-1",
+        ));
+        assert!(error.contains("DECISION-boxcap-1"), "{error}");
+        reply(
+            &store,
+            "switchyard",
+            root.id,
+            "OBJECTION DECISION-boxcap-1\nToo few.",
+        )
+        .unwrap();
+        let root = named("Cap the box (`DECISION-box-cap-2`).");
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION-box-cap-2").unwrap();
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
+        // A name with a dash at either end of its middle part is a name.
+        let root = named("DECISION--box-cap--4 holds.");
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION--box-cap--4").unwrap();
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
+        // A shorter name is not the longer one the root carries: whole
+        // tokens only, for either verdict.
+        let root = named("DECISION-boxcap-12: cap the box at four lanes.");
+        for (sender, line) in [
+            ("flywheel", "RATIFIED DECISION-boxcap-1"),
+            ("switchyard", "OBJECTION DECISION-boxcap-1"),
+        ] {
+            let error = refusal(reply(&store, sender, root.id, line));
+            assert!(
+                error.contains("not about decision DECISION-boxcap-1 ")
+                    || error.contains("not about decision DECISION-boxcap-1("),
+                "{error}"
+            );
+            assert!(
+                error.contains("this thread's decision is DECISION-boxcap-12"),
+                "{error}"
+            );
+        }
+        // A name the thread's title carries and its body does not binds.
+        let root = named("Cap the box at four lanes.");
+        store
+            .rename_topic(root.id, "surveyor", "DECISION-boxcap-5 lane cap")
+            .unwrap();
+        let error = refusal(reply(
+            &store,
+            "flywheel",
+            root.id,
+            "RATIFIED DECISION-boxcap-50",
+        ));
+        assert!(
+            error.contains("this thread's decision is DECISION-boxcap-5,"),
+            "{error}"
+        );
+        reply(
+            &store,
+            "switchyard",
+            root.id,
+            "OBJECTION DECISION-boxcap-5\nToo few.",
+        )
+        .unwrap();
+        let root = named("Cap the box at four lanes.");
+        store
+            .rename_topic(root.id, "surveyor", "DECISION-boxcap-6 lane cap")
+            .unwrap();
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION-boxcap-6").unwrap();
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
+        // A root that never names itself is still ratified by its post id.
+        let root = named("Cap the box at four lanes.");
+        let error = refusal(reply(
+            &store,
+            "flywheel",
+            root.id,
+            "RATIFIED DECISION-boxcap-3",
+        ));
+        assert!(!error.contains("this thread's decision is"), "{error}");
+        reply(
+            &store,
+            "flywheel",
+            root.id,
+            &format!("RATIFIED P-{}", root.id),
+        )
+        .unwrap();
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
+    }
+
+    /// A ratification by name brings the decision into force for a running
+    /// job of its ticket, as one by P-id does (D-1010-1).
+    #[test]
+    fn a_ratification_by_name_sends_the_decision_to_a_running_ticket_job() {
+        let store = roles_store();
+        let id = ticket(&store, "subject", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store
+            .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        store.set_job_handle(job.id, "job-1").unwrap();
+        let root = headed(
+            &store,
+            &decision(
+                "surveyor",
+                Some("flywheel"),
+                Some(id),
+                "DECISION-boxcap-1: cap the box at four lanes.",
+            ),
+            Some(&major()),
+        )
+        .unwrap();
+        // Posted but unratified: nothing is sent.
+        assert!(store.sends_for(&job.key).unwrap().is_empty());
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION-boxcap-1").unwrap();
+        let sent = store.sends_for(&job.key).unwrap();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].item, format!("P-{}", root.id));
     }
 
     #[test]
@@ -944,7 +1210,7 @@ mod tests {
     fn an_objection_to_a_minor_decision_leaves_it_in_force_and_its_author_owes() {
         let store = roles_store();
         let post = decide(&store, "surveyor", Some("flywheel"), None).unwrap();
-        // Switchyard is not a member of the topic, and may still object.
+        // Switchyard is not subscribed to the topic, and may still object.
         let objection = reply(
             &store,
             "switchyard",
@@ -952,12 +1218,15 @@ mod tests {
             &format!("OBJECTION {}\nToo wide.", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "surveyor");
+        assert_eq!(
+            (objection.addressee.as_str(), &objection.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
+        assert!(waits(&store, post.id, "surveyor"));
         assert_eq!(
             store
                 .ticket_decision_posts(post.ticket.unwrap())
@@ -966,7 +1235,7 @@ mod tests {
             1
         );
         // The author answers; the same role objects again: the third role
-        // is addressed and owes.
+        // is addressed, subscribed, and the post waits on it.
         reply(
             &store,
             "surveyor",
@@ -981,14 +1250,17 @@ mod tests {
             &format!("OBJECTION {}\nStill.", post.id),
         )
         .unwrap();
-        assert_eq!(again.addressee, "flywheel");
+        assert_eq!(
+            (again.addressee.as_str(), &again.tags[..]),
+            ("all", &["flywheel".to_string()][..])
+        );
         assert!(
             store
-                .members(post.id)
+                .subscribers(post.id)
                 .unwrap()
                 .contains(&"flywheel".to_string())
         );
-        assert_eq!(owes(&store, post.id).as_deref(), Some("flywheel"));
+        assert!(waits(&store, post.id, "flywheel"));
     }
 
     #[test]
@@ -1009,8 +1281,11 @@ mod tests {
             &format!("OBJECTION {}", post.id),
         )
         .unwrap();
-        assert_eq!(objection.addressee, "surveyor");
-        assert_eq!(owes(&store, post.id).as_deref(), Some("surveyor"));
+        assert_eq!(
+            (objection.addressee.as_str(), &objection.tags[..]),
+            ("all", &["surveyor".to_string()][..])
+        );
+        assert!(waits(&store, post.id, "surveyor"));
         assert_eq!(
             store.decision_standing(&post).unwrap(),
             DecisionStanding::Stands
@@ -1035,6 +1310,8 @@ mod tests {
         }
         assert!(reads_at("Read at 0123456789ab.\nThe rule."));
         assert!(reads_at("Read at: none.\nThe rule."));
+        assert!(reads_at("Keep the rule\nRead at: none.\nThe rule."));
+        assert!(!reads_at("Keep the rule\nWhy.\nRead at: none."));
         // Outside an activation the line is not asked for.
         let plain = store.without_activation();
         post(
@@ -1109,8 +1386,6 @@ mod tests {
             store.new_post_with(
                 &new,
                 &[],
-                &[],
-                Some(HEADLINE),
                 (None, None),
                 Some(&NewReach {
                     major: true,

@@ -92,6 +92,7 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -162,6 +163,8 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(wait::bound()).unwrap();
@@ -249,6 +252,7 @@ impl crate::service::Lanes for DroppingLanes {
             workers: self.workers.clone(),
             host: "lane-host".to_string(),
             main: "main".to_string(),
+            home: live.git,
         };
         let github = crate::ports::github::fake::FakeGitHub::new();
         let ports = Ports {
@@ -377,6 +381,7 @@ impl ScriptedWorker {
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,
+            os: None,
         };
         self.stream.write_all(capacity.line().as_bytes()).unwrap();
     }
@@ -507,6 +512,8 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(60),
             spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+            host_check: None,
+            paused: &|| None,
         };
         let spec = crate::ports::job_runner::JobSpec {
             models: None,
@@ -534,6 +541,8 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);
@@ -615,6 +624,7 @@ fn a_call_to_a_worker_that_is_gone_or_drops_under_it_fails_with_host_down() {
         workers: runner.workers.clone(),
         host: "lane-host".to_string(),
         main: "main".to_string(),
+        home: crate::ports::git::live::LiveGit::new(dir.join("clones"), dir.join("worktrees")),
     };
     use crate::ports::git::Git;
     assert_eq!(git.worktree("example/widgets", TicketId(1)), Err(down));

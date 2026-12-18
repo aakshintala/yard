@@ -23,6 +23,12 @@ yardd reads the briefs at run time and will not start without all of them.
 
 A repo may have its own briefs, which win file by file for its jobs (`docs/design/repos.md`, "A repo's own briefs"). For yard's own repo, install `deploy/briefs/yard/*.md` to `/usr/local/share/yard/briefs-yard/` and set `briefs = "/usr/local/share/yard/briefs-yard"` in its `[repos."<owner>/<name>"]` table.
 
+Yard's own repo also names its macOS check, so an app change built on a Linux host is checked on the Mac host before its merge, with no hand step (`docs/design/repos.md`, section 2, `host_checks`). Put this line in the same table; the host must be in `[hosts]` and run a worker. `app/Cargo.toml` holds the Rune pin:
+
+```toml
+host_checks = [{ name = "macos", host = "mac", paths = ["app/**", "app/Cargo.toml", "Cargo.lock"], command = 'cd app && cargo check --locked --target aarch64-apple-ios && cargo nextest run --locked --profile ci -E "$(bash ../yard/scripts/quarantine-skips.sh app --nextest)"' }]
+```
+
 ## 2. Users and the socket group
 
 Each kind of process has its own user (`docs/design/identities.md`, section 3): `yardd` runs as `yard`, the worker as `yard-worker`, and every job, check and git command in a worktree as `yard-lane`, in the runner (section 9). No job runs as `yard`, so none can read the store or act as admin. Each role's session runs as its own `yard-role-<name>`, which the owner makes.
@@ -642,15 +648,16 @@ The rehearsal reads the real repo and writes nothing to it. It makes no other ca
 4. Post the output on the ticket's topic:
 
    ```sh
-   yard post --from <role> --to all --kind note --ticket <ticket> --headline "Dry run of <owner>/<name>: read it, reply with each difference" --text-file "$scratch/dry-run.txt"
+   (echo "Dry run of <owner>/<name>: read it, reply with each difference"; echo; cat "$scratch/dry-run.txt") > "$scratch/post.md"
+   yard post --from <role> --to all --kind post --ticket <ticket> --text-file "$scratch/post.md"
    ```
 
-   A `note` opens the topic; a `report` opens none, so the others could not reply to it. The report is many lines, so the post needs `--headline`. `yard post` prints the post's line; its first field is the post id the replies name.
+   A post's first line is its headline, so the output goes under one. `yard post` prints the post's line; its first field is the post id the replies name.
 
-5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number:
+5. Each of the three roles reads it and replies on that topic with what it found, naming each difference by issue number, `read.md` starting with a line such as `<role>'s read: <n> differences`:
 
    ```sh
-   yard post --from <role> --kind reply --reply-to <post id> --headline "<role>'s read: <n> differences" --text-file read.md
+   yard post --from <role> --kind post --reply-to <post id> --text-file read.md
    ```
 
 6. Fix each difference in the import tables of `deploy/rehearsal.toml`, by a PR, before the move's PR merges, then run steps 2 and 3 again until every role's read finds none. A dry run writes no ticket, so a second one starts from the same empty store.

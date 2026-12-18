@@ -14,13 +14,13 @@ On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && <th
 
 ## How to end
 
-End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host, user name, token or path outside the repo in any field.
+End the job with `yard job end <outcome> --form <file>`, where the file holds a JSON object. yard checks the form and says which field is wrong; fix the form and run it again until it says `recorded`. Then stop: your last message is not read. Name no host but one from the Hosts section, and no user name, token or path outside the repo, in any field.
 
 `done`, when you found the cause, or when you did not and can say what you ruled out:
 
 - `verdict`: `confirmed` or `not_found`.
 - `symptoms`: what goes wrong, as a user of it sees it.
-- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on) and `ci_job` (when `local` is `false`, the CI job in this repo's workflow files whose environment it fails in, or `null` when none does).
+- With `confirmed`: `cause` (what is wrong, in plain words), `file` and `line` (where), and `reproduce`, an object with `test` and `command` (a test name and a command that fail on this branch now, one of them `null`), `written` (`true` when you wrote the test; then `command` is `null`; leave it out otherwise), `local` (`true` when the failure reproduces on the host you ran on), and when `local` is `false`, where the fix can be proven: `host`, a host from the Hosts section below that runs where the bug shows, or else `ci_job`, the CI job in this repo's workflow files whose environment it fails in and that runs on pull requests, or `null` when none does. Prefer a host: the build then runs there and its local check is the proof. Name one of `host` and `ci_job`, never both.
 - With `not_found`: `ruled_out`, a list: each thing you ruled out, and how.
 - Optional: `rejected` (causes you weighed and dropped, and why), `traps` (what misled you, for the build), `state`.
 

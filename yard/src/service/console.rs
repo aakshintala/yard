@@ -622,6 +622,18 @@ impl Console {
             // `by` is there only for a write past the tiers. A reaction is
             // taken back by a `DELETE` of the path that adds it.
             return match (&by, method, write) {
+                (Some(by), "POST", writes::Target::SeenIn(_)) => {
+                    let name = query_of(target)
+                        .split('&')
+                        .find_map(|pair| pair.strip_prefix("in=").and_then(files::percent_decode));
+                    match name {
+                        Some(name) if !name.is_empty() => {
+                            let write = writes::Target::SeenIn(name);
+                            self.write(&write, by, content_type, body)
+                        }
+                        _ => writes::Refusal::new(400, "name the channel: in=<channel>").answer(),
+                    }
+                }
                 (Some(by), "POST", write) => self.write(&write, by, content_type, body),
                 (Some(by), "DELETE", writes::Target::React(id)) => {
                     self.write(&writes::Target::Unreact(id), by, content_type, body)
@@ -711,6 +723,13 @@ impl Console {
             }
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
+            }
+            "/api/inbox" => {
+                let config = self.config.get();
+                let roles = config.role_names();
+                self.read("/api/inbox", |store| {
+                    topics::inbox::inbox(store, &roles).map(Some)
+                })
             }
             "/api/topics" => match topics::Query::parse(query_of(target)) {
                 Some(query) => {
@@ -917,7 +936,9 @@ impl Console {
         let json = content_type
             .and_then(|value| value.split(';').next())
             .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("application/json"));
-        let done = match json {
+        // Mark all read sends no body, so needs no type.
+        let bare = matches!(target, writes::Target::SeenIn(_)) && body.is_empty();
+        let done = match json || bare {
             false => Err(writes::Refusal::new(
                 415,
                 "send the body as Content-Type: application/json",
@@ -1133,7 +1154,6 @@ impl Console {
                     json!({
                         "version": crate::worker::protocol::VERSION,
                         "build": crate::worker::protocol::BUILD,
-                        "protocol": crate::worker::protocol::PROTOCOL,
                         "refused": null,
                         "threads": crate::config::Host::test_threads_of(&config, name),
                     }),
@@ -1148,12 +1168,11 @@ impl Console {
                         },
                     },
                     match workers.sent(name) {
-                        // The build and protocol its register named, and
+                        // The build its register named, and
                         // why yardd refused it, if it did (t-719).
                         Some(sent) => json!({
                             "version": sent.version,
                             "build": sent.build,
-                            "protocol": sent.protocol,
                             "refused": sent.refused,
                             "threads": sent.threads,
                         }),
@@ -1162,7 +1181,6 @@ impl Console {
                             json!({
                                 "version": kept.version,
                                 "build": null,
-                                "protocol": null,
                                 "refused": null,
                                 "threads": kept.threads,
                             })
@@ -1241,7 +1259,6 @@ impl Console {
                     "worker": {
                         "version": sent.version,
                         "build": sent.build,
-                        "protocol": sent.protocol,
                         "refused": sent.refused,
                         "threads": sent.threads,
                     },
@@ -1413,12 +1430,13 @@ impl Console {
                 "reason": state.pause_reason,
                 "since": state.paused_since.map(|at| at.0),
             },
+            "paused_repos": state.paused_repos_json(),
             "merging": tickets::merging(&store)?,
             "stuck": store.jobs_running_since(Timestamp(self.clock.now().0 - stuck_ms))?,
             "waiting": tickets::waiting(&store)?,
             "mains": mains,
             "conditions": conditions,
-            "quota": [],
+            "quota": fuel::quota(&store)?,
             "models": rounds::models(&store)?,
             "backup": {
                 "last_at": newest_backup(&config.service.backup_dir).map(|at| at.0),
@@ -1454,7 +1472,7 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 10] = [
+    const READS: [&str; 11] = [
         "/api/system",
         "/api/settings",
         "/api/status",
@@ -1463,6 +1481,7 @@ fn routed(path: &str) -> bool {
         "/api/roles",
         "/api/rounds",
         "/api/needs-you",
+        "/api/inbox",
         "/api/topics",
         "/api/nav",
     ];
@@ -1824,8 +1843,11 @@ mod actions;
 mod activity;
 mod builds;
 mod files;
+mod fuel;
 mod passkey;
+mod phases;
 mod push;
+mod refs;
 mod roles;
 mod rounds;
 mod sessions;

@@ -746,20 +746,23 @@ fn waits(waiting: u32, k: &Kit) -> El {
     )
 }
 
-/// Disk and Memory: a mark and "<n> GB free", bad past the host's floor and watch within twice it.
+/// Disk and Memory: a mark and "<n> GB free", or "not known".
 fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
-    let Some(g) = &h.gauges else {
-        return text("not known").font(k.ty.small).color(k.c.text_faint);
-    };
+    match reading(h, disk) {
+        Some((m, words)) => item(m, words, k),
+        None => text("not known").font(k.ty.small).color(k.c.text_faint),
+    }
+}
+
+/// Disk or Memory's mark and "<n> GB free", bad past the host's floor and watch within twice
+/// it; none when not known.
+fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
+    let g = h.gauges.as_ref()?;
     let (free_gb, floor) = if disk {
-        let Some(d) = g.disks.iter().find(|d| d.lanes).or(g.disks.first()) else {
-            return text("not known").font(k.ty.small).color(k.c.text_faint);
-        };
+        let d = g.disks.iter().find(|d| d.lanes).or(g.disks.first())?;
         (d.free_gb as f64, d.min_free_gb as f64)
     } else {
-        let Some(m) = &g.memory else {
-            return text("not known").font(k.ty.small).color(k.c.text_faint);
-        };
+        let m = g.memory.as_ref()?;
         let pct = g.min_avail_mem_pct.unwrap_or(10.0);
         (
             m.avail_mb as f64 / 1024.0,
@@ -775,33 +778,42 @@ fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
         _ if free_gb < 2.0 * floor => Mark::Watch,
         _ => Mark::Good,
     };
-    item(m, format!("{} GB free", free_gb.round() as i64), k)
+    Some((m, format!("{} GB free", free_gb.round() as i64)))
 }
 
 fn worker(h: &Host, k: &Kit) -> El {
     let mut out = col().gap(2.0);
-    out = out.child(match &h.worker {
-        Some(w) => text(match w.threads {
-            Some(n) => format!("{}, {n} threads", w.version),
-            None => w.version.clone(),
-        })
-        .font(k.ty.small)
-        .color(k.c.text_muted),
+    out = out.child(match version(h) {
+        Some(v) => text(v).font(k.ty.small).color(k.c.text_muted),
         None => text("not known").font(k.ty.small).color(k.c.text_faint),
     });
-    if let Some(t) = &h.worker_token {
-        let (m, words) = match t.state.as_str() {
-            "expired" => (Mark::Bad, "token expired".to_owned()),
-            "expires_soon" => (
-                Mark::Watch,
-                format!("token expires in {} days", t.days.unwrap_or(0)),
-            ),
-            "not_issued" => (Mark::Watch, "no token issued".to_owned()),
-            other => (Mark::Watch, format!("token {other}")),
-        };
+    if let Some((m, words)) = token(h) {
         out = out.child(item(m, words, k));
     }
     out
+}
+
+/// The worker's version and threads, when known.
+fn version(h: &Host) -> Option<String> {
+    let w = h.worker.as_ref()?;
+    Some(match w.threads {
+        Some(n) => format!("{}, {n} threads", w.version),
+        None => w.version.clone(),
+    })
+}
+
+/// The worker token's mark and words, when there is one to say.
+fn token(h: &Host) -> Option<(Mark, String)> {
+    let t = h.worker_token.as_ref()?;
+    Some(match t.state.as_str() {
+        "expired" => (Mark::Bad, "token expired".to_owned()),
+        "expires_soon" => (
+            Mark::Watch,
+            format!("token expires in {} days", t.days.unwrap_or(0)),
+        ),
+        "not_issued" => (Mark::Watch, "no token issued".to_owned()),
+        other => (Mark::Watch, format!("token {other}")),
+    })
 }
 
 /// The page's width from which Fuel's rows keep to one line.
@@ -1052,12 +1064,14 @@ fn work(
         (List::Parked, "Parked", parked.len()),
         (List::Waiting, "Waiting", ready.len()),
     ];
-    let mut switch = row().key("work-switch").gap(2.0);
-    // Larger text leaves the three buttons no room on the heading's line: they take a line of
-    // their own and wrap onto more, none hidden.
-    if k.text_scale() > 1.0 {
-        switch = switch.w_full().flex_wrap();
-    }
+    // Where the heading's line leaves the three buttons no room, they wrap onto a line of their
+    // own and onto more, none hidden.
+    let mut switch = row()
+        .key("work-switch")
+        .flex_wrap()
+        .shrink()
+        .min_w(0.0)
+        .gap(2.0);
     for (list, name, n) in counts {
         switch = switch.child(
             Button::new(format!("{name} {n}"))
@@ -1367,6 +1381,8 @@ mod tests {
     #[test]
     fn a_runway_lasts_or_runs_out_early_and_with_too_few_readings_is_not_drawn() {
         let mut q = read(QUOTA).quota.remove(1);
+        q.rate = None;
+        q.resets_at = None;
         assert_eq!(runway(&q, NOW), Runway::Unknown);
         q.rate = Some(4.0);
         q.resets_at = Some(NOW + 2 * DAY);

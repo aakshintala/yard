@@ -37,6 +37,19 @@ pub struct SummaryView {
     pub error: Option<String>,
 }
 
+impl SummaryView {
+    /// The view of a thread with no summary and no job.
+    pub fn none() -> SummaryView {
+        SummaryView {
+            text: None,
+            upto: None,
+            at: None,
+            pending: None,
+            error: None,
+        }
+    }
+}
+
 /// What a press came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pressed {
@@ -362,7 +375,7 @@ mod tests {
         let new = NewPost {
             sender: "owner".to_string(),
             addressee: Some("flywheel".to_string()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "hello".to_string(),
@@ -426,7 +439,7 @@ mod tests {
         let reply = NewPost {
             sender: "flywheel".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: Some(topic),
             body: "a reply".to_string(),
@@ -482,17 +495,10 @@ mod tests {
             store.press_summary(topic, LIMITS).unwrap(),
             Pressed::Current(_)
         ));
-        // A tag writes an event after the reply.
-        let tagging = NewPost {
-            sender: "flywheel".to_string(),
-            addressee: None,
-            kind: PostKind::Reply,
-            ticket: None,
-            reply_to: Some(topic),
-            body: "Ask them.".to_string(),
-        };
+        // An event in the thread, as a reopen writes.
+        let root = store.post(topic).unwrap();
         store
-            .new_post_tagged(&tagging, &["surveyor".to_string()], &[])
+            .topic_event(&root, None, "The owner reopened this thread".to_string())
             .unwrap();
         let replies = store.topic(topic).unwrap().replies;
         let event = replies.last().unwrap();

@@ -241,10 +241,12 @@ impl Dispatcher {
 
 /// Whether `id` is parked, held, or blocked by an open ticket: it waits on
 /// no limit, and has no row of `ticket_waits` (worker.md section 6b). A
-/// close runs past a hold and its blockers, as admission lets it.
+/// close runs past a park, a hold and its blockers, as admission lets it.
 pub(super) fn stands_down(store: &Store, id: TicketId, closing: bool) -> Result<bool, StoreError> {
-    Ok(stopped(&store.events(id)?).is_some()
-        || (!closing && (store.is_held(id)? || !store.open_blockers(id)?.is_empty())))
+    Ok(!closing
+        && (stopped(&store.events(id)?).is_some()
+            || store.is_held(id)?
+            || !store.open_blockers(id)?.is_empty()))
 }
 
 /// The row of a ticket `admit` let in to run on `on`, with nothing holding
@@ -344,8 +346,11 @@ fn record_wait(
             return Ok(());
         }
         // A `no_model` wait gives its lane up (models.md section 4), and so
-        // does a `dispatch_stopped` one (amendment 2026-12-11).
+        // does a `dispatch_stopped` one (amendment 2026-12-11) and an
+        // overlap wait (conductor-holes.md section 4).
+        let overlap = waiting.cause.as_deref() == Some(super::waits::OVERLAP);
         let holds = !matches!(waiting.reason, Reason::NoModel | Reason::DispatchStopped)
+            && !overlap
             && store.is_claimed(id)?
             && takes_lane(&store, id)?;
         store.wait_set(id, &waiting.holding(holds))?;
@@ -534,6 +539,19 @@ pub fn brake(
     medians: &mut Medians,
     factor: u32,
 ) -> Result<bool, StoreError> {
+    brake_noting(store, ticket, medians, factor, None)
+}
+
+/// [`brake`], with `note` in the stop's payload when it stops: what yardd
+/// was about to do, as `(was about to send a CI fix round for <checks>)`
+/// (repos.md, `rerun_failed_checks`).
+pub fn brake_noting(
+    store: &Store,
+    ticket: TicketId,
+    medians: &mut Medians,
+    factor: u32,
+    note: Option<&str>,
+) -> Result<bool, StoreError> {
     let events = store.events(ticket)?;
     let last_stop = events.iter().rposition(|event| event.name == SPEND_STOPPED);
     if last_stop.is_some_and(|at| !events[at..].iter().any(|event| event.name == UNPARKED)) {
@@ -592,6 +610,10 @@ pub fn brake(
         "jobs_at_zero": spend.zero_jobs,
         "factor": factor,
     });
+    let mut payload = payload;
+    if let Some(note) = note {
+        payload["note"] = json!(note);
+    }
     store.append_event(ticket, SPEND_STOPPED, &payload)?;
     Ok(true)
 }

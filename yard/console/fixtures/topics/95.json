@@ -6,8 +6,9 @@
   "closed_by": "owner",
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "switchyard",
-  "headline": null,
+  "headline": "A. Pause on battery",
   "id": 95,
   "keep_list": false,
   "kind": "question",
@@ -16,11 +17,6 @@
   "last_at": 1796204000000,
   "last_from": "owner",
   "last_id": 199,
-  "members": [
-    "owner",
-    "switchyard"
-  ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -31,7 +27,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "Should lanes on the Mac pause while it runs on battery?",
@@ -73,9 +68,11 @@
       "quote": null,
       "reactions": [],
       "reply_to": null,
+      "repo": null,
       "sender": "switchyard",
       "tags": [],
       "text": "Should lanes on the Mac pause while it runs on battery?",
+      "thread": null,
       "to": "owner"
     },
     {
@@ -85,10 +82,9 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "A. Pause on battery",
       "id": 199,
       "kind": "answer",
       "picked_up": [],
@@ -97,9 +93,11 @@
       "quote": null,
       "reactions": [],
       "reply_to": 95,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "A. Pause on battery",
+      "thread": null,
       "to": null
     }
   ],
@@ -136,14 +134,19 @@
   },
   "reactions": [],
   "reading": [],
+  "refs": [],
   "repliers": [],
   "replies": 1,
-  "root_more": false,
   "root_files": [],
+  "root_more": false,
   "root_tags": [],
   "root_text": "Should lanes on the Mac pause while it runs on battery?",
   "sightings_7d": null,
   "state": "closed",
+  "subscribers": [
+    "owner",
+    "switchyard"
+  ],
   "summary": {
     "at": null,
     "error": null,
@@ -152,6 +155,7 @@
     "upto": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Should lanes on the Mac pause while it runs on battery?",
   "to": "owner",
   "triage_note": false,

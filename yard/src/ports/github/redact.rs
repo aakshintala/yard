@@ -516,6 +516,23 @@ impl GitHub for Redacting<'_> {
         self.github.past_reruns(repo, commit)
     }
 
+    fn failed_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<crate::ports::github::FailedRuns, PortError> {
+        self.github.failed_runs(repo, commit)
+    }
+
+    fn rerun_failed_jobs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[crate::ports::github::RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        self.github.rerun_failed_jobs(repo, commit, runs)
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.github.failed_logs(repo, commit)
     }
@@ -646,6 +663,26 @@ impl GitHub for Redacting<'_> {
         self.github.merged_pr(repo, commit, pr)
     }
 
+    fn active_runs(&self, repo: &str) -> Result<Vec<crate::ports::github::ActiveRun>, PortError> {
+        self.github.active_runs(repo)
+    }
+
+    fn cancel_run(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<crate::ports::github::RunAttempt, PortError> {
+        self.github.cancel_run(repo, run)
+    }
+
+    fn rerun_run(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<(), PortError> {
+        self.github.rerun_run(repo, run)
+    }
+
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.github.pending_runs(repo, reference)
     }
@@ -667,8 +704,52 @@ impl GitHub for Redacting<'_> {
         self.github.run_jobs(repo, run)
     }
 
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<crate::ports::github::CommitRun>, PortError> {
+        self.github.commit_runs(repo, commit)
+    }
+
+    fn open_prs(
+        &self,
+        repo: &str,
+        base: &str,
+    ) -> Result<Vec<crate::ports::github::OpenPull>, PortError> {
+        self.github.open_prs(repo, base)
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+        name: &str,
+    ) -> Result<Option<crate::ports::github::ArtifactFiles>, PortError> {
+        self.github.run_artifact(repo, run, name)
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.github
+            .post_ci_status(repo, commit, state, &self.clean(description))
+    }
+
     fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
         self.github.base_commits(repo, n)
+    }
+
+    fn commit_ci(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<crate::ports::github::CommitCi, PortError> {
+        self.github.commit_ci(repo, commit)
     }
 
     fn commit_main_state(

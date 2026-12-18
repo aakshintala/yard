@@ -548,7 +548,7 @@ fn bold(line: String, words: &[&str], k: &Kit) -> El {
     let spans: Vec<Span> = matched(&line, words)
         .into_iter()
         .map(|r| Span {
-            weight: Some(650.0),
+            weight: Some(700.0),
             ..Span::new(r.start, r.end)
         })
         .collect();
@@ -731,11 +731,9 @@ fn chips(s: &Search, k: &Kit) -> El {
         );
         if set.is_some() {
             one = one.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                super::icons::glyph(&super::icons::CLOSE, format!("Clear {}", chip.title()))
                     .on_press(move |st: &mut State| choose(st, chip, None))
                     .build(k)
-                    .label(format!("Clear {}", chip.title()))
                     .key(format!("chip-{}-clear", chip.name())),
             );
         }
@@ -931,7 +929,9 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .label(label.clone())
                 .on_press(move |st: &mut State| choose(st, chip, value.clone()))
                 .child(text(label).font(k.ty.ui).color(k.c.text_base).grow(1.0))
-                .children(checked.then(|| text("✓").font(k.ty.ui).color(k.c.text_base))),
+                .children(checked.then(|| {
+                    super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)
+                })),
         );
     }
     Dialog::new(format!("picker-{name}"), chip.title())
@@ -963,8 +963,10 @@ mod tests {
     };
 
     /// Draws frames until `done` holds. A read lands on the frame after it posts its answer, so
-    /// between frames the test waits on the post itself, with no sleep and no deadline.
+    /// between frames the test waits on the post, or 5 ms when none comes: a change that needs
+    /// only another frame, with no post, is seen too. Fails after 10 s, naming `done`.
     fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+        let start = std::time::Instant::now();
         loop {
             let seen = crate::ui::posted::count();
             rt.frame(1.0 / 60.0);
@@ -972,7 +974,12 @@ mod tests {
                 rt.frame(1.0 / 60.0);
                 return;
             }
-            crate::ui::posted::wait_past(seen);
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(10),
+                "{} never held",
+                std::any::type_name_of_val(&done)
+            );
+            crate::ui::posted::wait_past(seen, std::time::Duration::from_millis(5));
         }
     }
 
@@ -1330,7 +1337,7 @@ mod tests {
         typed(&mut rt, "box");
         rt.frame(QUIET);
         until(&mut rt, settled);
-        assert_eq!(searches(&fake), ["q=box&kind=ticket"]);
+        assert_eq!(searches(&fake), ["q=box&kind=ticket&in=general"]);
     }
 
     #[test]
@@ -1545,8 +1552,16 @@ mod tests {
 
     /// Two pages for "box": 20 threads from 100, then 3 from 200.
     fn two_pages(fake: &Fake) {
-        fake.serve("/api/search?q=box", page(100, 20, Some("c1")));
-        fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
+        two_pages_in(fake, "");
+    }
+
+    /// Two pages for "box" searched with `scope` (`&in=<place>`, or none for everywhere).
+    fn two_pages_in(fake: &Fake, scope: &str) {
+        fake.serve(&format!("/api/search?q=box{scope}"), page(100, 20, Some("c1")));
+        fake.serve(
+            &format!("/api/search?q=box{scope}&before=c1"),
+            page(200, 3, None),
+        );
     }
 
     fn result_count(st: &State) -> usize {
@@ -1577,7 +1592,8 @@ mod tests {
     #[test]
     fn the_next_page_is_read_on_focusing_the_last_row_with_the_keyboard() {
         let fake = Arc::new(Fake::console());
-        two_pages(&fake);
+        // The Mac opens on General, so Search starts in it.
+        two_pages_in(&fake, "&in=general");
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
@@ -1599,7 +1615,10 @@ mod tests {
         }
         assert_eq!(focused(&rt).as_deref(), Some("result-119"));
         until(&mut rt, |st| result_count(st) == 23);
-        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+        assert_eq!(
+            searches(&fake),
+            ["q=box&in=general", "q=box&in=general&before=c1"]
+        );
     }
 
     #[test]
@@ -1678,7 +1697,8 @@ mod tests {
     #[test]
     fn on_the_mac_down_to_the_last_row_reads_the_next_page() {
         let fake = Arc::new(Fake::console());
-        two_pages(&fake);
+        // The Mac opens on General, so Search starts in it.
+        two_pages_in(&fake, "&in=general");
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
@@ -1689,7 +1709,10 @@ mod tests {
         assert_eq!(searches(&fake).len(), 1, "not yet at the last row");
         press(&mut rt, Key::Down);
         until(&mut rt, |st| result_count(st) == 23);
-        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+        assert_eq!(
+            searches(&fake),
+            ["q=box&in=general", "q=box&in=general&before=c1"]
+        );
     }
 
     #[test]
@@ -1823,14 +1846,16 @@ mod tests {
     }
 
     #[test]
-    fn the_mac_search_capsule_sits_under_yard_and_its_status() {
+    fn the_mac_search_capsule_sits_under_yard_and_its_health_dot() {
         let fake = Arc::new(Fake::console());
         let rt = home(&fake, WIDE);
-        let [_, title_y, _, _] = crate::ui_tests::rect(&rt, "home-title");
-        let [_, status_y, _, status_h] = crate::ui_tests::rect(&rt, "home-status");
+        let [title_x, title_y, title_w, title_h] = crate::ui_tests::rect(&rt, "home-title");
+        let [dot_x, dot_y, _, dot_h] = crate::ui_tests::rect(&rt, "home-health");
         let [_, capsule_y, _, capsule_h] = crate::ui_tests::rect(&rt, "side-search");
-        assert!(title_y < status_y && status_y + status_h <= capsule_y);
-        assert!(capsule_y - (status_y + status_h) < 16.0, "right under them");
+        assert!(title_x + title_w <= dot_x, "the dot is after \"Yard\"");
+        let foot = (title_y + title_h).max(dot_y + dot_h);
+        assert!(foot <= capsule_y);
+        assert!(capsule_y - foot < 16.0, "right under them");
         assert!(capsule_h <= 36.0, "a capsule, not a row");
         let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "needs-you");
         assert!(capsule_y < needs_y);
@@ -1894,6 +1919,7 @@ mod tests {
         rt.click("pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
+        crate::ui::icons::assert_glyph(&rt, "chip-kind-clear", "Clear Kind");
         rt.click("chip-kind-clear");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));
@@ -1986,5 +2012,52 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, &format!("post-{}", 1000 + n - 1)), "Newest goes to the newest post");
         assert!(!has(&rt, "newer-posts"));
+    }
+
+
+    /// The ink of the last word of the text `whole`: the columns after its last gap.
+    fn last_word_ink(rt: &mut Runtime<State>, whole: &str) -> u32 {
+        let screen = crate::ui_tests::rect(rt, "kit-root");
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let all = rt.elements();
+        let e = all
+            .iter()
+            .find(|e| e.text.as_deref() == Some(whole))
+            .expect(whole);
+        let [x, y, rw, rh] = e.rect.map(|v| v * scale);
+        let light = |px: u32, py: u32| {
+            let i = ((py * w + px) * 4) as usize;
+            rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32
+        };
+        let rows = y as u32..(y + rh) as u32;
+        let paper = light(x as u32, y as u32);
+        let ink: Vec<u32> = (x as u32..(x + rw) as u32)
+            .map(|px| rows.clone().map(|py| paper.saturating_sub(light(px, py))).sum())
+            .collect();
+        let end = ink.iter().rposition(|&c| c > 0).expect("drawn");
+        let gap = (0..end - 2).rev().find(|&i| ink[i..i + 3].iter().all(|&c| c == 0));
+        ink[gap.expect("a gap before the last word")..=end].iter().sum()
+    }
+
+    #[test]
+    fn the_matched_words_draw_bold() {
+        let title = "Moving the merge queue to the box";
+        let ink = |q: &str| {
+            let fake = Arc::new(Fake::console());
+            let mut rt = home(&fake, PHONE);
+            open(&mut rt, "bar-search");
+            search(&mut rt, q);
+            last_word_ink(&mut rt, title)
+        };
+        let (matched, plain) = (ink("box"), ink("merge"));
+        assert!(
+            matched * 10 > plain * 12,
+            "\"box\" matched draws heavier: {matched} against {plain}"
+        );
     }
 }

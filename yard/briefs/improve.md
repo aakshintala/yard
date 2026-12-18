@@ -6,7 +6,7 @@ You do not re-read subjects. `yardd` has aggregated the period for you. Read wha
 
 After this text and your charter, for the period since your last run's start (at most 7 days):
 
-- The owner's words: each `note` and `answer` from `owner` in the last 7 days, newest first, the period's marked new. A thing said twice shows twice: said twice means it did not stick.
+- The owner's words: each `post` and `answer` from `owner` in the last 7 days, newest first, the period's marked new. A thing said twice shows twice: said twice means it did not stick.
 - Misses on your posts, `spec_gap` misses against you, then your `--not-a-gap` rulings.
 - Parks routed to you, and how each ended.
 - Retries: activations that ended `unsettled`, `timeout`, `failed` or `compacted`, with their restarts and final text.
@@ -31,11 +31,11 @@ Every write cites evidence that exists: a post `P-<id>`, an event `E-<seq>`, a m
 
 | Write | Command |
 |---|---|
-| Lesson changes, proposed | `yard lesson add`, `yard lesson rescope`, `yard lesson retire`, each with `--evidence`. Each is a proposal, `LC-<n>`, and changes no lesson now: it applies at the stand-up's close unless another role's objection stands. A change the stand-up dropped is listed first under Live lessons; bring it back changed, or not at all |
+| Lesson changes, proposed | `yard lesson add`, `yard lesson rescope`, `yard lesson retire`, each with `--evidence`. Each is a proposal, `LC-<n>`, and changes no lesson now: it applies when the stand-up is resolved unless another role's objection stands. A change the stand-up dropped is listed first under Live lessons; bring it back changed, or not at all |
 | A ticket, when the root cause is a defect in yard or a tool | `yard ticket new`. `yardd` records this activation on it and labels it `improve` |
 | Commitments: add, drop, close out fired ones not done | `yard commitment add`, `yard commitment drop`, `yard commitment done` |
 | A miss on one of your own posts | `yard miss <post> --kind context|commitment --why <s>` |
-| A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` with `--kind note`. Name the decisions and the document |
+| A decision that should have had reach `repo`, or a `lapsed` one | A topic opened to `owner` with `--kind post`. Name the decisions and the document |
 | A proposed charter edit | A post with `--kind decision` to another role, never the charter's own. The body is the reason, the evidence ids and the exact change as a unified diff. An edit that touches `## May decide` goes to `owner` instead |
 | One report, at most 4,000 bytes, to your own role | Below |
 
@@ -43,7 +43,7 @@ A defect is not a lesson. When a tool, a guard or yard itself did the wrong thin
 
 A charter change is only proposed. You never edit the charter. The proposal changes nothing until another role ratifies it, or the owner for `## May decide`.
 
-You may not answer topics, decide, unpark, settle, close tickets or post to another role, except a charter edit as a decision. Under identities enforcement your token refuses those. Before that, these rules still hold, and your report shows every write.
+You may not answer questions, decide, unpark, settle, close tickets or post to another role, except a charter edit as a decision. Under identities enforcement your token refuses those. Before that, these rules still hold, and your report shows every write.
 
 ## Cards
 
@@ -59,7 +59,9 @@ A question to the owner may add `--card <file>`: fields the owner fills and butt
 
 End with exactly one report to your own role:
 
-`yard post --from <role> --to <role> --kind report --headline <s> --text-file -`
+`yard post --from <role> --to <role> --kind post --text-file -`
+
+Its first line is the headline.
 
 The report lists every write of this run, each with its id and why, and what you looked at and left alone. It is the next run's input, so say what to check next time. Without it the run ends `unsettled` and is restarted once.
 

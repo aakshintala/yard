@@ -1,0 +1,27 @@
+reports "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Reports" 79 14 295 21 bg=#e0e0e0 ink=#202020
+reports-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+- "Standing" 0 48 390 32 bg=#e0e0e0 ink=#808080
+reports-example-yard "" 0 80 390 50 bg=#e0e0e0 ink=#202020 label="Where yard stands, 20 minutes ago"
+- "Where yard stands" 40 88 244 20 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 40 110 244 12 bg=#e0e0e0 ink=#606060
+- "20 minutes ago" 294 99 80 12 bg=#e0e0e0 ink=#606060
+reports-example-fiber "" 0 130 390 50 bg=#e0e0e0 ink=#202020 label="Fiber's health, 3 days ago"
+- "Fiber's health" 40 138 267 20 bg=#e0e0e0 ink=#202020
+- "The parser milestone is on its dates." 40 160 267 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 317 149 57 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 0 180 390 32 bg=#e0e0e0 ink=#808080
+reports-week "" 0 212 390 36 bg=#e0e0e0 ink=#202020 label="The week"
+- "The week" 16 220 358 20 bg=#e0e0e0 ink=#202020
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

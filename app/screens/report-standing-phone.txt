@@ -1,0 +1,50 @@
+report "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "Where yard stands" 79 14 295 21 bg=#e0e0e0 ink=#202020
+report-body "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+report-byline "Written by Flywheel, 2 Dec 11:40" 0 48 390 20 bg=#e0e0e0 ink=#606060
+report-verdict "" 0 68 390 67 bg=#e0e0e0 ink=#202020
+- "At risk" 40 80 334 21 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 40 103 334 20 bg=#e0e0e0 ink=#202020
+- "Path" 0 135 390 32 bg=#e0e0e0 ink=#808080
+- "Runs its own tickets: done in November" 36 171 338 20 bg=#e0e0e0 ink=#606060
+- "Runs Fiber's tickets: two repos, one queue" 36 197 304 20 bg=#e0e0e0 ink=#202020
+- "Now" 350 201 24 12 bg=#e0e0e0 ink=#2080e0
+- "Runs unattended for a week: no owner answer needed" 36 223 338 20 bg=#e0e0e0 ink=#606060
+- "Findings" 0 247 390 32 bg=#e0e0e0 ink=#808080
+finding-0 "" 16 287 358 20 bg=#e0e0e0 ink=#202020 label="One flaky test sends done tickets back for another round."
+- "!" 21 291 3 12 bg=#a04040 ink=#e0e0e0
+- "One flaky test sends done tickets back for another round." 40 287 245 20 bg=#e0e0e0 ink=#202020
+- "26 checks" 295 291 54 12 bg=#e0e0e0 ink=#202020
+finding-0-doing "" 16 311 358 22 bg=#e0e0e0 ink=#202020
+- "Doing: Quarantining it in \u{2066}t-479\u{2069}." 40 311 334 22 bg=#e0e0e0 ink=#202020
+finding-1 "" 16 349 358 20 bg=#e0e0e0 ink=#202020 label="Parks per merge rose to 1.9."
+- "Parks per merge rose to 1.9." 40 349 210 20 bg=#e0e0e0 ink=#202020
+- "1.9 parks a merge" 260 353 93 12 bg=#e0e0e0 ink=#202020
+- "Nothing to change." 16 373 358 12 bg=#e0e0e0 ink=#606060
+finding-2 "" 16 401 358 20 bg=#e0e0e0 ink=#202020 label="Review findings land on the implementation, not the spec."
+- "✓" 18 405 10 12 bg=#008020 ink=#e0e0e0
+- "Review findings land on the implementation, not the spec." 40 401 299 20 bg=#e0e0e0 ink=#202020
+- "80%" 349 405 25 12 bg=#e0e0e0 ink=#202020
+- "Nothing to change." 16 425 358 12 bg=#e0e0e0 ink=#606060
+- "Detail" 0 445 390 32 bg=#e0e0e0 ink=#808080
+report-detail-0 "" 0 477 390 50 bg=#e0e0e0 ink=#202020 label="Parks by cause"
+- "▸" 16 496 7 12 bg=#e0e0e0 ink=#606060
+- "Parks by cause" 33 485 341 20 bg=#e0e0e0 ink=#202020
+- "Builder questions lead, then failed jobs." 33 507 341 12 bg=#e0e0e0 ink=#606060
+report-detail-1 "" 0 527 390 50 bg=#e0e0e0 ink=#202020 label="Tickets in flight"
+- "▸" 16 546 7 12 bg=#e0e0e0 ink=#606060
+- "Tickets in flight" 33 535 341 20 bg=#e0e0e0 ink=#202020
+- "Two tickets carry the quarantine." 33 557 341 12 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060
+- "t-479" 203 311 36 23 bg=#e0e0e0 ink=#2080e0 label="t-479"

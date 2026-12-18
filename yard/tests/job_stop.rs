@@ -8,8 +8,8 @@ use std::cell::{Cell, RefCell};
 use std::sync::Arc;
 use std::time::Duration;
 
-use yard::cli::stop_jobs;
-use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason};
+use yard::cli::{JobStop, stop_jobs};
+use yard::conductor::{Conductor, Event, Outcome, ParkReason};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -20,6 +20,8 @@ use yard::ports::job_runner::{
 };
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::{TicketId, Tier, Timestamp};
+
+const REPO: &str = "example/widgets";
 
 const LEASE: Duration = Duration::from_secs(600);
 
@@ -131,7 +133,8 @@ impl World {
         let during = |inner: &FakeJobRunner| {
             let by = Some("admin".to_string());
             stop_jobs(&self.store, ticket, &by, "testing", None, &|key| {
-                Ok(inner.stop(key)?)
+                inner.stop(key)?;
+                Ok(JobStop::Stopped)
             })
             .unwrap();
         };
@@ -152,47 +155,22 @@ impl World {
     fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Outcome {
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
+            others: None,
             store: &self.store,
             github: &self.github,
             jobs,
             git: &self.git,
-            config: Config {
-                merge_check: None,
-                merge_method: Default::default(),
-                migrations: None,
-                quota: Default::default(),
-                models: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: LEASE,
-                passes: self.passes.clone(),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(15 * 60),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                receipt_days: 0,
-                pipelines: Default::default(),
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                rerun_failed_checks: true,
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pr_template: Default::default(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                flake: Default::default(),
-                file_flake_tickets: true,
-                close_issue: Default::default(),
-                limits: Default::default(),
-            },
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            passes: self.passes.clone(),
+            repo: REPO.to_string(),
+            config: std::sync::Arc::new({
+                let mut config = yard::conductor::settings::testing::config_leased(REPO, LEASE);
+                let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
+                repo.receipt_days = 0;
+                config
+            }),
         };
         conductor.run(ticket).unwrap().outcome
     }
@@ -426,6 +404,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
             .into(),
         models,
         check: "true".to_string(),
+        check_split: None,
         check_tests: None,
         format: None,
         base_branch: "main".to_string(),
@@ -436,6 +415,7 @@ fn a_build_that_never_ends_parks_with_job_failed_after_the_timeout() {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         job_timeout: Some(Duration::from_secs(2)),
@@ -479,7 +459,9 @@ fn a_ticket_with_no_job_running_has_nothing_to_stop() {
     let ticket = world.ticket();
     let by = Some("admin".to_string());
 
-    let refused = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| Ok(()));
+    let refused = stop_jobs(&world.store, ticket, &by, "testing", None, &|_| {
+        Ok(JobStop::Stopped)
+    });
 
     let Err(error) = refused else {
         panic!("a stop with no job running succeeded");
@@ -510,7 +492,7 @@ fn a_job_that_fails_to_stop_records_nothing_and_the_others_are_stopped() {
             }
             .into());
         }
-        Ok(())
+        Ok(JobStop::Stopped)
     });
 
     assert!(result.is_err());
@@ -551,7 +533,7 @@ fn a_stop_is_recorded_when_the_loop_reaches_the_job() {
             })
             .collect();
         seen.borrow_mut().push((key.to_string(), recorded));
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap();
 
@@ -582,7 +564,7 @@ fn a_job_that_ended_by_itself_is_named_and_fails() {
                 .unwrap();
             world.clock.advance(Duration::from_secs(1));
         }
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap_err()
     .to_string();
@@ -617,7 +599,7 @@ fn a_job_that_ends_because_of_its_stop_is_recorded_as_stopped() {
             .store
             .finish_job(job.id, JobState::Failed, "", None)
             .unwrap();
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap();
 
@@ -654,7 +636,7 @@ fn an_ended_job_is_named_even_when_another_stop_fails() {
             }
             .into());
         }
-        Ok(())
+        Ok(JobStop::Stopped)
     })
     .unwrap_err()
     .to_string();
@@ -706,7 +688,7 @@ fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
         &by,
         "wrong approach",
         Some(state),
-        &|_| Ok(()),
+        &|_| Ok(JobStop::Stopped),
     )
     .unwrap();
 
@@ -738,7 +720,7 @@ fn a_stop_records_its_reason_and_the_worktree_and_reports_to_flywheel() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap();
@@ -762,17 +744,22 @@ fn flywheels_own_stop_sends_no_report_and_a_stop_needs_a_reason() {
     world.store.new_job(run, ticket, JobKind::Build).unwrap();
     let by = Some("flywheel".to_string());
 
-    let blank = stop_jobs(&world.store, ticket, &by, "  ", None, &|_| Ok(()));
+    let blank = stop_jobs(&world.store, ticket, &by, "  ", None, &|_| {
+        Ok(JobStop::Stopped)
+    });
     assert!(blank.is_err(), "a stop with no reason went through");
     assert!(world.events(ticket).is_empty());
 
-    stop_jobs(&world.store, ticket, &by, "done with it", None, &|_| Ok(())).unwrap();
+    stop_jobs(&world.store, ticket, &by, "done with it", None, &|_| {
+        Ok(JobStop::Stopped)
+    })
+    .unwrap();
     let reports = world
         .store
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
         .unwrap();
@@ -808,7 +795,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
             .read_posts(&PostFilter {
                 addressee: to,
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()
@@ -823,7 +810,7 @@ fn the_stop_report_goes_to_the_role_that_takes_the_stopped_park() {
             &Some(by.to_string()),
             "wrong approach",
             None,
-            &|_| Ok(()),
+            &|_| Ok(JobStop::Stopped),
         )
         .unwrap();
     };
@@ -922,7 +909,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
         &Some("surveyor".to_string()),
         "wrong approach",
         None,
-        &|_| Ok(()),
+        &|_| Ok(JobStop::Stopped),
     )
     .unwrap();
     let reports = |to: &str| {
@@ -931,7 +918,7 @@ fn the_stop_report_goes_to_the_taker_an_open_stopped_park_keeps() {
             .read_posts(&PostFilter {
                 addressee: to,
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()

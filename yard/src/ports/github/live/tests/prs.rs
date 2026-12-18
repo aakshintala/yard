@@ -188,6 +188,32 @@ fn fetch_pr_reads_the_head_the_state_and_both_kinds_of_check() {
 }
 
 #[test]
+fn fetch_pr_counts_an_in_progress_check_with_a_conclusion_as_finished() {
+    let mut script = vec![installation(), token(1)];
+    script.extend(read(
+        pull(7, "open", "null", "c1"),
+        check_runs(&[
+            ("ok", "in_progress", r#""success""#),
+            ("bad", "in_progress", r#""failure""#),
+        ]),
+        statuses(&[]),
+    ));
+    let stub = Stub::start(script);
+    let h = harness(&stub, "fetch-in-progress-conclusion");
+
+    let pr = h.github.fetch_pr(REPO, PrNumber(7)).unwrap();
+    let states: Vec<_> = pr
+        .checks
+        .iter()
+        .map(|c| (c.name.as_str(), c.state))
+        .collect();
+    assert_eq!(
+        states,
+        [("ok", CheckState::Passed), ("bad", CheckState::Failed)]
+    );
+}
+
+#[test]
 fn fetch_pr_reads_the_mergeable_state_and_a_dirty_merge_state_as_a_conflict() {
     let mergeable =
         |fields: &str| pull(7, "open", "null", "c1").replacen('{', &format!("{{{fields}, "), 1);
@@ -267,6 +293,54 @@ fn merge_squashes_at_the_head_and_tells_a_moved_head_from_an_unmergeable_pr() {
     assert_eq!(sent["merge_method"], "squash");
     assert_eq!(sent["commit_title"], "Widgets fit (#7)");
     assert_eq!(sent["commit_message"], "Closes #3");
+}
+
+#[test]
+fn a_403_on_a_workflow_editing_merge_is_not_a_plain_failure() {
+    // t-909: GitHub refuses the App's merge of a PR that edits
+    // `.github/workflows/` with 403. The port gives it as `Failed`, which the
+    // conductor reads as an unknown outcome or a pass error and retries.
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            merge,
+            403,
+            r#"{"message": "refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "merge-403");
+    let head = CommitSha("c1".to_string());
+    let error = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &Squash::default())
+        .unwrap_err();
+    assert!(
+        matches!(error, PortError::WorkflowRefused { .. }),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_403_about_other_workflow_permissions_is_a_plain_failure() {
+    let merge = "PUT /repos/example/widgets/pulls/7/merge";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            merge,
+            403,
+            r#"{"message": "workflow permissions are insufficient to access this repository"}"#,
+        ),
+    ]);
+    let h = harness(&stub, "merge-403-other");
+    let head = CommitSha("c1".to_string());
+    let error = h
+        .github
+        .merge(REPO, PrNumber(7), &head, &Squash::default())
+        .unwrap_err();
+    assert!(matches!(error, PortError::Failed { .. }), "{error}");
 }
 
 #[test]
@@ -458,4 +532,60 @@ fn close_issue_patches_the_state_and_its_reason() {
         serde_json::json!({"state": "closed", "state_reason": "completed"})
     );
     assert_eq!(sent[1]["state_reason"], "not_planned");
+}
+
+/// One open PR of the list, with its head repo as `repo` (a full name, or
+/// `null`).
+fn listed_pull(number: i64, branch: &str, repo: &str) -> String {
+    format!(
+        r#"{{"number": {number}, "head": {{"sha": "sha{number}", "ref": "{branch}",
+            "repo": {repo}}}}}"#
+    )
+}
+
+#[test]
+fn open_prs_lists_every_page_and_marks_a_head_outside_the_repo_a_fork() {
+    let local = r#"{"full_name": "Example/Widgets"}"#;
+    let fork = r#"{"full_name": "stranger/widgets"}"#;
+    let mut first: Vec<String> = (1..=99).map(|n| listed_pull(n, "docs", local)).collect();
+    first.push(listed_pull(100, "patch-1", fork));
+    let list = "GET /repos/example/widgets/pulls?state=open&base=main&per_page=100";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            &format!("{list}&page=1"),
+            200,
+            &format!("[{}]", first.join(",")),
+        ),
+        reply(
+            &format!("{list}&page=2"),
+            200,
+            &format!(
+                "[{},{}]",
+                listed_pull(101, "gone", "null"),
+                listed_pull(102, "late", local)
+            ),
+        ),
+    ]);
+    let h = harness(&stub, "open-prs");
+
+    let pulls = h.github.open_prs(REPO, "main").unwrap();
+
+    assert_eq!(pulls.len(), 102);
+    let by = |n: i64| {
+        pulls
+            .iter()
+            .find(|pull| pull.number == PrNumber(n))
+            .unwrap()
+    };
+    // Same repo, whatever the case of its name.
+    assert!(!by(1).fork);
+    assert_eq!(by(1).branch, "docs");
+    assert_eq!(by(1).head, CommitSha("sha1".to_string()));
+    // Another repo; a head repo GitHub no longer shows; a later page.
+    assert!(by(100).fork);
+    assert!(by(101).fork);
+    assert!(!by(102).fork);
+    assert_eq!(by(102).branch, "late");
 }

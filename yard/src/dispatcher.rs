@@ -22,6 +22,10 @@
 //! A pass that ends in an error is not a park: the ticket runs again after
 //! the wait, and after `limits.pass_errors` errors in a row it parks with
 //! `pass_failed`.
+//!
+//! Holds: The dispatcher, the build cap and merge hold around a pass.
+//!
+//! Edit it for: Scheduling, caps, brakes.
 
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -55,12 +59,15 @@ mod cpu;
 pub mod quota_feed;
 pub mod release;
 mod waits;
-pub use waits::{HeldFor, LaneKey, Refusal, Unplaced, placed_word, wait_waiting};
+pub use waits::{HeldFor, LaneKey, OVERLAP, Refusal, Unplaced, placed_word, wait_waiting};
 
 mod admits;
 mod backup;
 mod fit;
+mod fix_first;
+mod hand_ci;
 mod hosts;
+mod kinds;
 mod launch;
 mod main_fix;
 mod main_read;
@@ -80,13 +87,14 @@ use admits::{host_lanes_between, lanes_in_use};
 #[cfg(test)]
 use hosts::resume_with;
 pub use hosts::{
-    Fit, JobCaps, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
-    mark_bars, only_marked, only_marked_hosts, pinned, place_ready, placement, running_jobs,
-    serves,
+    Fit, JobCaps, OpenPrs, apply_caps, apply_review_job_cap, caps, connected, host_kinds,
+    in_flight, job_caps, mark_bars, mark_refusal, mark_refusals, only_marked, only_marked_hosts,
+    open_prs, pinned, place_ready, placement, running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
+pub use kinds::{KindRule, host_kind, kind_rule};
 pub use main_fix::{Filed, GREEN_LOOKBACK, MainRun, read_main_run};
-pub use passes::{Medians, brake, note_stop, park_here, park_stopped, pass};
+pub use passes::{Medians, brake, brake_noting, note_stop, park_here, park_stopped, pass};
 pub(crate) use passes::{admitted_row, write_wait};
 use passes::{cut_name, stands_down, stop_jobs, sweep_conflict};
 #[cfg(test)]
@@ -100,16 +108,48 @@ pub const STOPS: [&str; 2] = ["parked", SPEND_STOPPED];
 /// Event names that release a stop: an unpark, or a close request, which
 /// must run.
 pub const RELEASES: [&str; 2] = [UNPARKED, "close.requested"];
-/// Appended when a ticket's spend passes the brake.
+/// Appended by `yardd`, not the conductor, when the spend brake stopped the
+/// ticket, at launch or before one of its jobs starts. `measure` is always
+/// `cost`. `cost_usd` is the ticket's cost and `median_cost_usd` the upper
+/// median cost of the merged tickets it was compared with: `median_of` is
+/// `tier` when those are the repo's merged tickets of the ticket's effective
+/// tier (named in `median_tier`), and `all` when they are all the repo's merged
+/// tickets (`median_tier` null); `median_sample` is how many there were. Both
+/// sides are counted the same way: each model job's recorded cost, estimated by
+/// the runner or not, and a started job with no cost (the job about to start,
+/// with no handle yet, is not counted) at the upper median cost of the repo's
+/// jobs of its step and the tier recorded on its row, else of its step across
+/// tiers, else $0. `estimated_jobs` counts the ticket's jobs counted at a
+/// median and `jobs_at_zero` those counted at $0. A cost of zero is a cost, so
+/// a median of $0 stops a ticket that spent anything. `estimated_share` is the
+/// part of `cost_usd` the runner itself estimated; a cost whose record does not
+/// say whether it was estimated counts as estimated. `tokens` and
+/// `median_tokens` are the reported counts, input plus output. Wall time is not
+/// spend. `note`, absent when none: when the brake stopped yardd's own CI fix
+/// round, `(was about to send a CI fix round for <checks>)`, which the console
+/// adds to the park's `seen` (t-847). The store call that appends it sets
+/// `for`, the taker, as for `parked`.
 pub const SPEND_STOPPED: &str = "spend.stopped";
 /// Appended by `yard unpark`: the ticket may run again.
 pub const UNPARKED: &str = "unparked";
-/// Appended by the Claim step under the claim, before the worktree is made:
-/// `{host}`, the host the ticket runs on from then on.
+/// Appended by the Claim step under the claim, before the worktree is made,
+/// when the record does not already place the ticket there: `{host}`, the host
+/// the ticket runs on from then on. One with none runs on `[service] host`.
 pub const PLACED: &str = "placed";
-/// Appended by `yard ticket mark <id> host:<name>` on a placed ticket:
-/// `{from, to, by, saved}`, the host it runs on from then on (parks.md
-/// section 3, "Moving a placed ticket").
+/// Appended by `yard ticket mark <id> host:<name>` on a placed ticket, in one
+/// transaction with the mark and the release of every claim on the ticket; or
+/// by `yardd` after a wait for a lane (`by: "yardd"`, `why: "lane_wait"`, no
+/// mark, and never with work given up: parks.md section 3, "Moved after a lane
+/// wait"). `{from, to, by, saved}`: `to` is the host it runs on from then on
+/// (parks.md section 3, "Moving a placed ticket"). `saved` is the commit of the
+/// `wip.saved` that follows the last job's end, `none` when no job of the
+/// ticket has ended, or, with `--from-branch`, what the record shows saved:
+/// `branch` when the branch was pushed, else the newest `wip.saved` commit,
+/// else `none`; a move that gave work up also carries `after_job`, the last job
+/// it gave up. Refused while a job of the ticket has not ended, on a
+/// `workflow_edit` park, and, without `--from-branch`, unless a `wip.saved`
+/// follows the last job's end. A parked ticket stays parked, and its topic gets
+/// "Moved from <from> to <to> by <by>". Like `park.moved`, an annotation.
 pub const PLACEMENT_MOVED: &str = "placement.moved";
 /// The brake needs this many merged tickets before a median means anything.
 pub const MIN_MERGED: usize = 3;
@@ -148,6 +188,8 @@ pub struct Dispatcher {
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
     releases: release::Reads,
+    /// When each repo's open PRs were last read for `yard/ci`.
+    hand_reads: hand_ci::HandReads,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -193,6 +235,7 @@ impl Dispatcher {
             last_span_delete: None,
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
+            hand_reads: hand_ci::HandReads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
         };
@@ -213,6 +256,7 @@ impl Dispatcher {
     /// Tick forever, `tick_secs` apart. A tick that panics is logged and
     /// the next tick runs as usual.
     pub fn run(mut self) {
+        hold_first_tick();
         loop {
             match std::panic::catch_unwind(AssertUnwindSafe(|| self.tick())) {
                 Ok(Ok(_)) => {}
@@ -292,14 +336,22 @@ impl Dispatcher {
             .chain([crate::store::REVIEW_WORKER])
         {
             self.shared.slots(host).begin_tick();
+            // A hold past its deadline or whose command is gone is freed
+            // here, so a restart's holds go at the first tick (t-848).
+            self.shared.slots(host).sweep_holds();
+        }
+        // A build directory set aside at a deadline goes once its survivors
+        // have (D-848-1).
+        for dir in crate::ports::job_runner::slots::sweep_set_aside(&self.config.worktrees) {
+            eprintln!(
+                "yardd: removed the set-aside build directory {}",
+                dir.display()
+            );
         }
         let now = self.clock.now();
         let backup = self.backup(now);
         if let Err(error) = self.store.fire_due() {
             eprintln!("yardd: firing timed commitments: {error}");
-        }
-        if let Err(error) = self.store.idle_close(self.config.idle_close_days()) {
-            eprintln!("yardd: closing idle topics: {error}");
         }
         if let Err(error) = self.store.expire_due_permissions() {
             eprintln!("yardd: expiring permission requests past their wait: {error}");
@@ -328,6 +380,7 @@ impl Dispatcher {
         }
         self.read_main();
         self.read_releases();
+        self.read_hand_prs();
         self.sync_issues();
         self.ask_triage();
         self.read_hosts();
@@ -374,10 +427,33 @@ impl Dispatcher {
         self.clear_builds(now);
         let since = self.clock.monotonic();
         self.quota_feed.turn(&self.store, &self.config.quota, since);
+        // A red main's fix goes first (ci-throughput.md, section 6): an
+        // eviction that is over ends before a new one is chosen, and the
+        // lane an eviction frees goes to the fix in this tick's launch.
+        if let Err(error) = self.end_evictions() {
+            eprintln!("yardd: ending the evicted parks: {error}");
+        }
+        if let Err(error) = self.evict_for_fixes() {
+            eprintln!("yardd: evicting for a red main's fix: {error}");
+        }
         let launched = self.launch();
         self.read_guards();
         backup?;
         Ok(launched?)
+    }
+}
+
+/// The restart suite's hold (t-934): when `YARD_TEST_HOLD_FIRST_TICK` names a
+/// path, write it and wait here, before the first tick, until the suite
+/// kills yardd, so a kill lands before the first tick by the suite's signal
+/// and not by timing. Never set outside tests/restarts.rs.
+fn hold_first_tick() {
+    let Some(mark) = std::env::var_os("YARD_TEST_HOLD_FIRST_TICK") else {
+        return;
+    };
+    let _ = std::fs::write(mark, "");
+    loop {
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

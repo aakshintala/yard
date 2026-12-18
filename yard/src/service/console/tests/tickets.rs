@@ -9,8 +9,8 @@ use super::*;
 use crate::conductor::{Event, ParkReason, ParkReport, Step};
 use crate::ports::git::Worktree;
 use crate::ports::job_runner::JobKind;
-use crate::store::{DecisionKind, NewPost, PostKind, ReviewKind};
-use crate::types::{CommitSha, IssueNumber, JobId, PrNumber, ReviewId, TicketId};
+use crate::store::{DecisionKind, Hold, NewPost, PostKind, ReviewKind};
+use crate::types::{CommitSha, IssueNumber, JobId, PrNumber, ReviewId, TicketId, Timestamp};
 
 pub(super) fn ticket(
     world: &World,
@@ -74,7 +74,7 @@ pub(super) fn sha(text: &str) -> CommitSha {
 }
 
 /// Claimed on `box`, question pass clean, built, checked, pushed, PR open.
-fn to_ci(world: &World, id: TicketId, pr: i64) {
+pub(super) fn to_ci(world: &World, id: TicketId, pr: i64) {
     world.store.claim(id, &holder("box"), LEASE).unwrap();
     world.store.start_run(id, "box").unwrap();
     append(
@@ -138,18 +138,25 @@ pub(super) fn rebuilt(name: &str, reply: &Value) {
     );
 }
 
-fn texts(steps: &Value) -> Vec<(String, String)> {
-    steps
+/// A ticket read's phases, as `(name, state)`.
+fn phased(one: &Value) -> Vec<(String, String)> {
+    one["phases"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|step| {
+        .map(|phase| {
             (
-                step["text"].as_str().unwrap().to_string(),
-                step["state"].as_str().unwrap().to_string(),
+                phase["name"].as_str().unwrap().to_string(),
+                phase["state"].as_str().unwrap().to_string(),
             )
         })
         .collect()
+}
+
+/// The last phase of a ticket read, and that phase's last step.
+fn last(one: &Value) -> (&Value, &Value) {
+    let phase = one["phases"].as_array().unwrap().last().unwrap();
+    (phase, phase["steps"].as_array().unwrap().last().unwrap())
 }
 
 fn pairs(list: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -478,6 +485,8 @@ fn a_reviewer_takes_no_display_from_another_tiers_entry() {
 #[test]
 fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let world = world("tickets", Duration::from_secs(5));
+    // Filed the morning before, so each Filed phase has a date.
+    at(&world, 1_796_190_000_000);
     let body =
         "Why.\n\n## Done when\n\n- [ ] The notice fades after 10 s\n- [ ] docs/tui.md states it\n";
 
@@ -505,6 +514,10 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         tier: Tier::Normal,
     };
     let blocked = world.store.new_ticket(&blocked).unwrap().id;
+    // Held, as t-53: not started before a date.
+    let held = ticket_n(&world, 53, "example/fiber", "After the freeze", "", None);
+    let until = Timestamp(1_796_601_600_000);
+    world.store.hold(held, &Hold::Date { until }).unwrap();
 
     // Done, as t-39: reviewed by another family, merged and closed today.
     at(&world, 1_796_200_200_000);
@@ -587,7 +600,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         .unwrap()
         .id;
 
-    // Flight, as t-41: waiting on CI.
+    // Flight, as t-41: in review (the push is recorded, no review is).
     at(&world, 1_796_216_280_000);
     to_ci(&world, flight, 5302);
     world
@@ -610,12 +623,14 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
 
     let list = json_of(&world, "/api/tickets");
     same_fields(&list, &fixture("tickets.json"), "tickets");
+    // Every ticket is listed (D-713-1); the closed fillers are left out here.
     let rows: Vec<(String, String, String, String)> = list["tickets"]
         .as_array()
         .unwrap()
         .iter()
+        .filter(|row| row["repo"] != "filler")
         .map(|row| {
-            let field = |name: &str| row[name].as_str().unwrap().to_string();
+            let field = |name: &str| row[name].as_str().unwrap_or("null").to_string();
             (
                 field("id"),
                 field("group"),
@@ -635,7 +650,7 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(
         rows,
         [
-            row(flight, "flight", "waiting on CI", "normal"),
+            row(flight, "flight", "in review", "normal"),
             row(
                 parked,
                 "parked",
@@ -643,10 +658,56 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
                 "warn"
             ),
             row(ready, "ready", "ready", "normal"),
+            row(held, "null", "held", "normal"),
+            row(blocked, "null", &format!("blocked by {ready}"), "normal"),
             row(done, "done", "merged, PR #48", "good"),
         ]
     );
     assert_eq!(list["tickets"][0]["repo"], "fiber");
+    // The fields the Tickets place filters and sorts by.
+    let listed = |id: TicketId| {
+        list["tickets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == id.to_string())
+            .unwrap()
+            .clone()
+    };
+    let states = [flight, parked, ready, blocked, done].map(|id| listed(id)["state"].clone());
+    assert_eq!(
+        states,
+        [
+            json!("running"),
+            json!("parked"),
+            json!("ready"),
+            json!("blocked"),
+            json!("done")
+        ]
+    );
+    // The open PR only: a merged ticket's is gone.
+    assert_eq!(listed(flight)["pr"], 5302);
+    assert_eq!(listed(done)["pr"], Value::Null);
+    // Its open blockers only: `done` is closed.
+    assert_eq!(listed(blocked)["blocked_by"], json!([ready.to_string()]));
+    assert_eq!(listed(ready)["blocked_by"], json!([]));
+    assert_eq!(listed(ready)["kind"], "task");
+    // Its filing time, apart from its latest event; a running ticket's host; a park's taker and
+    // age.
+    assert_eq!(
+        listed(flight)["created_at"],
+        world.store.ticket(flight).unwrap().created_at.0
+    );
+    assert_eq!(listed(flight)["host"], "box");
+    assert_eq!(listed(ready)["host"], Value::Null);
+    assert_eq!(listed(flight)["park"], Value::Null);
+    let park = &listed(parked)["park"];
+    assert_eq!(park["taker"], "surveyor");
+    assert!(park["since"].as_i64().unwrap() > 0, "{park}");
+    assert_eq!(
+        listed(flight)["updated_at"],
+        world.store.events(flight).unwrap().last().unwrap().at.0
+    );
 
     let one = json_of(&world, &format!("/api/tickets/{flight}"));
     rebuilt("tickets/t-41.json", &one);
@@ -661,21 +722,27 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         one["done_when"],
         json!(["The notice fades after 10 s", "docs/tui.md states it"])
     );
+    // Running: the PR is open and no review is recorded, so the review
+    // round is open, and ends in what it does now.
     assert_eq!(
-        texts(&one["steps"]),
+        phased(&one),
         pairs(&[
-            ("Claimed on box", "done"),
-            ("Questions: none", "done"),
-            ("Built", "done"),
-            ("Checked locally", "done"),
-            ("Pushed", "done"),
-            ("PR #5302 opened", "done"),
-            ("Waiting on CI", "now"),
-            ("Code review", "todo"),
-            ("Merge", "todo"),
+            ("Filed", "done"),
+            ("Build", "done"),
+            ("Review round 1", "now")
         ])
     );
-    assert_eq!(one["steps"][7]["at"], Value::Null);
+    let (phase, step) = last(&one);
+    assert_eq!(
+        (&phase["to"], &phase["outcome"]),
+        (&Value::Null, &json!("In review"))
+    );
+    assert_eq!(
+        (&step["kind"], &step["text"]),
+        (&json!("running"), &json!("In review"))
+    );
+    assert_eq!(one["phases"][0]["to"], phase["from"]);
+    assert_eq!(one["closed_at"], Value::Null);
     assert_eq!(one["park"], Value::Null);
     assert_eq!(
         one["decisions"],
@@ -700,13 +767,16 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     let one = json_of(&world, &format!("/api/tickets/{parked}"));
     rebuilt("tickets/t-49.json", &one);
     assert_eq!(
-        texts(&one["steps"]),
-        pairs(&[
-            ("Claimed on box", "done"),
-            ("Questions: 1 found", "done"),
-            ("Parked: waiting on answers to its questions", "bad"),
-        ])
+        phased(&one),
+        pairs(&[("Filed", "done"), ("Build", "parked")])
     );
+    let (phase, step) = last(&one);
+    assert_eq!(
+        phase["outcome"],
+        "Parked: waiting on answers to its questions"
+    );
+    assert_eq!(phase["to"], Value::Null);
+    assert_eq!(step["stands_out"], "park");
     assert_eq!(one["park"]["step"], "questions");
     assert_eq!(one["park"]["seen"], "no doc settles it");
     assert_eq!(one["question"], question);
@@ -732,19 +802,25 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
     assert_eq!(one["problem"], Value::Null);
     assert_eq!(one["intro"], "Why.");
     assert_eq!(one["issue"], Value::Null);
+    // Merged: every phase is done, the last one merged, at its close.
     assert_eq!(
-        one["steps"].as_array().unwrap().last().unwrap()["text"],
-        "Closed"
+        phased(&one),
+        pairs(&[
+            ("Filed", "done"),
+            ("Build", "done"),
+            ("Review round 1", "done"),
+            ("Merged", "merged"),
+        ])
     );
-    assert!(
-        texts(&one["steps"])
-            .iter()
-            .all(|(_, state)| state == "done")
-    );
+    let (phase, step) = last(&one);
+    assert_eq!(phase["outcome"], "PR #48");
+    assert_eq!(step["text"], "Closed");
+    assert_eq!(one["closed_at"], 1_796_205_300_000_i64);
 
     let one = json_of(&world, &format!("/api/tickets/{ready}"));
     same_fields(&one, &fixture("tickets/t-55.json"), "t-55");
-    assert_eq!(one["steps"], json!([]));
+    assert_eq!(phased(&one), pairs(&[("Filed", "now")]));
+    assert_eq!(one["phases"][0]["outcome"], "Ready");
 
     // Blocked and unclaimed: in no group, but it has a detail.
     let one = json_of(&world, &format!("/api/tickets/{blocked}"));
@@ -759,6 +835,16 @@ fn ticket_reads_give_each_group_with_the_fixtures_fields() {
         ])
     );
     assert_eq!(one["position"], format!("blocked by {ready}"));
+    assert_eq!(phased(&one), pairs(&[("Filed", "now")]));
+    assert_eq!(one["phases"][0]["outcome"], format!("Blocked by {ready}"));
+
+    // Held to a date: filed, and says until when.
+    let one = json_of(&world, &format!("/api/tickets/{held}"));
+    rebuilt("tickets/t-53.json", &one);
+    assert_eq!(one["group"], Value::Null);
+    assert_eq!(phased(&one), pairs(&[("Filed", "now")]));
+    assert_eq!(one["phases"][0]["outcome"], "Held until 2026-12-07 UTC");
+    assert_eq!(one["phases"][0]["to"], Value::Null);
     for path in ["/api/tickets/t-999", "/api/tickets/nonsense"] {
         let answer = get(world.addr, path);
         assert_eq!(status(&answer), "404", "{path}");
@@ -872,10 +958,27 @@ fn a_spend_stop_parks_and_a_close_with_no_merge_is_done() {
     assert_eq!(list["tickets"][1]["position"], "closed: duplicate");
     let one = json_of(&world, &format!("/api/tickets/{stopped}"));
     assert_eq!(one["park"]["reason"], "Stopped by the spend brake");
+    let (phase, step) = last(&one);
+    assert_eq!(phase["state"], "parked");
     assert_eq!(
-        texts(&one["steps"]).last().unwrap(),
-        &("Stopped by the spend brake".to_string(), "bad".to_string())
+        (&step["text"], &step["stands_out"]),
+        (&json!("Stopped by the spend brake"), &json!("park"))
     );
+    assert_eq!(one["closed_at"], Value::Null);
+    // The close with no merge is a phase of its own, at the close request.
+    let one = json_of(&world, &format!("/api/tickets/{closed}"));
+    assert_eq!(
+        phased(&one),
+        pairs(&[("Filed", "done"), ("Closed", "done")])
+    );
+    let (phase, step) = last(&one);
+    assert_eq!(phase["from"], one["closed_at"]);
+    assert!(one["closed_at"].is_i64());
+    assert_eq!(
+        (&step["stands_out"], &step["source"]),
+        (&json!("action"), &json!("surveyor"))
+    );
+    assert_eq!(step["reason"], "duplicate");
 }
 
 /// A pass that died leaves its last record; the claim, not the record, says
@@ -950,7 +1053,7 @@ fn flight_parked_and_ready_come_newest_first() {
 }
 
 #[test]
-fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
+fn every_closed_ticket_is_listed_as_done_newest_close_first() {
     let world = world("tickets-old", Duration::from_secs(5));
     // Merged on day 1.
     let merged = ticket(&world, "example/yard", "Merged", "", None);
@@ -985,11 +1088,59 @@ fn done_today_is_a_close_record_of_today_and_every_ticket_has_a_detail() {
         .iter()
         .map(|row| row["id"].as_str().unwrap())
         .collect();
-    assert_eq!(ids, [fresh.to_string()]);
+    // One with no close record comes last.
+    assert_eq!(ids, [fresh, merged, bare].map(|id| id.to_string()));
+    for row in list["tickets"].as_array().unwrap() {
+        assert_eq!(
+            (&row["group"], &row["state"]),
+            (&json!("done"), &json!("done"))
+        );
+    }
     for id in [merged, bare] {
         let one = json_of(&world, &format!("/api/tickets/{id}"));
         assert_eq!(one["group"], "done");
     }
+}
+
+/// D-713-1: a held ticket is listed with its date, a bug says so, and a
+/// milestone carries its rank.
+#[test]
+fn a_held_ticket_and_a_bug_are_listed_with_their_hold_kind_and_rank() {
+    use crate::store::Hold;
+    let world = world("tickets-held", Duration::from_secs(5));
+    let held = ticket(&world, "example/yard", "Held", "", None);
+    let until = Timestamp(world.store.now().0 + 3 * 24 * 60 * 60 * 1000);
+    world.store.hold(held, &Hold::Date { until }).unwrap();
+    let bug = NewTicket {
+        github_issue: None,
+        repo: "example/yard".to_string(),
+        title: "Broken".to_string(),
+        body: String::new(),
+        kind: TicketKind::Bug,
+        internal: false,
+        blocked_by: Vec::new(),
+        tier: Tier::Normal,
+    };
+    let bug = world.store.new_ticket(&bug).unwrap().id;
+    world.store.set_milestone(held, Some("v1")).unwrap();
+    world.store.set_milestone(bug, Some("v2")).unwrap();
+
+    let list = json_of(&world, "/api/tickets");
+    let rows = list["tickets"].as_array().unwrap();
+    let row = |id: TicketId| rows.iter().find(|row| row["id"] == id.to_string()).unwrap();
+    assert_eq!(row(held)["state"], "held");
+    assert_eq!(row(held)["group"], Value::Null);
+    assert_eq!(row(held)["position"], "held");
+    assert_eq!(row(held)["hold_until"], until.0);
+    assert_eq!(row(held)["kind"], "task");
+    assert_eq!(row(bug)["state"], "ready");
+    assert_eq!(row(bug)["hold_until"], Value::Null);
+    assert_eq!(row(bug)["kind"], "bug");
+    let (first, second) = (
+        row(held)["milestone_rank"].as_i64().unwrap(),
+        row(bug)["milestone_rank"].as_i64().unwrap(),
+    );
+    assert!(first < second, "{first} < {second}");
 }
 
 fn blocked_on(world: &World, title: &str, blocked_by: Vec<TicketId>) -> TicketId {

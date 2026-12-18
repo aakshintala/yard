@@ -27,6 +27,10 @@
 # 3,000-line stop: a file whose new size is over 3,000 lines is never raised
 # by yard. Its failure says to split it or ask, and goes to a fix job.
 #
+# Yard clamps after a merge of main (t-896; pipeline.md section 5, "A merge
+# of main changed the ceilings file"): file-size-clamp.sh lowers each entry the
+# union merge kept above its file's size, and yard amends the merge with it, or commits it on top of a repair job's later commits; main's own line is lowered only for a file the branch changed.
+#
 # Changes to the ceilings file (D-663-1), checked on a pull request against
 # the ceilings file at the merge-base:
 #   - Raising (or adding) an entry: it may go up to the file's size in the
@@ -154,13 +158,27 @@ fi
 
 # wc prints `<lines> <path>` per file, then a total line, which awk skips
 # (xargs may split a long list into several runs, each with its own total).
-{ [ -z "$counted" ] || { printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l; }; } | changed="$changed" base_sizes="$base_sizes" base_ceilings="$base_ceilings" awk \
-  -v mode="$mode" -v judge_all="$judge_all" -v check_entries="$check_entries" -v warn_at="$warn_at" -v fail_at="$fail_at" -v stop_at="$stop_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+# The three lists go to awk as files: Linux refuses an environment string
+# over 128 KiB, and the ceilings file outgrew that.
+lists=$(mktemp -d)
+trap 'rm -rf "$lists"' EXIT
+printf '%s' "$changed" > "$lists/changed"
+printf '%s' "$base_sizes" > "$lists/base_sizes"
+printf '%s' "$base_ceilings" > "$lists/base_ceilings"
+{ [ -z "$counted" ] || { printf '%s\n' "$counted" | tr '\n' '\0' | xargs -0 wc -l; }; } | awk \
+  -v lists="$lists" -v mode="$mode" -v judge_all="$judge_all" -v check_entries="$check_entries" -v warn_at="$warn_at" -v fail_at="$fail_at" -v stop_at="$stop_at" -v ceilings_name="yard/scripts/file-size-ceilings.txt" '
+  # The whole file at path, without its last newline.
+  function slurp(path,    s, l) {
+    s = ""
+    while ((getline l < path) > 0) s = s l "\n"
+    close(path)
+    return substr(s, 1, length(s) - 1)
+  }
   BEGIN {
-    # changed comes through the environment: BSD awk refuses a newline in -v.
-    m = split(ENVIRON["changed"], parts, "\n")
+    # The lists come as files: BSD awk refuses a newline in -v.
+    m = split(slurp(lists "/changed"), parts, "\n")
     for (i = 1; i <= m; i++) if (parts[i] != "") touched[parts[i]] = 1
-    m = split(ENVIRON["base_sizes"], parts, "\n")
+    m = split(slurp(lists "/base_sizes"), parts, "\n")
     for (i = 1; i <= m; i++) {
       if (parts[i] == "") continue
       p = parts[i]
@@ -170,7 +188,7 @@ fi
     }
     # The ceilings file at the merge-base: for each path its largest entry, the
     # line above that entry, and how often each line appears.
-    m = split(ENVIRON["base_ceilings"], parts, "\n")
+    m = split(slurp(lists "/base_ceilings"), parts, "\n")
     prev = ""
     for (i = 1; i <= m; i++) {
       line = parts[i]

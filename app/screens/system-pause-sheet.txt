@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#c0c0c0 ink=#202020
-back "" 16 12 55 24 bg=#c0c0c0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#c0c0c0 ink=#202020
-- "System" 79 14 50 21 bg=#c0c0c0 ink=#202020
-- "running" 137 14 47 20 bg=#c0c0c0 ink=#404040
-- "⋯" 353 14 9 20 bg=#c0c0c0 ink=#202020
+back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
+- "System" 68 14 50 21 bg=#c0c0c0 ink=#202020
+- "running" 126 14 47 20 bg=#c0c0c0 ink=#404040
 system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "Yard is running, with 6 things to watch." 38 48 336 21 bg=#c0c0c0 ink=#202020
 - "✓" 18 86 10 12 bg=#006020 ink=#c0c0c0
@@ -74,64 +72,28 @@ system-list "" 0 48 390 730 bg=#c0c0c0 ink=#202020
 - "0 min" 233 1085 29 12 empty
 - "Fuel" 16 1117 28 21 empty
 - "0 of 4 run out before their reset" 52 1122 322 12 empty
-- "Codex" 16 1146 90 20 empty
-- "31% left" 116 1150 64 12 empty
-- "resets Fri 00:00" 190 1150 82 12 empty
-- "Claude" 16 1174 90 20 empty
-- "58% left" 116 1178 64 12 empty
-- "resets Mon 09:00" 190 1178 92 12 empty
-- "OpenCode" 16 1202 90 20 empty
-- "74% left" 116 1206 64 12 empty
-- "resets in 3 h" 190 1206 64 12 empty
-- "Muse" 16 1230 90 20 empty
-- "88% left" 116 1234 64 12 empty
-- "resets Dec 14" 190 1234 70 12 empty
-- "Answers recorded for you" 16 1266 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. One waits for you to confirm what was recorded. Press \"Not what I said\" if one is wrong." 16 1303 358 48 empty
-confirm-D-131-1 "" 16 1367 358 210 empty
-- "May I rotate the deploy key for the docs repo?" 28 1379 334 20 empty
-- "Yes, rotate the deploy key." 28 1407 334 22 empty
-- "Covers" 28 1437 96 40 empty
-- "rotating the docs repo's deploy key, once. Keep list: credentials." 136 1437 226 40 empty
-- "Lasts" 28 1485 96 20 empty
-- "Once" 136 1485 226 20 empty
-- "Recorded by" 28 1513 96 20 empty
-- "Coordinator, said 2 Dec 11:30" 136 1513 226 20 empty
-confirm-D-131-1-yes "" 28 1541 74 24 empty label="Confirm: Yes, rotate the deploy key."
-- "Confirm" 40 1543 50 20 empty
-confirm-D-131-1-no "" 110 1541 116 24 empty label="Not what I said: Yes, rotate the deploy key."
-- "Not what I said" 122 1543 92 20 empty
-- "Ship t-118 with the flag, or without it?" 28 1605 334 20 empty
-- "Yes, ship it without the flag." 28 1633 334 22 empty
-- "Covers" 28 1664 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1664 226 40 empty
-- "Lasts" 28 1712 96 20 empty
-- "Once" 136 1712 226 20 empty
-- "Recorded by" 28 1740 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1740 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1768 334 20 empty
-- "Which disk should nightly backups go to?" 28 1828 334 20 empty
-- "Use the second disk for backups." 28 1856 334 22 empty
-- "Covers" 28 1886 96 40 empty
-- "pointing nightly backups at the second disk." 136 1886 226 40 empty
-- "Lasts" 28 1934 96 20 empty
-- "Once" 136 1934 226 20 empty
-- "Recorded by" 28 1962 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1962 226 20 empty
-- "Not what I said" 28 1990 334 20 empty
-- "Do docs-only tickets need your look before merging?" 28 2050 334 20 empty
-- "From now on, \u{2066}docs-only\u{2069} tickets merge on green without asking me." 28 2078 334 45 empty
-- "Covers" 28 2131 96 40 empty
-- "merging docs-only tickets once their checks are green." 136 2131 226 40 empty
-- "Lasts" 28 2179 96 40 empty
-- "Standing, until the docs move to their own repo" 136 2179 226 40 empty
-- "Recorded by" 28 2227 96 20 empty
-- "Surveyor, said 10 Sep 00:26" 136 2227 226 20 empty
-- "Holds" 28 2255 334 20 empty
-home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
+- "Claude" 16 1147 90 20 empty
+- "58% left" 116 1151 64 12 empty
+- "now" 190 1156 134 12 empty
+- "reset" 324 1156 26 12 empty
+- "lasts, 17% to spare" 16 1178 97 12 empty
+- "resets Mon 09:00" 123 1178 92 12 empty
+- "Codex" 16 1198 90 20 empty
+- "31% left" 116 1202 64 12 empty
+- "lasts, 19% to spare" 16 1228 98 12 empty
+- "resets Fri 00:00" 124 1228 82 12 empty
+- "OpenCode" 16 1248 90 20 empty
+- "74% left" 116 1252 64 12 empty
+- "lasts, 70% to spare" 16 1278 99 12 empty
+- "resets in 3 h" 125 1278 64 12 empty
+- "Muse" 16 1298 90 20 empty
+- "88% left" 116 1302 64 12 empty
+- "resets Dec 14" 190 1302 70 12 empty
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
-bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#404040 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#c0a0a0 ink=#604000
 - "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
 bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040

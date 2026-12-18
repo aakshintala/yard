@@ -8,6 +8,14 @@ fn waiting_for_ci() -> Vec<Event> {
     events
 }
 
+/// A ticket whose PR is open has already passed review: the record holds it.
+fn waiting_for_ci_reviewed() -> Vec<Event> {
+    let mut events = waiting_for_ci();
+    events.push(reviewed(&[]));
+    events.push(review(ReviewKind::Behaviour, &[]));
+    events
+}
+
 #[test]
 fn ci_waits_on_an_untrusted_read_or_a_pending_check() {
     let events = waiting_for_ci();
@@ -34,7 +42,10 @@ fn ci_waits_on_an_untrusted_read_or_a_pending_check() {
     ];
     for (pr, on) in cases {
         let step = Step::WaitCi;
-        assert_eq!(at(&events, pr.as_ref()), Position::Wait { step, on });
+        assert_eq!(
+            at_published(&events, pr.as_ref()),
+            Position::Wait { step, on }
+        );
     }
 }
 
@@ -47,11 +58,14 @@ fn a_head_with_one_passed_check_and_a_required_one_missing_waits() {
         unreachable!()
     };
     let ready = PrRead::Ready(snapshot.clone());
-    assert_eq!(at(&events, Some(&ready)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&ready)),
+        Position::Run(Step::WaitCi)
+    );
     snapshot.expect(&["check-0".to_string(), "late".to_string()]);
     let pr = PrRead::Ready(snapshot);
     assert_eq!(
-        at(&events, Some(&pr)),
+        at_published(&events, Some(&pr)),
         Position::Wait {
             step: Step::WaitCi,
             on: Wait::ChecksPending
@@ -64,15 +78,24 @@ fn a_failed_check_is_rerun_once_then_parks_and_names_the_check() {
     let mut events = waiting_for_ci();
     let checks = [CheckState::Passed, CheckState::Failed, CheckState::Pending];
     let pr = pr_read("c1", PrState::Open, &checks);
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
 
     // A rerun on an earlier commit does not count for this one.
     events.insert(1, rerun("c0", 1));
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
     events.push(rerun("c1", 1));
     let pr = pr_read_at("c1", PrState::Open, &checks, 2);
     // The rerun step merges main first, and parks on this when main is in.
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
     assert_eq!(
         seen_by_rerun_step(&events, &pr),
         Some("failed checks after a rerun: check-1".to_string())
@@ -92,7 +115,10 @@ fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_park
     let mut events = waiting_for_ci();
     let checks = [CheckState::Passed, CheckState::Failed];
     let original = pr_read("c1", PrState::Open, &checks);
-    assert_eq!(at(&events, Some(&original)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&original)),
+        Position::Run(Step::RerunCi)
+    );
     events.push(rerun("c1", 1));
 
     // GitHub goes on showing the first attempt's failure: every pass waits.
@@ -101,12 +127,12 @@ fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_park
         on: Wait::Rerun,
     };
     for _ in 0..3 {
-        assert_eq!(at(&events, Some(&original)), waits);
+        assert_eq!(at_published(&events, Some(&original)), waits);
     }
 
     let failed_again = pr_read_at("c1", PrState::Open, &checks, 2);
     assert_eq!(
-        at(&events, Some(&failed_again)),
+        at_published(&events, Some(&failed_again)),
         Position::Run(Step::RerunCi)
     );
     assert_eq!(
@@ -115,7 +141,10 @@ fn after_a_rerun_the_first_attempt_s_failure_waits_and_only_a_later_attempt_park
     );
 
     let green = pr_read_at("c1", PrState::Open, &[CheckState::Passed; 2], 2);
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::WaitCi));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::WaitCi)
+    );
 }
 
 #[test]
@@ -126,7 +155,10 @@ fn a_failed_check_that_is_not_an_actions_job_goes_to_the_rerun_step_to_park() {
     };
     snapshot.checks[0].run = None;
     let pr = PrRead::Ready(snapshot);
-    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::RerunCi));
+    assert_eq!(
+        at_published(&events, Some(&pr)),
+        Position::Run(Step::RerunCi)
+    );
     assert_eq!(
         seen_by_rerun_step(&events, &pr),
         Some(
@@ -164,11 +196,13 @@ fn a_merge_before_a_rerun_keeps_the_lane_s_job_with_a_repair_of_its_own() {
 fn a_second_rerun_on_the_same_commit_adds_its_runs_and_tests() {
     let mut events = waiting_for_ci();
     events.push(Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha("c1"),
         tests: vec!["a".to_string()],
         runs: vec![RunAttempt { run: 1, attempt: 2 }],
     });
     events.push(Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha("c1"),
         tests: vec!["a".to_string(), "b".to_string()],
         runs: vec![
@@ -217,6 +251,8 @@ fn a_refused_merge_is_tried_again_up_to_the_cap_then_parks() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
@@ -278,7 +314,7 @@ fn conflicting() -> PrRead {
 fn a_conflict_at_the_ci_wait_merges_main_every_time() {
     let mut events = waiting_for_ci();
     assert_eq!(
-        at(&events, Some(&conflicting())),
+        at_published(&events, Some(&conflicting())),
         Position::Run(Step::MergeMain)
     );
     // Clean merges and repairs alike: no count parks the next conflict.
@@ -291,10 +327,10 @@ fn a_conflict_at_the_ci_wait_merges_main_every_time() {
         }
         // The merge is a new head: it is checked and pushed before CI
         // again.
-        assert_eq!(at(&events, None), Position::Run(Step::Check));
+        assert_eq!(at_published(&events, None), Position::Run(Step::Check));
         events.extend(shipped(commit).into_iter().take(2));
         assert_eq!(
-            at(&events, Some(&conflicting())),
+            at_published(&events, Some(&conflicting())),
             Position::Run(Step::MergeMain)
         );
     }
@@ -463,9 +499,11 @@ fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(
-        at(&events, Some(&conflicting())),
+        at_published(&events, Some(&conflicting())),
         Position::Run(Step::MergeMain)
     );
 }
@@ -521,10 +559,11 @@ fn t239_ruling_on_check_job_failed_park_reruns_check_not_repair() {
     assert_eq!(at(&ruled, None), Position::Run(Step::Check));
 }
 
-/// A ruling on a check-step park with no failed check (a lost check)
-/// reruns the check, as a plain unpark does.
+/// A ruling on a check-step park with no failed check recorded (one that
+/// ran to no result) still reaches a model job: the repair runs with the
+/// park's log and the ruling (t-912). A plain unpark reruns the check.
 #[test]
-fn a_ruling_on_a_check_park_with_no_failed_check_reruns_the_check() {
+fn a_ruling_on_a_check_park_with_no_failed_check_starts_the_repair() {
     let mut events = vec![
         claimed(),
         asked(&[]),
@@ -542,7 +581,15 @@ fn a_ruling_on_a_check_park_with_no_failed_check_reruns_the_check() {
         unparked(Some("D-1-1")),
     ];
     assert_eq!(at(&events, None), Position::Run(Step::Check));
-    assert_eq!(Facts::fold(&events).answering, None);
+    let facts = Facts::fold(&events);
+    assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
+    let failed = facts
+        .check_failed
+        .expect("the repair has a failure to answer");
+    assert_eq!((failed.commit, failed.log.as_str()), (sha("c1"), "log-1"));
+    events.pop();
+    events.push(unparked(None));
+    assert_eq!(Facts::fold(&events).check_failed, None);
     events.pop();
     events.push(unparked(None));
     assert_eq!(at(&events, None), Position::Run(Step::Check));
@@ -624,7 +671,7 @@ fn a_ruling_on_a_merge_conflict_park_of_a_closed_pr_parks_pr_closed() {
 /// A plain unpark reruns the check on a head whose repair changed
 /// nothing; the rerun fails and parks with its own log and the one it
 /// reran. A ruling then keeps that failure for the repair, with the new
-/// log; a lost check keeps none.
+/// log; a rerun that recorded no failure gives the repair the park's log.
 #[test]
 fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
     let mut events = parked_after_an_unchanged_repair();
@@ -647,7 +694,8 @@ fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
     assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
     assert_eq!(at(&events, None), Position::Run(Step::Check));
 
-    // A rerun that was lost, not failed, names no failed check.
+    // A rerun whose failure no record holds: the ruling still reaches the
+    // repair, with the park's own log (t-912).
     let mut lost = parked_after_an_unchanged_repair();
     lost.push(unparked(None));
     lost.push(Event::Parked(ParkReport {
@@ -658,8 +706,8 @@ fn a_ruling_after_a_failed_rerun_keeps_the_failure_for_the_repair() {
     }));
     lost.push(unparked(Some("D-1-1")));
     let facts = Facts::fold(&lost);
-    assert!(facts.check_failed.is_none());
-    assert_eq!(facts.answering, None);
+    assert_eq!(facts.check_failed.map(|f| f.log).as_deref(), Some("log-3"));
+    assert_eq!(facts.answering.as_deref(), Some("D-1-1"));
 }
 
 /// A `merge_conflict` park at the claim has none of the ticket in the
@@ -794,4 +842,100 @@ fn park_records_and_unknown_events_do_not_move_the_position() {
             ..before
         }
     );
+}
+
+#[test]
+fn no_checks_and_conflicting_merges_main() {
+    let events = waiting_for_ci_reviewed();
+    let pr = PrRead::Wait(PrWait::NoChecks {
+        mergeable: Mergeable::Conflicting,
+    });
+    assert_eq!(at(&events, Some(&pr)), Position::Run(Step::MergeMain));
+}
+
+/// At the merge step too, a known conflict with no checks merges main; an
+/// unknown `mergeable` stays a wait, read again next pass.
+#[test]
+fn no_checks_and_conflicting_at_merge_merges_main() {
+    let events = up_to_review(&[]);
+    let conflicting = PrRead::Wait(PrWait::NoChecks {
+        mergeable: Mergeable::Conflicting,
+    });
+    assert_eq!(
+        at(&events, Some(&conflicting)),
+        Position::Run(Step::MergeMain)
+    );
+    let unknown = PrWait::NoChecks {
+        mergeable: Mergeable::Unknown,
+    };
+    assert_eq!(
+        at(&events, Some(&PrRead::Wait(unknown.clone()))),
+        Position::Wait {
+            step: Step::Merge,
+            on: Wait::Pr(unknown),
+        }
+    );
+}
+
+/// The read as the GitHub port makes it: a conflicting PR at the pushed head
+/// with no checks is `Ready` (judge), and both the CI wait and the merge step
+/// go to the merge of main on the first pass. It is no wait, so the
+/// `ci_missing` park (reached only from a `NoChecks` wait) cannot be written.
+#[test]
+fn a_judged_conflicting_pr_with_no_checks_merges_main_not_a_wait() {
+    let snapshot = PrSnapshot {
+        head: sha("c1"),
+        state: PrState::Open,
+        checks: Vec::new(),
+        mergeable: Mergeable::Conflicting,
+        merge_commit: None,
+        behind: false,
+        draft: false,
+    };
+    let read = PrRead::judge(snapshot.clone(), &sha("c1"));
+    assert!(matches!(read, PrRead::Ready(_)), "{read:?}");
+    for events in [waiting_for_ci_reviewed(), up_to_review(&[])] {
+        assert_eq!(at(&events, Some(&read)), Position::Run(Step::MergeMain));
+    }
+    let unknown = PrSnapshot {
+        mergeable: Mergeable::Unknown,
+        ..snapshot
+    };
+    let read = PrRead::judge(unknown, &sha("c1"));
+    assert!(
+        matches!(read, PrRead::Wait(PrWait::NoChecks { .. })),
+        "{read:?}"
+    );
+    assert!(matches!(
+        at(&waiting_for_ci_reviewed(), Some(&read)),
+        Position::Wait { .. }
+    ));
+}
+
+/// A close requested while a pass was at work, which then parks merge_conflict,
+/// is still pending: the unpark runs the close, not the walk's merge of main.
+#[test]
+fn a_close_requested_before_a_park_is_still_pending_after_the_unpark() {
+    let events = vec![
+        claimed(),
+        asked(&[]),
+        Event::Built {
+            job: JobId(1),
+            commit: sha("c1"),
+            node: None,
+        },
+        Event::CloseRequested {
+            reason: "abandon".to_string(),
+            by: "owner".to_string(),
+        },
+        Event::Parked(ParkReport {
+            step: Step::Check,
+            reason: ParkReason::MergeConflict,
+            seen: String::new(),
+            logs: Vec::new(),
+        }),
+        unparked(None),
+    ];
+    let open = pr_read("c1", PrState::Open, &[CheckState::Passed]);
+    assert_eq!(at(&events, Some(&open)), Position::Run(Step::AfterMerge));
 }

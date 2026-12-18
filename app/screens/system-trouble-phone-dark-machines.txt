@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#202020 ink=#e0e0e0
-back "" 16 12 55 24 bg=#202020 ink=#e0e0e0 label="Back"
-- "Back" 28 14 31 20 bg=#202020 ink=#e0e0e0
-- "System" 79 14 50 21 bg=#202020 ink=#e0e0e0
-- "running" 137 14 47 20 bg=#202020 ink=#a0a0a0
-- "⋯" 353 14 9 20 bg=#202020 ink=#e0e0e0
+back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
+- "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
+- "running" 126 14 47 20 bg=#202020 ink=#a0a0a0
 system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Yard is running, with 7 things to watch." 38 14 336 21 cut by the top
 - "✓" 18 52 10 12 bg=#60c080 ink=#202020
@@ -73,36 +71,21 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "0 min" 177 969 29 12 empty
 - "Fuel" 16 1001 28 21 empty
 - "0 of 2 run out before their reset" 52 1006 322 12 empty
-- "Codex" 16 1030 90 20 empty
-- "44% left" 116 1034 64 12 empty
-- "resets Fri 00:00" 190 1034 82 12 empty
-- "Claude" 16 1058 90 20 empty
-- "58% left" 116 1062 64 12 empty
-- "resets Mon 09:00" 190 1062 92 12 empty
-- "Answers recorded for you" 16 1094 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1131 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 1195 334 20 empty
-- "Yes, ship it without the flag." 28 1223 334 22 empty
-- "Covers" 28 1253 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1253 226 40 empty
-- "Lasts" 28 1301 96 20 empty
-- "Once" 136 1301 226 20 empty
-- "Recorded by" 28 1329 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1329 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1357 334 20 empty
-- "Which disk should nightly backups go to?" 28 1417 334 20 empty
-- "Use the second disk for backups." 28 1445 334 22 empty
-- "Covers" 28 1476 96 40 empty
-- "pointing nightly backups at the second disk." 136 1476 226 40 empty
-- "Lasts" 28 1524 96 20 empty
-- "Once" 136 1524 226 20 empty
-- "Recorded by" 28 1552 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1552 226 20 empty
-- "Not what I said" 28 1580 334 20 empty
+- "Claude" 16 1031 90 20 empty
+- "58% left" 116 1035 64 12 empty
+- "now" 190 1040 134 12 empty
+- "reset" 324 1040 26 12 empty
+- "lasts, 17% to spare" 16 1062 97 12 empty
+- "resets Mon 09:00" 123 1062 92 12 empty
+- "Codex" 16 1082 90 20 empty
+- "44% left" 116 1086 64 12 empty
+- "lasts, 32% to spare" 16 1112 100 12 empty
+- "resets Fri 00:00" 126 1112 82 12 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
-bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#402020 ink=#e0a020
 - "Inbox" 136 813 29 12 bg=#202020 ink=#a0a0a0
 bar-tickets "" 195 786 90 44 bg=#202020 ink=#a0a0a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#202020 ink=#a0a0a0

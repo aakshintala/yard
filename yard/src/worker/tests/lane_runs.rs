@@ -44,6 +44,7 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
     order.check = Some(CheckOrder {
         builds: None,
         build_threads: None,
+        split: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -51,9 +52,12 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
     });
 
     let key = "t-1-check-1000-1";
@@ -125,6 +129,7 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
     order.check = Some(CheckOrder {
         builds: None,
         build_threads: None,
+        split: None,
         check: command.clone(),
         check_tests: Some(command),
         base_branch: "main".to_string(),
@@ -132,9 +137,12 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         check_env: Vec::new(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -181,6 +189,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
         jobs: &lane.jobs,
         store: &lane.store,
         ticket: lane.ticket,
+        spacing: &lane.spacing,
     };
     let launches = std::cell::Cell::new(0);
     let fresh = crate::settings::fresh(&lane.config, &lane.store, |now, launch| {
@@ -213,6 +222,7 @@ fn a_set_model_list_is_the_next_jobs_through_the_dispatcher_and_not_the_running_
             jobs: &runner,
             store: &lane.store,
             ticket: lane.ticket,
+            spacing: &lane.spacing,
         });
         true
     });
@@ -274,6 +284,21 @@ fn a_ticket_runs_from_claim_to_push_with_its_jobs_and_git_in_the_worker() {
         "check.started",
         "wip.saved",
         "check.done",
+        // The reviews run before the push: the fake's two reviews find the
+        // widget plain, the fix mends it, check runs again, verify closes it.
+        "job.model_picked",
+        "job.ended",
+        "review.done",
+        "job.model_picked",
+        "job.ended",
+        "review.done",
+        "job.model_picked",
+        "wip.saved",
+        "fix.done",
+        "check.done",
+        "job.model_picked",
+        "job.ended",
+        "verify.done",
         "push.done",
     ];
     assert_eq!(

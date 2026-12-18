@@ -2,9 +2,10 @@
 //! has been down `[service] host_alert_secs`, and `yard host forget`.
 //! See `docs/design/worker.md`, section 5.
 
-use crate::conductor::ParkReason;
+use crate::conductor::{ConductorError, ParkReason};
 use crate::config::Config;
 use crate::dispatcher;
+use crate::ports::PortError;
 use crate::ports::job_runner::Usage;
 use crate::store::alerts::{ANY_REMOTE, AlertKind, Raise};
 use crate::store::cards::{host_back, host_card, host_legacy_prefix, host_refused};
@@ -110,6 +111,62 @@ pub fn lease_end(config: &Config, shared: &Shared, host: &str) -> i64 {
     from + config.service.worker_lease_secs as i64 * 1000
 }
 
+/// `yard job stop` at `now` on a job of `host`, whose worker is not
+/// connected (D-857-1): `Ok` with why the job has stopped once the host's
+/// lease has ended, as every supervisor there stops its job then; `Err` with
+/// the refusal before that, naming when the lease ends. A host whose jobs can
+/// outlive the lease, one taking only marked tickets (the Mac, worker.md
+/// section 6) or one not heard from in this run, is refused until it
+/// registers, which ends a job it lost.
+pub fn stop_while_down(
+    config: &Config,
+    shared: &Shared,
+    host: &str,
+    now: i64,
+) -> Result<String, String> {
+    let down = format!("the worker for {host} is not connected");
+    if shared.workers.marked(host).unwrap_or(true) {
+        return Err(format!(
+            "{down}, and its jobs can outlive its lease: the job is stopped when it registers"
+        ));
+    }
+    let end = lease_end(config, shared, host);
+    let at = crate::store::cards::clock_words(Timestamp(end), Timestamp(now));
+    match now >= end {
+        true => Ok(format!(
+            "the host is unreachable and its lease ended at {at}, so the job has stopped"
+        )),
+        false => Err(format!(
+            "{down}: its lease ends at {at}, in {} s; a stop after then ends the job",
+            (end - now + 999) / 1000
+        )),
+    }
+}
+
+/// A job stop's outcome `stopped`, with a host whose worker is not
+/// connected judged by [`stop_while_down`] at `now`; its refusal is the
+/// runner's error.
+pub fn stop_or_lease(
+    stopped: Result<crate::cli::JobStop, ConductorError>,
+    config: &Config,
+    shared: &Shared,
+    now: i64,
+) -> Result<crate::cli::JobStop, ConductorError> {
+    match stopped {
+        Err(ConductorError::Port(PortError::HostDown { host })) => {
+            stop_while_down(config, shared, &host, now)
+                .map(crate::cli::JobStop::Gone)
+                .map_err(|message| {
+                    ConductorError::Port(PortError::Failed {
+                        port: "job_runner",
+                        message,
+                    })
+                })
+        }
+        other => other,
+    }
+}
+
 /// Whether `host` has been down past `host_alert_secs` at `now`.
 pub fn alerting(config: &Config, down_since: Option<i64>, now: i64) -> bool {
     down_since.is_some_and(|at| now - at >= config.service.host_alert_secs as i64 * 1000)
@@ -182,7 +239,7 @@ pub fn alert_down(store: &Store, config: &Config, shared: &Shared, now: i64) {
             waiting,
             &forgetter,
         );
-        // A worker yardd refused (another protocol) is down for that reason.
+        // A worker yardd refused (another version) is down for that reason.
         let card = match &refused {
             Some(reason) => host_refused(card, reason),
             None => card,
@@ -308,7 +365,7 @@ pub fn forget(
                 (None, Usage::default()),
             )
             .map_err(read)?;
-        shared.lock().unstopped.remove(&job.key);
+        shared.stopped(&job.key);
     }
     Ok(tickets)
 }

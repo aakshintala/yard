@@ -1,0 +1,84 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
+- "Inbox" 316 36 803 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 316 57 803 12 bg=#e0e0e0 ink=#606060
+needs-done "" 1127 40 57 24 bg=#e0e0e0 ink=#202020 label="Done"
+- "Done" 1139 42 33 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 300 76 900 32 bg=#e0e0e0 ink=#606060
+needs-recorded "" 300 108 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 116 868 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 152 760 20 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 350 174 760 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1120 163 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 202 763 20 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 350 224 763 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1123 213 61 12 bg=#e0e0e0 ink=#808080
+select-215 "" 300 244 900 50 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
+- "✓" 322 263 10 12 bg=#2080e0 ink=#e0e0e0
+- "t-38 parked twice on the same step: merge conflict after updating from main." 382 252 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 274 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 263 61 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 382 302 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 324 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 313 61 12 bg=#e0e0e0 ink=#808080
+select-217 "" 300 344 900 50 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
+- "✓" 322 363 10 12 bg=#2080e0 ink=#e0e0e0
+- "Fiber's main is red" 382 352 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 374 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 363 61 12 bg=#e0e0e0 ink=#808080
+- "Unread" 300 394 900 32 bg=#e0e0e0 ink=#606060
+- "#General" 316 434 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 438 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 316 470 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 474 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 316 506 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 510 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 316 542 854 20 bg=#e0e0e0 ink=#202020
+- "1" 1180 546 4 12 bg=#e0e0e0 ink=#606060
+select-bar "" 300 759 900 41 bg=#e0e0e0 ink=#202020
+- "Select all" 328 770 56 20 bg=#e0e0e0 ink=#202020
+dismiss-chosen "" 1100 768 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"
+- "Dismiss 2" 1112 770 60 20 bg=#e0e0e0 ink=#202020

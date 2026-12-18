@@ -8,13 +8,17 @@ pub const TOPICS: &str = fixture!("topics.json");
 
 /// `?role=<name>`: the open threads the role is a member of, newest last post first, as the
 /// server filters (a role added by a tag is a member, whoever the root was from and to).
+fn subscribers(t: &Value) -> &[Value] {
+    t.get("subscribers").or_else(|| t.get("members")).and_then(Value::as_array).map_or(&[], Vec::as_slice)
+}
+
 fn with_role(topics: &str, role: &str) -> String {
     let all: Value = serde_json::from_str(topics).expect("the fixture is JSON");
     let mut rows: Vec<Value> = all["topics"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|t| t["state"] == "open" && t["members"].as_array().is_some_and(|m| m.iter().any(|r| r == role)))
+        .filter(|t| t["state"] == "open" && subscribers(t).iter().any(|r| r == role))
         .cloned()
         .collect();
     rows.sort_by_key(|t| std::cmp::Reverse(t["last_at"].as_i64()));
@@ -23,8 +27,8 @@ fn with_role(topics: &str, role: &str) -> String {
 
 /// Direct: no piece of work, and the owner and one role its only members.
 fn direct(t: &Value) -> bool {
-    let members = t["members"].as_array().map_or(0, Vec::len);
-    t["work"].is_null() && members == 2 && t["members"].as_array().is_some_and(|m| m.contains(&"owner".into()))
+    let members = subscribers(t);
+    t["work"].is_null() && members.len() == 2 && members.contains(&"owner".into())
 }
 
 /// The page `query` gives over `threads`, the `topics` of a `GET /api/topics` answer.
@@ -49,14 +53,22 @@ pub fn page(threads: &str, query: &str) -> String {
             Some(slug) => t["work"].as_str() == Some(slug),
             None => general && !direct(t) && t["work"].is_null(),
         })
-        .filter(|t| t["id"].as_i64().unwrap_or(0) < before)
         .cloned()
         .collect();
+    // Every thread of the list that is unread, and the oldest, as the console gives them across
+    // its pages.
+    let unread: Vec<i64> = rows
+        .iter()
+        .filter(|t| t["unread"] == true)
+        .filter_map(|t| t["id"].as_i64())
+        .collect();
+    let unread = serde_json::json!({"count": unread.len(), "oldest": unread.iter().min()});
+    rows.retain(|t| t["id"].as_i64().unwrap_or(0) < before);
     rows.sort_by_key(|t| t["id"].as_i64());
     let start = rows.len().saturating_sub(30);
     let next = (start > 0).then(|| rows[start]["id"].clone());
     let rows = rows.split_off(start);
-    serde_json::json!({"topics": rows, "next_before": next}).to_string()
+    serde_json::json!({"topics": rows, "next_before": next, "unread": unread}).to_string()
 }
 
 pub fn serve(path: &str) -> Option<&'static str> {

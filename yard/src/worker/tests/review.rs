@@ -63,6 +63,8 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
             repo: "o/r".to_string(),
             commit: CommitSha(sha.to_string()),
             base_branch: "main".to_string(),
+            wip_ref: None,
+            published: true,
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
             nonce: None,
         }),
@@ -116,6 +118,102 @@ fn a_review_runner_fetches_the_head_into_a_private_checkout_of_its_own() {
         .unwrap_err()
         .to_string();
     assert!(refused.contains("no review order"), "{refused}");
+}
+
+/// ci-throughput.md section 2: a head no job has pushed to a branch yet is
+/// on `refs/yard/wip/<branch>` alone; the review runner takes it from there
+/// when the ref is at the ordered commit, and refuses it otherwise.
+#[test]
+fn a_review_runner_reads_an_unpushed_head_from_its_wip_ref_only_when_it_is_the_ordered_commit() {
+    use crate::ports::job_runner::live::ReviewOrder;
+    use crate::types::CommitSha;
+    let dir = temp_dir("review-wip");
+    let dir = &dir.0;
+    let origin = dir.join("remote/o/r");
+    fs::create_dir_all(&origin).unwrap();
+    git(&origin, &["init", "--quiet", "-b", "main"]);
+    let commit = |message: &str| {
+        git(
+            &origin,
+            &[
+                "-c",
+                "user.name=yard test",
+                "-c",
+                "user.email=yard-test@example.invalid",
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        head_of(&origin)
+    };
+    let base = commit("base");
+    // The unpushed head is on no branch: only the wip ref holds it.
+    let unpushed = commit("built");
+    let wip = "refs/yard/wip/yard/t-1";
+    git(&origin, &["update-ref", wip, &unpushed]);
+    git(&origin, &["reset", "--quiet", "--hard", &base]);
+    git(&origin, &["gc", "--quiet", "--prune=now"]);
+    let mut config = worker_config(dir, "127.0.0.1:1", RIGHT);
+    config.review = true;
+    config.remote = Some(dir.join("remote").display().to_string());
+    let runner = runner::Runner::new(config.clone());
+    let checkout = |sha: &str, wip_ref: Option<&str>, published: bool| {
+        let order = Order {
+            kind: JobKind::Review,
+            check: None,
+            review: Some(ReviewOrder {
+                repo: "o/r".to_string(),
+                commit: CommitSha(sha.to_string()),
+                base_branch: "main".to_string(),
+                wip_ref: wip_ref.map(str::to_string),
+                published,
+                fetch_token: None,
+                nonce: None,
+            }),
+            ..check_order(Path::new(""))
+        };
+        runner.review_checkout(&order, order.review.as_ref().unwrap())
+    };
+
+    // Only the wip ref holds the head, and it is at the ordered commit.
+    let made = checkout(&unpushed, Some(wip), false).unwrap();
+    assert_eq!(head_of(&made.worktree), unpushed);
+    // A wip ref at another commit is not the ordered head: refused.
+    let ordered = "0123456789abcdef0123456789abcdef01234567";
+    let refused = checkout(ordered, Some(wip), false).unwrap_err().to_string();
+    assert!(refused.contains("unpublished"), "{refused}");
+    // A published head the remote has none of fails at the fetch.
+    let refused = checkout(ordered, Some(wip), true).unwrap_err().to_string();
+    assert!(refused.contains("git fetch"), "{refused}");
+
+    // D-859-9: the remote serves any commit it holds by its sha, so the
+    // ordered head below is fetchable. An unpublished head still fails when
+    // its wip ref is at a descendant, or is missing: a host error, never a
+    // fetch by sha.
+    git(
+        &origin,
+        &["config", "uploadpack.allowAnySHA1InWant", "true"],
+    );
+    git(&origin, &["checkout", "--quiet", "--detach", &unpushed]);
+    let descendant = commit("built again");
+    git(&origin, &["update-ref", wip, &descendant]);
+    git(&origin, &["checkout", "--quiet", "main"]);
+    let moved = checkout(&unpushed, Some(wip), false)
+        .unwrap_err()
+        .to_string();
+    assert!(moved.contains("unpublished"), "{moved}");
+    git(&origin, &["update-ref", "-d", wip]);
+    let missing = checkout(&unpushed, Some(wip), false)
+        .unwrap_err()
+        .to_string();
+    assert!(missing.contains("unpublished"), "{missing}");
+    // The same order for a head a push already published is fetched by its
+    // sha, which the remote still holds.
+    let made = checkout(&unpushed, Some(wip), true).unwrap();
+    assert_eq!(head_of(&made.worktree), unpushed);
 }
 
 /// `docs/design/pipeline.md`, P4: a review job the review worker's runner
@@ -189,6 +287,8 @@ fn a_review_job_holds_its_reviewer_token_and_never_the_review_workers() {
             repo: "o/r".to_string(),
             commit: CommitSha(sha),
             base_branch: "main".to_string(),
+            wip_ref: None,
+            published: true,
             fetch_token: Some(LaneToken("yard-test-fetch-token".to_string())),
             nonce: None,
         }),
@@ -300,6 +400,63 @@ fn the_review_router_reads_the_check_command_from_its_lane_runner() {
     );
 }
 
+/// ci-throughput.md section 2: the review worker's order names the ticket's
+/// wip ref, where a head not yet pushed to its branch is saved.
+#[test]
+fn a_review_order_names_the_wip_ref_the_head_is_saved_under() {
+    use crate::store::REVIEW_WORKER;
+    let dir = temp_dir("review-order-wip");
+    let config = yard_config(&dir.0, "127.0.0.1:1");
+    let tokens = crate::ports::github::live::TokenCache::default();
+    let policy = crate::cli::live_ports(&config, &yard_binary(), Some("example/widgets"), &tokens)
+        .unwrap()
+        .jobs;
+    let runner = RemoteJobRunner {
+        workers: Arc::new(Workers::default()),
+        host: REVIEW_WORKER.to_string(),
+        lane_token: Arc::new(|_| Ok(None)),
+        policy,
+        review: Some("example/widgets".to_string()),
+        order_review: None,
+        send_mid_run: true,
+    };
+    let (store, _clock) = crate::store::testing::store();
+    let id = crate::store::testing::ticket(&store, "t", &[]).id;
+    let spec = JobSpec {
+        models: None,
+        command: None,
+        quota: Default::default(),
+        head: Some(crate::types::CommitSha("0123456789abcdef".to_string())),
+        builds: None,
+        ticket: id,
+        ticket_kind: crate::store::TicketKind::Task,
+        kind: JobKind::Review,
+        worktree: dir.0.join("lane"),
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        activation: None,
+        not_harness: Vec::new(),
+        token: None,
+        lane: Default::default(),
+        token_limit: None,
+        slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
+    };
+    let mut order = check_order(Path::new("lane"));
+    runner.for_review(&mut order, &spec, "key").unwrap();
+    let review = order.review.unwrap();
+    assert_eq!(review.wip_ref, Some(format!("refs/yard/wip/yard/{id}")));
+}
+
 /// Identities 6: the router says what its lane runner says of ending a job
 /// through `yard job end`, so a build's no-result retry is not lost behind it.
 #[test]
@@ -393,6 +550,8 @@ fn a_trust_on_during_a_pass_sends_the_next_review_to_the_review_worker() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     router.start(&before.key, &spec).unwrap();
     assert_eq!(lanes.started().len(), 1);
@@ -521,6 +680,8 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
         assert_eq!(router.recorded_by(kind).as_deref(), Some(REVIEW_WORKER));
@@ -601,6 +762,7 @@ fn once_trust_is_on_review_jobs_go_to_the_review_worker() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     assert!(router.review.workers.insert(connection));
     router
@@ -682,6 +844,7 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         refuse_harness: vec!["claude".to_string()],
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     let workers = Arc::new(Workers::default());
     assert!(workers.insert(connection));
@@ -742,6 +905,8 @@ fn a_host_refusing_a_harness_is_offered_none_of_its_jobs() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let pick = runner.pick(&spec).unwrap();
     assert_eq!(pick.chosen, None);

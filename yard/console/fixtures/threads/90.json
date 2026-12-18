@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "coordinator",
   "ticket": null,
+  "ticket_repo": null,
   "label": "note",
   "keep_list": false,
   "title": "How long until the Touch ID prompt is gone?",
@@ -15,10 +16,9 @@
   "last": "About two hours. The ticket is ready and ninth in line.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": null,
   "headline": "About two hours. The ticket is ready and ninth in line.",
-  "members": [
+  "subscribers": [
     "owner",
     "coordinator"
   ],
@@ -40,10 +40,11 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "How long until the Touch ID prompt is gone?",
       "tags": [],
-      "cc": [],
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -89,8 +90,9 @@
       "card_answer": null,
       "headline": "About two hours. The ticket is ready and ninth in line.",
       "tags": [],
-      "cc": [],
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -112,6 +114,7 @@
   "ci_failed": null,
   "park_offer": null,
   "continued_in": [],
+  "refs": [],
   "reading": [],
   "root_text": "How long until the Touch ID prompt is gone?",
   "root_more": false,
@@ -145,5 +148,6 @@
       "state": "working",
       "since": 1796214240000
     }
-  ]
+  ],
+  "direct_in": null
 }

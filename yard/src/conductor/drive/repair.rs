@@ -23,7 +23,11 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         // A head no build or fix made (a merge) goes back to a fix job, when
         // a ruling asked for the repair.
+        // A placement at `build` names the build job, even when a fix made
+        // the head (t-912).
+        let placed_build = facts.placed.as_deref() == Some("build") && !facts.placed_repaired;
         let kind = match (facts.head_job, &facts.answering) {
+            (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
             (None, Some(_)) => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
@@ -122,6 +126,8 @@ impl Conductor<'_> {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let job = match recovered {
             Some(done) => done.id,
@@ -147,7 +153,7 @@ impl Conductor<'_> {
                 }
                 match state {
                     JobState::Succeeded => break job,
-                    _ => return Err(self.job_failed(Step::Check, &spec, result)?),
+                    _ => return Err(self.job_failed(Step::Check, &spec, job, result)?),
                 }
             },
         };
@@ -196,6 +202,24 @@ impl Conductor<'_> {
     ) -> Result<(), Halt> {
         let head = need(&facts.head, "a commit")?;
         let main = &pending.main;
+        // The conflicted files a `generated` glob matches were taken from
+        // main's copy when the merge started: they are regenerated, not
+        // merged, so a merge with no other conflict needs no fix job.
+        let regenerates = self.regenerates(&pending.files);
+        let generated: Vec<&String> = regenerates.iter().flat_map(|entry| &entry.paths).collect();
+        let generated_paths: Vec<String> = generated.iter().map(|path| (*path).clone()).collect();
+        let text: Vec<String> = pending
+            .files
+            .iter()
+            .filter(|file| !generated.contains(file))
+            .cloned()
+            .collect();
+        // Only the regenerate command runs when nothing else conflicts,
+        // unless a ruling released the park: a ruling always reaches a model
+        // job, so the fix job runs with it, the generated paths and the park
+        // naming the command's failure in its brief (t-912).
+        let mechanical = text.is_empty() && !regenerates.is_empty() && facts.answering.is_none();
+        let mut why_failed = None;
         // The newest fix job started on `main`: running, it is waited on;
         // finished, it is judged, unless its failure was a refusal whose retry
         // is recorded and has not started yet: that retry is still to run.
@@ -208,7 +232,9 @@ impl Conductor<'_> {
             .rev()
             .take_while(|job| pending.after_job.is_none_or(|after| job.id > after))
             .find(|job| job.kind == JobKind::Fix && job.commit.as_ref() == Some(main));
+        let has_job = newest.is_some();
         let finished = match newest {
+            _ if mechanical => None,
             Some(job)
                 if job.state.is_some() && !job.never_started() && !self.asked_question(job.id) =>
             {
@@ -222,7 +248,19 @@ impl Conductor<'_> {
         };
         let (job, state, log) = match finished {
             Some(done) => (done.id, done.state, done.log.unwrap_or_default()),
+            None if mechanical => {
+                let (job, state, log, why) =
+                    self.regenerate_merge(ticket, run, worktree, head, main, &regenerates)?;
+                why_failed = why;
+                (job, Some(state), log)
+            }
             None => {
+                // No job has started on this merge: a pass that stopped
+                // before taking main's copy of the generated files left them
+                // as conflicts, so take them again (idempotent).
+                if !regenerates.is_empty() && !has_job {
+                    self.git.take_main(worktree, &generated_paths)?;
+                }
                 let brief = self.with_answered_park(ticket.id, facts, brief)?;
                 let spec = JobSpec {
                     models: None,
@@ -245,7 +283,8 @@ impl Conductor<'_> {
                     repair: None,
                     conflict: Some(MergeConflict {
                         main: main.clone(),
-                        files: pending.files.clone(),
+                        files: text.clone(),
+                        generated: regenerates.clone(),
                     }),
                     merge_review: None,
                     activation: None,
@@ -253,6 +292,8 @@ impl Conductor<'_> {
                     lane: Default::default(),
                     token_limit: None,
                     slot: None,
+                    build_only: false,
+                    failed_first: Vec::new(),
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
@@ -280,7 +321,9 @@ impl Conductor<'_> {
                 (job, Some(state), result.log)
             }
         };
-        let failed = if state != Some(JobState::Succeeded) {
+        let failed = if let Some(why) = why_failed {
+            Some(why)
+        } else if state != Some(JobState::Succeeded) {
             Some("the repair job failed".to_string())
         } else if self.git.changed(worktree)? {
             Some("the repair left uncommitted changes".to_string())
@@ -295,7 +338,9 @@ impl Conductor<'_> {
             {
                 commit = job;
             }
-            let markers = self.git.conflict_markers(worktree, &pending.files)?;
+            // Generated files are main's copy or written again: a drawing's
+            // own lines are not read as markers.
+            let markers = self.git.conflict_markers(worktree, &text)?;
             // The job may merge a newer main than the one asked for: a second
             // parent whose history holds `main` is accepted, whether or not
             // it is still in main's history (main may have been force-pushed
@@ -451,10 +496,12 @@ impl Conductor<'_> {
         }
     }
 
-    /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the `report` to
-    /// the role that takes `merge_conflict` parks, with the count, the size
-    /// of the branch's diff against main and the files each repair met. It
-    /// stops nothing: whether to split the branch is that role's call.
+    /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the notice to
+    /// the role that takes `merge_conflict` parks, written in no thread and
+    /// waking that role like a stop's notice ([`crate::store::Store::yardd_notice`]),
+    /// with the count, the size of the branch's diff against main and the
+    /// files each repair met. It stops nothing: whether to split the branch
+    /// is that role's call.
     pub(super) fn repairs_report(
         &self,
         ticket: &Ticket,
@@ -487,7 +534,7 @@ impl Conductor<'_> {
         Ok(NewPost {
             sender: REPORT_SENDER.to_string(),
             addressee: Some(self.store.park_taker("merge_conflict", ticket.id)?),
-            kind: PostKind::Report,
+            kind: PostKind::Post,
             ticket: Some(ticket.id),
             reply_to: None,
             body,
@@ -517,9 +564,9 @@ impl Conductor<'_> {
         if ci == BaseCi::Green {
             return Ok((None, false));
         }
-        let config = self.config();
-        let named =
-            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
+        let settings = self.settings();
+        let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
+        let named = crate::ports::github::main_counted(&main_checks, &required_checks);
         let all = github.base_failed(&ticket.repo)?;
         let mut failed: Vec<String> = Vec::new();
         for check in &all {
@@ -548,9 +595,9 @@ impl Conductor<'_> {
     /// adapter cannot list them (order.md section 4).
     pub(super) fn newest_red_main(&self, ticket: &Ticket) -> Result<Option<RedMain>, PortError> {
         let github = self.github.for_ticket(ticket.id);
-        let config = self.config();
-        let named =
-            crate::ports::github::main_counted(&config.main_checks, &config.required_checks);
+        let settings = self.settings();
+        let (main_checks, required_checks) = (settings.main_checks(), settings.required_checks());
+        let named = crate::ports::github::main_counted(&main_checks, &required_checks);
         let commits = match github.base_commits(&ticket.repo, crate::dispatcher::GREEN_LOOKBACK) {
             Ok(commits) => commits,
             Err(PortError::NotImplemented { .. }) => return Ok(None),
@@ -601,7 +648,7 @@ impl Conductor<'_> {
         };
         format!(
             "the local check timed out{again} at {} s (check_timeout_secs){after}; {running}",
-            self.config().check_timeout.as_secs()
+            self.settings().check_timeout().as_secs()
         )
     }
 

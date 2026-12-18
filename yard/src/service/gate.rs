@@ -175,6 +175,12 @@ pub struct Need {
     /// ahead of every build and check waiting, since it is short and its
     /// result ends a ticket (worker.md section 6, DECISION-mergerecheck-1).
     pub first: bool,
+    /// Available memory a split check's `check_test` needs before it takes
+    /// a test slot, in MB: the repo's `test_mem_gb`.
+    pub test_mem_mb: u64,
+    /// Free space it needs on the lanes disk, in GB: the repo's
+    /// `test_free_gb`.
+    pub test_disk_gb: u64,
 }
 
 impl Need {
@@ -191,6 +197,8 @@ impl Need {
             claim_within: None,
             fix: false,
             first: false,
+            test_mem_mb: settings.map_or(0, |repo| repo.test_mem_gb.saturating_mul(1000)),
+            test_disk_gb: settings.map_or(0, |repo| repo.test_free_gb),
         }
     }
 
@@ -224,8 +232,8 @@ pub fn fixes_red_main(store: &Store, ticket: TicketId) -> bool {
             .is_ok_and(|red| red.contains(&ticket.repo))
 }
 
-/// How long a `yard slot run`'s hold may go on after its command's timeout
-/// before a restart of yardd drops it as the guard's lost.
+/// How long a `yard slot run`'s hold may go on after its command's timeout:
+/// its deadline, past which it is freed whatever still runs (D-848-1).
 pub const HOLD_GRACE: Duration = Duration::from_secs(600);
 
 /// How long a slot taken for `yard slot run` waits for its guard to claim
@@ -254,16 +262,42 @@ pub trait HoldLedger: Send + Sync {
     /// The build that took the slot under `key` waited `waited_ms` for it
     /// (repos.md section 6).
     fn waited(&self, _key: &str, _waited_ms: i64) {}
-    /// The hold of `key` now ends at `until_ms`: its guard still runs.
-    fn extended(&self, _key: &str, _until_ms: i64) {}
+    /// Whether `hold`, a run's, is past its deadline at `now_ms`.
+    fn passed(&self, hold: &crate::store::SlotHold, now_ms: i64) -> bool {
+        hold.until_ms.is_some_and(|until| until < now_ms)
+    }
+    /// Whether anything of `hold`'s build runs on a host yardd runs: its
+    /// guard, which frees the slot after it has copied the build back, or its
+    /// command's group.
+    fn runs(&self, hold: &crate::store::SlotHold) -> bool {
+        crate::service::slot::guard_alive(hold)
+    }
+    /// `hold` passed its deadline and is freed, whatever still runs
+    /// (D-848-1): where yardd runs the host, its command's group is killed
+    /// and, if a process outlives that, its build directory set aside, and
+    /// `slot.expired` is recorded; on a worker host the worker is asked to,
+    /// from another thread, which then frees the slot itself. Whether the
+    /// hold is freed now: a hold whose expiry could not be recorded is kept,
+    /// and offered again at the next sweep.
+    fn expired(&self, hold: &crate::store::SlotHold) -> bool {
+        self.dropped(&hold.key);
+        true
+    }
     /// Whether yardd runs `host`, so its processes can be asked after.
     fn runs_here(&self, _host: &str) -> bool {
         false
     }
+    /// A claimed hold on a worker host that has not ended: ask the worker,
+    /// from another thread, which guards run now, and free `hold` if its guard
+    /// is not among them (t-848). The question is sent after the claim, so a
+    /// live guard is in the answer: no listing read before the claim can
+    /// free it. Nothing happens when the worker is not connected; the next
+    /// sweep asks again.
+    fn check_on_worker(&self, _hold: &crate::store::SlotHold) {}
 }
 
-/// How often a waiting build reads the kept holds for one past its end whose
-/// guard is gone.
+/// How often the kept holds are read for one past its deadline or whose
+/// command is gone.
 const ENDS_EVERY: Duration = Duration::from_secs(5);
 
 /// Why a build may not start now.
@@ -295,6 +329,16 @@ pub enum HeldBack {
     /// [`START_SPACING`] ago: the next waits, so the reading it is admitted
     /// on holds the last start's load (repos.md, Amendment 2026-12-12).
     Spacing { left_secs: u64 },
+    /// yardd restarted and the host's worker has not registered since, so
+    /// the holds kept from before the restart are not yet restored: a slot
+    /// given now could be one a running build still holds (t-922).
+    Restoring,
+    /// Every test slot of the host is taken (ci-throughput.md section 5).
+    TestsFull { cap: u32 },
+    /// A guard holds a split check's tests from a free test slot: the host
+    /// is unread, past its CPU ceiling, or short of the repo's
+    /// `test_mem_gb` or `test_free_gb`.
+    Test { why: Box<HeldBack> },
 }
 
 impl HeldBack {
@@ -321,6 +365,15 @@ impl HeldBack {
             HeldBack::Disk { .. } => "disk",
             HeldBack::MainFix { .. } => "main_fix",
             HeldBack::Spacing { .. } => "spacing",
+            HeldBack::Restoring => "restoring",
+            HeldBack::TestsFull { .. } => "test_full",
+            HeldBack::Test { why } => match why.as_ref() {
+                HeldBack::Unread => "test_unread",
+                HeldBack::Guard { .. } => "test_guard_cpu",
+                HeldBack::Memory { .. } => "test_memory",
+                HeldBack::Disk { .. } => "test_disk",
+                _ => "test_other",
+            },
         }
     }
 }
@@ -364,6 +417,12 @@ impl std::fmt::Display for HeldBack {
                 "a build started on this host less than {} seconds ago; the next may start in {left_secs} s",
                 START_SPACING.as_secs()
             ),
+            HeldBack::Restoring => write!(
+                f,
+                "yardd restarted and the host's worker has not registered since, so its running builds' slots are not yet restored"
+            ),
+            HeldBack::TestsFull { cap } => write!(f, "all {cap} test slots are taken"),
+            HeldBack::Test { why } => write!(f, "for a test slot: {why}"),
         }
     }
 }

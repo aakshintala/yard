@@ -1,0 +1,513 @@
+//! The built-in harness layer: refused harnesses, the supervisor's hold on
+//! a session, its events, usage and stops.
+
+use super::*;
+
+/// A host that refuses a harness starts no job on it, and its pick passes
+/// the harness's entries over.
+#[test]
+fn a_refused_harness_runs_no_job() {
+    {
+        let setup = Setup::new("refused");
+        let runner = LiveJobRunner::new(setup.harnessed(&["claude"]));
+        let spec = setup.spec(JobKind::Build);
+        let pick = runner.pick(&spec).unwrap();
+        assert_eq!(pick.chosen, None);
+        assert_eq!(
+            pick.skipped,
+            vec![(
+                "example/builder".to_string(),
+                "this host refuses harness claude".to_string()
+            )]
+        );
+        let error = runner.start("t-3-build-1-1", &spec).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("this host refuses harness claude"),
+            "{error}"
+        );
+        assert_eq!(setup.runs(), 0);
+
+        // An order prepared where nothing is refused is refused at launch.
+        let order = LiveJobRunner::new(setup.harnessed(&[]))
+            .prepare(&spec)
+            .unwrap();
+        assert_eq!(order.harness.as_ref().unwrap().name, "claude");
+        let error = runner.launch("t-3-build-1-2", &order).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("this host refuses harness claude"),
+            "{error}"
+        );
+        assert!(!setup.job_dir("t-3-build-1-2").exists());
+        assert_eq!(setup.runs(), 0);
+    }
+}
+
+/// Refusing another harness leaves this one's jobs alone, and a check
+/// never has a harness to refuse.
+#[test]
+fn a_host_refusing_another_harness_runs_this_one() {
+    let setup = Setup::new("other");
+    setup.record("DONE", "built");
+    let runner = LiveJobRunner::new(setup.harnessed(&["codex"]));
+    let job = runner
+        .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 1);
+}
+
+/// `yard supervise` holds the harness itself, and the job dir gets the
+/// session, the events and the record.
+#[test]
+fn a_builtin_job_is_held_by_the_supervisor() {
+    let setup = Setup::new("builtin");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 1);
+
+    let env = fs::read_to_string(setup.bin("claude-1.env")).unwrap();
+    assert_eq!(env, format!("{key} {key}"));
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/builder\n"), "{argv}");
+    assert!(!argv.contains("--effort"), "{argv}");
+    let stdin = fs::read_to_string(setup.bin("claude-1.stdin")).unwrap();
+    assert!(stdin.contains("STATUS: NEEDS_CONTEXT."), "{stdin}");
+
+    let dir = setup.job_dir(key);
+    let session = "4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647";
+    assert_eq!(fs::read_to_string(dir.join("session")).unwrap(), session);
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let kinds: Vec<String> = events
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap()["kind"].to_string())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "\"told\"",
+            "\"usage\"",
+            "\"tool\"",
+            "\"said\"",
+            "\"usage\"",
+            "\"end\""
+        ]
+    );
+    let lines: Vec<serde_json::Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        lines[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("STATUS: NEEDS_CONTEXT.")
+    );
+    assert_eq!(lines[2]["name"], "Bash");
+    assert_eq!(lines[2]["result"], "hello-yard");
+    assert_eq!(lines[3]["text"], "hello-yard\n\nSTATUS: DONE");
+    assert_eq!(lines[5]["status"], "DONE");
+
+    let result = runner.result(&job).unwrap();
+    assert_eq!(result.tokens, Some(100));
+    assert_eq!(
+        result.usage,
+        Usage {
+            input_tokens: Some(4),
+            output_tokens: Some(96),
+            cache_read_tokens: Some(37_766),
+            cache_write_tokens: Some(20_197),
+            cost_usd: Some(0.00446546),
+            cost_estimated: Some(false),
+            session_id: Some(session.to_string()),
+            harness: Some("claude".to_string()),
+            harness_version: Some("2.1.337".to_string()),
+            model_reported: Some("claude-haiku-5-5".to_string()),
+            retries: Some(0),
+            sends_refused: Some(0),
+            // No compaction; the last turn's input, cache read and write.
+            compactions: Some(0),
+            last_context: Some(30_094),
+            ..Usage::default()
+        }
+    );
+    assert!(runner.can_resume(&job));
+
+    // The resume continues the session and counts only its own turns.
+    fs::write(setup.bin("claude.stdout"), recorded("resumed.stdout")).unwrap();
+    let next = runner
+        .resume("t-3-build-1-2", &job, &setup.spec(JobKind::Build), "go on")
+        .unwrap();
+    assert_eq!(
+        runner.wait_for(&next, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let argv = fs::read_to_string(setup.bin("claude-2.argv")).unwrap();
+    assert!(argv.contains(&format!("--resume\n{session}\n")), "{argv}");
+    let usage = runner.result(&next).unwrap().usage;
+    assert_eq!(
+        (usage.input_tokens, usage.output_tokens, usage.cost_usd),
+        (Some(2), Some(16), Some(0.00043372))
+    );
+}
+
+/// The idle watchdog kills a harness that went quiet after its closing text
+/// began, and the job fails with the note the conductor reads: a handoff
+/// recorded before the kill is what then decides the job
+/// (`tests/job_end.rs`, which scripts this very note).
+#[test]
+fn the_idle_watchdog_kills_a_quiet_harness_and_ends_the_job_failed_with_its_note() {
+    let setup = Setup::new("idle-watchdog");
+    let line = |value: serde_json::Value| value.to_string() + "\n";
+    let mut stream = line(serde_json::json!({"type": "system", "subtype": "init",
+        "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "text", "text": "Writing my closing text."}]}}),
+    );
+    fs::write(setup.bin("claude.stdout"), stream).unwrap();
+    // The stand-in then holds, writing nothing, until it is killed.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.harness.idle_secs = 1;
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(
+        stderr.contains("yard: the harness gave no output for 1 s and was stopped"),
+        "{stderr}"
+    );
+}
+
+/// parks.md section 1: a harness process killed with no result line, while
+/// its supervisor survives, is a cut job. One that exits clean with no
+/// result line, and one that reported an error, are not.
+#[test]
+fn a_killed_harness_is_a_cut_job_and_a_reported_error_is_not() {
+    let cut_of = |name: &str, stdout: &str, stderr: &str, exit: &str| {
+        let setup = Setup::new(name);
+        fs::write(setup.bin("claude.stdout"), stdout).unwrap();
+        fs::write(setup.bin("claude.stderr"), stderr).unwrap();
+        fs::write(setup.bin("claude.exit"), exit).unwrap();
+        let runner = LiveJobRunner::new(setup.harnessed(&[]));
+        let job = runner
+            .start("t-3-build-1-1", &setup.spec(JobKind::Build))
+            .unwrap();
+        assert_eq!(
+            runner.wait_for(&job, wait::bound()).unwrap(),
+            Some(JobState::Failed)
+        );
+        runner.result(&job).unwrap().cut
+    };
+    assert!(cut_of("cut-killed", "not a stream line\n", "", "137"));
+    assert!(!cut_of("cut-clean", "not a stream line\n", "", "0"));
+    assert!(!cut_of(
+        "cut-error",
+        &recorded("harness-error.stdout"),
+        &recorded("harness-error.stderr"),
+        "1"
+    ));
+}
+
+/// The harness's own error message is kept in `stderr` and nowhere else
+/// in the job dir.
+#[test]
+fn a_harness_error_is_kept_to_stderr() {
+    let setup = Setup::new("harness-error");
+    fs::write(setup.bin("claude.stdout"), recorded("harness-error.stdout")).unwrap();
+    fs::write(setup.bin("claude.stderr"), recorded("harness-error.stderr")).unwrap();
+    fs::write(setup.bin("claude.exit"), "1").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let error = "There's an issue with the selected model";
+    let dir = setup.job_dir(key);
+    let mut seen = Vec::new();
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if text.contains(error) {
+            seen.push(path.file_name().unwrap().to_string_lossy().into_owned());
+        }
+    }
+    // The session log's `end` holds it too, with its secrets removed.
+    seen.sort();
+    assert_eq!(seen, ["events.jsonl", "stderr"]);
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let end: serde_json::Value = serde_json::from_str(events.lines().last().unwrap()).unwrap();
+    assert_eq!(end["kind"], "end");
+    assert!(end["text"].as_str().unwrap().contains(error), "{end}");
+    let result = runner.result(&job).unwrap();
+    assert!(!format!("{result:?}").contains(error));
+}
+
+/// The supervisor removes secrets before it writes an event: the lane's
+/// token and a GitHub token placed in a tool's input, a tool's result and
+/// the model's text are in no file of the job dir, each left a marker and is
+/// counted, and the home directory is `~` and counted as nothing.
+#[test]
+fn a_builtin_jobs_events_are_written_with_secrets_removed() {
+    let setup = Setup::new("removed");
+    let lane = format!("lane-{}", "q7".repeat(16));
+    let github = format!("ghp_{}", "Zx9Yw8".repeat(7));
+    // The supervisor removes the home its own environment names: the order
+    // gives it this one, not the host's.
+    let home = crate::testing::temp_path("removed-home")
+        .display()
+        .to_string();
+    let line = |value: serde_json::Value| value.to_string() + "\n";
+    let mut stream = String::new();
+    stream += &line(serde_json::json!({"type": "system", "subtype": "init",
+        "session_id": "s-1", "model": "m", "claude_code_version": "1"}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m1",
+        "content": [{"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command":
+            format!("curl -H 'Authorization: Bearer {lane}' {home}/a {home}/b")}}]}}),
+    );
+    stream += &line(serde_json::json!({"type": "user", "message": {"content": [
+        {"type": "tool_result", "tool_use_id": "t1", "is_error": false,
+         "content": format!("{home}/c\n{github}\n{home}/d {home}/e")}]}}));
+    stream += &line(
+        serde_json::json!({"type": "assistant", "message": {"id": "m2",
+        "content": [{"type": "text", "text": format!("pushed with {github} as corp-4242")}]}}),
+    );
+    stream += &line(serde_json::json!({"type": "result", "subtype": "success",
+        "is_error": false, "result": "done\n\nSTATUS: DONE", "session_id": "s-1",
+        "usage": {"input_tokens": 1, "output_tokens": 1}}));
+    fs::write(setup.bin("claude.stdout"), stream).unwrap();
+    let mut config = setup.harnessed(&[]);
+    config.harness.session_log.remove = vec![r"corp-\d+".to_string()];
+    let runner = LiveJobRunner::new(config);
+    let key = "t-3-build-1-1";
+    let mut spec = setup.spec(JobKind::Build);
+    spec.token = Some(LaneToken(lane.clone()));
+    let mut order = runner.prepare(&spec).unwrap();
+    order.env.push(("HOME".to_string(), home.clone()));
+    let job = runner.launch(key, &order).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    let dir = setup.job_dir(key);
+    for entry in fs::read_dir(&dir).unwrap() {
+        let path = entry.unwrap().path();
+        let Ok(text) = fs::read_to_string(&path) else {
+            continue;
+        };
+        assert!(!text.contains(&lane), "{}", path.display());
+        assert!(!text.contains(&github[..20]), "{}", path.display());
+    }
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    let lines: Vec<serde_json::Value> = events
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let tool = lines.iter().find(|l| l["kind"] == "tool").unwrap();
+    assert_eq!(tool["removed"], 2, "{tool}");
+    assert!(
+        tool["text"]
+            .as_str()
+            .unwrap()
+            .contains("Bearer [removed:secret]"),
+        "{tool}"
+    );
+    assert!(tool["text"].as_str().unwrap().contains("~/a ~/b"), "{tool}");
+    assert_eq!(tool["result"], "~/c\n[removed:github]\n~/d ~/e");
+    let said = lines.iter().find(|l| l["kind"] == "said").unwrap();
+    assert_eq!(
+        said["text"],
+        "pushed with [removed:github] as [removed:pattern]"
+    );
+    assert_eq!(said["removed"], 2);
+    assert!(!events.contains(&home), "{events}");
+}
+
+/// An entry's effort reaches the harness: the model alone is `--model`'s
+/// value and the effort is `--effort`'s, and the order carries both.
+#[test]
+fn a_builtin_job_starts_with_the_entrys_effort() {
+    let setup = Setup::new("effort");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = setup.spec(JobKind::Review);
+    let order = runner.prepare(&spec).unwrap();
+    let harness = order.harness.unwrap();
+    assert_eq!(harness.model, "example/reviewer");
+    assert_eq!(harness.effort.as_deref(), Some("medium"));
+    let job = runner.start("t-3-review-1-1", &spec).unwrap();
+    runner.wait_for(&job, wait::bound()).unwrap();
+    let argv = fs::read_to_string(setup.bin("claude-1.argv")).unwrap();
+    assert!(argv.contains("--model\nexample/reviewer\n"), "{argv}");
+    assert!(argv.contains("--effort\nmedium\n"), "{argv}");
+}
+
+/// A stopped job fails, and still gives the usage its turns ran up.
+#[test]
+fn a_stopped_builtin_job_keeps_its_usage() {
+    let setup = Setup::new("su");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    wait_until("usage", || builtin::tokens_so_far(&dir).is_some());
+    runner.stop(key).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() > 0, "{result:?}");
+    assert!(result.usage.output_tokens.unwrap() > 0, "{result:?}");
+    assert_eq!(
+        result.usage.session_id.as_deref(),
+        Some("4aa8b2ac-3012-4e9c-aa62-f2bdd8cde647")
+    );
+    assert!(result.log.ends_with("stderr"), "{}", result.log);
+}
+
+/// A job given a token limit is stopped by its supervisor once its turns
+/// reach it, though its harness would run on: it fails, keeps its usage and
+/// says why (a summary job's reserve, console-api.md).
+#[test]
+fn a_builtin_job_that_overruns_its_token_limit_is_stopped_there() {
+    let setup = Setup::new("limit");
+    let stream = recorded("clean-end.stdout");
+    let turns: Vec<&str> = stream
+        .lines()
+        .filter(|line| line.contains("\"type\":\"assistant\"") || line.contains("\"init\""))
+        .collect();
+    fs::write(setup.bin("claude.stdout"), turns.join("\n") + "\n").unwrap();
+    // The harness holds after its turns: only the limit ends it.
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let spec = JobSpec {
+        token_limit: Some(1),
+        ..setup.spec(JobKind::Build)
+    };
+    let job = runner.start("t-3-build-1-1", &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let result = runner.result(&job).unwrap();
+    assert!(result.tokens.unwrap() >= 1, "{result:?}");
+    let log = fs::read_to_string(&result.log).unwrap();
+    assert!(
+        log.contains("reaching its limit of 1, and was stopped"),
+        "{log}"
+    );
+}
+
+/// A write the supervisor cannot make fails the job, rather than leaving a
+/// success a resume cannot continue.
+#[test]
+fn a_builtin_job_whose_session_cannot_be_written_fails() {
+    let setup = Setup::new("session-unwritable");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let key = "t-3-build-1-1";
+    // A directory where the file goes: the write cannot be made.
+    let blocker = setup.job_dir(key).join("session");
+    fs::write(
+        setup.bin("claude.pre"),
+        format!("mkdir '{}'\n", blocker.display()),
+    )
+    .unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Failed)
+    );
+    let stderr = fs::read_to_string(setup.job_dir(key).join("stderr")).unwrap();
+    assert!(stderr.contains("could not be written"), "{stderr}");
+    assert!(!runner.can_resume(&job));
+}
+
+/// A job dir a `delegate`-era supervisor left holds the delegate job id in
+/// `stdout` and no `session`: it is not resumable (harness.md, H10), so the
+/// callers start a fresh session, and a forced resume says why.
+#[test]
+fn a_job_dir_left_by_the_delegate_era_cannot_be_resumed() {
+    let setup = Setup::new("legacy-dir");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let key = "t-3-build-1-1";
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(runner.can_resume(&job));
+    let dir = setup.job_dir(key);
+    fs::remove_file(dir.join("session")).unwrap();
+    fs::write(dir.join("stdout"), "job-77\n").unwrap();
+    assert!(!runner.can_resume(&job));
+    let error = runner.resumable_id(key).unwrap_err().to_string();
+    assert!(error.contains("no harness session to resume"), "{error}");
+}
+
+/// A stop reaches the supervisor on `ctl`: it stops the harness and
+/// records the end.
+#[test]
+fn a_builtin_job_stops_through_ctl() {
+    let setup = Setup::new("ctl-stop");
+    let init = recorded("clean-end.stdout")
+        .lines()
+        .next()
+        .unwrap()
+        .to_string();
+    fs::write(setup.bin("claude.stdout"), init + "\n").unwrap();
+    fs::write(setup.bin("claude.hold"), "").unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let key = "t-3-build-1-1";
+    let job = runner.start(key, &setup.spec(JobKind::Build)).unwrap();
+    let dir = setup.job_dir(key);
+    wait_until("a session", || dir.join("session").exists());
+    assert_eq!(
+        runner.wait_for(&job, Duration::from_millis(50)).unwrap(),
+        None
+    );
+    runner.stop(key).unwrap();
+    assert_eq!(
+        fs::read_to_string(dir.join("exit")).unwrap().trim(),
+        "stopped"
+    );
+    let events = fs::read_to_string(dir.join("events.jsonl")).unwrap();
+    assert!(events.contains("\"ended\":\"stopped\""), "{events}");
+    assert!(
+        fs::read_to_string(dir.join("stderr"))
+            .unwrap()
+            .contains("the job was stopped")
+    );
+    assert!(!dir.join("ctl").exists());
+}

@@ -55,6 +55,7 @@ impl JobRunner for Held {
             model,
             family,
             provider,
+            harness: None,
         });
         Some(Pick {
             chosen,
@@ -143,6 +144,8 @@ fn spec(kind: JobKind) -> JobSpec {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     }
 }
 
@@ -172,6 +175,8 @@ fn gate<'a>(jobs: &'a Held, slots: &'a BuildSlots, store: &'a Store, queue: Dura
         queue,
         retry: Duration::from_secs(60),
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+        host_check: None,
+        paused: &|| None,
     }
 }
 
@@ -586,6 +591,8 @@ fn need(repo: &str, mem_mb: u64, disk_gb: u64) -> Need {
         claim_within: None,
         fix: false,
         first: false,
+        test_mem_mb: 0,
+        test_disk_gb: 0,
     }
 }
 
@@ -857,6 +864,7 @@ fn a_waiting_build_is_a_fix_as_of_when_the_slot_frees() {
 #[test]
 fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
     let slots = Arc::new(BuildSlots::new(1));
+    slots.set_refresh(Duration::from_millis(100));
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
     let marked = Arc::new(AtomicBool::new(false));
     let other_in = Arc::new(AtomicBool::new(false));
@@ -897,7 +905,7 @@ fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
                 ticket: Some(TicketId(2)),
                 ..need("r", 0, 0)
             };
-            // The first refresh with the slot full (after a second) reads
+            // The first refresh with the slot full (after 100 ms) reads
             // the mark unset, then is slow to apply what it read.
             let stale = AtomicBool::new(false);
             slots.take_refreshing(
@@ -955,6 +963,7 @@ fn a_stale_refresh_does_not_hand_the_freed_slot_to_the_wrong_waiter() {
 #[test]
 fn an_older_read_applied_after_a_newer_one_is_dropped() {
     let slots = Arc::new(BuildSlots::new(1));
+    slots.set_refresh(Duration::from_millis(100));
     assert_eq!(slots.take("b1", Duration::ZERO, &need("r", 0, 0)), Ok(1));
     let in_read = Arc::new(AtomicBool::new(false));
     let go = Arc::new(AtomicBool::new(false));
@@ -1211,3 +1220,48 @@ fn a_host_past_a_guard_starts_no_build_and_notes_the_ticket() {
 }
 
 mod jobs;
+mod test_slots;
+
+/// A repo paused while its build runs (settings.md, "A pause for one repo"):
+/// the build finishes, its check does not launch until the resume.
+#[test]
+fn a_repo_paused_between_two_jobs_holds_the_second_until_the_resume() {
+    let jobs = Held::default();
+    let slots = BuildSlots::new(9);
+    let (store, _) = store();
+    let ticket = ticket(&store, "t", &[]).id;
+    store.claim(ticket, HOLDER, LEASE).unwrap();
+    let paused = std::cell::Cell::new(false);
+    let ask = || paused.get().then(|| "acme/widgets".to_string());
+    let gated = Gated {
+        paused: &ask,
+        ..gate(&jobs, &slots, &store, FOREVER)
+    };
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let build = store.new_job(run, ticket, JobKind::Build).unwrap();
+    let first = JobSpec {
+        ticket,
+        ..spec(JobKind::Build)
+    };
+    gated.start(&build.key, &first).expect("the build starts");
+    // The pause lands while the build runs; the build is not touched.
+    paused.set(true);
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1);
+    let check = store.new_job(run, ticket, JobKind::Check).unwrap();
+    let second = JobSpec {
+        ticket,
+        ..spec(JobKind::Check)
+    };
+    match gated.start(&check.key, &second) {
+        Err(PortError::RateLimited { held_by, .. }) => {
+            assert_eq!(held_by, HeldBy::RepoPaused("acme/widgets".to_string()));
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 1, "no check started");
+    paused.set(false);
+    gated
+        .start(&check.key, &second)
+        .expect("the resume lets it start");
+    assert_eq!(jobs.running.load(Ordering::SeqCst), 2);
+}

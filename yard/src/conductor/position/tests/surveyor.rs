@@ -123,6 +123,8 @@ fn scratch_ruling_on_a_surveyor_park_buys_a_fix() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
     let facts = Facts::fold(&events);
@@ -299,7 +301,7 @@ fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
         uncommitted: Vec::new(),
     });
     events.push(Event::Pushed { commit: sha("c1") });
-    let Position::Park(report) = at(&events, None) else {
+    let Position::Park(report) = at_published(&events, None) else {
         panic!("expected a park");
     };
     assert_eq!(report.reason, ParkReason::Stopped);
@@ -307,7 +309,7 @@ fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
 
     let mut parked = events.clone();
     parked.push(Event::Parked(report));
-    assert_eq!(at(&parked, None), Position::Run(Step::OpenPr));
+    assert_eq!(at_published(&parked, None), Position::Run(Step::OpenPr));
 
     events.push(Event::Unparked {
         by: "admin".to_string(),
@@ -318,23 +320,27 @@ fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
-    assert_eq!(at(&events, None), Position::Run(Step::OpenPr));
+    assert_eq!(at_published(&events, None), Position::Run(Step::OpenPr));
 }
 
 /// The limits a pass began with decide its parks (settings.md): a
 /// lowered `no_progress` or `merge_refusals` parks sooner.
 #[test]
 fn a_lowered_limit_parks_sooner() {
-    let lowered = Shape::from(TicketKind::Task).under(Limits {
-        no_progress: 2,
-        merge_refusals: 2,
-        ..Limits::DEFAULT
-    });
+    let lowered = Shape::from(TicketKind::Task)
+        .on(publish_first())
+        .under(Limits {
+            no_progress: 2,
+            merge_refusals: 2,
+            ..Limits::DEFAULT
+        });
     let pushed = || Event::Pushed { commit: sha("h1") };
     let mut events = checked_c1();
     events.extend([pushed(), pushed()]);
-    assert_eq!(at(&events, None), Position::Run(Step::Push));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Push));
     let Position::Park(report) = position(lowered, &events, None).position else {
         panic!("expected a park");
     };
@@ -353,7 +359,10 @@ fn a_lowered_limit_parks_sooner() {
         Position::Run(Step::Merge)
     );
     events.push(refused("c1", 2));
-    assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
+    assert_eq!(
+        at_published(&events, Some(&green)),
+        Position::Run(Step::Merge)
+    );
     let Position::Park(report) = position(lowered, &events, Some(&green)).position else {
         panic!("expected a park");
     };
@@ -365,10 +374,10 @@ fn three_equal_events_park_as_no_progress_until_an_unpark() {
     let pushed = || Event::Pushed { commit: sha("h1") };
     let mut events = checked_c1();
     events.extend([pushed(), pushed()]);
-    assert_eq!(at(&events, None), Position::Run(Step::Push));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Push));
 
     events.push(pushed());
-    let Position::Park(report) = at(&events, None) else {
+    let Position::Park(report) = at_published(&events, None) else {
         panic!("expected a park");
     };
     assert_eq!(report.step, Step::Push);
@@ -377,7 +386,10 @@ fn three_equal_events_park_as_no_progress_until_an_unpark() {
 
     // The park it writes neither breaks the run nor joins it.
     events.push(Event::Parked(report));
-    assert_eq!(reason(at(&events, None)), Some(ParkReason::NoProgress));
+    assert_eq!(
+        reason(at_published(&events, None)),
+        Some(ParkReason::NoProgress)
+    );
 
     events.push(Event::Unparked {
         by: "lane".to_string(),
@@ -388,11 +400,13 @@ fn three_equal_events_park_as_no_progress_until_an_unpark() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
-    assert_eq!(at(&events, None), Position::Run(Step::Push));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Push));
     // A fourth push after the unpark starts a new run of one.
     events.push(pushed());
-    assert_eq!(at(&events, None), Position::Run(Step::Push));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Push));
 }
 
 #[test]
@@ -412,7 +426,7 @@ fn an_event_the_fold_does_not_know_breaks_a_run() {
     let pushed = || Event::Pushed { commit: sha("h1") };
     let mut events = checked_c1();
     events.extend([pushed(), other("tier.set"), pushed(), pushed()]);
-    assert_eq!(at(&events, None), Position::Run(Step::Push));
+    assert_eq!(at_published(&events, None), Position::Run(Step::Push));
 }
 
 #[test]

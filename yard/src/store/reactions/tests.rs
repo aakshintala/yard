@@ -7,7 +7,7 @@ fn note(sender: &str, to: &str, body: &str) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(to.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: body.to_string(),
@@ -17,7 +17,7 @@ fn note(sender: &str, to: &str, body: &str) -> NewPost {
 fn reply(sender: &str, root: i64, body: &str) -> NewPost {
     NewPost {
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         reply_to: Some(root),
         ..note(sender, "all", body)
     }
@@ -26,9 +26,7 @@ fn reply(sender: &str, root: i64, body: &str) -> NewPost {
 /// A thread from surveyor to flywheel, and its root.
 fn thread(store: &Store) -> Post {
     let new = note("surveyor", "flywheel", "Merge is safe\nsecond line");
-    store
-        .new_post_headed(&new, &[], &[], Some("Merge is safe"))
-        .unwrap()
+    store.new_post_headed(&new, &[], "Merge is safe").unwrap()
 }
 
 fn chips(store: &Store, post: i64) -> Vec<(String, Vec<String>)> {
@@ -117,30 +115,28 @@ fn reacting_twice_or_removing_what_is_not_there_does_nothing() {
 }
 
 #[test]
-fn a_non_member_is_refused_and_the_owner_is_not_made_one() {
+fn an_unconfigured_name_is_refused_and_a_reaction_subscribes_no_one() {
     let (store, _) = store();
     let root = thread(&store);
     assert!(matches!(
-        store.react(root.id, "switchyard", "+1"),
+        store.react(root.id, "stranger", "+1"),
         Err(StoreError::NotAParty { .. })
     ));
     assert!(matches!(
-        store.unreact(root.id, "switchyard", "+1"),
+        store.unreact(root.id, "stranger", "+1"),
         Err(StoreError::NotAParty { .. })
     ));
-    let members = store.members(root.id).unwrap();
+    let subscribers = store.subscribers(root.id).unwrap();
     store.react(root.id, OWNER, "👀").unwrap();
-    assert_eq!(store.members(root.id).unwrap(), members);
-    assert_eq!(chips(&store, root.id), vec![chip("👀", &[OWNER])]);
+    store.react(root.id, "switchyard", "+1").unwrap();
+    assert_eq!(store.subscribers(root.id).unwrap(), subscribers);
 }
 
 #[test]
 fn a_closed_thread_takes_reactions_and_stays_closed() {
     let (store, _) = store();
     let root = thread(&store);
-    store
-        .close_topic(root.id, "surveyor", Some("done"))
-        .unwrap();
+    store.resolve_topic(root.id, "yardd", Some("done")).unwrap();
     store.react(root.id, "flywheel", "+1").unwrap();
     assert!(!store.topic(root.id).unwrap().open);
     assert_eq!(chips(&store, root.id), vec![chip("+1", &["flywheel"])]);
@@ -365,12 +361,12 @@ fn a_woken_author_that_exits_cleanly_without_a_reply_is_settled() {
     assert!(live.is_empty(), "{live:?}");
 }
 
-/// F-3426: a `wake_on` of `post:report` already wakes for the item; the
+/// F-3426: a `wake_on` of `post:post` already wakes for the item; the
 /// reaction's own wake is that one, not a second.
 #[test]
 fn a_wake_on_report_and_the_reaction_wake_are_one_activation() {
     let (store, clock) = store();
-    let store = waking(store, &["post:report"]);
+    let store = waking(store, &["post:post"]);
     let root = thread(&store);
     let before = store.activations(Some("surveyor"), None).unwrap().len();
     store.react(root.id, "flywheel", "+1").unwrap();
@@ -489,11 +485,7 @@ fn a_reaction_in_the_millisecond_a_window_ends_is_not_sent_twice() {
 #[test]
 fn a_post_in_no_thread_takes_no_reaction() {
     let (store, _) = store();
-    let report = store
-        .new_post(&NewPost {
-            kind: PostKind::Report,
-            ..note("surveyor", "flywheel", "done")
-        })
-        .unwrap();
-    assert!(store.react(report.id, "flywheel", "+1").is_err());
+    // A press of a button is a post in no thread.
+    let press = store.action_post("surveyor", None, "done").unwrap();
+    assert!(store.react(press.id, "flywheel", "+1").is_err());
 }

@@ -12,6 +12,30 @@
 //! finds the supervisor dead stops everything it started by that session id
 //! alone, so nothing written after the spawn matters to it.
 //!
+//! A check is held to its runner: with `--runner <pid>` the check ends, `lost`
+//! and so run again, as soon as this supervisor's parent is any other process,
+//! which includes a runner that ended before this one began (t-755).
+//!
+//! However a check ends (its own exit, its timeout, the lease, or the runner
+//! going away) the supervisor kills the command's group, the rest of its
+//! session, and what the check started that left both:
+//! - Where its unit delegates a cgroup (`Delegate=yes`), the check starts in a
+//!   cgroup of its own and the end kills everything the cgroup lists
+//!   (D-755-1). It is empty-handed without the delegation, so:
+//! - On Linux the supervisor adopts orphans (`PR_SET_CHILD_SUBREAPER`), so
+//!   everything the check leaves behind stays a descendant of the supervisor,
+//!   and it kills every descendant, whatever it did to its group, session or
+//!   environment: the fallback where no cgroup could be made.
+//! - On every host the command carries [`CHECK_ID`] set to the job dir in its
+//!   environment, and every process of its user whose environment carries
+//!   that mark is killed too. A runner that recovers a dead supervisor's check
+//!   kills by the mark alone: the tree died with the supervisor.
+//!
+//! Best effort: macOS hides a platform binary's environment, and a process
+//! that began while the check ran, was orphaned to init and shows none is
+//! named in the log as one it could not tell from the check's, as is what
+//! outlives the kills.
+//!
 //! In the job dir it writes:
 //! - `lock`: `<pid> <start time>`, made atomically before anything else but
 //!   taking the session, so the pid in it is the session id. When it exists
@@ -25,7 +49,12 @@
 //!   or `cleanup` when the temp dir could not be removed, written last and
 //!   with write-then-rename, after the temp dir is gone.
 //! - `measure`: for a command, what its build measured as JSON: its peak
-//!   memory and run time (repos.md section 6), written before `exit`.
+//!   memory and run time (repos.md section 6), written before `exit`. The
+//!   memory is sampled every second, or every `--sample-every-ms <ms>` when
+//!   given (tests shorten it).
+//!   A job dir with a `checkout` file (a split check's test job) also
+//!   samples the size of the directory it names, and `measure` gives the
+//!   largest as `test_disk_mb`, taken once more as the command ends.
 //! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
 //!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!
@@ -36,6 +65,12 @@
 //! every `--lease-check-ms <ms>` when given (tests shorten it); once the time
 //! is past, or the file is gone, it stops the command and records `exit` as
 //! `lost`.
+//!
+//! With `--then <script>`, for a split check (`super::split`), once the
+//! command exits 0 it runs `/bin/sh -c <script>` in the same directory and
+//! environment, into the same log and under a timeout of its own: `exit` is
+//! the command's when it failed, else the script's, and `measure` covers
+//! both.
 //!
 //! With `--builtin` and no command, it runs a model job in its harness
 //! itself, as [`super::builtin`] describes, and applies the job's limit, the
@@ -52,7 +87,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::live::{kill_group, process_start};
+use super::live::{
+    CHECK_ID, CheckCgroup, adopt_orphans, kill_descendants, kill_group, kill_marked, process_start,
+};
 
 /// Test builds only: when set, the supervisor kills itself with SIGKILL right
 /// after it spawns the command.
@@ -62,6 +99,14 @@ pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
 /// The file in the job dir that holds what a command's build measured, a
 /// [`super::BuildMeasure`] as JSON.
 pub const MEASURE: &str = "measure";
+
+/// A test job's file naming its test slot's checkout. With it, the
+/// supervisor samples the checkout's size and `measure` gives its peak as
+/// `test_disk_mb` (ci-throughput.md section 7, measure 7).
+pub const CHECKOUT: &str = "checkout";
+
+/// How often that checkout is walked, unless `--sample-every-ms` says.
+const DISK_EVERY: Duration = Duration::from_secs(5);
 
 /// The exit code when another supervisor already holds the job dir.
 pub const LOCKED: i32 = 3;
@@ -127,7 +172,14 @@ struct Args {
     /// How often the lease is read: [`LEASE_CHECK`] unless
     /// `--lease-check-ms` says otherwise.
     lease_check: Duration,
+    /// How often a command's memory is sampled: every second unless
+    /// `--sample-every-ms` says otherwise (tests shorten it).
+    sample_every: Option<Duration>,
     merge_stderr: bool,
+    /// A check's: the pid of the runner that started this supervisor. The
+    /// check ends, `lost`, once the supervisor's parent is any other
+    /// process, which includes a runner that ended before this one began.
+    runner: Option<i32>,
     builtin: bool,
     /// A builtin job's `ctl` takes a `send` from the supervisor's own user
     /// too: the worker and the jobs are one user on this host.
@@ -135,6 +187,11 @@ struct Args {
     /// A builtin job's supervisor listens here too, for a worker that
     /// cannot enter the job's directory.
     send_socket: Option<PathBuf>,
+    /// A split check's `check_test`, run once the command passes.
+    then: Option<OsString>,
+    /// With `--then`: a limit on both halves together, besides each
+    /// half's `--timeout-ms`.
+    total: Option<Duration>,
     command: Vec<OsString>,
 }
 
@@ -148,10 +205,14 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
         job_timeout: None,
         lease: None,
         lease_check: LEASE_CHECK,
+        sample_every: None,
         merge_stderr: false,
+        runner: None,
         builtin: false,
         own_uid_sends: false,
         send_socket: None,
+        then: None,
+        total: None,
         command: Vec::new(),
     };
     let mut args = args.iter();
@@ -182,10 +243,27 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
                 let ms = ms.filter(|ms| *ms > 0).ok_or("bad --lease-check-ms")?;
                 parsed.lease_check = Duration::from_millis(ms);
             }
+            Some("--sample-every-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                let ms = ms.filter(|ms| *ms > 0).ok_or("bad --sample-every-ms")?;
+                parsed.sample_every = Some(Duration::from_millis(ms));
+            }
             Some("--merge-stderr") => parsed.merge_stderr = true,
+            Some("--runner") => {
+                let pid = value()?;
+                let pid = pid.to_str().and_then(|pid| pid.parse().ok());
+                parsed.runner = Some(pid.filter(|pid| *pid > 1).ok_or("bad --runner")?);
+            }
             Some("--builtin") => parsed.builtin = true,
             Some("--own-uid-sends") => parsed.own_uid_sends = true,
             Some("--send-socket") => parsed.send_socket = Some(value()?.into()),
+            Some("--total-timeout-ms") => {
+                let ms = value()?;
+                let ms = ms.to_str().and_then(|ms| ms.parse().ok());
+                parsed.total = Some(Duration::from_millis(ms.ok_or("bad --total-timeout-ms")?));
+            }
+            Some("--then") => parsed.then = Some(value()?),
             Some("--") => {
                 parsed.command = args.cloned().collect();
                 break;
@@ -193,8 +271,11 @@ fn parse(args: &[OsString]) -> Result<Args, String> {
             _ => return Err(format!("unknown argument {arg:?}")),
         }
     }
-    if parsed.dir.as_os_str().is_empty() || parsed.command.is_empty() != parsed.builtin {
-        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms>] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--merge-stderr] (-- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
+    if parsed.dir.as_os_str().is_empty()
+        || parsed.command.is_empty() != parsed.builtin
+        || (parsed.builtin && parsed.then.is_some())
+    {
+        return Err("usage: yard supervise --dir <job dir> [--cwd <dir>] [--tmp <dir>] [--test-report <path>] [--timeout-ms <ms> [--total-timeout-ms <ms>]] [--job-timeout-ms <ms>] [--lease <file> [--lease-check-ms <ms>]] [--sample-every-ms <ms>] [--merge-stderr] [--runner <pid>] ([--then <script>] -- <command...> | --builtin [--own-uid-sends] [--send-socket <path>])".into());
     }
     Ok(parsed)
 }
@@ -364,30 +445,34 @@ fn run(args: &Args) -> io::Result<String> {
         true => stdout.try_clone()?,
         false => File::create(args.dir.join("stderr"))?,
     };
-    let mut command = Command::new(&args.command[0]);
-    command
-        .args(&args.command[1..])
-        .stdin(Stdio::null())
-        .stdout(stdout)
-        .stderr(stderr)
-        // Its own process group, so a timeout kills everything it started.
-        .process_group(0);
-    if let Some(cwd) = &args.cwd {
-        command.current_dir(cwd);
-    }
-    let mut child = command.spawn()?;
-    #[cfg(debug_assertions)]
-    if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
-        // SAFETY: kill takes plain integers and touches no memory.
-        unsafe { kill(std::process::id() as i32, 9) };
-    }
     // What the build measured goes in `measure` before `exit` is written
     // (repos.md section 6); a peak only when a sample found the group.
-    let sampler = super::peak_mem::Sampler::watch(child.id());
-    let began = Instant::now();
-    let result = wait_child(args, &mut child);
+    let began = now(args);
+    let overall = args.total.map(|total| began + total);
+    let mut peak = None;
+    let mut disk = None;
+    let mut result = spawn_wait(
+        args,
+        &args.command,
+        &stdout,
+        &stderr,
+        (&mut peak, &mut disk),
+        overall,
+    );
+    if let (Some(then), Ok("0")) = (&args.then, result.as_deref()) {
+        let script = [OsString::from("/bin/sh"), "-c".into(), then.clone()];
+        result = spawn_wait(
+            args,
+            &script,
+            &stdout,
+            &stderr,
+            (&mut peak, &mut disk),
+            overall,
+        );
+    }
     let measure = super::BuildMeasure {
-        peak_mem_mb: sampler.stop(),
+        peak_mem_mb: peak,
+        test_disk_mb: disk,
         run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
         ..Default::default()
     };
@@ -397,14 +482,196 @@ fn run(args: &Args) -> io::Result<String> {
     result
 }
 
-/// Wait for the command `child` to end, applying the timeout and the lease.
-fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String> {
-    if args.timeout.is_none() && args.lease.is_none() {
-        return child.wait().map(ended);
+/// Start `command` with its output on `stdout` and `stderr`, in its own
+/// process group, wait for it, sampling its memory into `peak`, and kill
+/// whatever it left behind.
+fn spawn_wait(
+    args: &Args,
+    command: &[OsString],
+    stdout: &File,
+    stderr: &File,
+    (peak, disk): (&mut Option<u32>, &mut Option<u32>),
+    overall: Option<Instant>,
+) -> io::Result<String> {
+    let mut spawn = Command::new(&command[0]);
+    spawn
+        .args(&command[1..])
+        .stdin(Stdio::null())
+        .stdout(stdout.try_clone()?)
+        .stderr(stderr.try_clone()?)
+        // Its own process group, so a timeout kills everything it started.
+        .process_group(0)
+        // The mark the end of the check finds what it started by, one that
+        // left the group and the session included (t-755).
+        .env(CHECK_ID, &args.dir);
+    if let Some(cwd) = &args.cwd {
+        spawn.current_dir(cwd);
     }
-    let deadline = args.timeout.map(|timeout| Instant::now() + timeout);
+    // A runner that ended before this point has already lost the check.
+    if runner_gone(args) {
+        return Ok(runner_gone_note(args));
+    }
+    // Whatever the check starts and leaves behind stays in this process's
+    // tree, so its end finds it without the environment (t-755).
+    if owns_tree(args) {
+        adopt_orphans();
+    }
+    // Where the host lets a cgroup be made, the check starts inside one, and
+    // its end kills the cgroup's list (D-755-1).
+    let cgroup = CheckCgroup::make(args.dir.as_os_str());
+    if let Some(cgroup) = &cgroup {
+        cgroup.enter(&mut spawn);
+    }
+    let mut child = spawn.spawn()?;
+    #[cfg(debug_assertions)]
+    if std::env::var_os(DIE_AFTER_SPAWN).is_some() {
+        // SAFETY: kill takes plain integers and touches no memory.
+        unsafe { kill(std::process::id() as i32, 9) };
+    }
+    let sampler = match args.sample_every {
+        Some(every) => super::peak_mem::Sampler::watch_every(child.id(), every),
+        None => super::peak_mem::Sampler::watch(child.id()),
+    };
+    // A test job (its dir names the test slot's checkout) also has the
+    // checkout's size sampled, so the peak of what its tests left there at
+    // once counts, not only what is left at the end.
+    let checkout = fs::read_to_string(args.dir.join(CHECKOUT))
+        .ok()
+        .map(|path| PathBuf::from(path.trim()));
+    let disk_sampler = checkout.as_ref().map(|path| {
+        let every = args.sample_every.unwrap_or(DISK_EVERY);
+        super::peak_mem::Sampler::watch_dir_every(path.clone(), every)
+    });
+    let began = Instant::now();
+    let result = wait_child(args, &mut child, overall);
+    let mb = sampler.stop();
+    if let (Some(sampler), Some(path)) = (disk_sampler, &checkout) {
+        let last = u32::try_from(super::peak_mem::dir_kb(path).div_ceil(1024)).unwrap_or(u32::MAX);
+        let mb = sampler.stop().unwrap_or(0).max(last);
+        *disk = Some(disk.map_or(mb, |disk| disk.max(mb)));
+    }
+    if owns_tree(args) {
+        end_all(args, child.id(), began.elapsed(), cgroup.as_ref());
+    }
+    if let Some(mb) = mb {
+        *peak = Some(peak.map_or(mb, |peak| peak.max(mb)));
+    }
+    result
+}
+
+/// Kill everything the command whose group `pgid` leads started, however it
+/// ended: its group, the rest of this session, every descendant of this
+/// process (Linux: [`adopt_orphans`] put them there, whatever they did to
+/// their group, session or environment), and every process of this user
+/// marked with the check's [`CHECK_ID`] (the other hosts). What outlives that
+/// is named in the log, as are orphans of this user that began meanwhile and
+/// whose environment the host hides.
+fn end_all(args: &Args, pgid: u32, ran: Duration, cgroup: Option<&CheckCgroup>) {
+    kill_group(pgid, None);
+    let in_cgroup = cgroup
+        .map(|cgroup| cgroup.kill(END_WAIT))
+        .unwrap_or_default();
+    let marked = kill_marked(args.dir.as_os_str(), END_WAIT, Some(ran));
+    let tree = kill_descendants(END_WAIT);
+    let note = match (marked, tree) {
+        (Ok(mut left), Ok(running)) => {
+            left.running.extend(running);
+            left.running.extend(in_cgroup);
+            left.note()
+        }
+        (Err(error), _) | (_, Err(error)) => Some(format!(
+            "could not look for processes the check started: {error}"
+        )),
+    };
+    if let Some(note) = note {
+        let _ = append(&args.dir.join(log_name(args)), &format!("\nyard: {note}\n"));
+    }
+}
+
+/// The file in the job dir the command's own output goes to last.
+fn log_name(args: &Args) -> &'static str {
+    match args.merge_stderr {
+        true => "stdout",
+        false => "stderr",
+    }
+}
+
+/// Whether the runner this supervisor was started for has ended: its parent
+/// is another process, init or a subreaper when the runner ended first.
+fn runner_gone(args: &Args) -> bool {
+    // SAFETY: getppid takes nothing and touches no memory.
+    args.runner
+        .is_some_and(|runner| unsafe { libc::getppid() } != runner)
+}
+
+/// Record a check stopped for its runner's end, and say how it ended.
+fn runner_gone_note(args: &Args) -> String {
+    let note = "\nyard: the runner stopped, so the check was stopped\n";
+    let _ = append(&args.dir.join(log_name(args)), note);
+    LOST.to_string()
+}
+
+/// How long [`end_all`] keeps killing marked processes.
+const END_WAIT: Duration = Duration::from_secs(2);
+
+/// When a phase that began at `started` is killed: its own `timeout` after
+/// it began, or the combined `overall` deadline when that comes first. The
+/// phase's clock starts over for each half of a split check; `overall`
+/// does not.
+fn phase_deadline(
+    started: Instant,
+    timeout: Option<Duration>,
+    overall: Option<Instant>,
+) -> Option<Instant> {
+    timeout
+        .map(|timeout| started + timeout)
+        .into_iter()
+        .chain(overall)
+        .min()
+}
+
+/// The clock the phase deadlines read: the real one, and in a test that of
+/// `skew(dir)` ahead of it, so a test moves a job's time by hand instead of
+/// sleeping.
+#[cfg(not(test))]
+fn now(_: &Args) -> Instant {
+    Instant::now()
+}
+
+#[cfg(test)]
+fn now(args: &Args) -> Instant {
+    Instant::now() + tests::skew(&args.dir).unwrap_or_default()
+}
+
+/// Whether the check's end may kill every process in this one's tree
+/// ([`end_all`]). A test that drives the clock runs the supervisor inside
+/// the test process, whose tree holds other tests' children: it keeps them.
+#[cfg(not(test))]
+fn owns_tree(_: &Args) -> bool {
+    true
+}
+
+#[cfg(test)]
+fn owns_tree(args: &Args) -> bool {
+    tests::skew(&args.dir).is_none()
+}
+
+/// Wait for the command `child` to end, applying the timeout and the lease.
+/// A check also ends when the runner that started this supervisor does:
+/// its result could not be collected (t-755).
+fn wait_child(
+    args: &Args,
+    child: &mut std::process::Child,
+    overall: Option<Instant>,
+) -> io::Result<String> {
+    let started = now(args);
+    let deadline = phase_deadline(started, args.timeout, overall);
     let mut lease_read = Instant::now();
     loop {
+        if runner_gone(args) {
+            kill_group(child.id(), Some(&mut *child));
+            return Ok(runner_gone_note(args));
+        }
         if let Some(status) = child.try_wait()? {
             return Ok(ended(status));
         }
@@ -423,9 +690,13 @@ fn wait_child(args: &Args, child: &mut std::process::Child) -> io::Result<String
             }
         }
         if let Some(deadline) = deadline
-            && Instant::now() >= deadline
+            && now(args) >= deadline
         {
-            let timeout = args.timeout.unwrap_or_default();
+            // The limit that ended it: the combined one when it came first.
+            let timeout = match (overall, args.total) {
+                (Some(overall), Some(total)) if overall <= deadline => total,
+                _ => args.timeout.unwrap_or_default(),
+            };
             kill_group(child.id(), Some(&mut *child));
             let seconds = timeout.as_secs_f64();
             let log = match args.merge_stderr {
@@ -550,5 +821,234 @@ mod tests {
             .collect();
         assert_eq!(left, ["exit"], "no temp file is left behind");
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    static SKEW: std::sync::Mutex<Vec<(PathBuf, Duration)>> = std::sync::Mutex::new(Vec::new());
+
+    /// How far ahead of the real clock the job in `dir` reads its time.
+    /// `None` for a job whose clock no test drives.
+    pub(super) fn skew(dir: &Path) -> Option<Duration> {
+        let skews = SKEW.lock().unwrap();
+        skews.iter().find(|(at, _)| at == dir).map(|(_, by)| *by)
+    }
+
+    fn advance(dir: &Path, by: Duration) {
+        let mut skews = SKEW.lock().unwrap();
+        match skews.iter_mut().find(|(at, _)| at == dir) {
+            Some((_, now)) => *now += by,
+            None => skews.push((dir.to_path_buf(), by)),
+        }
+    }
+
+    fn wait_for(path: &Path) {
+        for _ in 0..1500 {
+            if path.exists() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        panic!("{} never appeared", path.display());
+    }
+
+    /// A shell script that marks `name`.started, then waits for `name`.go.
+    /// It gives up after 30 s, so a supervisor that never kills it fails the
+    /// test instead of hanging it.
+    fn gated(dir: &Path, name: &str) -> String {
+        let (started, go) = (
+            dir.join(format!("{name}.started")),
+            dir.join(format!("{name}.go")),
+        );
+        format!(
+            "touch '{}'; i=0; while [ ! -e '{}' ] && [ $i -lt 1500 ]; do sleep 0.02; i=$((i+1)); done",
+            started.display(),
+            go.display()
+        )
+    }
+
+    /// Run a split check whose halves each wait to be let go, move its
+    /// clock by `steps` (one step per half, taken once that half has
+    /// started) and let each half go after its step; the test half is left
+    /// waiting unless `release_test`. Returns the result and
+    /// the log.
+    fn run_split(
+        tag: &str,
+        limits: &[&str],
+        steps: [u64; 2],
+        release_test: bool,
+    ) -> (String, String) {
+        let dir = crate::testing::temp_path(tag);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        advance(&dir, Duration::ZERO);
+        let mut argv = vec!["--dir", dir.to_str().unwrap()];
+        argv.extend_from_slice(limits);
+        let (build, test) = (gated(&dir, "build"), gated(&dir, "test"));
+        argv.extend([
+            "--merge-stderr",
+            "--then",
+            &test,
+            "--",
+            "/bin/sh",
+            "-c",
+            &build,
+        ]);
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let result = thread::scope(|scope| {
+            let running = scope.spawn(|| run(&args).unwrap());
+            for (name, step) in ["build", "test"].into_iter().zip(steps) {
+                wait_for(&dir.join(format!("{name}.started")));
+                advance(&dir, Duration::from_millis(step));
+                if name == "build" || release_test {
+                    fs::write(dir.join(format!("{name}.go")), "").unwrap();
+                }
+            }
+            running.join().unwrap()
+        });
+        let log = fs::read_to_string(dir.join("stdout")).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+        (result, log)
+    }
+
+    /// Two halves that each fit the limit, though together they do not, both
+    /// pass: the second half's clock starts when it does. Reusing the
+    /// build's deadline for the test kills it at 3 s of a 2 s limit.
+    #[test]
+    fn each_half_of_a_split_check_has_its_own_timeout() {
+        let (result, log) = run_split("phase-reset", &["--timeout-ms", "2000"], [1500, 1500], true);
+        assert_eq!(result, "0", "{log}");
+    }
+
+    /// Run a split check on the real clock: the build and test commands are
+    /// given as shell text. Returns the result, the log, how long it took and
+    /// the directory (removed by the caller). The clock is registered, so
+    /// the run leaves other tests' processes alone.
+    fn run_timed(
+        tag: &str,
+        limits: &[&str],
+        build: &str,
+        test: &str,
+    ) -> (String, String, Duration, PathBuf) {
+        let dir = crate::testing::temp_path(tag);
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        advance(&dir, Duration::ZERO);
+        let mut argv = vec!["--dir", dir.to_str().unwrap()];
+        argv.extend_from_slice(limits);
+        argv.extend([
+            "--merge-stderr",
+            "--then",
+            test,
+            "--",
+            "/bin/sh",
+            "-c",
+            build,
+        ]);
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let began = Instant::now();
+        let result = run(&args).unwrap();
+        let took = began.elapsed();
+        let log = fs::read_to_string(dir.join("stdout")).unwrap();
+        (result, log, took, dir)
+    }
+
+    /// A job dir naming a checkout gets that checkout's peak size in its
+    /// `measure`, not its size at the end: the command fills 5 MB there,
+    /// holds it until the sampler has read the checkout twice since it was
+    /// filled (the first read may have begun before) and removes it before it
+    /// exits.
+    #[test]
+    fn a_test_jobs_measure_gives_its_checkouts_peak_size() {
+        let dir = crate::testing::temp_path("disk-peak");
+        let _ = fs::remove_dir_all(&dir);
+        let checkout = dir.join("test-1");
+        fs::create_dir_all(&checkout).unwrap();
+        fs::write(dir.join(CHECKOUT), checkout.to_str().unwrap()).unwrap();
+        advance(&dir, Duration::ZERO);
+        let script = format!(
+            "dd if=/dev/zero of='{0}/scratch' bs=1048576 count=5 2>/dev/null; \
+             touch '{1}/filled'; while [ ! -e '{1}/seen' ]; do sleep 0.01; done; rm '{0}/scratch'",
+            checkout.display(),
+            dir.display()
+        );
+        let argv = [
+            "--dir",
+            dir.to_str().unwrap(),
+            "--sample-every-ms",
+            "50",
+            "--",
+            "/bin/sh",
+            "-c",
+            &script,
+        ];
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let watcher = {
+            let (dir, checkout) = (dir.clone(), checkout.clone());
+            std::thread::spawn(move || {
+                let reads = || super::super::peak_mem::probed::reads(&checkout);
+                while !dir.join("filled").exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let filled = reads();
+                while reads() < filled + 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                fs::write(dir.join("seen"), "").unwrap();
+            })
+        };
+        assert_eq!(run(&args).unwrap(), "0");
+        watcher.join().unwrap();
+        assert_eq!(super::super::peak_mem::dir_kb(&checkout), 0);
+        let measure: super::super::BuildMeasure =
+            serde_json::from_str(&fs::read_to_string(dir.join(MEASURE)).unwrap()).unwrap();
+        assert_eq!(measure.test_disk_mb, Some(5));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `--total-timeout-ms` runs across the boundary: the build takes 0.9 s of
+    /// 1.5 s, the test starts (it writes a marker) and is killed at 1.5 s in
+    /// all. A total that started over for the test would end it at 2.4 s,
+    /// past the 2.25 s bound.
+    #[test]
+    fn the_total_limit_of_a_split_check_runs_across_both_halves() {
+        let limits = ["--timeout-ms", "600000", "--total-timeout-ms", "1500"];
+        let marker = crate::testing::temp_path("total-marker");
+        let test = format!("touch '{}'; sleep 30", marker.display());
+        let (result, log, took, dir) = run_timed("total-limit", &limits, "sleep 0.9", &test);
+        let started = marker.exists();
+        let _ = fs::remove_file(&marker);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(started, "the test half never started: {log}");
+        assert_eq!(result, "timeout", "{log}");
+        assert!(log.contains("timed out"), "{log}");
+        assert!(took < Duration::from_millis(2250), "ran {took:?}: {log}");
+    }
+
+    /// Each half sleeps 0.4 s under a 0.6 s limit of its own; together they
+    /// run 0.8 s. Reusing the build's deadline for the test would kill it.
+    #[test]
+    fn a_split_check_whose_halves_each_fit_but_together_do_not_passes() {
+        let limits = ["--timeout-ms", "600"];
+        let (result, log, _, dir) = run_timed("phase-sleeps", &limits, "sleep 0.4", "sleep 0.4");
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(result, "0", "{log}");
+    }
+
+    /// Each half's deadline counts from its own start, and the combined one
+    /// caps both; no clock is read, the instants are given.
+    #[test]
+    fn a_phases_deadline_starts_over_and_the_combined_one_caps_it() {
+        let zero = Instant::now();
+        let at = |ms| zero + Duration::from_millis(ms);
+        let limit = Some(Duration::from_secs(2));
+        // The test half starts 1.2 s in: it has until 3.2 s, not 2 s.
+        assert_eq!(phase_deadline(at(0), limit, None), Some(at(2000)));
+        assert_eq!(phase_deadline(at(1200), limit, None), Some(at(3200)));
+        // A combined deadline at 2.5 s caps the second half.
+        assert_eq!(
+            phase_deadline(at(1200), limit, Some(at(2500))),
+            Some(at(2500))
+        );
+        assert_eq!(phase_deadline(at(0), limit, Some(at(2500))), Some(at(2000)));
+        assert_eq!(phase_deadline(at(0), None, None), None);
     }
 }

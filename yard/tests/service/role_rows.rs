@@ -83,16 +83,16 @@ fn a_stop_by_admin_or_a_role_reports_to_flywheel_with_a_built_headline() {
             .read_posts(&PostFilter {
                 addressee: "flywheel",
                 after: 0,
-                kind: Some(PostKind::Report),
+                kind: Some(PostKind::Post),
                 open_questions: false,
             })
             .unwrap()
             .into_iter()
-            .filter(|post| post.ticket == Some(ticket))
+            .filter(|post| post.ticket == Some(ticket) && post.addressee == "flywheel")
             .collect();
         assert_eq!(reports.len(), 1, "{command} by {actor}: {reports:?}");
         assert_eq!(reports[0].sender, actor);
-        let headline = reports[0].headline.as_deref().unwrap();
+        let headline = reports[0].headline();
         let reason = headline
             .strip_prefix(&format!("{id} was stopped by {actor}: "))
             .and_then(|rest| rest.strip_suffix('…'))
@@ -126,7 +126,7 @@ fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
     let db = rusqlite::Connection::open(&world.config().database).unwrap();
     db.execute_batch(
         "CREATE TRIGGER no_flywheel_post BEFORE INSERT ON posts
-         WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'report'
+         WHEN NEW.addressee = 'flywheel' AND NEW.kind = 'post'
          BEGIN SELECT RAISE(ABORT, 'database is busy'); END;",
     )
     .unwrap();
@@ -184,10 +184,14 @@ fn a_stop_whose_report_cannot_be_posted_warns_and_still_succeeds() {
         .read_posts(&PostFilter {
             addressee: "flywheel",
             after: 0,
-            kind: Some(PostKind::Report),
+            kind: Some(PostKind::Post),
             open_questions: false,
         })
-        .unwrap();
+        .unwrap()
+        .into_iter()
+        // The presses to `all` are `post`s too.
+        .filter(|post| post.addressee == "flywheel")
+        .collect::<Vec<_>>();
     assert!(reports.is_empty(), "{reports:?}");
 }
 
@@ -237,7 +241,7 @@ fn a_role_stops_a_lane_and_restarts_workers_and_a_lane_may_not() {
         .posts_since(Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| post.kind == yard::store::PostKind::Action)
+        .filter(|post| post.kind == yard::store::PostKind::Post)
         .map(|post| (post.sender, post.body))
         .collect();
     assert_eq!(
@@ -330,7 +334,7 @@ fn a_roles_own_token_picks_a_post_up_and_a_read_for_it_by_another_caller_does_no
     let posted = as_role(
         "surveyor",
         &[
-            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "hi",
+            "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "hi",
         ],
     );
     let Response::Ok(posted) = posted else {
@@ -379,7 +383,7 @@ fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
     let as_lane = |args: &[&str]| ask_as(&world, args, own() + 3, Some(&lane));
     let post = |from: &str| {
         [
-            "post", "--from", from, "--to", "flywheel", "--kind", "note", "--text", "hi",
+            "post", "--from", from, "--to", "flywheel", "--kind", "post", "--text", "hi",
         ]
         .map(String::from)
     };
@@ -391,8 +395,8 @@ fn the_rows_the_later_designs_added_hold_by_the_callers_token() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let root = ok("surveyor", &args).value["id"].as_i64().unwrap();
     let root = root.to_string();
-    let error = refusal(as_lane(&["close", &root, "--by", "lane:t-1"]));
-    assert!(error.contains("close a thread"), "{error}");
+    let error = refusal(as_lane(&["resolve", &root, "--by", "lane:t-1"]));
+    assert!(error.contains("resolve a thread"), "{error}");
     match as_lane(&["read", "--for", "flywheel"]) {
         Response::Ok(read) => assert!(read.text.contains("hi"), "{}", read.text),
         Response::Error(error) => panic!("a lane reads: {error}"),
@@ -615,4 +619,23 @@ fn completing_a_role_rotation_records_the_bare_role_name() {
         .find(|(_, action, _)| action == "token.revoke")
         .unwrap();
     assert_eq!(revoke.0, "coordinator");
+}
+
+/// console-api.md, The board, "Who may post": a lane's post is refused
+/// whatever `enforce`, and writes nothing.
+#[test]
+fn a_lane_token_is_refused_a_post_under_enforce_off() {
+    let world = enforcing("off-lane-post", "off");
+    let a = world.ticket("a", TicketKind::Task);
+    let lane = lane_token(&world, a);
+    let error = refusal(ask_as(
+        &world,
+        &[
+            "post", "--from", "lane:t-1", "--to", "flywheel", "--kind", "post", "--text", "hi",
+        ],
+        own() + 3,
+        Some(&lane),
+    ));
+    assert!(error.contains("may not post"), "{error}");
+    assert!(world.store.posts_since(Timestamp(0)).unwrap().is_empty());
 }

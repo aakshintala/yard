@@ -21,14 +21,21 @@ pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
     let mut items: Vec<(Timestamp, Value)> = Vec::new();
     for row in store.events_since(today)? {
         let kind = match row.name.as_str() {
-            "merge.done" => "merge",
+            "merge.done" | SAVE_UNUSED => "merge",
             "parked" | UNPARKED | SPEND_STOPPED => "park",
-            "push.done" | "wait_ci.done" | "wait_ci.rerun" if all => "ci",
+            HOLD_PASSED => "main",
+            "push.done" | "wait_ci.done" | "wait_ci.rerun" | "ci_fix.sent" if all => "ci",
             _ => continue,
         };
         let ticket = ticket(store, &mut tickets, row.ticket)?;
         let event = Event::from_row(&row).unwrap_or(Event::Unknown);
-        let text = event_text(&row.name, &event, ticket);
+        let mut text = event_text(&row.name, &event, ticket);
+        if row.name == UNPARKED {
+            text += &unpark_detail(&row.payload);
+        }
+        if row.name == HOLD_PASSED {
+            text = hold_passed_text(row.ticket, &row.payload);
+        }
         items.push((row.at, yardd(row.at, kind, Some(row.ticket), &text)));
     }
     for change in store.main_changes_since(today)? {
@@ -40,17 +47,14 @@ pub fn list(store: &Store, all: bool) -> Result<Value, StoreError> {
         items.push((change.at, yardd(change.at, "main", None, &text)));
     }
     for post in store.posts_since(today)? {
-        if post.kind == PostKind::Action {
+        if store.is_press(&post)? {
             let text = action_text(&post);
             items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
         } else if post.sender == OWNER {
             if let Some(text) = owner_text(&post) {
                 items.push((post.at, yardd(post.at, "button", post.ticket, &text)));
             }
-        } else if matches!(
-            post.kind,
-            PostKind::Decision | PostKind::Alert | PostKind::Report
-        ) {
+        } else if matches!(post.kind, PostKind::Decision | PostKind::Alert) {
             items.push((post.at, role_row(store, &post)?));
         }
     }
@@ -82,10 +86,55 @@ fn yardd(at: Timestamp, kind: &str, ticket: Option<TicketId>, text: &str) -> Val
     })
 }
 
+/// A marked fix that went through a red main's or release run's hold, with
+/// who marked it and why (order.md section 4): Activity is its report.
+fn hold_passed_text(id: TicketId, payload: &Value) -> String {
+    let event = match payload["step"].as_str() {
+        Some("merge") => "merged",
+        _ => "started",
+    };
+    let hold = match payload["cause"].as_str() {
+        Some(crate::store::HOLD_RELEASE) => "the release run is red",
+        _ => "main is red",
+    };
+    let by = payload["by"].as_str().unwrap_or("unknown");
+    let why = payload["why"].as_str().unwrap_or("");
+    format!("{id} {event} while {hold}, as its fix (marked by {by}: {why})")
+}
+
+/// A save on the ticket's branch no job laid over, found as the branch is
+/// deleted (parks.md section 3): Activity is its report, never a post.
+const SAVE_UNUSED: &str = "after_merge.save_unused";
+
+/// A commit's first seven characters (console-api.md, the evidence).
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha)
+}
+
+/// The record of a marked fix passing a hold.
+const HOLD_PASSED: &str = "main.hold_passed";
+
+/// What an unpark records beyond who did it (console-api.md, "A stop's
+/// notice"): the sha of a held workflow commit pushed by hand
+/// (identities.md section 5), and `yard unpark --why`.
+fn unpark_detail(payload: &Value) -> String {
+    let mut text = String::new();
+    if let Some(sha) = payload["pushed"].as_str() {
+        text += &format!(", {} pushed by hand", short(sha));
+    }
+    if let Some(why) = payload["why"].as_str() {
+        text += &format!(": {why}");
+    }
+    text
+}
+
 /// One line for a ticket event the activity shows.
 fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
     let (id, repo) = (ticket.id, repo_name(&ticket.repo));
     match (name, event) {
+        (_, Event::SaveUnused { commit }) => {
+            format!("{id} saved work {} was not used ({repo})", short(&commit.0))
+        }
         (_, Event::Merged { pr, .. }) => format!("{id} merged, PR #{} ({repo})", pr.0),
         (_, Event::Parked(report)) => {
             format!("{id} parked: {} ({repo})", park_reason(report.reason))
@@ -94,6 +143,7 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
         (_, Event::Pushed { .. }) => format!("{id} pushed; CI starts ({repo})"),
         (_, Event::CiPassed { .. }) => format!("{id} CI green ({repo})"),
         (_, Event::RerunRequested { .. }) => format!("{id} CI failed: rerun asked ({repo})"),
+        (_, Event::CiFixSent { .. }) => format!("{id} CI failed again: fix round sent ({repo})"),
         (SPEND_STOPPED, _) => format!("{id} stopped by the spend brake ({repo})"),
         (UNPARKED, _) => format!("{id} unparked"),
         (name, _) => format!("{id} {name} ({repo})"),
@@ -101,14 +151,14 @@ fn event_text(name: &str, event: &Event, ticket: &Ticket) -> String {
 }
 
 /// The line for one of the owner's own writes, or `None` for a kind the
-/// owner's buttons do not write.
+/// owner's buttons do not write. A reply goes to the thread's
+/// subscribers, so it names no one.
 fn owner_text(post: &Post) -> Option<String> {
     let to = &post.addressee;
     Some(match post.kind {
-        PostKind::Reply => format!("You replied to {to}"),
+        PostKind::Post if post.topic.is_some() => "You replied in a thread".to_string(),
+        PostKind::Post => format!("You left a note for {to}"),
         PostKind::Answer => format!("You answered {to}'s question"),
-        PostKind::Closed => format!("You closed a topic with {to}"),
-        PostKind::Note => format!("You left a note for {to}"),
         _ => return None,
     })
 }
@@ -195,5 +245,13 @@ mod tests {
             [(TicketId(56), 2), (TicketId(7), 10)]
         );
         assert!(decision_names("no decision here").is_empty());
+    }
+
+    #[test]
+    fn a_hand_push_shows_seven_characters_of_its_sha() {
+        let detail = unpark_detail(
+            &serde_json::json!({"pushed": "0123456789abcdef0123456789abcdef01234567", "why": "by hand"}),
+        );
+        assert_eq!(detail, ", 0123456 pushed by hand: by hand");
     }
 }

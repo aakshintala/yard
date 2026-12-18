@@ -2,6 +2,9 @@
 //! a verify that gave a code defect the cause `environment` parks its ticket
 //! for the coordinator, and an unpark alone parks it again while the cause
 //! stands (review-rounds.md, section 1d).
+//!
+//! Edit it for: Which causes a role may set, and when the correction lifts a
+//! park.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -142,6 +145,8 @@ impl Store {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }
             .to_row()?;
             self.append_event(ticket, &name, &payload)?;

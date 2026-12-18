@@ -77,11 +77,6 @@ pub struct Console {
     /// Days a sign-in lasts before the owner signs in again.
     #[serde(default = "session_days")]
     pub session_days: u32,
-    /// Days with no post after which `yardd` closes a topic the owner
-    /// started, or its own alert to the owner, that holds no unanswered
-    /// question. 0, the default, is off.
-    #[serde(default = "idle_close_days")]
-    pub idle_close_days: u32,
     /// Whether a keep-list answer, `pause`, `resume` and each action button
     /// need a fresh passkey assertion (identities.md section 4). Off, they
     /// run on the session and a one-use challenge.
@@ -107,10 +102,6 @@ pub struct Console {
     /// the rest opens in place. At least 20.
     #[serde(default = "workflow_diff_max_lines")]
     pub workflow_diff_max_lines: usize,
-    /// Under this percent left, System names the subscription that runs out
-    /// first (console-api.md Amendment 13). 1 to 100; default 20.
-    #[serde(default = "quota_warn_pct")]
-    pub quota_warn_pct: u32,
     /// Minutes a post a role owes on may wait before System calls the role
     /// silent (console-api.md Amendment 23, "A silent role"). 10 to 1440;
     /// default 120.
@@ -331,13 +322,6 @@ fn workflow_diff_max_lines() -> usize {
     DEFAULT_WORKFLOW_DIFF_MAX_LINES
 }
 
-/// `[console] quota_warn_pct` when none is given.
-pub const DEFAULT_QUOTA_WARN_PCT: u32 = 20;
-
-fn quota_warn_pct() -> u32 {
-    DEFAULT_QUOTA_WARN_PCT
-}
-
 /// `[console] silent_minutes` when none is given.
 pub const DEFAULT_SILENT_MINUTES: u32 = 120;
 
@@ -357,12 +341,6 @@ pub const DEFAULT_TRIAGE: &str = "surveyor";
 
 fn triage() -> String {
     DEFAULT_TRIAGE.to_string()
-}
-
-/// Off: Done closes a thread, so nothing is closed for being idle
-/// (console-api.md, Amendment 2026-12-06 (10)).
-pub(super) fn idle_close_days() -> u32 {
-    0
 }
 
 fn session_days() -> u32 {
@@ -530,10 +508,13 @@ fn default_lane_wait_move_secs() -> u64 {
     1800
 }
 
+/// The bound on `[service] lane_wait_move_secs`, besides 0.
+pub const LANE_WAIT_MOVE_SECS: std::ops::RangeInclusive<u64> = 300..=86_400;
+
 fn off_or_lane_wait<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
     use serde::de::Error;
     match u64::deserialize(deserializer)? {
-        secs if secs == 0 || (300..=86_400).contains(&secs) => Ok(secs),
+        secs if secs == 0 || LANE_WAIT_MOVE_SECS.contains(&secs) => Ok(secs),
         secs => Err(D::Error::custom(format!(
             "lane_wait_move_secs is 0 (off) or 300 to 86400; it is {secs}"
         ))),

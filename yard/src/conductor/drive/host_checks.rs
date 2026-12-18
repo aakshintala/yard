@@ -1,0 +1,368 @@
+//! The repo's `host_checks`: a check that runs on a named host before the
+//! merge, for a head whose diff with main touches its paths (repos.md
+//! section 2, t-917).
+
+use super::*;
+use crate::config::HostCheck;
+
+/// The lines of a failed host check's output its park's `seen` carries.
+const HOST_CHECK_SEEN_LINES: usize = 20;
+
+/// The hosts a pass reaches besides its own, for a host check.
+pub trait OtherHosts {
+    /// Call `run` once with `host`'s git and job runner. A check job the
+    /// runner starts takes a build slot on `host`, ahead of builds, and a
+    /// wait for one is noted as a wait on the host check `check`. An error,
+    /// with `run` not called, when `host` is not in the fleet or its worker
+    /// does not answer.
+    fn on_host(
+        &self,
+        host: &str,
+        check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError>;
+}
+
+impl Conductor<'_> {
+    /// Run each of the repo's host checks the pushed head's diff with main
+    /// calls for, and that has no receipt for the head and its base, on
+    /// its host. `Ok` once every one due has passed. A failure reads as a
+    /// failed local check: `check.failed` is recorded and the ticket is
+    /// marked for the check's host as a diagnosis marks it (t-823), so the
+    /// fix round runs where the failure reproduces; a host that cannot be
+    /// marked parks `ci_failed`. A host out of the fleet or whose worker
+    /// does not answer parks `environment`; a wait for its build slot is a
+    /// wait.
+    pub(super) fn host_checks(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        facts: &Facts,
+        step: Step,
+    ) -> Result<(), Halt> {
+        let host_checks = self.settings().host_checks();
+        if host_checks.is_empty() {
+            return Ok(());
+        }
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let pushed = need(&facts.pushed, "a pushed commit")?;
+        // The pushed head's own diff, not the worktree's: the worktree may
+        // have moved off what was pushed, and the check judges the push.
+        let changed = self.git.pushed_paths(worktree, &pushed.0)?;
+        let due: Vec<&HostCheck> = host_checks
+            .iter()
+            .filter(|check| check.applies(&self.host, &changed))
+            .collect();
+        if due.is_empty() {
+            return Ok(());
+        }
+        let base = self.git.merge_base(worktree, pushed)?;
+        let tree = self.git.tree(worktree, pushed)?;
+        for check in due {
+            let key = host_check_receipt(&ticket.repo, check, &tree, pushed, base.as_ref());
+            // Keyed on the head and base themselves, so no window applies.
+            if self.store.receipt(&key, Duration::MAX)?.is_some() {
+                continue;
+            }
+            let Some(others) = self.others else {
+                return Err(Halt::Error(ConductorError::NeedsYardd {
+                    ticket: ticket.id,
+                    step,
+                }));
+            };
+            let mut ran = None;
+            let reached = others.on_host(&check.host, &check.name, &mut |git, jobs| {
+                let there = Conductor {
+                    store: self.store,
+                    github: self.github,
+                    jobs,
+                    git,
+                    holder: self.holder.clone(),
+                    host: check.host.clone(),
+                    passes: self.passes.clone(),
+                    repo: self.repo.clone(),
+                    config: self.settings().config(),
+                    fresh: None,
+                    hosts: None,
+                    others: None,
+                };
+                ran = Some(there.host_check_there(ticket, run, step, check, pushed));
+            });
+            let ran = match reached {
+                Ok(()) => ran.unwrap_or(Ok(None)),
+                Err(error) => Err(Halt::Error(error.into())),
+            };
+            match ran {
+                Ok(Some(Ran::Passed(job))) => self.store.write_receipt(&key, job)?,
+                Ok(Some(Ran::Failed { job, result })) => {
+                    return Err(self.host_check_failed(ticket, step, check, pushed, job, result)?);
+                }
+                Ok(None) => {
+                    return Err(unreachable(
+                        step,
+                        check,
+                        "it gave no checkout of the head".into(),
+                    ));
+                }
+                Err(Halt::Error(ConductorError::Port(PortError::HostDown { .. }))) => {
+                    return Err(unreachable(
+                        step,
+                        check,
+                        "its worker does not answer, or it is not in the fleet".into(),
+                    ));
+                }
+                Err(Halt::Error(ConductorError::Port(PortError::RateLimited {
+                    message, ..
+                }))) => {
+                    return Err(Halt::Wait(
+                        step,
+                        Wait::HostCheck {
+                            check: check.name.clone(),
+                            host: check.host.clone(),
+                            detail: message,
+                        },
+                    ));
+                }
+                Err(halt) => return Err(halt),
+            }
+        }
+        Ok(())
+    }
+
+    /// On the check's host, as a conductor with its git and job runner:
+    /// check out the pushed head in a scratch checkout there, apart from the
+    /// ticket's own worktree, so work an earlier job left on the host is
+    /// neither used nor changed, and run the check. `None` when the host
+    /// does not hold the head.
+    fn host_check_there(
+        &self,
+        ticket: &Ticket,
+        run: RunId,
+        step: Step,
+        check: &HostCheck,
+        pushed: &CommitSha,
+    ) -> Result<Option<Ran>, Halt> {
+        // A check of this head still running there is adopted, not given a
+        // new checkout: putting the tree at the commit again would clean out
+        // files the live check is using (the adoption never reads the path).
+        let unfinished = self
+            .store
+            .unfinished_job(ticket.id, JobKind::Check)?
+            .filter(|job| job.handle.is_some());
+        // One of another head is stopped before the tree is put at the new
+        // one: its files are under that job until it ends.
+        if let Some(job) = unfinished
+            .as_ref()
+            .filter(|job| job.commit.as_ref() != Some(pushed))
+        {
+            self.jobs.stop(&job.key)?;
+            let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
+            let log = format!("discarded: started on {started}, not {}", pushed.0);
+            self.finish_stopped(job.id, &job.key, &log)?;
+        }
+        let running = unfinished.is_some_and(|job| job.commit.as_ref() == Some(pushed));
+        let worktree = match running {
+            true => Worktree {
+                path: PathBuf::new(),
+                branch: String::new(),
+            },
+            false => {
+                let Some(worktree) = self.git.scratch_checkout(&ticket.repo, ticket.id, pushed)?
+                else {
+                    return Ok(None);
+                };
+                worktree
+            }
+        };
+        let spec = JobSpec {
+            models: None,
+            quota: Default::default(),
+            not_harness: Vec::new(),
+            head: None,
+            token: None,
+            ticket: ticket.id,
+            ticket_kind: ticket.kind,
+            kind: JobKind::Check,
+            worktree: worktree.path.clone(),
+            brief: String::new(),
+            revision: ticket.revision,
+            findings: Vec::new(),
+            authors: Vec::new(),
+            builder: None,
+            tier: self.tier(ticket.id, step)?,
+            repair: None,
+            conflict: None,
+            merge_review: None,
+            activation: None,
+            docs: String::new(),
+            builds: None,
+            slot: None,
+            command: Some(crate::ports::job_runner::CheckCommand::new(&check.command)),
+            lane: Default::default(),
+            token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
+        };
+        let (job, state, result, _) = self.run_job(step, run, &spec, Some(pushed), false)?;
+        // The job's end is written with the pass's next fenced write, and a
+        // pass that waits on CI writes none: left open, the next pass would
+        // adopt this job for a new base. A check is judged on its result.
+        self.store
+            .finish_job_using(job, state, &result.log, None, &Default::default())?;
+        if state != JobState::Failed {
+            return Ok(Some(Ran::Passed(job)));
+        }
+        Ok(Some(Ran::Failed {
+            job,
+            result: Box::new(result),
+        }))
+    }
+
+    /// A host check that ended failed on `pushed`. One that did not run to
+    /// a result parks `job_failed`. A failure reads as a failed local check:
+    /// `check.failed` is recorded with the ticket marked for the check's
+    /// host in one write, so the job that made the head runs again there,
+    /// where it reproduces, and the next pass takes the check's own local
+    /// run on that host as the proof. A host the ticket cannot be marked
+    /// for, or a head no job made, parks `ci_failed` with the last 20 lines
+    /// of the output.
+    fn host_check_failed(
+        &self,
+        ticket: &Ticket,
+        step: Step,
+        check: &HostCheck,
+        pushed: &CommitSha,
+        job: JobId,
+        result: Box<JobResult>,
+    ) -> Result<Halt, Halt> {
+        let exit = match &result.output {
+            JobOutput::Check { exit, .. } => exit.as_str(),
+            _ => "",
+        };
+        let short = &pushed.0[..pushed.0.len().min(7)];
+        let name = &check.name;
+        let host = &check.host;
+        if !matches!(
+            CheckEnd::of(exit),
+            CheckEnd::Passed | CheckEnd::Failed | CheckEnd::TimedOut
+        ) {
+            let exit = match exit {
+                "" => "no exit recorded",
+                exit => exit,
+            };
+            return Ok(Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::JobFailed,
+                seen: format!(
+                    "the host check {name} on {host} did not run to a result on {short}: {exit}"
+                ),
+                logs: vec![result.log],
+            }));
+        }
+        let output = last_lines(&read_report(&result.log), HOST_CHECK_SEEN_LINES);
+        let seen = format!("the host check {name} failed on {host} on {short}:\n{output}");
+        let park = |seen: String, log: String| {
+            Halt::Park(ParkReport {
+                step,
+                reason: ParkReason::CiFailed,
+                seen,
+                logs: vec![log],
+            })
+        };
+        let (tests, running) = failure_of(&result.output);
+        let failed = Event::CheckFailed {
+            job,
+            commit: pushed.clone(),
+            tests,
+            running,
+            log: result.log.clone(),
+        };
+        let names = format!("the host check {name} failed on {host}");
+        match self.mark_placed(ticket, host, &names, |refusal| {
+            refusal.is_none().then(|| failed.clone())
+        }) {
+            Err(halt) => Err(halt),
+            Ok(None) => Ok(Halt::Wait(step, Wait::Marked(host.clone()))),
+            Ok(Some(refusal)) => Ok(park(format!("{seen}\n{refusal}"), result.log)),
+        }
+    }
+}
+
+/// What a host check did on its host.
+enum Ran {
+    /// It passed: the check job.
+    Passed(JobId),
+    /// It ended failed: the job and its result.
+    Failed { job: JobId, result: Box<JobResult> },
+}
+
+/// The park for a host check whose host cannot run it now: `environment`,
+/// for the coordinator, naming the host and the check. Unpark runs it
+/// again.
+fn unreachable(step: Step, check: &HostCheck, why: String) -> Halt {
+    Halt::Park(ParkReport {
+        step,
+        reason: ParkReason::Environment,
+        seen: format!(
+            "the host check {} cannot run on {}: {why}",
+            check.name, check.host
+        ),
+        logs: Vec::new(),
+    })
+}
+
+/// The receipt of `check` passed on `head` over `base`: on the head's tree,
+/// the check's name and command, and the head and base themselves, on the
+/// check's host (pipeline.md section 5).
+fn host_check_receipt(
+    repo: &str,
+    check: &HostCheck,
+    tree: &str,
+    head: &CommitSha,
+    base: Option<&CommitSha>,
+) -> ReceiptKey {
+    let parts = [
+        "host_check".to_string(),
+        check.name.clone(),
+        check.command.clone(),
+        format!("head={}", head.0),
+        format!(
+            "base={}",
+            base.map(|base| base.0.as_str()).unwrap_or_default()
+        ),
+    ];
+    ReceiptKey {
+        repo: repo.to_string(),
+        tree: tree.to_string(),
+        command_hash: command_hash(&parts),
+        tools: String::new(),
+        host: check.host.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check() -> HostCheck {
+        HostCheck {
+            name: "macos".into(),
+            host: "mac".into(),
+            paths: Vec::new(),
+            command: "cargo test".into(),
+        }
+    }
+
+    /// The receipt is keyed on the head and on the base, so a new head or a
+    /// new base is checked again.
+    #[test]
+    fn the_receipt_key_changes_with_the_head_and_the_base() {
+        let (h1, h2) = (CommitSha("h1".into()), CommitSha("h2".into()));
+        let (b1, b2) = (CommitSha("b1".into()), CommitSha("b2".into()));
+        let key = |head, base| host_check_receipt("r", &check(), "t", head, Some(base));
+        let same = key(&h1, &b1);
+        assert_eq!(same, key(&h1, &b1));
+        assert_ne!(same, key(&h2, &b1));
+        assert_ne!(same, key(&h1, &b2));
+    }
+}

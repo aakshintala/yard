@@ -316,7 +316,7 @@ impl Card {
     }
 }
 
-fn key_line(key: &str) -> String {
+pub(super) fn key_line(key: &str) -> String {
     format!("card: {key}")
 }
 
@@ -366,8 +366,7 @@ impl Store {
                 body: body.clone(),
             },
             &[],
-            &[],
-            Some(&card.first),
+            &card.first,
         )?;
         let post = self.set_detail(post, Some(card.stored_detail()))?;
         if let Some(tx) = tx {
@@ -474,7 +473,7 @@ impl Store {
         let Some(root) = self.open_card_or_legacy(key, legacy)? else {
             return Ok(None);
         };
-        let closed = self.close_topic(root, super::commitments::YARDD, Some(text))?;
+        let closed = self.resolve_topic(root, super::commitments::YARDD, Some(text))?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -540,7 +539,7 @@ impl Store {
             if keep.is_some_and(|head| red_check_of(&key, ticket, head)) {
                 continue;
             }
-            self.close_topic(root, super::commitments::YARDD, Some(why))?;
+            self.resolve_topic(root, super::commitments::YARDD, Some(why))?;
         }
         Ok(())
     }
@@ -1172,7 +1171,7 @@ mod tests {
     #[test]
     fn a_host_card_names_why_its_worker_was_refused() {
         let since = Timestamp(NOW.0 - 2 * HOUR);
-        let why = "worker build a speaks protocol 0; yardd b needs 1: upgrade the worker";
+        let why = "worker build a (0.1.0+a) is not yardd's b (0.1.0+b): upgrade the worker";
         let card = host_refused(
             host_card("lane-host", false, since, NOW, 3, "switchyard"),
             why,

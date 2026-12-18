@@ -271,6 +271,23 @@ impl GitHub for HoldMerges<'_> {
         self.github.past_reruns(repo, commit)
     }
 
+    fn failed_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<crate::ports::github::FailedRuns, PortError> {
+        self.github.failed_runs(repo, commit)
+    }
+
+    fn rerun_failed_jobs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[crate::ports::github::RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        self.github.rerun_failed_jobs(repo, commit, runs)
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.github.failed_logs(repo, commit)
     }
@@ -350,6 +367,26 @@ impl GitHub for HoldMerges<'_> {
         self.github.merged_pr(repo, commit, pr)
     }
 
+    fn active_runs(&self, repo: &str) -> Result<Vec<crate::ports::github::ActiveRun>, PortError> {
+        self.github.active_runs(repo)
+    }
+
+    fn cancel_run(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<crate::ports::github::RunAttempt, PortError> {
+        self.github.cancel_run(repo, run)
+    }
+
+    fn rerun_run(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+    ) -> Result<(), PortError> {
+        self.github.rerun_run(repo, run)
+    }
+
     fn pending_runs(&self, repo: &str, reference: &str) -> Result<Vec<Check>, PortError> {
         self.github.pending_runs(repo, reference)
     }
@@ -369,6 +406,66 @@ impl GitHub for HoldMerges<'_> {
         run: crate::ports::github::RunAttempt,
     ) -> Result<Vec<crate::ports::github::RunJob>, PortError> {
         self.github.run_jobs(repo, run)
+    }
+
+    fn commit_runs(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<Vec<crate::ports::github::CommitRun>, PortError> {
+        self.github.commit_runs(repo, commit)
+    }
+
+    fn open_prs(
+        &self,
+        repo: &str,
+        base: &str,
+    ) -> Result<Vec<crate::ports::github::OpenPull>, PortError> {
+        self.github.open_prs(repo, base)
+    }
+
+    fn run_artifact(
+        &self,
+        repo: &str,
+        run: crate::ports::github::RunAttempt,
+        name: &str,
+    ) -> Result<Option<crate::ports::github::ArtifactFiles>, PortError> {
+        self.github.run_artifact(repo, run, name)
+    }
+
+    fn post_ci_status(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        state: &str,
+        description: &str,
+    ) -> Result<(), PortError> {
+        self.github.post_ci_status(repo, commit, state, description)
+    }
+
+    fn base_commits(&self, repo: &str, n: usize) -> Result<Vec<CommitSha>, PortError> {
+        self.github.base_commits(repo, n)
+    }
+
+    fn commit_ci(
+        &self,
+        repo: &str,
+        commit: &str,
+    ) -> Result<crate::ports::github::CommitCi, PortError> {
+        self.github.commit_ci(repo, commit)
+    }
+
+    fn commit_main_state(
+        &self,
+        repo: &str,
+        commit: &str,
+        counted: &[String],
+    ) -> Result<BaseCi, PortError> {
+        self.github.commit_main_state(repo, commit, counted)
+    }
+
+    fn commit_failed(&self, repo: &str, commit: &str) -> Result<Vec<Check>, PortError> {
+        self.github.commit_failed(repo, commit)
     }
 
     fn set_ticket(&self, ticket: Option<TicketId>) {
@@ -527,18 +624,57 @@ mod tests {
         store
             .set_fixes_main(ticket, false, "flywheel", None)
             .unwrap();
-        let reports: Vec<String> = store
-            .posts_since(crate::types::Timestamp(0))
+        // The record is the report (t-697): Activity shows it, no post.
+        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        assert!(posts.is_empty(), "{posts:?}");
+        let passed: Vec<(String, String)> = store
+            .events(ticket)
             .unwrap()
             .into_iter()
-            .filter(|post| post.kind == crate::store::PostKind::Report)
-            .map(|post| post.body)
+            .filter(|event| event.name == "main.hold_passed")
+            .map(|event| {
+                let text = |key: &str| event.payload[key].as_str().unwrap().to_string();
+                (text("by"), text("why"))
+            })
             .collect();
         assert_eq!(
-            reports,
-            [format!(
-                "{ticket} merged while main is red, as its fix (marked by surveyor: the base is broken)"
-            )]
+            passed,
+            [("surveyor".to_string(), "the base is broken".to_string())]
+        );
+    }
+
+    #[test]
+    fn hold_merges_passes_base_commits_and_commit_ci_through() {
+        let fake = FakeGitHub::new();
+        let shared = Shared::new(1);
+        let hold = HoldMerges {
+            github: &fake,
+            shared: &shared,
+            wait: Duration::from_secs(60),
+            pass: None,
+            red_main_holds: &|_| true,
+        };
+        assert!(hold.base_commits("r", 5).is_ok());
+        // Main's commits and their CI reach the verdict through every
+        // wrapper the service puts round the live port (t-950).
+        let sha = CommitSha("c1".to_string());
+        fake.set_history(vec![(sha.clone(), crate::ports::github::CommitCi::Green)]);
+        let redactor = crate::ports::github::redact::Redactor::new(
+            Vec::new(),
+            Box::new(|_| false),
+            None,
+            Vec::new(),
+        );
+        let redacting = crate::ports::github::redact::Redacting {
+            github: &hold,
+            redactor: &redactor,
+        };
+        let outer: &dyn GitHub = &redacting;
+        let scoped = outer.for_ticket(TicketId(1));
+        assert_eq!(scoped.base_commits("r", 5).unwrap(), [sha]);
+        assert_eq!(
+            scoped.commit_ci("r", "c1").unwrap(),
+            crate::ports::github::CommitCi::Green
         );
     }
 }

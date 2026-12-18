@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use super::dead_holds::Heard;
 use super::drops::tcp_peer;
 use super::lines::{Deadline, read_line_max};
 use super::{ServiceError, Shared, reserve_unfinished};
@@ -31,7 +32,7 @@ use crate::ports::job_runner::remote::{Connection, RemoteJobRunner, TokenLive, W
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, ReviewAnswer, Store, StoreError, TicketState};
 use crate::types::TicketId;
 use crate::worker::protocol::{
-    BUILD, GitCall, JobDirState, JobEntry, Message, PROTOCOL, UNKNOWN_BUILD, VERSION,
+    BUILD, GitCall, JobDirState, JobEntry, Message, UNKNOWN_BUILD, VERSION,
 };
 use crate::worker::{key_kind, key_ticket};
 
@@ -248,7 +249,12 @@ pub struct Listener {
     pub shared: Arc<Shared>,
     /// How long a registered worker may send nothing before it is dropped.
     pub silence: Duration,
+    /// How long a peer has to send its whole `register`: [`REGISTER_TIMEOUT`].
+    pub register_timeout: Duration,
 }
+
+/// A connection's log store, receipt store and the guards its worker last named.
+type Stores = (Option<Store>, Option<Store>, Option<Heard>);
 
 impl Listener {
     /// Accept workers until the listener fails, one thread each. A
@@ -311,7 +317,7 @@ impl Listener {
         };
         let mut reader = BufReader::new(Deadline {
             stream: &stream,
-            until: Some(Instant::now() + REGISTER_TIMEOUT),
+            until: Some(Instant::now() + self.register_timeout),
         });
         // The place is held until the token is proven or the peer is
         // refused and closed.
@@ -325,11 +331,10 @@ impl Listener {
                         pinned,
                         tools,
                         version,
-                        protocol,
                         build,
                         ..
                     } => {
-                        let sent = sent_of(version, protocol, &build, None);
+                        let sent = sent_of(version, &build, None);
                         (host, proof, jobs, guards, pinned, tools, sent)
                     }
                     _ => (
@@ -458,7 +463,10 @@ impl Listener {
         self.shared.workers.ack(&host);
         // The guards the register named, then those of each heartbeat the
         // cleanup takes: what the next heartbeat's guards are judged against.
-        let mut named = guards.clone();
+        let mut named = guards.clone().map(|keys| Heard {
+            keys,
+            at_ms: crate::ports::job_runner::remote::now_ms(),
+        });
         // Before the connection is anyone's to call through.
         let early = match review {
             true => Ok(Vec::new()),
@@ -498,7 +506,7 @@ impl Listener {
             if connection
                 .gated(|| {
                     if let Message::Capacity { test_threads, .. } = &message {
-                        self.shared.workers.note_threads(&host, *test_threads);
+                        self.shared.workers.heard(&host, &message);
                         self.keep_worker(|store| store.worker_threads(&host, *test_threads));
                     }
                     connection.receive(message)
@@ -518,8 +526,15 @@ impl Listener {
                 let freed = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
                     .map_err(ServiceError::from)
                     .and_then(|store| {
-                        super::dead_holds::drop_dead_holds(&store, &self.shared, &host, named, &[])
-                            .map_err(ServiceError::from)
+                        super::dead_holds::drop_dead_holds(
+                            &store,
+                            &self.shared,
+                            &self.config.get(),
+                            &host,
+                            named,
+                            (&[], store.now().0),
+                        )
+                        .map_err(ServiceError::from)
                     });
                 if let Err(error) = freed {
                     eprintln!("yardd: freeing {host}'s dead holds: {error}");
@@ -531,7 +546,7 @@ impl Listener {
         // kept for the connection. Opened at the review worker's first answer,
         // and kept for the connection: what its receipts are written to. Then
         // the guards the worker last named on this connection.
-        let mut stores: (Option<Store>, Option<Store>, Option<Vec<String>>) = (None, None, named);
+        let mut stores: Stores = (None, None, named);
         // Each way out says why in yardd's log (t-719): a line it cannot
         // read, silence, the worker's own close, or its token.
         loop {
@@ -606,7 +621,7 @@ impl Listener {
         review: bool,
         expires_at: Option<i64>,
         message: Message,
-        stores: &mut (Option<Store>, Option<Store>, Option<Vec<String>>),
+        stores: &mut Stores,
     ) {
         let (log_store, receipt_store, named) = stores;
         match message {
@@ -646,7 +661,7 @@ impl Listener {
             message => {
                 let capacity = matches!(message, Message::Capacity { .. });
                 if let Message::Capacity { test_threads, .. } = &message {
-                    self.shared.workers.note_threads(host, *test_threads);
+                    self.shared.workers.heard(host, &message);
                     self.keep_worker(|store| store.worker_threads(host, *test_threads));
                 }
                 // Before the answer reaches the call that waits on it, so a
@@ -871,7 +886,7 @@ impl Listener {
         reader: &mut impl BufRead,
         expires_at: Option<i64>,
         proof: &Proof,
-        named: &mut Option<Vec<String>>,
+        named: &mut Option<Heard>,
     ) -> Result<Vec<Message>, String> {
         let dead = || "the worker's token is no longer live".to_string();
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))
@@ -992,7 +1007,7 @@ impl Listener {
             Unread::Quiet(match error.kind() {
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => format!(
                     "sent no whole register within {} s",
-                    REGISTER_TIMEOUT.as_secs()
+                    self.register_timeout.as_secs_f64()
                 ),
                 _ => format!("reading its register failed: {error}"),
             })
@@ -1033,7 +1048,7 @@ impl Listener {
             }
             // The head proved the token: the rest has its own deadline, so
             // the time the check took is not the peer's.
-            reader.get_mut().until = Some(Instant::now() + REGISTER_TIMEOUT);
+            reader.get_mut().until = Some(Instant::now() + self.register_timeout);
             let mut rest = Vec::new();
             reader
                 .by_ref()
@@ -1063,7 +1078,6 @@ impl Listener {
             host,
             token,
             version,
-            protocol,
             build,
             scope,
             ..
@@ -1076,9 +1090,9 @@ impl Listener {
         // Once the token is proven, a worker that cannot read yardd's
         // messages is told why, and the host shows it (t-719).
         let speaks = |host: &str| {
-            let refused = skew(version, *protocol, build);
+            let refused = skew(version, build);
             if let Some(reason) = &refused {
-                let sent = sent_of(version.clone(), *protocol, build, Some(reason.clone()));
+                let sent = sent_of(version.clone(), build, Some(reason.clone()));
                 self.shared.workers.note_sent(host, sent);
             }
             refused.map_or(Ok(()), |reason| Err(Refusal::proven(reason)))
@@ -1224,7 +1238,9 @@ impl Listener {
             .collect();
         slots.reconcile_jobs(&keys);
         if host != REVIEW_WORKER {
-            return Ok(());
+            // A registration after the first: a job it no longer has is lost.
+            return super::pass::end_lost(&self.config.get(), host, &self.shared, listed)
+                .map_err(ServiceError::from);
         }
         let store = Store::open_configured(&self.config.get(), Arc::new(SystemClock))?;
         super::pass::hold_review_jobs(&store, &self.config.get(), &slots, listed, guards)
@@ -1382,28 +1398,23 @@ fn read_message(reader: &mut impl BufRead, max: u64) -> std::io::Result<Option<M
     })
 }
 
-/// Why a worker that sent `version`, `protocol` and `build` cannot be
-/// served, or `None` when it speaks yardd's protocol at yardd's version.
-/// The protocol is the rule: a build that changes a message raises it, where
-/// the crate version stays (t-719). A register with no `protocol` is
-/// protocol 0.
-fn skew(version: &str, protocol: u32, build: &str) -> Option<String> {
+/// Why a worker that sent `version` and `build` cannot be served, or `None`
+/// when it runs yardd's version. The version names the commit built, and
+/// workers deploy at yardd's commit, so it is the only gate (t-960): a
+/// `protocol` an older worker still sends is ignored.
+fn skew(version: &str, build: &str) -> Option<String> {
     let build = match build {
         "" => UNKNOWN_BUILD,
         build => build,
     };
-    if protocol != PROTOCOL {
-        return Some(format!(
-            "worker build {build} speaks protocol {protocol}; yardd {BUILD} needs {PROTOCOL}: \
-             upgrade the worker"
-        ));
-    }
-    (version != VERSION).then(|| format!("worker version {version} is not yardd's {VERSION}"))
+    (version != VERSION).then(|| {
+        format!("worker build {build} ({version}) is not yardd's {BUILD} ({VERSION}): upgrade the worker")
+    })
 }
 
 /// What a worker's `register` says of itself, as `GET /api/system` and
 /// `yard status` show it.
-fn sent_of(version: String, protocol: u32, build: &str, refused: Option<String>) -> WorkerSent {
+fn sent_of(version: String, build: &str, refused: Option<String>) -> WorkerSent {
     WorkerSent {
         version,
         threads: None,
@@ -1411,7 +1422,6 @@ fn sent_of(version: String, protocol: u32, build: &str, refused: Option<String>)
             "" => UNKNOWN_BUILD.to_string(),
             build => build.to_string(),
         }),
-        protocol: Some(protocol),
         refused,
     }
 }
@@ -1464,6 +1474,19 @@ mod tests {
 
     const TOKEN: &str = "a-worker-token-of-thirty-two-byt";
 
+    /// A listener on `config` and `shared`, with the production timeouts.
+    fn serving(config: crate::config::Live, shared: Arc<Shared>) -> Listener {
+        let (yard, silence) = (PathBuf::from("yard"), SILENCE);
+        let register_timeout = REGISTER_TIMEOUT;
+        Listener {
+            config,
+            yard,
+            shared,
+            silence,
+            register_timeout,
+        }
+    }
+
     /// A connection to the listener at `addr` whose reads give up after the
     /// shared test wait bound ([`wait::bound`]). A reply that never comes
     /// still fails the test, through [`reply`].
@@ -1500,13 +1523,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let config = config(&dir, &addr, token);
-        let listener = Listener {
-            config: config.into(),
-            yard: PathBuf::from("yard"),
-            shared: Arc::new(Shared::new(1)),
-
-            silence: SILENCE,
-        };
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
         let open = Arc::new(AtomicUsize::new(0));
         let counting = open.clone();
         std::thread::spawn(move || listener.serve_counting(tcp, counting));
@@ -1533,25 +1550,33 @@ mod tests {
     /// Send a `register` for `host` with `token` from a worker of this build
     /// and return yardd's answer line.
     fn register_now(addr: &str, host: &str, token: &str) -> String {
-        register_as(addr, host, token, PROTOCOL, BUILD)
+        register_as(addr, host, token, VERSION, BUILD)
     }
 
-    /// Send the `register` of a worker built before `protocol` and `build`
-    /// were sent, at yardd's crate version, as the box's worker was on
-    /// 12-13 (t-719), and return yardd's answer line.
+    /// Send the `register` of a worker from before t-960, at yardd's
+    /// version: it still sends a `protocol` and no `build`. Return yardd's
+    /// answer line.
     fn register(addr: &str, host: &str, token: &str) -> String {
-        register_as(addr, host, token, 0, "")
+        let line = register_line(host, token, VERSION, "").replacen(
+            "\"type\":\"register\",",
+            "\"type\":\"register\",\"protocol\":20,",
+            1,
+        );
+        assert!(line.contains("\"protocol\":20"), "{line}");
+        send_register(addr, &line)
     }
 
-    /// Send a `register` for `host` with `token` from a worker that speaks
-    /// `protocol` at `build`, and return yardd's answer line.
-    fn register_as(addr: &str, host: &str, token: &str, protocol: u32, build: &str) -> String {
-        let mut stream = connect(addr);
-        let message = Message::Register {
+    /// Send a `register` for `host` with `token` from a worker at `version`
+    /// and `build`, and return yardd's answer line.
+    fn register_as(addr: &str, host: &str, token: &str, version: &str, build: &str) -> String {
+        send_register(addr, &register_line(host, token, version, build))
+    }
+
+    fn register_line(host: &str, token: &str, version: &str, build: &str) -> String {
+        Message::Register {
             host: host.to_string(),
             token: token.to_string(),
-            version: VERSION.to_string(),
-            protocol,
+            version: version.to_string(),
             build: build.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -1560,8 +1585,13 @@ mod tests {
             pinned: false,
             tools: None,
             scope: Default::default(),
-        };
-        stream.write_all(message.line().as_bytes()).unwrap();
+        }
+        .line()
+    }
+
+    fn send_register(addr: &str, line: &str) -> String {
+        let mut stream = connect(addr);
+        stream.write_all(line.as_bytes()).unwrap();
         reply(&mut BufReader::new(stream), "answer to the register")
     }
 
@@ -1573,7 +1603,6 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -1598,7 +1627,6 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -1629,7 +1657,6 @@ mod tests {
             host: "lane-host".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -1682,34 +1709,38 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
         assert!(answer.contains("\"type\":\"refused\""), "{answer}");
-        assert!(answer.contains("worker version 0.0.0-skew"), "{answer}");
+        assert!(answer.contains("(0.0.0-skew) is not yardd's"), "{answer}");
     }
 
-    /// A worker of an older build with the same crate version (it sends no
-    /// `protocol`) cannot read yardd's newer calls: it is refused, naming both
-    /// builds (t-719).
+    /// A worker from before t-960 still sends a `protocol`: at yardd's
+    /// version it registers, the field ignored, its build shown as unknown.
     #[test]
-    fn a_register_with_no_protocol_is_refused_as_protocol_0() {
-        let (dir, addr) = listening("no-protocol", TOKEN);
+    fn a_register_with_a_protocol_at_yardds_version_registers() {
+        let (dir, addr, shared, _config) = issued_listener("old-protocol", true);
         let answer = register(&addr, "lane-host", TOKEN);
+        assert!(answer.contains("registered"), "{answer}");
+        wait_until("the lane host's worker noted", || {
+            shared.workers.sent("lane-host").is_some()
+        });
+        let sent = shared.workers.sent("lane-host").unwrap();
+        assert_eq!(sent.build.as_deref(), Some(UNKNOWN_BUILD));
+        assert_eq!(sent.refused, None);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(answer.contains("\"type\":\"refused\""), "{answer}");
-        assert!(answer.contains("protocol 0"), "{answer}");
     }
 
-    /// A worker of another protocol is refused once its token is proven,
-    /// with both builds named, and the host shows it as not connected with
-    /// that reason and the worker's build (t-719).
+    /// A worker at another version is refused once its token is proven,
+    /// with both builds and versions named, and the host shows it as not
+    /// connected with that reason and the worker's build (t-719, t-960).
     #[test]
-    fn a_register_of_another_protocol_is_refused_naming_both_builds() {
-        let (dir, addr, shared, config) = issued_listener("other-protocol", true);
+    fn a_register_of_another_version_is_refused_naming_both_builds() {
+        let (dir, addr, shared, config) = issued_listener("other-version", true);
         let clock: Arc<dyn crate::ports::clock::Clock> = Arc::new(SystemClock);
         let status = || crate::service::server::status(&config, &clock, &shared).unwrap();
-        let answer = register_as(&addr, "lane-host", TOKEN, PROTOCOL + 1, "170a8577");
+        let other = "0.1.0+170a8577aaaa";
+        let answer = register_as(&addr, "lane-host", TOKEN, other, "170a8577");
         let wanted = format!(
-            "worker build 170a8577 speaks protocol {}; yardd {BUILD} needs {PROTOCOL}: \
-             upgrade the worker",
-            PROTOCOL + 1
+            "worker build 170a8577 ({other}) is not yardd's {BUILD} ({VERSION}): \
+             upgrade the worker"
         );
         assert!(answer.contains("\"type\":\"refused\""), "{answer}");
         assert!(answer.contains(&wanted), "{answer}");
@@ -1719,16 +1750,13 @@ mod tests {
             .sent("lane-host")
             .expect("the refused worker is noted");
         assert_eq!(sent.build.as_deref(), Some("170a8577"));
-        assert_eq!(sent.protocol, Some(PROTOCOL + 1));
         assert_eq!(sent.refused.as_deref(), Some(wanted.as_str()));
         let (value, text) = status();
         assert!(
-            text.contains(&format!(
-                "; worker build 170a8577 protocol {}; refused: {wanted}",
-                PROTOCOL + 1
-            )),
+            text.contains(&format!("; worker build 170a8577; refused: {wanted}")),
             "{text}"
         );
+        assert!(!text.contains("protocol"), "{text}");
         let lane = |value: &serde_json::Value| {
             value["hosts"]
                 .as_array()
@@ -1744,6 +1772,7 @@ mod tests {
             serde_json::json!("170a8577")
         );
         assert_eq!(lane(&value)["worker"]["refused"], serde_json::json!(wanted));
+        assert!(lane(&value)["worker"].get("protocol").is_none());
         // A worker of this build registers, and the refusal is gone.
         assert!(register_now(&addr, "lane-host", TOKEN).contains("registered"));
         // yardd notes the worker just after its `registered` goes out.
@@ -1755,18 +1784,14 @@ mod tests {
         });
         let sent = shared.workers.sent("lane-host").unwrap();
         assert_eq!(sent.build.as_deref(), Some(BUILD));
-        assert_eq!(sent.protocol, Some(PROTOCOL));
         assert_eq!(sent.refused, None);
         let (_, text) = status();
-        assert!(
-            text.contains(&format!("; worker build {BUILD} protocol {PROTOCOL}")),
-            "{text}"
-        );
+        assert!(text.contains(&format!("; worker build {BUILD}")), "{text}");
         assert!(!text.contains("refused:"), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The protocol is read only after the token: an old worker with a wrong
+    /// The version is read only after the token: an old worker with a wrong
     /// token is told only `refused`, and the host notes nothing of it.
     #[test]
     fn an_old_worker_with_a_wrong_token_is_told_only_refused() {
@@ -1774,7 +1799,7 @@ mod tests {
         let answer = register(&addr, "lane-host", "a-wrong-token");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(answer.contains("\"type\":\"refused\""), "{answer}");
-        assert!(!answer.contains("protocol"), "{answer}");
+        assert!(!answer.contains("upgrade"), "{answer}");
         assert_eq!(shared.workers.sent("lane-host"), None);
     }
 
@@ -1833,7 +1858,6 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -1868,7 +1892,6 @@ mod tests {
             host: "review".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
@@ -1913,12 +1936,7 @@ mod tests {
             std::fs::remove_file(dir.join("yardd.token")).unwrap();
         }
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
+        let listener = serving(config.clone().into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         (dir, addr, shared, config)
     }
@@ -1951,7 +1969,6 @@ mod tests {
             host: "lane-host".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -2511,12 +2528,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store = Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock));
         store.unwrap().trust_reviews("admin").unwrap();
@@ -2541,12 +2553,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store =
             Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
@@ -2570,7 +2577,6 @@ mod tests {
             host: "review".to_string(),
             token,
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
@@ -2617,12 +2623,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store =
             Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
@@ -2633,7 +2634,6 @@ mod tests {
             host: "review".to_string(),
             token,
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
@@ -2697,12 +2697,7 @@ mod tests {
         let addr = tcp.local_addr().unwrap().to_string();
         let shared = Arc::new(Shared::new(1));
         shared.slots("lane-host").set_cap(1);
-        let listener = Listener {
-            config: crate::config::Live::from(config(&dir, &addr, TOKEN)),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
+        let listener = serving(config(&dir, &addr, TOKEN).into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         // The answer comes after the slots close, so the cap is 0 by now.
         let answer = register_now(&addr, "lane-host", TOKEN);
@@ -2764,13 +2759,7 @@ mod tests {
         let name = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
         assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
         config.hosts.get_mut("lane-host").unwrap().worker_token = Some(fifo);
-        let listener = Listener {
-            config: config.into(),
-            yard: PathBuf::from("yard"),
-            shared: Arc::new(Shared::new(1)),
-
-            silence: SILENCE,
-        };
+        let listener = serving(config.into(), Arc::new(Shared::new(1)));
         let open = Arc::new(AtomicUsize::new(0));
         let counting = open.clone();
         std::thread::spawn(move || listener.serve_counting(tcp, counting));
@@ -2778,7 +2767,6 @@ mod tests {
             host: "lane-host".to_string(),
             token: TOKEN.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("worktrees"),
@@ -2875,7 +2863,6 @@ mod tests {
             host: "review".to_string(),
             token: token.to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("clones"),
             worktrees: PathBuf::from("review"),
@@ -2898,6 +2885,7 @@ mod tests {
             refuse_harness: Vec::new(),
             check_env: Vec::new(),
             test_threads: None,
+            os: None,
         };
         stream.write_all(capacity.line().as_bytes()).unwrap();
         wait_until(
@@ -2954,12 +2942,7 @@ mod tests {
         let mut config = config(&dir, &addr, TOKEN);
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         let shared = Arc::new(Shared::new(1));
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: shared.clone(),
-            silence: SILENCE,
-        };
+        let listener = serving(config.clone().into(), shared.clone());
         std::thread::spawn(move || listener.serve(tcp));
         let store = Store::open_configured(&config, Arc::new(SystemClock)).unwrap();
         store.trust_reviews("admin").unwrap();
@@ -3009,6 +2992,8 @@ mod tests {
             slot: None,
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
         let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();
@@ -3288,12 +3273,7 @@ mod tests {
         let tcp = TcpListener::bind("127.0.0.1:0").unwrap();
         let config = config(&dir, &tcp.local_addr().unwrap().to_string(), TOKEN);
         let host = config.service.host.clone();
-        let listener = Listener {
-            config: config.clone().into(),
-            yard: PathBuf::from("yard"),
-            shared: Arc::new(Shared::new(1)),
-            silence: SILENCE,
-        };
+        let listener = serving(config.clone().into(), Arc::new(Shared::new(1)));
         let clock = Arc::new(crate::ports::clock::fake::FakeClock::new(
             crate::types::Timestamp(1_000),
         ));

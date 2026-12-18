@@ -16,11 +16,10 @@
   "last_at": 1796200600000,
   "last_from": "owner",
   "last_id": 41,
-  "members": [
+  "subscribers": [
     "coordinator",
     "owner"
   ],
-  "muted": false,
   "owes": [],
   "park_offer": null,
   "posts": [
@@ -83,7 +82,6 @@
       "card_answer": null,
       "card_rule": false,
       "card_text": "Day: 2026-12-10\nMachines to restart (any of: The box, The Mac): The box, The Mac\nAnything to keep running: (empty)\n[Schedule it] [Not this week]",
-      "cc": [],
       "detail": null,
       "files": [],
       "headline": "Schedule the maintenance window this week?",
@@ -100,7 +98,9 @@
         "recommendation": "Thursday, both machines: the queue is shortest then."
       },
       "quote": null,
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "sender": "coordinator",
       "tags": [],
       "text": "Schedule the maintenance window this week?",
@@ -127,17 +127,18 @@
       },
       "card_rule": false,
       "card_text": null,
-      "cc": [],
       "detail": null,
       "files": [],
-      "headline": null,
+      "headline": "Schedule the maintenance window",
       "id": 41,
       "kind": "answer",
       "picked_up": [],
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "thread": null,
       "reply_to": 40,
+      "repo": null,
       "sender": "owner",
       "tags": [],
       "text": "Schedule the maintenance window\nMachines to restart: The box\nAnything to keep running: the review lane on t-231",
@@ -152,6 +153,7 @@
     "options": [],
     "recommendation": "Thursday, both machines: the queue is shortest then."
   },
+  "refs": [],
   "reading": [],
   "repliers": [],
   "replies": 1,
@@ -168,8 +170,10 @@
     "error": null
   },
   "ticket": null,
+  "ticket_repo": null,
   "title": "Schedule the maintenance window this week?",
   "to": "owner",
   "unread": false,
-  "work": null
+  "work": null,
+  "direct_in": null
 }

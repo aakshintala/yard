@@ -1,0 +1,1037 @@
+//! The Direct view as one conversation (t-844): the standing topic's posts are messages in time
+//! order, its root is not drawn, and a split thread stays an entry with its fold at its root's
+//! `at` (D-844-1).
+
+use std::sync::Arc;
+
+use rune::accesskit::Action;
+use rune::{Key, Runtime};
+use serde_json::{Value, json};
+
+use super::super::{Check, Read, Screen, State, home, now_ms, tick};
+use crate::fixtures::Fake;
+use crate::ui_tests::{
+    KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, rect, runtime, until,
+};
+
+/// The root of standing topic 90.
+const T0: i64 = 1_796_214_000_000;
+const MINUTE: i64 = 60_000;
+
+/// Thread 90, the coordinator's standing topic, with its opening note and `posts` (id, minutes
+/// after the root, sender, text).
+fn standing(posts: &[(u64, i64, &str, &str)]) -> String {
+    let mut t: Value =
+        serde_json::from_str(include_str!("../../../../yard/console/fixtures/threads/90.json"))
+            .unwrap();
+    let all = t["posts"].as_array_mut().unwrap();
+    let template = all[1].clone();
+    all[0]["sender"] = "yardd".into();
+    all[0]["text"] = "The standing topic between the owner and coordinator.".into();
+    all[0]["files"] = json!([]);
+    all.truncate(1);
+    for (id, after, sender, text) in posts {
+        let mut p = template.clone();
+        p["id"] = (*id).into();
+        p["at"] = (T0 + after * MINUTE).into();
+        p["sender"] = (*sender).into();
+        p["text"] = (*text).into();
+        p["files"] = json!([]);
+        p["reactions"] = json!([]);
+        all.push(p);
+    }
+    t["replies"] = posts.len().into();
+    t.to_string()
+}
+
+const THREE: &[(u64, i64, &str, &str)] = &[
+    (91, 1, "coordinator", "About two hours. The ticket is ready and ninth in line."),
+    (92, 2, "owner", "Thanks. Tell me when it starts."),
+    (93, 6, "coordinator", "It started."),
+];
+
+/// The coordinator's Direct page: standing topic 90 with `posts`, and thread 95, split out of it
+/// at minute 4, with two replies, the last after every message.
+fn serve(fake: &Fake, posts: &[(u64, i64, &str, &str)]) {
+    let mut page: Value = serde_json::from_str(include_str!(
+        "../../../../yard/console/fixtures/direct/coordinator.json"
+    ))
+    .unwrap();
+    let topics = page["topics"].as_array_mut().unwrap();
+    let mut split = topics[0].clone();
+    split["id"] = 95.into();
+    split["at"] = (T0 + 4 * MINUTE).into();
+    split["last_at"] = (T0 + 30 * MINUTE).into();
+    split["title"] = "Why is the prompt shown twice?".into();
+    split["root_text"] = "Why is the prompt shown twice?".into();
+    split["root_files"] = json!([]);
+    split["replies"] = 2.into();
+    split["last_id"] = 97.into();
+    split["reactions"] = json!([]);
+    topics.push(split);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    fake.serve("/api/topics/90", standing(posts));
+}
+
+/// Home at `size`, then the coordinator's page, read.
+fn opened(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.click("role-coordinator");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if matches!(c.read, Read::Ready) && !c.messages.is_empty())
+        })
+    });
+    rt.frame(1.0 / 60.0);
+    rt
+}
+
+fn typed(rt: &mut Runtime<State>, s: &str) {
+    for c in s.chars() {
+        press(rt, Key::Text(c.to_string()));
+    }
+}
+
+fn top(rt: &Runtime<State>, key: &str) -> f32 {
+    rect(rt, key)[1]
+}
+
+#[test]
+fn the_standing_topic_is_the_conversation_and_a_split_thread_keeps_its_fold() {
+    for (size, name) in [(PHONE, "direct-phone"), (WIDE, "direct-wide")] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        let mut rt = opened(&fake, size);
+        for id in [91, 92, 93] {
+            assert!(has(&rt, &format!("message-{id}")), "{name}: message {id}");
+        }
+        assert!(!has(&rt, "message-90"), "{name}: the opening note is not drawn");
+        assert!(!has(&rt, "entry-90") && !has(&rt, "replies-90"), "{name}");
+        assert!(has(&rt, "entry-95") && has(&rt, "replies-95"), "{name}: split thread");
+        // Thread 95 sits at its root's time, between 92 and 93, though its last reply is later.
+        assert!(top(&rt, "message-91") < top(&rt, "message-92"), "{name}");
+        assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{name}");
+        assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{name}");
+        // The page tells yardd the owner has seen the conversation's newest post.
+        until(&mut rt, |_| seen_writes(&fake).contains(&93));
+        compare(&mut rt, name);
+    }
+}
+
+#[test]
+fn a_send_from_the_box_shows_at_the_foot_of_the_conversation() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    // yardd stores the send as a reply in the standing topic: its page reads so only after.
+    let mut after = THREE.to_vec();
+    after.push((94, 8, "owner", "Good."));
+    fake.after_write("POST /api/topics", "/api/topics/90", standing(&after));
+    assert!(!has(&rt, "message-94"));
+    rt.click("compose-text");
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::End);
+    typed(&mut rt, "Good.");
+    press(&mut rt, Key::Enter);
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 94)))
+    });
+    rt.frame(1.0 / 60.0);
+    let sent: Vec<Value> = fake
+        .written()
+        .into_iter()
+        .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics"))
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect();
+    assert_eq!(sent.len(), 1);
+    assert_eq!((&sent[0]["text"], &sent[0]["to"]), (&json!("Good."), &json!("coordinator")));
+    assert!(top(&rt, "message-93") < top(&rt, "message-94"));
+    assert!(!has(&rt, "entry-90"));
+    compare(&mut rt, "direct-sent-phone");
+}
+
+/// The race the send test once lost (t-915): the page's `/seen` tell reaching the console after
+/// the send's after-page is registered does not put the send's post in the standing topic.
+#[test]
+fn the_seen_tell_reaching_yardd_before_a_send_does_not_show_the_send() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut after = THREE.to_vec();
+    after.push((94, 8, "owner", "Good."));
+    fake.after_write("POST /api/topics", "/api/topics/90", standing(&after));
+    let mut rt = opened(&fake, PHONE);
+    until(&mut rt, |_| seen_writes(&fake).contains(&93));
+    // The page reads again on its schedule, after the tell was stored and before any send.
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.fresh.is_none()))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "message-94"), "the tell is not the send");
+    rt.click("compose-text");
+    rt.frame(1.0 / 60.0);
+    typed(&mut rt, "Good.");
+    press(&mut rt, Key::Enter);
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 94)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(top(&rt, "message-93") < top(&rt, "message-94"));
+}
+
+/// An after-page names its write's method too: a `DELETE` of the same path does not fire it.
+#[test]
+fn an_after_page_fires_only_on_the_method_it_names() {
+    use crate::client::{Fetch, Method};
+    let fake = Fake::console();
+    fake.serve("/api/topics/90", "before");
+    fake.after_write("POST /api/topics", "/api/topics/90", "after");
+    let url = format!("{KEPT}/api/topics");
+    let read = || fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body;
+    fake.send(Method::Delete, &url, b"").unwrap();
+    assert_eq!(read(), "before");
+    fake.send(Method::Json, &url, b"{}").unwrap();
+    assert_eq!(read(), "after");
+}
+
+/// The page's channel, whatever the screen.
+fn channel<T: 'static>(
+    rt: &mut Runtime<State>,
+    f: impl FnOnce(&super::super::Channel) -> T + 'static,
+) -> T {
+    read(rt, |st| {
+        let c = st
+            .screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c),
+                _ => None,
+            })
+            .unwrap();
+        f(c)
+    })
+}
+
+fn size_of(size: (f32, f32)) -> f32 {
+    size.1
+}
+
+fn seen_writes(fake: &Fake) -> Vec<u64> {
+    // Only a write the fake has finished taking in counts: its after-pages are served by then.
+    let done = fake.handled();
+    fake.written()
+        .iter()
+        .filter(|(_, url, _)| url == &format!("{KEPT}/api/topics/90/seen") && done.contains(url))
+        .map(|(_, _, body)| serde_json::from_slice::<Value>(body).unwrap()["post"].as_u64().unwrap())
+        .collect()
+}
+
+/// A send of "Good." that got no answer after yardd stored it as a reply in the standing topic.
+fn lost_send(fake: &Arc<Fake>, stored_page: String) -> Runtime<State> {
+    serve(fake, THREE);
+    let mut rt = opened(fake, PHONE);
+    fake.lose_writes(true);
+    fake.after_write("POST /api/topics", "/api/topics/90", stored_page);
+    rt.click("compose-text");
+    rt.frame(1.0 / 60.0);
+    press(&mut rt, Key::End);
+    typed(&mut rt, "Good.");
+    press(&mut rt, Key::Enter);
+    rt
+}
+
+#[test]
+fn a_send_with_no_answer_that_is_in_the_standing_topic_counts_as_sent() {
+    let fake = Arc::new(Fake::console());
+    // The post is after the send, as the console stored it.
+    let at = (now_ms() + 2 * MINUTE - T0) / MINUTE;
+    let mut after = THREE.to_vec();
+    after.push((94, at, "owner", "Good."));
+    let mut rt = lost_send(&fake, standing(&after));
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if !c.sending && !c.checking() && c.messages.iter().any(|p| p.id == 94))
+        })
+    });
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "");
+    assert!(channel(&mut rt, |c| c.unsure.is_none()), "the send is settled");
+}
+
+#[test]
+fn a_send_with_no_answer_is_not_missing_when_the_standing_topic_cannot_be_read() {
+    let fake = Arc::new(Fake::console());
+    // The read after the send fails: whether it went through is not known, so Send stays off.
+    let mut rt = lost_send(&fake, "not json".into());
+    until(&mut rt, |st| {
+        st.screens.iter().any(|(_, s)| {
+            matches!(s, Screen::Channel(c) if c.unsure.as_ref().is_some_and(|u| u.check == Check::Failed))
+        })
+    });
+    assert_eq!(channel(&mut rt, |c| c.draft.text().to_owned()), "Good.");
+    assert!(channel(&mut rt, |c| c.checking()), "the uncertainty is kept");
+}
+
+#[test]
+fn a_standing_topic_that_cannot_be_read_on_the_first_visit_fails_the_page() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    fake.serve("/api/topics/90", "not json");
+    let mut rt = runtime(&fake, kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.click("role-coordinator");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if matches!(c.read, Read::Failed)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "channel-error") && has(&rt, "channel-try-again"));
+    assert!(!has(&rt, "channel-empty"));
+}
+
+#[test]
+fn a_message_is_markdown_and_its_ticket_reference_opens_the_ticket() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, &[(91, 1, "coordinator", "**urgent**: see t-844")]);
+    let rt = opened(&fake, PHONE);
+    assert!(has(&rt, "body-91"));
+    let texts = crate::ui_tests::texts(&rt);
+    assert!(texts.iter().all(|t| !t.contains("**urgent**")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.contains("urgent")), "{texts:?}");
+    let mut rt = rt;
+    let start = std::time::Instant::now();
+    while rt.accessibility_action_by_role("link", "t-844", Action::Click, None) != Ok(true) {
+        assert!(start.elapsed().as_secs() < 10, "no link t-844: {:?}", crate::ui_tests::texts(&rt));
+        rt.frame(1.0 / 60.0);
+    }
+    until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+}
+
+/// Fifty messages, enough that the list scrolls on both layouts.
+fn fifty() -> Vec<(u64, i64, &'static str, &'static str)> {
+    (91..=140)
+        .map(|i| (i, i as i64 - 90, "coordinator", "A line of the conversation, long enough to wrap over more than one line on a phone."))
+        .collect()
+}
+
+/// Home's nav as the console gives it, with the coordinator's count of Direct threads holding an
+/// unread post at `unread`.
+fn nav_unread(unread: u32) -> String {
+    nav_counts(unread, 0)
+}
+
+/// [`nav_unread`] with the design role's count at `design`, a count the open conversation's hold
+/// does not touch.
+fn nav_counts(unread: u32, design: u32) -> String {
+    let mut nav: Value =
+        serde_json::from_str(include_str!("../../../../yard/console/fixtures/nav.json")).unwrap();
+    for d in nav["direct"].as_array_mut().unwrap() {
+        match d["role"].as_str() {
+            Some("coordinator") => d["unread"] = unread.into(),
+            Some("design") => d["unread"] = design.into(),
+            _ => {}
+        }
+    }
+    nav.to_string()
+}
+
+/// The coordinator's unread count as Home last read it, which its row and the sidebar draw.
+fn drawn_unread(rt: &mut Runtime<State>) -> Option<u32> {
+    drawn_role(rt, "coordinator")
+}
+
+/// `role`'s unread count as Home last read it.
+fn drawn_role(rt: &mut Runtime<State>, role: &'static str) -> Option<u32> {
+    read(rt, move |st| {
+        home::nav_now(st)
+            .and_then(|n| n.direct.iter().find(|d| d.role == role))
+            .map(|d| d.unread)
+    })
+}
+
+/// The id of the message the open conversation last laid out as its newest.
+fn laid_out(st: &State) -> Option<u64> {
+    st.screens.iter().find_map(|(_, s)| match s {
+        Screen::Channel(c) => c.foot.map(|(id, _)| id),
+        _ => None,
+    })
+}
+
+/// Whether the open conversation has a tell out, and the newest post `yardd` has been told.
+fn telling(rt: &mut Runtime<State>) -> (bool, u64) {
+    read(rt, |st| {
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some((c.marking, c.marked)),
+                _ => None,
+            })
+            .unwrap()
+    })
+}
+
+/// Serves the standing topic with `posts` and message 141 after them, reads it, and waits until
+/// 141 is laid out.
+fn arrives(rt: &mut Runtime<State>, fake: &Fake, posts: &[(u64, i64, &str, &str)]) {
+    let mut more = posts.to_vec();
+    more.push((141, 60, "coordinator", "New."));
+    fake.serve("/api/topics/90", standing(&more));
+    // As the app's poll does on its 10 s tick: Home's nav and the page start together.
+    rt.update(|st, _| {
+        home::tick(st);
+        tick(st);
+    });
+    until(rt, |st| laid_out(st) == Some(141));
+}
+
+#[test]
+fn a_post_that_arrives_while_the_owner_reads_further_up_is_not_marked_seen() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        let many = fifty();
+        serve(&fake, &many);
+        let mut rt = opened(&fake, size);
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&140));
+        // The owner reads further up.
+        for _ in 0..12 {
+            rt.wheel(size.0 - 195.0, 400.0, 400.0);
+            rt.frame(1.0 / 60.0);
+        }
+        arrives(&mut rt, &fake, &many);
+        assert!(top(&rt, "message-141") > size_of(size), "{size:?}: message 141 is below the screen");
+        // 141 is laid out, and the check that follows that runs in the same frame.
+        assert_eq!(telling(&mut rt), (false, 140), "{size:?}: no tell for the post below the screen");
+        assert_eq!(seen_writes(&fake).last(), Some(&140), "{size:?}: the new post is not marked seen");
+        // The owner scrolls down to it: then it is seen.
+        for _ in 0..30 {
+            rt.wheel(size.0 - 195.0, 400.0, -400.0);
+            rt.frame(1.0 / 60.0);
+        }
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&141));
+    }
+}
+
+#[test]
+fn a_post_drawn_while_the_window_is_hidden_or_the_app_behind_is_seen_once_it_shows() {
+    for size in [PHONE, WIDE] {
+        for hidden in [true, false] {
+            let fake = Arc::new(Fake::console());
+            serve(&fake, THREE);
+            let mut rt = opened(&fake, size);
+            until(&mut rt, |_| seen_writes(&fake).last() == Some(&93));
+            // Minimised or hidden on the Mac, in the background on iPhone: Rune tells the app
+            // through the visibility hook it was built with. Or another app in front.
+            if hidden {
+                rt.set_live_visible(false);
+            } else {
+                rt.window_focus(false);
+            }
+            arrives(&mut rt, &fake, THREE);
+            assert_eq!(
+                telling(&mut rt),
+                (false, 93),
+                "{size:?} hidden={hidden}: no tell while the owner cannot see the window"
+            );
+            assert_eq!(seen_writes(&fake).last(), Some(&93), "{size:?} hidden={hidden}");
+            if hidden {
+                rt.set_live_visible(true);
+            } else {
+                rt.window_focus(true);
+            }
+            until(&mut rt, |_| seen_writes(&fake).last() == Some(&141));
+        }
+    }
+}
+
+#[test]
+fn a_post_drawn_while_a_tell_is_out_is_told_when_that_one_answers() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        fake.hold_writes();
+        let mut rt = opened(&fake, size);
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&93));
+        // The tell of 93 is taken in and not answered. Post 141 is drawn at the foot meanwhile.
+        arrives(&mut rt, &fake, THREE);
+        assert_eq!(telling(&mut rt), (true, 0), "{size:?}: the tell of 93 is out");
+        assert_eq!(seen_writes(&fake).last(), Some(&93), "{size:?}");
+        fake.release_writes();
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&141));
+    }
+}
+
+#[test]
+fn a_post_that_arrives_at_the_foot_is_marked_seen_when_drawn_and_never_counted_unread() {
+    for (size, long) in [(PHONE, true), (PHONE, false), (WIDE, true)] {
+        let fake = Arc::new(Fake::console());
+        let many: Vec<(u64, i64, &str, &str)> = if long { fifty() } else { THREE.to_vec() };
+        let last = many.last().unwrap().0;
+        serve(&fake, &many);
+        // The coordinator's post is unread until `yardd` has the tell, and then it is not.
+        fake.serve("/api/nav", nav_unread(1));
+        fake.after_write("POST /api/topics/90/seen", "/api/nav", nav_unread(0));
+        let mut rt = opened(&fake, size);
+        let t0 = read(&mut rt, |st| st.clock);
+        // Opened with its post unread, the count drops once `seen` answers: not on Home's next
+        // read, which is `home::EVERY` on.
+        until(&mut rt, |_| seen_writes(&fake).last() == Some(&last));
+        until(&mut rt, |st| !home::reading(st) && telling_done(st));
+        assert_eq!(drawn_unread(&mut rt), Some(0), "long={long} size={size:?}: count after seen");
+        let t = read(&mut rt, |st| st.clock);
+        assert!(t - t0 < home::EVERY, "long={long} size={size:?}: only Home's own read took it down");
+
+        // A new post arrives. Home's nav, read with the page, lands first and counts it unread;
+        // the page's own read of the topic is not answered yet.
+        let navs = |fake: &Fake| fake.asked().iter().filter(|u| u.ends_with("/api/nav")).count();
+        let before = navs(&fake);
+        let mut more = many.clone();
+        more.push((last + 1, 60, "coordinator", "New."));
+        fake.serve("/api/topics/90", standing(&more));
+        fake.serve("/api/nav", nav_unread(1));
+        // The nav read once the new post's tell has answered: the post is not unread, and the
+        // design role's count is 2, a change the hold of the coordinator's count does not touch,
+        // so it shows only if that read's answer is applied.
+        fake.after_write("POST /api/topics/90/seen", "/api/nav", nav_counts(0, 2));
+        fake.hold_reads("/api/topics/90");
+        rt.update(|st, _| {
+            home::tick(st);
+            tick(st);
+        });
+        until(&mut rt, |st| !home::reading(st));
+        assert!(navs(&fake) > before, "long={long} size={size:?}: the nav was read");
+        assert_eq!(
+            drawn_unread(&mut rt),
+            Some(0),
+            "long={long} size={size:?}: the count went up for a post that is about to be seen"
+        );
+        // The post is drawn and marked seen: the count never goes up on the way.
+        fake.release_reads();
+        let start = std::time::Instant::now();
+        loop {
+            rt.frame(1.0 / 60.0);
+            assert_eq!(drawn_unread(&mut rt), Some(0), "long={long} size={size:?}: count went up");
+            if seen_writes(&fake).last() == Some(&(last + 1)) && !telling(&mut rt).0 {
+                break;
+            }
+            assert!(start.elapsed().as_secs() < 10, "long={long} size={size:?}: not marked seen");
+        }
+        // And the nav is read again after the answer, and that answer is what Home draws: the
+        // design role's count changed in it. Before the tell of the new post it was 0.
+        assert_eq!(drawn_role(&mut rt, "design"), Some(0), "long={long} size={size:?}");
+        until(&mut rt, |st| {
+            home::nav_now(st)
+                .and_then(|n| n.direct.iter().find(|d| d.role == "design"))
+                .is_some_and(|d| d.unread == 2)
+        });
+        assert_eq!(drawn_unread(&mut rt), Some(0), "long={long} size={size:?}: count at the end");
+        assert!(navs(&fake) > before + 1, "long={long} size={size:?}: nav read again after seen");
+        assert!(read(&mut rt, laid_out) == Some(last + 1));
+    }
+}
+
+/// No tell of the open conversation is out.
+fn telling_done(st: &State) -> bool {
+    st.screens.iter().all(|(_, s)| !matches!(s, Screen::Channel(c) if c.marking))
+}
+
+#[test]
+fn a_new_unread_post_shows_in_the_count_while_the_owner_reads_further_up() {
+    let fake = Arc::new(Fake::console());
+    let many = fifty();
+    serve(&fake, &many);
+    fake.serve("/api/nav", nav_unread(0));
+    let mut rt = opened(&fake, PHONE);
+    until(&mut rt, |_| seen_writes(&fake).last() == Some(&140));
+    for _ in 0..12 {
+        rt.wheel(PHONE.0 - 195.0, 400.0, 400.0);
+        rt.frame(1.0 / 60.0);
+    }
+    until(&mut rt, |st| !home::reading(st));
+    // yardd counts the new post unread, and the owner is not at the foot: the count goes up.
+    fake.serve("/api/nav", nav_unread(1));
+    arrives(&mut rt, &fake, &many);
+    until(&mut rt, |st| !home::reading(st));
+    assert_eq!(drawn_unread(&mut rt), Some(1));
+}
+
+#[test]
+fn a_reply_in_the_standing_topic_adds_a_message_and_opens_no_thread() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    let mut after = THREE.to_vec();
+    after.push((94, 9, "coordinator", "It merged."));
+    fake.serve("/api/topics/90", standing(&after));
+    // As the app's poll does on its 10 s tick: Home's nav and the page start together.
+    rt.update(|st, _| {
+        home::tick(st);
+        tick(st);
+    });
+    until(&mut rt, |st| {
+        st.screens
+            .iter()
+            .any(|(_, s)| matches!(s, Screen::Channel(c) if c.messages.iter().any(|p| p.id == 94)))
+    });
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "message-94"));
+    assert!(top(&rt, "message-93") < top(&rt, "message-94"));
+    assert!(!has(&rt, "replies-90") && !has(&rt, "entry-90"));
+    let threads = read(&mut rt, |st| {
+        st.screens
+            .iter()
+            .filter(|(_, s)| matches!(s, Screen::Thread(_)))
+            .count()
+    });
+    assert_eq!(threads, 0, "no thread opened");
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
+}
+
+/// Message 91's thread inside standing topic 90 (D-998-1), with `replies` (id, minutes after the
+/// root, sender, text) after the message.
+fn dm_thread(replies: &[(u64, i64, &str, &str)]) -> String {
+    let mut t: Value = serde_json::from_str(&standing(&[(91, 1, "coordinator", THREE[0].3)])).unwrap();
+    let all = t["posts"].as_array_mut().unwrap();
+    all.remove(0);
+    let template = all[0].clone();
+    for (id, after, sender, text) in replies {
+        let mut p = template.clone();
+        p["id"] = (*id).into();
+        p["at"] = (T0 + after * MINUTE).into();
+        p["sender"] = (*sender).into();
+        p["text"] = (*text).into();
+        p["reply_to"] = 91.into();
+        all.push(p);
+    }
+    t["id"] = 91.into();
+    t["title"] = THREE[0].3.into();
+    t["replies"] = replies.len().into();
+    t["direct_in"] = 90.into();
+    t.to_string()
+}
+
+/// The conversation once message 91 has a thread of `replies`: the standing read names each
+/// reply's thread, and the Direct read gives the thread's counts.
+fn threaded(fake: &Fake, replies: &[(u64, i64, &str, &str)]) {
+    let mut posts = THREE.to_vec();
+    posts.extend_from_slice(replies);
+    let mut t: Value = serde_json::from_str(&standing(&posts)).unwrap();
+    for p in t["posts"].as_array_mut().unwrap() {
+        if replies.iter().any(|r| p["id"] == r.0) {
+            p["thread"] = 91.into();
+        }
+    }
+    fake.serve("/api/topics/90", t.to_string());
+    use crate::client::Fetch as _;
+    let mut page: Value = serde_json::from_str(&fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body).unwrap();
+    let last = replies.last().unwrap();
+    page["threads"] = json!([{
+        "root": 91,
+        "replies": replies.len(),
+        "last_at": T0 + last.1 * MINUTE,
+        "repliers": ["coordinator"],
+        "unread": 0,
+    }]);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    fake.serve("/api/topics/91", dm_thread(replies));
+}
+
+fn thread_on_top(rt: &mut Runtime<State>, id: u64) {
+    until(rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, crate::ui::thread::Read::Ready(_))));
+    rt.frame(1.0 / 60.0);
+}
+
+/// Reply under message `id` from its post menu: a long press on the iPhone, a right click on the
+/// Mac.
+fn reply_under(rt: &mut Runtime<State>, id: u64, phone: bool) {
+    let key = format!("body-{id}");
+    if phone {
+        let [x, y, w, h] = rect(rt, &key);
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        frames(rt, 45);
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+        frames(rt, 2);
+    } else {
+        right_click(rt, &format!("acts-{id}"));
+    }
+    assert!(has(rt, "menu-reply"), "no Reply in the menu of message {id}");
+    rt.click("menu-reply");
+}
+
+/// D-998-1 on the Mac and the iPhone: Reply under a message opens its thread, a reply there makes
+/// the message an entry with its fold at its own place in time, and the fold opens the thread.
+#[test]
+fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        fake.serve("/api/topics/91", dm_thread(&[]));
+        let mut rt = opened(&fake, size);
+        reply_under(&mut rt, 91, size == PHONE);
+        rt.frame(1.0 / 60.0);
+        thread_on_top(&mut rt, 91);
+        // The reply in the thread's box goes to the message's thread.
+        let replies = [(94, 7, "owner", "Which ticket?")];
+        fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&replies));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "Which ticket?");
+        press(&mut rt, Key::Enter);
+        until(&mut rt, |_| {
+            fake.written().iter().any(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
+        });
+        threaded(&fake, &replies);
+        rt.update(|st, _| crate::ui::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.threads.iter().any(|t| t.root == 91))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "entry-91") && has(&rt, "replies-91"), "{size:?}: the fold");
+        assert!(!has(&rt, "message-91"), "{size:?}: drawn once, as its entry");
+        assert!(!has(&rt, "message-94"), "{size:?}: the reply is in the thread, not the conversation");
+        // Still in time order: the message keeps its place, though its reply is newer than 92.
+        assert!(top(&rt, "entry-91") < top(&rt, "message-92"), "{size:?}");
+        assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{size:?}");
+        assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{size:?}");
+        rt.click("replies-91");
+        rt.frame(1.0 / 60.0);
+        thread_on_top(&mut rt, 91);
+        assert!(has(&rt, "thread-move"), "{size:?}: a Direct thread can be moved");
+        // A later reply, through the fold, goes to the same thread and shows in it.
+        let both = [(94, 7, "owner", "Which ticket?"), (98, 9, "owner", "The second one.")];
+        fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&both));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "The second one.");
+        press(&mut rt, Key::Enter);
+        let url = format!("{KEPT}/api/topics/91/reply");
+        until(&mut rt, |_| fake.written().iter().filter(|(_, u, _)| u == &url).count() == 2);
+        let sent: Vec<Value> = fake
+            .written()
+            .iter()
+            .filter(|(_, u, _)| u == &url)
+            .map(|(_, _, body)| serde_json::from_slice(body).unwrap())
+            .collect();
+        assert_eq!(sent[1]["text"], "The second one.", "{size:?}: {sent:?}");
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t) if matches!(&t.read,
+                crate::ui::thread::Read::Ready(th) if th.posts.iter().any(|p| p.id == 98)))
+        });
+    }
+}
+
+/// A message that has a thread keeps its Markdown and links, as it had them alone (D-998-1).
+#[test]
+fn a_direct_message_with_a_thread_keeps_its_markdown_and_its_links() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+        use crate::client::Fetch as _;
+        let mut t: Value =
+            serde_json::from_str(&fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body).unwrap();
+        for p in t["posts"].as_array_mut().unwrap() {
+            if p["id"] == 91 {
+                p["text"] = "**urgent**: see t-844".into();
+            }
+        }
+        fake.serve("/api/topics/90", t.to_string());
+        let mut rt = opened(&fake, size);
+        assert!(has(&rt, "entry-91") && has(&rt, "replies-91"), "{size:?}: the fold");
+        let texts = crate::ui_tests::texts(&rt);
+        assert!(texts.iter().all(|t| !t.contains("**urgent**")), "{size:?}: {texts:?}");
+        let start = std::time::Instant::now();
+        while rt.accessibility_action_by_role("link", "t-844", Action::Click, None) != Ok(true) {
+            assert!(start.elapsed().as_secs() < 10, "{size:?}: no link t-844");
+            rt.frame(1.0 / 60.0);
+        }
+        until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+    }
+}
+
+/// Unread in a Direct conversation is per message thread: the pill counts the threads, its step
+/// goes to the oldest root without asking for older pages, and reading one takes one off.
+#[test]
+fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+    use crate::client::Fetch as _;
+    let mut page: Value =
+        serde_json::from_str(&fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body).unwrap();
+    let thread = |root: i64, last: i64| {
+        json!({"root": root, "replies": 1, "last_at": T0 + last * MINUTE,
+            "repliers": ["coordinator"], "unread": 1})
+    };
+    // The split thread of the fixture is read: only the two message threads are unread.
+    for t in page["topics"].as_array_mut().unwrap() {
+        t["unread"] = false.into();
+    }
+    page["threads"] = json!([thread(91, 8), thread(93, 9)]);
+    page["unread"] = json!({"count": 2, "oldest": 91});
+    // An older page exists, as it does for a long conversation.
+    page["next_before"] = 1.into();
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let mut rt = opened(&fake, WIDE);
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![91, 93]);
+    assert!(
+        crate::ui_tests::texts(&rt).iter().any(|t| t == "↑ 2 unread threads"),
+        "{:?}",
+        crate::ui_tests::texts(&rt)
+    );
+    rt.click("new-replies");
+    rt.frame(1.0 / 60.0);
+    let seek = channel(&mut rt, |c| c.seek);
+    assert_eq!(seek, None, "the oldest unread thread is loaded: no older page is asked for");
+    // Reading the first takes it from the list and the count.
+    rt.update(|st, _| super::super::unread::read_one(st, 91));
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![93]);
+    assert_eq!(channel(&mut rt, |c| c.unread()), 1);
+}
+
+/// Move in a Direct thread's bar places it, as `yard topic place` does.
+#[test]
+fn move_in_a_direct_threads_bar_places_it_in_general() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[(94, 7, "owner", "Which ticket?")]));
+    let mut rt = opened(&fake, WIDE);
+    reply_under(&mut rt, 91, false);
+    rt.frame(1.0 / 60.0);
+    thread_on_top(&mut rt, 91);
+    rt.click("thread-move");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "thread-move-0"), "General is offered");
+    rt.click("thread-move-0");
+    let url = format!("{KEPT}/api/topics/91/place");
+    until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u == &url));
+    let sent: Vec<Value> = fake
+        .written()
+        .into_iter()
+        .filter(|(_, u, _)| u == &url)
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect();
+    assert_eq!(sent, [json!({"general": true})]);
+}
+
+/// t-1007: the owner long-pressed a message in a Direct conversation on the iPhone and got
+/// Rune's text-selection menu, not the post menu: `direct::message` draws selectable Markdown
+/// with no `post_actions::wrap` around it, so no row owns the press, and a swipe does nothing.
+#[test]
+fn on_the_iphone_a_long_press_on_a_direct_message_opens_the_post_menu() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    let [x, y, w, h] = rect(&rt, "body-91");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "post-menu-reactions"), "no reaction row after a long press on message 91");
+    assert!(has(&rt, "menu-reply"), "no Reply in the post menu");
+}
+
+fn frames(rt: &mut Runtime<State>, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// What the role's box holds.
+fn box_text(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| {
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c.draft.text().to_owned()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Frames until a write's address ends with `tail`; its body.
+fn wrote(rt: &mut Runtime<State>, fake: &Fake, tail: &str) -> Value {
+    for _ in 0..600 {
+        let found = fake
+            .written()
+            .into_iter()
+            .find(|(_, url, _)| url.ends_with(tail));
+        if let Some((_, _, body)) = found {
+            return serde_json::from_slice(&body).unwrap_or(Value::Null);
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("no write to {tail}: {:?}", fake.written());
+}
+
+fn right_click(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(rt, 2);
+}
+
+/// t-1007, D-998-1: a swipe right across a message's text replies, as on a post in a channel: it
+/// opens the thread rooted at the message, and the role's box is left as it was.
+#[test]
+fn on_the_iphone_a_swipe_right_on_a_direct_message_opens_its_thread() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[]));
+    let mut rt = opened(&fake, PHONE);
+    let [x, y, _, h] = rect(&rt, "body-91");
+    let (x, y) = (x + 10.0, y + (h / 2.0).min(20.0));
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for i in 1..=15 {
+        rt.touch(1, rune::TouchPhase::Moved, x + 20.0 * i as f32, y, 0.02 * i as f64);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x + 300.0, y, 0.3);
+    frames(&mut rt, 30);
+    thread_on_top(&mut rt, 91);
+    assert_eq!(box_text(&mut rt), "");
+}
+
+/// t-1007: the sheet's reaction row reacts to a message, and its chip draws under it.
+#[test]
+fn on_the_iphone_a_reaction_from_the_sheet_reacts_to_a_direct_message() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    let [x, y, w, h] = rect(&rt, "body-91");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(&mut rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(&mut rt, 2);
+    rt.click("menu-react-thumbs up");
+    frames(&mut rt, 2);
+    assert_eq!(wrote(&mut rt, &fake, "/api/posts/91/reactions"), json!({"emoji": "👍"}));
+    assert!(has(&rt, "acts-91-chip-0"), "no chip under message 91");
+    assert!(!has(&rt, "post-menu-reactions"), "the sheet stays open");
+}
+
+/// t-1007: on the Mac a message has the hover bar, and a right click opens the post's menu.
+#[test]
+fn on_the_mac_a_direct_message_has_the_hover_bar_and_the_right_click_menu() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, WIDE);
+    let [x, y, w, h] = rect(&rt, "acts-91");
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "acts-91-bar"), "no hover bar on message 91");
+    right_click(&mut rt, "acts-91");
+    for k in ["menu-reply", "menu-copy", "menu-link", "menu-share"] {
+        assert!(has(&rt, k), "no {k} in the menu");
+    }
+}
+
+/// t-1007: text selected in a message is offered Quote, which goes into the role's box.
+#[test]
+fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_box() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, WIDE);
+    rt.update(|_, tx| tx.select_all_text("body-91"));
+    frames(&mut rt, 2);
+    assert!(has(&rt, "quote-91"), "no Quote beside the selection");
+    right_click(&mut rt, "acts-91");
+    rt.click("menu-quote");
+    frames(&mut rt, 2);
+    assert_eq!(
+        box_text(&mut rt),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+}
+
+/// Long press on message 91 until the sheet is open.
+fn long_press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(rt, 2);
+}
+
+/// t-1007 (D-1007-1): on the iPhone a message's text is not selectable in the conversation, so
+/// selecting it cannot take the press from the row.
+#[test]
+fn on_the_iphone_a_direct_messages_text_is_not_selectable_until_select_text() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    rt.update(|_, tx| tx.select_all_text("body-91"));
+    frames(&mut rt, 2);
+    assert!(!has(&rt, "quote-91"), "the body took a selection");
+}
+
+/// t-1007 (D-1007-1): the sheet's Select text shows the text selectable with Quote below the
+/// selection; Quote goes into the box and returns to the conversation.
+#[test]
+fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conversation() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    long_press(&mut rt, "body-91");
+    assert!(has(&rt, "menu-copy") && has(&rt, "menu-select"), "no Copy text and Select text rows");
+    rt.click("menu-select");
+    frames(&mut rt, 3);
+    assert!(has(&rt, "select-body-91"), "no selectable text shown");
+    assert!(!has(&rt, "post-menu-reactions"), "the sheet stays open");
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    assert!(has(&rt, "quote-91"), "no Quote below the selection");
+    rt.click("quote-91");
+    frames(&mut rt, 3);
+    assert_eq!(
+        box_text(&mut rt),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+    assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
+}
+
+/// t-1007 (D-1007-1): Done leaves Select text, with no quote written.
+#[test]
+fn on_the_iphone_done_leaves_select_text() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    long_press(&mut rt, "body-91");
+    rt.click("menu-select");
+    frames(&mut rt, 3);
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    rt.click("select-done");
+    frames(&mut rt, 3);
+    assert!(!has(&rt, "select-body-91") && !has(&rt, "quote-91"));
+    assert!(has(&rt, "body-91"), "the conversation is not back");
+    assert_eq!(box_text(&mut rt), "");
+}

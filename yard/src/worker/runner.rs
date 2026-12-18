@@ -29,13 +29,14 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::protocol::Message;
 use super::protocol::{
     CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
 };
+use super::protocol::{Message, TestCall};
 use super::tools::{self, Tools};
 use super::{
-    WorkerConfig, failed, job_file, key_kind, key_ticket, read, ticket_lock, write_tombstone,
+    WorkerConfig, failed, files_key, job_file, key_kind, key_ticket, read, ticket_lock,
+    write_tombstone,
 };
 use crate::ports::PortError;
 use crate::ports::git::Git;
@@ -46,7 +47,7 @@ use crate::ports::job_runner::live::{
     ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, split};
 use crate::types::TicketId;
 
 mod remove;
@@ -307,6 +308,7 @@ impl Runner {
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
+            Message::Test { id, key, call } => (id, self.test(&key, call)),
             Message::Fetch {
                 id,
                 key,
@@ -386,12 +388,35 @@ impl Runner {
                 serde_json::to_value(slots::slot_dirs(&self.config.worktrees))
             }
             super::protocol::CacheCall::Guards => {
+                // A build directory set aside at a deadline goes once its
+                // survivors have (D-848-1); yardd asks every heartbeat.
+                slots::sweep_set_aside(&self.config.worktrees);
                 // Null when the host cannot say (no guard directory, no
                 // process list): yardd then keeps every hold.
                 let guards = slots::running_guards(&self.config.worktrees)
                     .inspect_err(|error| eprintln!("yard runner: listing the slot guards: {error}"))
                     .ok();
                 serde_json::to_value(guards)
+            }
+            super::protocol::CacheCall::Expire {
+                repo,
+                slot,
+                group,
+                job,
+                started_ms,
+            } => {
+                let paths = slots::SlotPaths::new(&self.config.worktrees, Path::new(&repo), slot);
+                let held = Some(slots::Held {
+                    group,
+                    job: job.as_str(),
+                    started_ms,
+                });
+                let left =
+                    slots::expire_slot(&paths.cache, slot, held, true, slots::EXPIRE_LOCK_WAIT)
+                        .map_err(|error| {
+                            failed(format!("expiring {repo}'s slot {slot}: {error}"))
+                        })?;
+                serde_json::to_value(left)
             }
         };
         value
@@ -469,6 +494,22 @@ impl Runner {
                 if !check.check_env.contains(name) {
                     check.check_env.push(name.clone());
                 }
+            }
+        } else if order.kind != JobKind::Activation {
+            // A model job's `RUST_TEST_THREADS` is the host's `test_threads`
+            // unless a `check_env` entry names it (worker.md section 6c).
+            // The worker's entries go after the repo's and the last value
+            // wins, so one the repo's list also holds is still appended; a
+            // list that already ends with them (this order seen twice) is not.
+            let own: Vec<String> = self
+                .config
+                .check_env
+                .iter()
+                .filter(|entry| crate::ports::job_runner::live::names(entry, "RUST_TEST_THREADS"))
+                .cloned()
+                .collect();
+            if !order.thread_env.ends_with(&own) {
+                order.thread_env.extend(own);
             }
         }
         order
@@ -554,11 +595,51 @@ impl Runner {
             ];
         }
         let base_ref = format!("+refs/heads/{base}:refs/remotes/origin/{base}");
-        git(
-            &dir,
-            &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
-            &env,
-        )?;
+        // A head not pushed yet is on the wip ref, where its job saved it:
+        // take it from there only when the ref is at the ordered commit.
+        // Otherwise a head already pushed is fetched by its sha, and the
+        // review fails when the remote has none; a head not pushed fails
+        // below, whatever the remote still holds by its sha (D-859-9).
+        let saved = match review.wip_ref.as_deref() {
+            Some(wip)
+                if wip.starts_with("refs/yard/wip/")
+                    && !wip.contains("..")
+                    && !wip.contains(':')
+                    && git(
+                        &dir,
+                        &[
+                            "fetch",
+                            "--quiet",
+                            "--no-tags",
+                            &url,
+                            &format!("+{wip}:refs/yard/review/head"),
+                            &base_ref,
+                        ],
+                        &env,
+                    )
+                    .is_ok() =>
+            {
+                git_out(&dir, &["rev-parse", "refs/yard/review/head"])
+                    .is_ok_and(|tip| tip.trim() == commit.as_str())
+            }
+            _ => false,
+        };
+        // A head no push has carried to its branch is only on its wip ref:
+        // when the ref did not give it, the sha is not fetched in its place.
+        if !saved && !review.published {
+            return Err(failed(format!(
+                "review of {commit}: its head is unpublished and the wip ref {} does not \
+                 hold it",
+                review.wip_ref.as_deref().unwrap_or("(none)")
+            )));
+        }
+        if !saved {
+            git(
+                &dir,
+                &["fetch", "--quiet", "--no-tags", &url, commit, &base_ref],
+                &env,
+            )?;
+        }
         git(
             &dir,
             &["checkout", "--quiet", "--detach", "--force", commit],
@@ -644,7 +725,15 @@ impl Runner {
             if lock.is_ok_and(|lock| lock.trim() == STOPPED) {
                 return Err(failed(format!("launch {key}: the key was cancelled")));
             }
-            if self.closed(&ticket).exists() {
+            // A removal's tombstone stays under a host check's scratch
+            // checkout (t-917): its check job is let past it, though
+            // nothing else of the ticket and never a close.
+            let tombstone = fs::read(self.closed(&ticket)).ok();
+            let scratch_check = order.kind == JobKind::Check
+                && order.worktree.file_name().and_then(|name| name.to_str())
+                    == Some(format!("{ticket}-check").as_str());
+            let past = scratch_check && tombstone.as_deref().is_some_and(|t| t == REMOVED);
+            if tombstone.is_some() && !past {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
             // The review worker's launch comes in two (identities.md, the
@@ -1031,6 +1120,14 @@ impl Runner {
             if unfinished && key_kind(&job.key).is_some() {
                 self.watch_in_thread(&job.key);
             }
+            // A split check's test job is waited on under its check's key,
+            // whose own job dir ended with the build.
+            if unfinished
+                && let Some(check) = job.key.strip_suffix(split::TEST_SUFFIX)
+                && key_kind(check) == Some(JobKind::Check)
+            {
+                self.watch_in_thread(check);
+            }
         }
     }
 
@@ -1105,7 +1202,9 @@ impl Runner {
             return Ok(None);
         };
         let result = runner.result(&handle)?;
-        let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
+        let exit = files_key(&self.config.state, key);
+        let exit =
+            fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default();
         let log = Path::new(&result.log)
             .file_name()
             .and_then(|name| name.to_str());
@@ -1196,6 +1295,41 @@ impl Runner {
     }
 
     /// What the job under `key` has reported so far, or null.
+    /// One call on the test half of the split check `key` (D-874-1). A
+    /// start runs under the ticket's lock as a launch does, and then the
+    /// check's key is waited on again: its first wait ended with the build,
+    /// and the check ends with its test job.
+    fn test(self: &Arc<Runner>, key: &str, call: TestCall) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let handle = JobHandle(key.to_string());
+        let value = |value: serde_json::Value| Ok(Answer::Value(value));
+        match call {
+            TestCall::Awaits => value(self.live(key).awaits_test(&handle).into()),
+            TestCall::SlotOf => value(
+                self.live(key)
+                    .test_slot_of(&handle)
+                    .map_or(serde_json::Value::Null, Into::into),
+            ),
+            TestCall::Start { slot, threads } => {
+                self.locked(ticket, || self.live(key).start_test(&handle, slot, threads))??;
+                self.watch_again(key);
+                value(serde_json::Value::Null)
+            }
+        }
+    }
+
+    /// Wait on `key` again once the thread that waited on it before has
+    /// left: a check's build ended its first wait, and the wait that follows
+    /// the test job sends `ended` for the whole check.
+    fn watch_again(self: &Arc<Runner>, key: &str) {
+        let until = Instant::now() + LOCK_WAIT;
+        while self.lock_watching().contains(key) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.watch_in_thread(key);
+    }
+
     fn tokens(&self, key: &str) -> Result<Answer, PortError> {
         let reported = self
             .live(key)
@@ -1294,7 +1428,7 @@ impl Runner {
                 Some(_) if call.makes_worktree() && removed_only => {
                     fs::remove_file(&closed).map_err(|e| git_failed(e.to_string()))?;
                 }
-                Some(_) if !call.cleanup() => {
+                Some(_) if !call.cleanup() && !call.scratch() => {
                     return Err(git_failed(format!("git for {name}: {name} is closed")));
                 }
                 _ => {}
@@ -1353,8 +1487,14 @@ impl Runner {
                 GitCall::MergeMain { worktree } => {
                     json(serde_json::to_value(git.merge_main(&worktree)?))
                 }
+                GitCall::ClampCeilings { worktree, merge } => {
+                    json(serde_json::to_value(git.clamp_ceilings(&worktree, &merge)?))
+                }
                 GitCall::AbortMerge { worktree } => {
                     json(serde_json::to_value(git.abort_merge(&worktree)?))
+                }
+                GitCall::TakeMain { worktree, paths } => {
+                    json(serde_json::to_value(git.take_main(&worktree, &paths)?))
                 }
                 GitCall::RenumberMigrations {
                     worktree,
@@ -1371,6 +1511,9 @@ impl Runner {
                 GitCall::Reset { worktree, to } => {
                     json(serde_json::to_value(git.reset(&worktree, &to)?))
                 }
+                GitCall::ResetKeep { worktree, to } => {
+                    json(serde_json::to_value(git.reset_keep(&worktree, &to)?))
+                }
                 GitCall::StrayPaths { worktree } => {
                     json(serde_json::to_value(git.stray_paths(&worktree)?))
                 }
@@ -1382,6 +1525,9 @@ impl Runner {
                 )),
                 GitCall::Tree { worktree, commit } => {
                     json(serde_json::to_value(git.tree(&worktree, &commit)?))
+                }
+                GitCall::MergeBase { worktree, commit } => {
+                    json(serde_json::to_value(git.merge_base(&worktree, &commit)?))
                 }
                 GitCall::Parents { worktree, commit } => {
                     json(serde_json::to_value(git.parents(&worktree, &commit)?))
@@ -1419,6 +1565,9 @@ impl Runner {
                 GitCall::ChangedPaths { worktree } => {
                     json(serde_json::to_value(git.changed_paths(&worktree)?))
                 }
+                GitCall::DifferFrom { worktree, commit } => {
+                    json(serde_json::to_value(git.differ_from(&worktree, &commit)?))
+                }
                 GitCall::PushedPaths { worktree, source } => {
                     json(serde_json::to_value(git.pushed_paths(&worktree, &source)?))
                 }
@@ -1430,6 +1579,9 @@ impl Runner {
                 }
                 GitCall::DiffStat { worktree } => {
                     json(serde_json::to_value(git.diff_stat(&worktree)?))
+                }
+                GitCall::BranchLines { worktree } => {
+                    json(serde_json::to_value(git.branch_lines(&worktree)?))
                 }
                 GitCall::Uncommitted { worktree } => {
                     json(serde_json::to_value(git.uncommitted(&worktree)?))
@@ -1455,6 +1607,23 @@ impl Runner {
                 } => json(serde_json::to_value(
                     git.main_holds(&worktree, &path, &quotes)?,
                 )),
+                GitCall::BaseHolds {
+                    worktree,
+                    commit,
+                    path,
+                    lines,
+                    quotes,
+                } => json(serde_json::to_value(
+                    git.base_holds(&worktree, &commit, &path, &lines, &quotes)?,
+                )),
+                GitCall::MainDir { worktree, dir } => {
+                    json(serde_json::to_value(git.main_dir(&worktree, &dir)?))
+                }
+                GitCall::DirAt {
+                    worktree,
+                    commit,
+                    dir,
+                } => json(serde_json::to_value(git.dir_at(&worktree, &commit, &dir)?)),
                 GitCall::AheadOfMain { worktree } => {
                     json(serde_json::to_value(git.ahead_of_main(&worktree)?))
                 }
@@ -1470,17 +1639,46 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
+                GitCall::ScratchCheckout { repo, commit } => json(serde_json::to_value(
+                    git.scratch_checkout(&repo, ticket, &commit)?,
+                )),
                 GitCall::ClearBuild { repo, paths } => json(serde_json::to_value(
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),
                 GitCall::State { repo } => json(serde_json::to_value(git.state(&repo, ticket)?)),
+                GitCall::UnusedSave { repo, head } => json(serde_json::to_value(git.unused_save(
+                    &repo,
+                    ticket,
+                    head.as_ref(),
+                )?)),
+                GitCall::RestoreSaved { worktree } => {
+                    json(serde_json::to_value(git.restore_saved(&worktree)?))
+                }
+                GitCall::Bundle {
+                    repo,
+                    outgoing,
+                    kept: true,
+                    ..
+                } => json(serde_json::to_value(
+                    git.bundle_kept(&repo, ticket, outgoing)?,
+                )),
                 GitCall::Bundle {
                     repo,
                     outgoing,
                     whole,
+                    entire,
+                    kept: false,
                 } => json(serde_json::to_value(
-                    git.bundle_with(&repo, ticket, outgoing, whole)?,
+                    git.bundle_with(&repo, ticket, outgoing, whole, entire)?,
                 )),
+                GitCall::BundlePart { repo, offset } => {
+                    json(serde_json::to_value(git.bundle_part(
+                        &repo,
+                        ticket,
+                        offset,
+                        crate::ports::git::live::bundle::BUNDLE_PART_MAX,
+                    )?))
+                }
                 GitCall::ClosedWorkflows { repo } => {
                     json(serde_json::to_value(git.closed_workflows(&repo, ticket)?))
                 }
@@ -1747,6 +1945,17 @@ fn git(dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Result<(), PortError>
             dir.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         ))),
+    }
+}
+
+/// What `git <args>` prints in `dir`.
+fn git_out(dir: &Path, args: &[&str]) -> Result<String, PortError> {
+    let output = git_command(dir, args, &[])
+        .output()
+        .map_err(|error| failed(format!("git: cannot start git: {error}")))?;
+    match output.status.success() {
+        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
+        false => Err(failed("git failed".to_string())),
     }
 }
 

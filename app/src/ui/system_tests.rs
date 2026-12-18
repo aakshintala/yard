@@ -33,7 +33,7 @@ fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// System opened over `body`, drawn.
-fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+pub(crate) fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", body);
     let rt = home_on(&fake, size);
@@ -114,13 +114,15 @@ fn sent(fake: &Fake, tail: &str) -> Vec<Value> {
 
 #[test]
 fn each_read_is_drawn_on_the_phone_and_the_mac_light_and_dark() {
-    // None of the fixtures gives a rate: this variant of Quota has one subscription whose fuel
+    // This variant of Quota has one subscription whose fuel
     // lasts, one that runs out before its reset, and one with no rate (D-304: Fuel's runway).
     let runway = edited(QUOTA, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
+        v["quota"][2]["rate_per_day"] = serde_json::Value::Null;
+        v["quota"][2]["resets_at"] = serde_json::Value::Null;
     });
     for (body, name) in [
         (SYSTEM, "running"),
@@ -410,7 +412,10 @@ fn reopened(rt: &mut Runtime<State>) {
 fn release_and_wait(rt: &mut Runtime<State>, fake: &Fake) {
     let seen = crate::ui::posted::count();
     fake.release_writes();
-    crate::ui::posted::wait_past(seen);
+    assert!(
+        crate::ui::posted::wait_past(seen, std::time::Duration::from_secs(10)),
+        "no answer was posted after the writes were released"
+    );
     for _ in 0..10 {
         rt.frame(1.0 / 60.0);
     }
@@ -822,7 +827,7 @@ fn a_ticket_row_opens_the_ticket() {
 #[test]
 fn a_fuel_shortage_row_and_a_full_host_row_scroll_to_their_sections() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
         v["hosts"][0]["lanes_busy"] = 4.into();
     });
@@ -872,9 +877,9 @@ fn memory_is_watched_within_twice_the_hosts_own_floor() {
 #[test]
 fn while_yardd_is_down_machines_work_and_fuel_stay_as_of_the_last_read() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
-        v["quota"][1]["rate"] = 20.0.into();
+        v["quota"][1]["rate_per_day"] = 20.0.into();
         v["quota"][1]["resets_at"] = (NOW + 3 * DAY).into();
     });
     let fake = Arc::new(Fake::console());
@@ -944,7 +949,7 @@ fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
 #[test]
 fn hovering_a_slot_count_or_a_burn_rate_shows_its_tooltip_and_keeps_its_name() {
     let body = edited(SYSTEM, |v| {
-        v["quota"][0]["rate"] = 5.0.into();
+        v["quota"][0]["rate_per_day"] = 5.0.into();
         v["quota"][0]["resets_at"] = (NOW + 2 * DAY).into();
     });
     let (_, mut rt) = system(&body, WIDE);
@@ -1230,10 +1235,16 @@ fn a_watch_mark_is_a_triangle_holding_an_exclamation_mark() {
 }
 
 /// A pause or resume whose reply is lost, then the read that follows it.
-fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake>, Runtime<State>) {
+fn lost_write(
+    body: &str,
+    write: &str,
+    then: &str,
+    stored: bool,
+    press: &[&str],
+) -> (Arc<Fake>, Runtime<State>) {
     let (fake, mut rt) = system(body, WIDE);
     fake.lose_writes(stored);
-    fake.after_write("/api/system", then);
+    fake.after_write(write, "/api/system", then);
     for key in press {
         click(&mut rt, key);
     }
@@ -1248,6 +1259,7 @@ fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake
 fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet() {
     let (_, mut rt) = lost_write(
         SYSTEM,
+        "POST /api/actions/pause",
         PAUSED,
         true,
         &["system-more", "system-menu-pause", "pause-go"],
@@ -1264,7 +1276,13 @@ fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet(
 
 #[test]
 fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
-    let (_, mut rt) = lost_write(PAUSED, SYSTEM, true, &["system-resume"]);
+    let (_, mut rt) = lost_write(
+        PAUSED,
+        "POST /api/actions/resume",
+        SYSTEM,
+        true,
+        &["system-resume"],
+    );
     assert!(!has(&rt, "system-resume"), "{:?}", texts(&rt));
     assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
     assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
@@ -1274,6 +1292,7 @@ fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
 fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
     let (_, rt) = lost_write(
         SYSTEM,
+        "POST /api/actions/pause",
         SYSTEM,
         false,
         &["system-more", "system-menu-pause", "pause-go"],

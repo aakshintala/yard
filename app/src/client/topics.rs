@@ -1,5 +1,7 @@
 //! `GET /api/topics` in started order: a channel's threads, open and done (console-api.md,
 //! Amendment 2026-12-05 (5) and 2026-12-06 (10)); and `POST /api/topics`, which starts a thread.
+//!
+//! [`start`] sends its JSON body as `Method::Json`.
 
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -58,12 +60,49 @@ pub struct Page {
     /// Pass as `before` for the page of older threads; none on the last.
     #[serde(default)]
     pub next_before: Option<i64>,
+    /// On a role's Direct page, the standing topic with the owner (console-api.md, `GET
+    /// /api/direct/{role}`): its posts are the conversation, not a thread. None on a channel.
+    #[serde(default)]
+    pub standing: Option<u64>,
+    /// A channel's unread threads over every page (console-api.md, `GET /api/topics`); none
+    /// from a console that does not say, and on a read that is not a channel's.
+    #[serde(default)]
+    pub unread: Option<Unread>,
+    /// On a role's Direct page, each top-level message of the standing topic that has a thread
+    /// (console-api.md, `GET /api/direct/{role}`, D-998-1). Empty on a channel.
+    #[serde(default)]
+    pub threads: Vec<DmThread>,
+}
+
+/// A thread inside the Direct conversation, rooted at one of its messages.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct DmThread {
+    /// The message it is rooted at.
+    pub root: u64,
+    pub replies: u32,
+    pub last_at: i64,
+    /// Up to three senders other than the owner, the latest first.
+    #[serde(default)]
+    pub repliers: Vec<String>,
+    /// Its posts the owner has not seen.
+    #[serde(default)]
+    pub unread: u32,
+}
+
+/// The unread threads of a whole channel: how many, and the root of the oldest.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct Unread {
+    pub count: u32,
+    pub oldest: Option<u64>,
 }
 
 /// One thread as an entry draws it.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Row {
     pub id: u64,
+    /// The root's reactions, as a post's.
+    #[serde(default)]
+    pub reactions: Vec<super::reactions::Reaction>,
     pub title: String,
     /// `open` or `closed`. The app draws both alike: threads never close in it (app.md).
     pub state: String,
@@ -103,6 +142,13 @@ impl Row {
     }
 }
 
+/// `POST <origin>/api/seen?in=<within>`: marks every thread in a channel or role's page read.
+/// `within` is a work's slug, `general`, or `role:<name>`.
+pub fn seen(fetch: &dyn Fetch, origin: &str, within: &str) -> Result<(), WriteError> {
+    let url = format!("{origin}/api/seen?in={}", escape(within));
+    picture::write(fetch, Method::Post, &url, &[]).map(|_| ())
+}
+
 /// `to` of a new thread: one role, or several.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum To {
@@ -135,7 +181,6 @@ impl NewThread {
             "work": self.work,
             "to": to,
             "tags": self.tags,
-            "cc": self.cc,
             "files": self.files,
         })
     }
@@ -222,7 +267,7 @@ mod tests {
         let body: Value = serde_json::from_slice(&written[0].2).unwrap();
         assert_eq!(
             body,
-            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "cc": [], "files": []})
+            json!({"text": "@surveyor hi", "work": null, "to": "surveyor", "tags": [], "files": []})
         );
         fake.answer_writes(
             400,

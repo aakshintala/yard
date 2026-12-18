@@ -7,12 +7,27 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::picture::{WriteError, write};
-use super::{Fetch, Method, ReadError, signed};
+use super::{Fetch, Method, NoAnswer, ReadError, signed};
 use crate::platform::Passkey;
 
 /// `GET <origin>/api/topics/<id>`.
 pub fn get(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<Thread, ReadError> {
     super::read(fetch, &format!("{origin}/api/topics/{id}"))
+}
+
+/// `GET <origin>/api/topics/<post>` for any post, a reply too: the thread holding it, which the
+/// answer names by its root, or `None` when there is no such post (app.md, Links in a post).
+pub fn holding(fetch: &dyn Fetch, origin: &str, post: u64) -> Result<Option<Thread>, ReadError> {
+    let answer = fetch
+        .get(&format!("{origin}/api/topics/{post}"))
+        .map_err(|NoAnswer| ReadError::NoAnswer)?;
+    match answer.status {
+        404 => Ok(None),
+        200 => serde_json::from_str(&answer.body)
+            .map(Some)
+            .map_err(|_| ReadError::NotYard),
+        _ => Err(ReadError::NotYard),
+    }
 }
 
 /// `GET <origin>/api/topics/<id>?q=<words>`: the thread, with the posts that hold `words` in
@@ -23,7 +38,7 @@ pub fn find(fetch: &dyn Fetch, origin: &str, id: u64, words: &str) -> Result<Thr
 }
 
 /// `POST <origin>/api/topics/<id>/reply` with `text`, quoting the post `reply_to` names, or
-/// nothing.
+/// nothing, and tagging the roles `tags` names (the pills the owner picked; console-api.md).
 pub fn reply(
     fetch: &dyn Fetch,
     origin: &str,
@@ -31,12 +46,27 @@ pub fn reply(
     text: &str,
     files: &[u64],
     reply_to: Option<u64>,
+    tags: &[String],
 ) -> Result<(), WriteError> {
     let body = serde_json::json!({
-        "text": text, "reply_to": reply_to, "tags": [], "cc": [], "files": files,
+        "text": text, "reply_to": reply_to, "tags": tags, "files": files,
     });
     let url = format!("{origin}/api/topics/{id}/reply");
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
+}
+
+/// A write from the thread's ⋯ (console-api.md, Screens, "The thread's bar"): `POST
+/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place`, `summary` and
+/// `unsubscribe`. The console's line for it, when it gives one.
+pub fn act(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    what: &str,
+    body: &serde_json::Value,
+) -> Result<String, WriteError> {
+    let url = format!("{origin}/api/topics/{id}/{what}");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|w| w.text)
 }
 
 /// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
@@ -122,7 +152,8 @@ pub struct Thread {
     pub id: u64,
     pub title: String,
     pub state: String,
-    #[serde(default)]
+    /// The thread's subscribers (the console's `subscribers`; `members` before subscriptions).
+    #[serde(default, alias = "subscribers")]
     pub members: Vec<String>,
     /// Who owes the next move: `owner` among them while a question waits for the owner.
     #[serde(default)]
@@ -143,9 +174,15 @@ pub struct Thread {
     /// The slug of its channel; none for General and Direct.
     #[serde(default)]
     pub work: Option<String>,
+    /// On a thread inside a Direct conversation, the standing topic it is in (D-998-1).
+    #[serde(default)]
+    pub direct_in: Option<u64>,
     /// The ticket it is about.
     #[serde(default)]
     pub ticket: Option<String>,
+    /// The repo of the ticket it is about, `<owner>/<name>`: where a bare `PR #<n>` goes.
+    #[serde(default)]
+    pub ticket_repo: Option<String>,
     /// Sent with no role named, so it went to the triage role.
     #[serde(default)]
     pub triage_note: bool,
@@ -158,6 +195,36 @@ pub struct Thread {
     /// The threads that continue it.
     #[serde(default)]
     pub continued_in: Vec<Linked>,
+    /// Each ticket the thread names or filed (console-api.md, `refs[]`), for its rail.
+    #[serde(default)]
+    pub refs: Vec<Ref>,
+    /// The thread's summary (console-api.md, the thread read's `summary`).
+    #[serde(default)]
+    pub summary: Summary,
+}
+
+/// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
+/// covers.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Summary {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub upto: Option<u64>,
+    /// When it was made, in milliseconds.
+    #[serde(default)]
+    pub at: Option<i64>,
+    #[serde(default)]
+    pub pending: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Thread {
+    /// Whether the summary has text and covers the newest post.
+    pub fn summary_current(&self) -> bool {
+        self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
+    }
 }
 
 /// Another thread named by this one.
@@ -165,6 +232,29 @@ pub struct Thread {
 pub struct Linked {
     pub id: u64,
     pub title: String,
+}
+
+/// A ticket named in the thread or filed from it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Ref {
+    pub id: String,
+    pub title: String,
+    pub state: String,
+    /// Filed from this thread: its `topic` is this thread.
+    #[serde(default)]
+    pub made_here: bool,
+    /// Parked on the owner (parks.md).
+    #[serde(default)]
+    pub waits_on_owner: bool,
+    /// The text to show: `t-<n>`, or `#<issue>`.
+    #[serde(rename = "ref")]
+    pub shown: String,
+}
+
+impl Ref {
+    pub fn done(&self) -> bool {
+        self.state == "done"
+    }
 }
 
 impl Thread {
@@ -183,11 +273,21 @@ impl Thread {
             .find(|m| *m != "owner")
             .map(String::as_str)
     }
+
+    /// Whether `post` is the thread's root, which has no Reply: replying to the thread is the box
+    /// itself. A Direct conversation has no root in this sense; every message keeps Reply
+    /// (console-api.md, Screens, "A post's actions", row "The root").
+    pub fn is_root(&self, post: u64) -> bool {
+        self.direct_role().is_none() && self.posts.first().is_some_and(|p| p.id == post)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: u64,
+    /// Its reactions, each emoji with who used it, in the order first used.
+    #[serde(default)]
+    pub reactions: Vec<super::reactions::Reaction>,
     /// Milliseconds since 1970 UTC.
     pub at: i64,
     pub sender: String,
@@ -230,6 +330,14 @@ pub struct Post {
     /// Its files, in the order they were added, removed ones included.
     #[serde(default)]
     pub files: Vec<super::files::File>,
+    /// The repo the post names, when it has one: a `PR #<n>` in it goes to that repo's GitHub
+    /// when it is written `<owner>/<name>` (app.md, Links in a post).
+    #[serde(default)]
+    pub repo: Option<String>,
+    /// In a standing topic's read, the top-level message whose thread holds this post; none for
+    /// a top-level message and outside a standing topic (console-api.md, Direct; D-998-1).
+    #[serde(default)]
+    pub thread: Option<u64>,
 }
 
 impl Post {
@@ -438,6 +546,27 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_reads_its_refs_and_a_fixture_without_them_reads_none() {
+        let fake = Fake::console();
+        let older = serde_json::json!({"id": 501, "title": "T", "state": "open", "posts": []});
+        fake.serve("/api/topics/501", older.to_string());
+        assert!(get(&fake, ORIGIN, 501).unwrap().refs.is_empty());
+        let body = serde_json::json!({"id": 500, "title": "T", "state": "open", "posts": [], "refs": [
+            {"id": "t-9", "title": "Nine", "state": "parked", "made_here": true,
+             "waits_on_owner": true, "ref": "t-9"},
+            {"id": "t-12", "title": "Twelve", "state": "done", "ref": "#40"},
+        ]});
+        fake.serve("/api/topics/500", body.to_string());
+        let refs = get(&fake, ORIGIN, 500).unwrap().refs;
+        assert_eq!(refs.len(), 2);
+        assert!(refs[0].made_here && refs[0].waits_on_owner && !refs[0].done());
+        assert_eq!(
+            (refs[1].shown.as_str(), refs[1].made_here, refs[1].done()),
+            ("#40", false, true)
+        );
+    }
+
+    #[test]
     fn a_thread_read_with_words_lists_the_posts_that_hold_them() {
         let fake = Fake::console();
         let t = find(&fake, ORIGIN, 30, " the box ").unwrap();
@@ -476,7 +605,7 @@ mod tests {
     fn a_reply_is_json_with_nothing_quoted() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes \"A\"", &[3], None, &[]).unwrap();
         let written = fake.written();
         assert_eq!(written.len(), 1);
         let (method, url, body) = &written[0];
@@ -485,15 +614,25 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "cc": [], "files": [3]})
+            serde_json::json!({"text": "Yes \"A\"", "reply_to": null, "tags": [], "files": [3]})
         );
+    }
+
+    #[test]
+    fn a_reply_tags_the_roles_named() {
+        let fake = Fake::console();
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        let tags = ["surveyor".to_owned(), "design".to_owned()];
+        reply(&fake, ORIGIN, 10, "@surveyor @design", &[], None, &tags).unwrap();
+        let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
+        assert_eq!(body["tags"], serde_json::json!(["surveyor", "design"]));
     }
 
     #[test]
     fn a_reply_carries_the_post_it_quotes() {
         let fake = Fake::console();
         fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
-        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18)).unwrap();
+        reply(&fake, ORIGIN, 10, "Yes", &[], Some(18), &[]).unwrap();
         let body: serde_json::Value = serde_json::from_slice(&fake.written()[0].2).unwrap();
         assert_eq!(body["reply_to"], 18);
     }
@@ -515,12 +654,12 @@ mod tests {
         let fake = Fake::console();
         fake.answer_writes(409, r#"{"ok":false,"error":"closed"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[]),
             Err(WriteError::Refused("closed".into()))
         );
         fake.answer_writes(401, r#"{"ok":false,"error":"sign_in"}"#);
         assert_eq!(
-            reply(&fake, ORIGIN, 10, "x", &[], None),
+            reply(&fake, ORIGIN, 10, "x", &[], None, &[]),
             Err(WriteError::SignIn)
         );
     }

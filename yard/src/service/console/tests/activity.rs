@@ -20,7 +20,7 @@ fn post(
 ) -> i64 {
     world
         .store
-        .new_post_headed(
+        .new_post_tagged(
             &NewPost {
                 sender: sender.to_string(),
                 addressee: Some(to.to_string()),
@@ -30,9 +30,6 @@ fn post(
                 body: body.to_string(),
             },
             &[],
-            &[],
-            (sender != "owner" && kind != PostKind::Question)
-                .then(|| body.lines().next().unwrap_or_default()),
         )
         .unwrap()
         .id
@@ -63,7 +60,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         &world,
         "flywheel",
         "all",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Yesterday's report",
     );
@@ -77,7 +74,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         &world,
         "switchyard",
         "all",
-        PostKind::Report,
+        PostKind::Alert,
         None,
         "Nightly backup pushed 03:00\nStore 41 MB",
     );
@@ -147,7 +144,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         &world,
         "owner",
         "surveyor",
-        PostKind::Note,
+        PostKind::Post,
         None,
         "Look at t-58 first.",
     );
@@ -157,7 +154,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         .new_post(&NewPost {
             sender: "owner".to_string(),
             addressee: None,
-            kind: PostKind::Reply,
+            kind: PostKind::Post,
             ticket: Some(t49),
             reply_to: Some(question),
             body: "Its new name.".to_string(),
@@ -180,6 +177,8 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             },
         ],
     );
@@ -191,12 +190,13 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         Some(t38),
         "t-38 parked on a merge conflict. Lane agent started.",
     );
+    // A role's plain post is on the board, not in the activity.
     at(&world, 1_796_220_360_000);
     post(
         &world,
         "flywheel",
         "all",
-        PostKind::Report,
+        PostKind::Post,
         None,
         "Next free slots: t-55",
     );
@@ -228,12 +228,6 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         rows,
         [
             row(
-                1_796_220_360_000,
-                "flywheel",
-                "report",
-                "Next free slots: t-55"
-            ),
-            row(
                 1_796_219_760_000,
                 "yardd",
                 "park",
@@ -255,7 +249,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
                 1_796_216_700_000,
                 "yardd",
                 "button",
-                "You replied to surveyor"
+                "You replied in a thread"
             ),
             row(
                 1_796_211_600_000,
@@ -302,7 +296,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
             row(
                 1_796_197_200_000,
                 "switchyard",
-                "report",
+                "alert",
                 "Nightly backup pushed 03:00"
             ),
         ]
@@ -318,7 +312,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         decision["post"]["decision"],
         json!({"id": "D-39-1", "ratified_by": "flywheel", "ratified_at": 1_796_200_260_000_i64})
     );
-    let report = &reply["items"][12]["post"];
+    let report = &reply["items"][11]["post"];
     assert_eq!(
         report["lines"],
         json!(["Nightly backup pushed 03:00", "Store 41 MB"])
@@ -335,7 +329,7 @@ fn activity_merges_todays_events_and_posts_newest_first() {
         .collect();
     assert_eq!(ci.len(), 1);
     assert_eq!(ci[0]["text"], "t-41 pushed; CI starts (fiber)");
-    assert_eq!(all["items"].as_array().unwrap().len(), 14);
+    assert_eq!(all["items"].as_array().unwrap().len(), 13);
     rebuilt("activity-all.json", &all);
 }
 
@@ -364,7 +358,7 @@ fn activity_starts_today_at_midnight_in_the_clocks_zone() {
         &world,
         "switchyard",
         "all",
-        PostKind::Report,
+        PostKind::Alert,
         None,
         "Nightly backup pushed 03:00\nStore 41 MB",
     );
@@ -374,7 +368,7 @@ fn activity_starts_today_at_midnight_in_the_clocks_zone() {
         &world,
         "flywheel",
         "all",
-        PostKind::Report,
+        PostKind::Alert,
         None,
         "Next free slots: t-55",
     );
@@ -394,4 +388,64 @@ fn activity_starts_today_at_midnight_in_the_clocks_zone() {
             (1_796_197_200_000, "Nightly backup pushed 03:00".to_string()),
         ]
     );
+}
+
+/// A marked fix's merge through a red main is a `main` row on Activity, not
+/// a post (t-697).
+#[test]
+fn a_marked_fix_passing_the_hold_is_an_activity_row_and_no_post() {
+    let world = world("activity-hold", Duration::from_secs(5));
+    let fix = ticket_n(&world, 7, "example/yard", "Fix main", "", None);
+    world
+        .store
+        .set_fixes_main(fix, true, "surveyor", Some("test x fails on main"))
+        .unwrap();
+    world
+        .store
+        .record_hold_passed(fix, "merge")
+        .unwrap()
+        .unwrap();
+    let posts = world.store.posts_since(crate::types::Timestamp(0)).unwrap();
+    assert!(
+        !posts
+            .iter()
+            .any(|post| post.sender == "yardd" && post.kind == PostKind::Post),
+        "{posts:?}"
+    );
+    let reply = json_of(&world, "/api/activity");
+    let row = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["kind"] == "main")
+        .unwrap();
+    assert_eq!(row["ticket"], "t-7");
+    assert_eq!(
+        row["text"],
+        "t-7 merged while main is red, as its fix (marked by surveyor: test x fails on main)"
+    );
+}
+
+/// A save no job laid over, found as the branch is deleted, is an Activity
+/// row and no post (console-api.md, What `yardd` posts).
+#[test]
+fn an_unused_save_is_an_activity_row() {
+    let world = world("activity-save", Duration::from_secs(5));
+    let id = ticket_n(&world, 8, "example/yard", "Save", "", None);
+    append(
+        &world,
+        id,
+        &[Event::SaveUnused {
+            commit: sha("abcdef0123456789"),
+        }],
+    );
+    let reply = json_of(&world, "/api/activity");
+    let row = reply["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| item["ticket"] == "t-8")
+        .unwrap();
+    assert_eq!(row["kind"], "merge");
+    assert_eq!(row["text"], "t-8 saved work abcdef0 was not used (yard)");
 }

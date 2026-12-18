@@ -1,9 +1,7 @@
 system "" 0 0 390 778 bg=#202020 ink=#e0e0e0
-back "" 16 12 55 24 bg=#202020 ink=#e0e0e0 label="Back"
-- "Back" 28 14 31 20 bg=#202020 ink=#e0e0e0
-- "System" 79 14 50 21 bg=#202020 ink=#e0e0e0
-- "running" 137 14 47 20 bg=#202020 ink=#a0a0a0
-- "⋯" 353 14 9 20 bg=#202020 ink=#e0e0e0
+back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
+- "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
+- "running" 126 14 47 20 bg=#202020 ink=#a0a0a0
 system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "✓" 18 53 10 12 bg=#60c080 ink=#202020
 - "Yard is running." 38 48 336 21 bg=#202020 ink=#e0e0e0
@@ -75,30 +73,11 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "58% left" 116 914 64 12 empty
 - "lasts, 48% to spare" 16 940 100 12 empty
 - "resets Mon 09:00" 126 940 92 12 empty
-- "Answers recorded for you" 16 968 358 21 empty
-- "What roles recorded in your name: each that still holds or waits for you, whatever its age, and the rest from the last 30 days. Nothing here needs you. Press \"Not what I said\" if one is wrong." 16 1005 358 36 empty
-- "Ship t-118 with the flag, or without it?" 28 1069 334 20 empty
-- "Yes, ship it without the flag." 28 1097 334 22 empty
-- "Covers" 28 1127 96 40 empty
-- "merging t-118 without the feature flag, for t-118 only." 136 1127 226 40 empty
-- "Lasts" 28 1175 96 20 empty
-- "Once" 136 1175 226 20 empty
-- "Recorded by" 28 1203 96 20 empty
-- "Surveyor, said 2 Dec 11:13" 136 1203 226 20 empty
-confirm-state-D-118-2 "Holds" 28 1231 334 20 empty
-- "Which disk should nightly backups go to?" 28 1291 334 20 empty
-- "Use the second disk for backups." 28 1319 334 22 empty
-- "Covers" 28 1350 96 40 empty
-- "pointing nightly backups at the second disk." 136 1350 226 40 empty
-- "Lasts" 28 1398 96 20 empty
-- "Once" 136 1398 226 20 empty
-- "Recorded by" 28 1426 96 20 empty
-- "Flywheel, said 28 Nov 21:06" 136 1426 226 20 empty
-- "Not what I said" 28 1454 334 20 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
-bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#402020 ink=#e0a020
 - "Inbox" 136 813 29 12 bg=#202020 ink=#a0a0a0
 bar-tickets "" 195 786 90 44 bg=#202020 ink=#a0a0a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#202020 ink=#a0a0a0

@@ -111,11 +111,19 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
-### Inbox, `GET /api/inbox`
+### GET /api/inbox
 
-Not built (t-485). The ticket that builds it adds its fixture, a `Fixture:` line, and retitles this section `GET /api/inbox` so `console/check.sh` reads it.
+Inbox's two sections. Fixture: `fixtures/inbox.json`.
 
-Inbox's two sections: `{needs: [...], unread: [...]}`. Each is an entry as a channel's read gives, with `place`; an `unread` entry also carries `last: {by, line}`. `needs` is Needs you, as `GET /api/needs-you` fills it. `unread` is every other thread the owner is subscribed to that holds an unread post, the latest post first.
+`{needs: [...], unread: [...]}`. Each entry is a thread as the thread list gives it (`GET /api/topics`), with `place`. `needs` is Needs you, in the order `GET /api/needs-you` fills its `topics`; an entry there that is no thread, such as a park the owner takes, is given as that fill gives it. `unread` is every other thread the owner is subscribed to that is unread by `topics[].unread`'s rule, the latest post first, so a thread in Needs you is only in `needs`, and a thread leaves `unread` when the owner's read mark reaches its newest post. Alerts that are not a thread's root stay in `GET /api/needs-you`'s `alerts` alone.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
+| `needs[].place`, `unread[].place` | string | Where the thread is placed: `#<slug>` for a channel, the role's name for Direct, else `General` | works, subscriptions |
+| `needs[].asked_by` | string | As in needs-you | posts.sender |
+| `unread[].last.by` | string | The newest post's sender | posts.sender |
+| `unread[].last.line` | string | The newest post's first line | posts.body |
 
 ### GET /api/nav
 
@@ -162,8 +170,8 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].id`, `topics[].kind`, `topics[].at`, `topics[].last_at`, `topics[].from`, `topics[].to`, `topics[].label`, `topics[].keep_list`, `topics[].title`, `topics[].replies`, `topics[].last` | | As in needs-you | As in needs-you |
 | `topics[].ticket` | string or null | As in needs-you | As in needs-you |
 | `topics[].work` | string or null | The slug of its channel | the root's `work` |
-| `topics[].headline` | string | The newest post's headline: its first line; not built (t-695) | posts.body |
-| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed; not built (t-696) | subscriptions |
+| `topics[].headline` | string | The newest post's headline: its first line | posts.body |
+| `topics[].subscribers` | string[] | Its subscribers, in the order they subscribed | subscriptions |
 | `topics[].root_tags` | string[] | The names the root tagged | the root's `tags` |
 | `topics[].triage_note` | boolean | Whether the root was sent with no role named, so it went to the triage role. A thread is Direct when it has no channel and its subscribers are the owner and one role, unless it is a triage note whose root tags a role: a General thread that tags the triage role, its addressee, adds no subscriber and stays in General. A thread sent `to` a role is Direct whatever it tags | triage_notes |
 | `topics[].sightings_7d` | integer or null | For a thread with a key, its root and posts from configured roles in the last 7 days (a reply carries no key; the owner's posts, a root included, and `yardd`'s events are not counted); `null` elsewhere | posts |
@@ -178,17 +186,19 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 | `topics[].activity[].role`, `topics[].activity[].since` | string, ms | The role, and when its state began: its job's start for `working`, its pick-up for `has_it` | as above |
 | `topics[].activity[].state` | `working` or `has_it` | `working` while a job of the role started by this thread runs; else `has_it` | as above |
 | `next_before` | integer or null | The cursor for the next page, as above; `null` on the last page. A list that pages ends with "Show older" while it is set, and a press appends the page below it; polling refreshes only the first page, and the older pages held are read again from its cursor, so no thread is dropped or shown twice | as above |
+| `unread.count`, `unread.oldest` | integer, integer or null | Only under `work=<slug>` or `general=1`: a channel's read. `count` is every thread in the channel, open or closed and on any page, that the owner is subscribed to and that is unread by `topics[].unread`'s rule; `oldest` is the root id of the oldest of them, null when none. It is computed over the whole channel, not the page returned, so it does not move as older pages load; a post arriving or a thread being read changes the next read's. An unknown slug gives 0 and null. The New replies pill reads it (t-937) | reads, posts |
 
 The row reads "Seen <n> times in 7 days" from `sightings_7d`, and "Seen once in 7 days" for 1.
 
 ### GET /api/topics/{id}
 
-One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`. `{id}` may be any post in the thread, as with `yard read --topic`; the reply names the root. A post in no thread: 404. Any thread is readable, the owner subscribed or not.
+One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`. `{id}` may be any post in the thread, as with `yard read --topic`; the reply names the root. A message's thread in a standing topic (Direct) reads the same way: `{id}` names the message or any post in its thread, and the reply's root is the message, its posts the message and its thread's posts (D-998-1). A post in no thread: 404. Any thread is readable, the owner subscribed or not.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `id`, `kind`, `at`, `last_at`, `from`, `to`, `label`, `keep_list`, `title`, `replies`, `last`, `subscribers`, `last_id`, `last_from` | | As in the thread list | As there |
 | `ticket`, `work`, `headline`, `sightings_7d` | each or null | As in the thread list | As there |
+| `ticket_repo` | string or null | The repo, `<owner>/<name>`, of the thread's ticket; null for a thread about none. The app sends a bare `PR #<n>` there (app.md, Links in a post) | the ticket |
 | `question` | object or null | The structured body of a question's root; `null` for any other root | the root's body |
 | `question.context` | string[] | Facts the owner needs | question body |
 | `question.options[].key` | string | `A`, `B`, … | question body |
@@ -201,7 +211,8 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].id`, `posts[].at`, `posts[].sender` | integer, ms, string | Post id, when, who wrote it | posts |
 | `posts[].kind` | `question`, `answer`, `decision`, `alert`, `post`, `event` | Kind | posts.kind |
 | `posts[].text` | string | The post. For a question's root, its title | posts.body |
-| `posts[].headline` | string | The post's first line; not built (t-695) | posts.body |
+| `posts[].repo` | string or null | The `<owner>/<name>` a repo decision names; `null` on every other post. The app reads a bare `PR #<n>` in a thread with no ticket against it (app.md, Links in a post) | posts.repo |
+| `posts[].headline` | string | The post's first line | posts.body |
 | `posts[].detail` | string or null | What `yardd` keeps under "Show the detail" on a card (What `yardd` posts); `null` when none. The console draws it closed, in the fixed-width face, never as Markdown. Only this read carries it: `topics[].last`, the headline, a quote and search do not | posts.detail |
 | `posts[].card_rule` | boolean | `true` for a post `yardd` wrote by the card rule, whether or not it has a detail; `false` for every other post and for posts from before cards. The console draws a card's text open and its detail, if any, under "Show the detail"; any other post is drawn as before: its first line is the headline and the rest is the detail. A card with no detail is stored with an empty one, which is how this read knows it is a card | posts.detail is not null |
 | `posts[].card`, `posts[].card_text`, `posts[].card_answer` | object, string, object; each or null | A role's card on a question, its text form, and on the answer the owner's press of a button (`console-cards.md`, Reads) | posts.card, posts.card_text, posts.card_answer |
@@ -209,6 +220,7 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `posts[].reply_to` | integer or null | The post this one answers. What it quotes is `posts[].quote` (`console-cards.md`, A quoted post) | posts.reply_to |
 | `posts[].quote` | object or null | The earlier post of the thread this one quotes, chosen by its writer: a role's `yard post --quote`, the owner's Reply control. `null` when it quotes none (`console-cards.md`, A quoted post) | posts.quote |
 | `posts[].quote.id`, `posts[].quote.sender`, `posts[].quote.line` | integer, string, string | The quoted post's id and sender, and its headline or first line cut at 140 bytes | the quoted post |
+| `posts[].thread` | integer or null | In a standing topic, the message whose thread this post is in; `null` for a message of the conversation itself, and on every post of any other thread (D-998-1) | posts.reply_to, read |
 | `posts[].question` | object or null | For a question, its structured body, as `question` | the post's body |
 | `posts[].answered` | integer or null | For a question, its answer's post id | posts |
 | `posts[].to` | string or null | For a question, the name it is put to. A question's owner card shows only when this is `owner`. `null` for every other kind | posts.addressee |
@@ -229,7 +241,8 @@ One thread: its root and every post after it. Fixture: `fixtures/threads/*.json`
 | `continued_in[]` | object | `id` and `title` of each thread whose root points at this one | posts.reply_to |
 | `ci_failed` | object or null | While the thread's ticket's last record is a `ci_failed` park: `pr` and `pr_url` (each null when no pull request is known), so the console adds its line on merging past a failing check under a question to the owner ("One rule for every card to the owner", the row "A role asks to merge past a failing check"); else null | events |
 | `park_offer` | string or null | On a park thread, what the owner's park bar offers (t-618): `plain` (let it continue, hand to a role); `push`, a `workflow_edit` park whose held push is not recorded (send back without the workflow change, hand to a role), unless the held head is already on the remote, which reads as `plain` (the push is done); `unknown`, the same park whose `push.held` was recorded before the remote head was kept, where a ruling is refused (hand to a role only); `close`, a `workflow_edit` park a close opened (hand to a role only, with the note to push to `refs/yard/closed/<ticket>`, D-618-1). Null off a park thread | events |
-| `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out; not built (t-392) | tickets, posts |
+| `refs[]` | array | Each ticket named in the thread or filed from it (its `topic` is this thread), once: `id`, `title`, `state`, `made_here` (bool, the ticket's `topic` is this thread), `waits_on_owner` (bool), and `ref`, the text to show (`t-<n>`, or `#<issue>` for a ticket with a GitHub issue). A post names a ticket by `t-<n>`, or by the address of its GitHub issue in a repo yard holds tickets for. A name the store does not hold is left out. Until a ticket records its `topic`, a ticket is filed from the thread when the activation that filed it (`tickets.activation`) has a post or topic of the thread, or the park of a park thread, as its subject (t-900) | tickets, posts |
+| `direct_in` | integer or null | For a message's thread in a standing topic, that standing topic's id, so the thread offers Move (Direct); `null` for every other thread | posts |
 | `reading[].role` | string | A role with an activation running on this thread, or a live session attached. `reading[]` is empty until the tickets that record a running activation's subject and attach a live session land | activations, sessions |
 | `reading[].since` | ms | Since when | as above |
 
@@ -248,17 +261,32 @@ The owner's Direct threads with one role: a row for every thread with no channel
 | `activity[].role`, `activity[].since` | string, ms | As a thread's | as a thread's |
 | `activity[].state` | `working` or `has_it` | As a thread's | as a thread's |
 | `next_before` | integer or null | Pass as `before` for the next page; `null` on the last. Rows come as `order=started` gives them, 30 to a page | posts.id |
+| `unread.count`, `unread.oldest` | integer, integer or null | As a channel's read gives them, over every thread this read lists on any page | reads, posts |
+| `threads[]` | array | Each message of the standing topic with a thread, oldest first; `[]` with no standing topic or none (D-998-1) | posts.reply_to |
+| `threads[].root`, `threads[].replies`, `threads[].last_at`, `threads[].last_from`, `threads[].repliers` | integer, integer, ms, string, string[] | The message, its thread's post count, its newest post's time and sender, and the roles that wrote in it | posts |
+| `threads[].unread` | integer | The thread's posts newer than the owner's seen mark for that thread, the owner's own not counted | reads |
 
 ### GET /api/tickets
 
-Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json`.
+Every ticket, open or closed, blocked and held ones included (D-713-1). No paging: about 800 tickets is a few hundred KB; paging (`?before=t-<n>`) comes when the count passes 5,000. Fixture: `fixtures/tickets.json`.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
 | `tickets[].id` | string | `t-<n>` | tickets.id |
 | `tickets[].repo` | string | Repo name | tickets.repo |
 | `tickets[].title` | string | Title | tickets.title |
-| `tickets[].group` | `flight`, `parked`, `ready`, `done` | The tab's segment | `done`: tickets.state `closed` with `after_merge.done` or `close.requested` today. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
+| `tickets[].group` | `flight`, `parked`, `ready`, `done` or null | The frozen page's segment; `null` for an open ticket that is blocked or held and unclaimed, which no segment shows | `done`: tickets.state `closed`, whenever it closed. `parked`: live claim and last record `parked` or `spend.stopped`. `flight`: live claim otherwise. `ready`: `ready_list` |
+| `tickets[].state` | `ready`, `running`, `parked`, `blocked`, `held`, `done` | The state "The Tickets place" draws and filters by | `done`: any closed ticket. `running`, `parked`, `ready`: as `group` `flight`, `parked`, `ready`. With no group: `blocked` while an open ticket blocks it, else `held` while a hold has not ended, else `ready` |
+| `tickets[].milestone` | string or null | Its milestone | tickets.milestone |
+| `tickets[].milestone_rank` | integer or null | The milestone's place in its repo's order, for the milestone sorts; `null` with no milestone | milestones.rank |
+| `tickets[].kind` | `task`, `bug` | Its kind; a sweep reads `task` | tickets.kind |
+| `tickets[].pr` | integer or null | The open pull request's number; `null` once closed or before one is opened | `open_pr.done`.pr |
+| `tickets[].hold_until` | integer (ms) or null | When its date hold ends; `null` with none | holds.until |
+| `tickets[].blocked_by` | string array | Its open blockers, `t-<n>`; `[]` with none | deps (`blocked_by`) |
+| `tickets[].created_at` | integer (ms) | When it was filed, for a row's age | tickets.created_at |
+| `tickets[].host` | string or null | The host of its newest run while `state` is `running`; `null` otherwise | runs.host |
+| `tickets[].park` | object or null | While `state` is `parked`: `{taker, reason, cause, since}`, the role or owner that takes it, the reason in words, the park alert's Cause and when it parked; `null` otherwise or with no open park | parks |
+| `tickets[].updated_at` | integer (ms) | The time of its latest event, for the "recently updated" sort; its filing time with none | events.at |
 | `tickets[].position` | string | Where it is, in a few words | `position()` over events, plus the last event's payload; for `done`, `merge.done`.pr |
 | `tickets[].tone` | `normal`, `warn`, `bad`, `good` | Colour of the position | `bad`: parked for a reason other than an edge wait; `warn`: parked on an edge (questions, surveyor); `good`: done |
 | `tickets[].labels` | string array | The ticket's labels; `improve` marks one a self-improvement run filed (roles.md section 4) | tickets.labels |
@@ -271,13 +299,15 @@ Every open ticket plus the tickets closed today. Fixture: `fixtures/tickets.json
 | `tickets[].fixes_main_by` | string or null | Who marked it; `null` when unmarked | tickets.fixes_main_by |
 | `tickets[].fixes_main_why` | string or null | Why, in one line; `null` when unmarked | tickets.fixes_main_why |
 
-An open ticket that is blocked and unclaimed is in none of the groups and is left out.
+An open ticket that is blocked or held and unclaimed is in none of the groups: it is listed with `group` `null`.
+
+The app's open count on the Tickets row is the tickets here that are not `done`, those with `group` `null` included. The app keeps the last count while the read fails.
 
 Priority is shown in one place: the "urgent" chip on a Tickets row while `priority_effective` is `urgent` ("The Tickets place" under "Tickets"). Its tooltip and accessible name say why, first that applies: the ticket's own `urgent`, "set by <by>: <why>"; its mark, "marked as the fix for main by <role>: <why>"; or the ticket in `priority_from`. No "low" or "fixes main" chip is drawn, and the console has no priority write: a role sets it with `yard ticket priority` (order.md, on priority).
 
 ### GET /api/tickets/{id}
 
-One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket the store has gets a detail, listed or not: one closed before today has `group` `done`, and an open ticket that is blocked and unclaimed has `group` `null` and `position` `blocked by t-<n>`.
+One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket the store has gets a detail, listed or not: one closed before today has `group` `done`, and an open ticket that is blocked and unclaimed has `group` `null` and `position` `blocked by t-<n>` (`held` for one only held).
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -309,9 +339,16 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `round_causes[].causes[]` | `{cause, share}` | Each cause of the findings the round's fix was sent, with the fraction of the round it takes: 1/`n` per finding of `n`, by the cause the store holds now. The shares of a round sum to 1; a round sent no findings (a CI fix) has none | `fix.done`.findings, findings.cause |
 | `note` | string or null | Why a ready ticket waits, such as a hold | not stored yet (a hold is a flywheel post today); `null` until it is |
 | `done_when` | string[] | The ticket's done-when list | the `## Done when` list in tickets.body |
-| `steps[].at` | ms or null | When the step happened; `null` for a step still to come | events.at |
-| `steps[].text` | string | The step in a few words | events.name and payload, written by yardd |
-| `steps[].state` | `done`, `now`, `bad`, `todo` | `bad` for a park; `now` for where the ticket is; `todo` for the steps after it | events and `position()` |
+| `phases[].name` | string | `Filed`, then one per entry of a stage: `Build`, `Review round <n>`, `Fix`, `Merged`, or `Closed` for a close with no merge. A stage entered twice is two phases | events, in record order: `claim.done` enters Build, a code or behaviour `review.done` or a `verify.done` enters the round after the fixes so far, each `fix.done` a Fix, `merge.done` Merged; a ticket in flight enters the phase of the step it is at |
+| `phases[].state` | `done`, `now`, `parked`, `merged` | `now` for an open ticket's last phase, `parked` for a parked one's | events and `position()` |
+| `phases[].from`, `phases[].to` | ms; `to` ms or null | Its span: from its first step to the next phase's start, or to its last step; `to` is null while it is `now` or `parked` | events.at, tickets.created_at for Filed |
+| `phases[].outcome` | string or null | In a few words: what it is doing or waits on while `now` ("Held until 2027-01-01 UTC"), the park while `parked`, "PR #<n>" for Merged, else its last step that stands out, or its last step | events, holds and `position()` |
+| `phases[].steps[]` | activity entries | Each `{at, source, kind, text, post, stands_out, run, finding, reason}`, oldest first: `source` `yardd` or the role, `kind` the event's name, or `filed`, `finding`, or `running` for the step a ticket in flight is at | events.name and payload, written by yardd |
+| `phases[].steps[].stands_out` | null, `failure`, `park`, `finding`, `action` | Null for a routine step. `failure`: a failed local check, command, CI run, merge check or merge. `park`: a park or a spend-brake stop. `finding`: one per finding a review or verify raised. `action`: a role's act with a `by`, such as an unpark, a settle, a place, a stop or a close | events, findings |
+| `phases[].steps[].run` | integer or null | Null but on a `failure`: the session run of the job that failed, whose log it links; null for a check job or CI | jobs.key, session_runs.job |
+| `phases[].steps[].finding` | `{severity, file, text, resolution}` or null | Null but on a `finding`: `severity` `blocks` (every recorded finding blocks the merge), `file` the path its first line starts with or null, `text` its first line, `resolution` `Open`, `Closed` or `Deferred to t-<n>` | findings |
+| `phases[].steps[].reason` | string or null | Null but on an `action`: the ruling, why, reason, decision, note or cause it gave | the event's payload |
+| `closed_at` | ms or null | When it closed: its last `after_merge.done` or `close.requested`; null while open, and once a quiet close is reopened | events.at |
 | `park` | object or null | The last park, while parked | the last `parked` event |
 | `park.step` | string | Step it parked on | `parked`.step |
 | `park.reason` | string | Why | `parked`.reason, in words |
@@ -437,7 +474,7 @@ Today's record: yardd's events and roles' decisions and alerts, newest first, wi
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
+yardd rows come from: `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
 
 A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are on the board, not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
@@ -465,7 +502,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `hosts[].jobs` | integer or null | The host's job slots: its job cap in effect (worker.md section 6a); `null` for no cap | memory: the job slots' cap |
 | `hosts[].jobs_busy` | integer | Job slots in use | memory: the job slots' count |
 | `hosts[].waiting.lanes`, `hosts[].waiting.builds`, `hosts[].waiting.jobs` | integer, integer, integer | Tickets whose open row of `ticket_waits` names this host with reason `lane_cap`, `build_slot` or `job_cap`. A row with no host counts on no host | ticket_waits |
-| `hosts[].worker` | object or null | `{version, build, protocol, refused, threads}`: the worker's version, the `build` and `protocol` its `register` named (worker.md section 2), why `yardd` refused that register (null if it did not), and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run, and after a restart of `yardd` only `version` and `threads` are kept. A host inside `yardd` gives `yardd`'s version, build and protocol and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
+| `hosts[].worker` | object or null | `{version, build, refused, threads}`: the worker's version, the `build` its `register` named (worker.md section 2), why `yardd` refused that register (null if it did not), and the `test_threads` its latest `capacity` gave (`threads` null until one does). For a host not connected, the last it sent; `null` if it never sent one in this run, and after a restart of `yardd` only `version` and `threads` are kept. A host inside `yardd` gives `yardd`'s version and build and its own `test_threads` | memory: the worker's `register` and `capacity`; configuration |
 | `hosts[].worker_token` | object or null | The host's worker token, when it needs saying: `state` is `not_issued`, `expires_soon` or `expired`, and `days`, the whole days left, comes with `expires_soon` only. `null` when a token is issued with more than 7 days left, and for a host that runs in process. The System page's host row shows one line: "Worker token not issued", "Worker token expires in <n> days" or "Worker token expired", the last in the warning colour | tokens: the `worker:<host>` rows (identities.md (A worker's token on its link)) |
 | `hosts[].serves_none` | string or null | What the host's open `host:<name>:serves_none` condition names (parks.md section 1, D-820-1), as "Serves none of <repo> (no clone)" or "(only_marked)", repos joined with ", ": the host is connected with a free lane and has served none of the repos with ready tickets for 10 minutes. `null` while that condition is not open. The System page's host row shows it, "<Host>, takes nothing", in the warning colour | conditions: `host:<name>:serves_none` |
 | `repo_hosts[].repo`, `repo_hosts[].host` | string, string | One entry per repo (`<owner>/<name>`) and host with a build that held a slot in the last 7 days: a conductor check or a `yard slot run` command (repos.md section 6), or with a `cache_suspect` or `worktree_build_gb` of its own. Ordered by repo, then host; none gives `[]` | builds |
@@ -478,10 +515,12 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `repo_hosts[].job_builds.count`, `repo_hosts[].job_builds.slot_minutes` | integer, number | Builds jobs ran through `yard slot run` that their guard claimed, and the slot minutes they held in the 7 days | builds |
 | `repo_hosts[].cache_suspect` | integer | Commits a local check on this host passed whose CI then failed a test with no flake record, in the 7 days (repos.md section 6) | events `cache.suspect`, `flake.seen` |
 | `repo_hosts[].worktree_build_gb` | object or null | `{median, max}`, GB: the build output a lane worktree held when a job ended, for a repo whose builds belong in a slot (repos.md section 6); `null` when none was measured | jobs |
+| `repo_hosts[].test_peak_mem_gb`, `repo_hosts[].test_disk_gb` | object or null | `{median, max}`, GB: the peak memory of a split check's test job, and the size of its test slot's checkout when its result was read, in the 7 days (ci-throughput.md section 7, measure 7); `null` when no split check ran | builds |
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
 | `launching.since` | ms or null | When launching was paused; `null` while it is on. A second pause while paused keeps it. Lost on a restart, as the pause is | memory (pause state) |
+| `paused_repos[]` | object[] | `{repo, by, since, reason}`, one per repo whose launching is paused on its own (settings.md (A pause for one repo)), by repo name; `[]` when none. Read only: no button sets or lifts it, and `launching` and `system.state` stay the global pause's | store `repo_pauses` |
 | `merging.now` | integer | Tickets at the merge step | the events: in-flight tickets whose position, with no PR read, runs or waits at `merge` |
 | `merging.waiting` | integer | Tickets whose reviews all approve and that wait on CI before the merge step | the events: in-flight tickets at the CI wait whose position would be `merge` were CI green on their head |
 | `stuck` | integer | Running jobs that started over an hour ago | jobs: no `state` yet, `started_at` over an hour before now |
@@ -504,10 +543,10 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `quota[].name` | string | Subscription | `quota_readings` (Fuel) |
 | `quota[].left` | integer | Percent left | `quota_readings` (Fuel) |
 | `quota[].reset` | string | When it resets, in words | `quota_readings` (Fuel) |
-| `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset; not built (t-453) | `quota_readings.resets_at` |
-| `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings; not built (t-453) | `quota_readings` (Fuel) |
-| `quota[].at_reset` | number or null | Projected percent left at reset, rounded to a whole number, below zero when it runs out; null with too few readings or no reset; not built (t-453) | `quota_readings` (Fuel) |
-| `quota[].runs_out_at` | ms or null | When it runs out, `now` plus `left` divided by the rate in days; null when it lasts, with too few readings or no reset; not built (t-453) | `quota_readings` (Fuel) |
+| `quota[].resets_at` | ms or null | When it resets; null when the source gives no reset | `quota_readings.resets_at` |
+| `quota[].rate_per_day` | number or null | The burn rate, in percentage points a day ("Fuel", The burn rate); null with too few readings | `quota_history` (Fuel) |
+| `quota[].at_reset` | number or null | Projected percent left at reset, rounded to a whole number, below zero when it runs out; null with too few readings or no reset | `quota_history` (Fuel) |
+| `quota[].runs_out_at` | ms or null | When it runs out, `now` plus `left` divided by the rate in days; null when it lasts, with too few readings or no reset | `quota_history` (Fuel) |
 | `backup.last_at` | ms or null | Newest `VACUUM INTO` copy | the backup directory's newest file |
 | `backup.target` | string | Where copies go, in words (no path) | configuration |
 | `backup.nightly_at` | ms or null | Last nightly push that worked at every destination: the oldest of each destination's last push that worked, null while one has none; null when `backup_push` is empty | `backup_pushed` events |
@@ -557,7 +596,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `silent[].since` | ms | When the oldest such post was written | posts.at |
 | `start_command` | string or null | `[console] start_command`, the command that starts `yardd`; null with none set, and the page then names no command | configuration |
 
-Until quota is stored, `quota` is `[]` and the app shows "Not known". System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
+With no subscription read from the quota source, `quota` is `[]` and the app shows "Not known". `quota[]` is ordered by `at_reset`, least first, then rows with no `at_reset` by `left`. System lists each open condition with its age, its role and how many tickets wait on it, and says "None" when there is none.
 
 System states each `unstarted` entry at the top as "<Role> has no daily budget: <count> posts to it since <time> started nothing." It leaves the list when its count reaches zero or the role gets a `max_tokens_per_day`. System states each `untriaged` entry at the top as "<Role> has not placed a thread you started at <time> or brought anyone in.", linking to the thread. It leaves the list once the thread is placed (its `work` is set or a placement `event` exists, so `--general` counts) or a role is tagged in it (a reply from the triage role alone does not clear it, and a duplicate, which is not placed, stays); it opens no thread and does not repeat. `system.state` does not change for either.
 
@@ -572,6 +611,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `tickets` | integer | Tickets counted | `merge.done` in the window |
 | `per_ticket[].rounds` | `0`, `1`, `2`, `3`, `4+` | Fix-round bucket, as a string | |
 | `per_ticket[].tickets` | integer | Tickets with that many fix rounds | `fix.done` per ticket |
+| `fix_ci_rounds` | integer | Rounds at the `fix_ci` node of the tickets counted: each `fix.done` of node `fix_ci`, each `fix_ci.flake` and each `fix_ci.blocked` is one (ci-throughput.md, section 7, measure 3). Over `tickets` it is the rounds per merged ticket | `fix.done`.node, `fix_ci.flake`, `fix_ci.blocked` |
 | `by_cause[].cause` | string | A finding cause | findings.cause, NULL read as `implementation` |
 | `by_cause[].rounds` | number | Fix rounds given to the cause, one decimal place: a round sent `n` findings gives 1/`n` to each one's cause. Most rounds first | `fix.done`.findings |
 | `by_cause[].share` | integer | The cause's share of every fix round in the window, in whole percent. A round sent no findings (a CI fix) counts in the whole and in no cause, so the shares may sum to less than 100 | as above |
@@ -582,6 +622,7 @@ Fix rounds and their causes over the tickets whose `merge.done` is in the last `
 | `parks[].median_secs` | integer | Median length, whole seconds, nearest rank: from the `parked` record to its `unparked`, `close.requested` or `after_merge.done`; an open park runs to now | `unparked`, `close.requested`, `after_merge.done` |
 | `parks[].p90_secs` | integer | 90th percentile length, as above | as above |
 | `parks[].repeat_share` | integer | Repeats over `count`, whole percent as `by_cause[].share`: a repeat is a park whose ticket had an earlier, ended park with the same reason, at any time | events |
+| `parks[].total_secs` | integer | The lengths summed, whole seconds, as `median_secs` measures each: the ticket-hours parked with the reason (`ci_failed`'s is measure 3 of ci-throughput.md, section 7) | as above |
 | `waits[].condition` | string | A wait condition (parks.md, section 1). Longest open first | condition_spans.condition |
 | `waits[].opened` | integer | Times it opened in the window; a span counts whole in the window it opened in, one that opened before the window is not counted (parks.md, section 5) | condition_spans.opened_at |
 | `waits[].open_secs` | integer | Whole seconds the spans that opened in the window were open, each to its close or, if open, to now, even past the window's end; nothing is clipped | condition_spans |
@@ -633,7 +674,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/topics/{id}/summary` | `{}` | Summarise (The board, Summarise) |
 | `POST /api/topics/{id}/subscribe`, `POST /api/topics/{id}/unsubscribe` | `{}` | `yard topic subscribe` and `yard topic unsubscribe` by `owner` (The board, Subscriptions). Unsubscribing a thread the owner is not subscribed to changes nothing |
 | `POST /api/topics/{id}/seen` | `{"post": <post id>}` | Records the owner's last look at the thread in `reads`. The value only moves forward: a lower id is accepted and changes nothing. 400 for a post not in the thread, 404 for no such thread. A session write |
-| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`. 404 for no such channel or role. A session write |
+| `POST /api/seen?in=<work slug, "general" or "role:<name>">` | none | Marks every thread the owner is subscribed to in that channel or role's page read: each one's `reads` row moves to its newest post, under the same only-forward rule. Returns `{"marked": <n>}`, `n` the threads whose `reads` row moved (it was behind the newest post, or the thread was unread), so a repeat call returns 0 (D-937-1). No body is needed; an empty JSON object is taken. 400 with no `in`, 404 for no such channel or role. A session write |
 | `POST /api/works` | `{"name": "...", "scope": "..."}`, or with `"keeper": "<role>"` | `yard work open` by `owner`. `name` and `scope` are each one line, not blank, at most 140 bytes. `keeper` must be a configured role. The slug is made from the name: lower case, runs of other characters to `-`. 400 for a field that breaks these; 409 when the slug exists, naming it |
 | `POST /api/works/{slug}/hidden` | `{"hidden": true}` or `false` | `yard work hide` or `show` by `owner`. A session write: 404 for an unknown work, 400 `general` for General |
 | `POST /api/decisions/{id}/retract` | `{}` | A session write. `{id}` is the name of an owner answer a role recorded in session (`D-<ticket>-<n>`, or `D-P<topic>-<n>`): it stops counting, `decision.retracted` is appended, a ticket it unparked that has not merged is parked again on `questions`, and the recording role gets an `alert` (identities.md, section 4a). Replies `{"ok": true, "text": ..., "reparked": <ticket> or null}`; 404 for no such decision, 409 for one that is not such a record or is already retracted |
@@ -651,7 +692,7 @@ Every topic write is a post from `owner`, made under the board's rules (contract
 | `POST /api/tickets/{id}/park-move` with `why` blank or missing | | 400. Nothing is written |
 | `POST /api/tickets/{id}/park-move` with `to` naming no configured role | | 404. Nothing is written |
 
-The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1): `yard restart role <role>`, `yard restart workers` and `yard lane stop <ticket>`. Each does what its press does, with its actor's name in the `action` post; only the presses need the passkey. Stop lane is the whole-lane stop and a stop like `yard job stop`: `yard lane stop <ticket> --why <text>` and the button's reason are required, and each records `job.stopped` with the reason, the worktree's head and its uncommitted paths and sends the role that takes the `stopped` park a notice with the reason (none when that role is the stopper); the park's `seen` and the `action` post name who stopped it, and the conductor's wip push saves the worktree after the job ends (parks.md). A worktree that cannot be read stops nothing.
+The restart-role, restart-workers and stop-lane presses have CLI forms, which admin and any role may run (identities.md section 1): `yard restart role <role>`, `yard restart workers` and `yard lane stop <ticket>`. Each does what its press does, with its actor's name in its post; only the presses need the passkey. Stop lane is the whole-lane stop and a stop like `yard job stop`: `yard lane stop <ticket> --why <text>` and the button's reason are required, and each records `job.stopped` with the reason, the worktree's head and its uncommitted paths and sends the role that takes the `stopped` park a notice with the reason (none when that role is the stopper); the park's `seen` and its post name who stopped it, and the conductor's wip push saves the worktree after the job ends (parks.md). A worktree that cannot be read stops nothing.
 
 Status codes for the topic writes:
 
@@ -659,7 +700,7 @@ Status codes for the topic writes:
 |---|---|
 | 200 | Written |
 | 400 | The body is not the JSON above; `text` is empty or only spaces (reply, note); `option` is not one of the question's keys |
-| 403 | The owner may not write this: answering a question for `all` someone else asked; or `Origin` is not the console's. The owner may post in any thread |
+| 403 | The owner may not write this: answering an old question to `all` someone else asked (since t-695 a question goes to the owner only; one to `all` from before is answered by its asker alone); or `Origin` is not the console's. The owner may post in any thread |
 | 404 | No such post or topic; for an answer, `{id}` is not in a question's topic; no such role |
 | 409 | `{"ok": false, "error": "confirm", "detail": ["<reason>", ...]}`: the action needs the owner to confirm; one string per reason that holds. Retried with `"confirm": true` in the body. The 409 consumes the challenge, and the retry takes a new one |
 | 413 | The body is over the size limit |
@@ -742,11 +783,11 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 | `decision` | A team decision, with its ratification |
 | `alert` | An alert. It is resolved when its cause ends, which the thread shows; it closes nothing |
 | `event` | Written only by `yardd` inside a thread: a placement, a live session attached or detached, an owner answer a role recorded with a thread (`yard answer --owner-said` or `yard decision record --owner-said`: `<role> recorded your answer: "<text>"`), and the owner's retraction of one (`You retracted the answer <role> recorded`). Its body is one plain sentence. It starts nothing |
-| `post` | Every other post. Whether it starts a thread is recorded by `reply_to` |
+| `post` | Every other post. One with no `reply_to` starts a thread, save a press of a button (`yardd`'s record of it, to `all`); one with a `reply_to` is a post in that post's thread, save `yardd`'s item for a reaction. A continued thread's root is given its `reply_to` after it is written |
 
 ### Headlines
 
-A post's first line is its headline: at most 140 bytes, and a post whose first line is longer is refused, writing nothing. The console shows the headline and keeps the rest behind "Show the detail".
+A post's first line is its headline: at most 140 bytes, and a role's or a lane's post whose first line is longer, or blank, is refused, writing nothing; a question's title is held to the same. The owner's posts are fitted, not refused (D-996-1): the owner's text is stored as written, with its leading blank lines dropped so the first non-blank line is the headline, and every reader of a headline (`Post::headline`: the thread list, `topics[].headline`, `posts[].headline`, quotes, notifications, search) fits it to 140 bytes the way `yardd`'s templates are, below. A long question title of the owner's is fitted the same way. The console shows the headline and keeps the rest behind "Show the detail".
 
 `yardd` cannot check that a headline is plain. The activation preamble, `briefs/activation.md`, states the rule, with one good and one bad example: a verb, and what the reader should now know or do; and in a thread the owner is subscribed to, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The preamble's lines on posting also say, in one sentence, that a body is Markdown and that a diagram, a table aligned by spaces or a command goes inside a ``` fence; `yard post --help` says the same, and `yard post` warns on a body laid out as plain text (contracts.md, Board). The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
 
@@ -766,7 +807,7 @@ A post's first line is its headline: at most 140 bytes, and a post whose first l
 
 ### Subscriptions
 
-Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee, posts in it, or is tagged in it. A root addressed to `all` subscribes only its writer. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
+Table `subscriptions` (`topic`, `name`, `since`). A name is subscribed when it starts the thread, is the root's addressee or one of its several `--to` names, posts in it, or is tagged in it (`--to` on a reply). A root addressed to `all` subscribes only its writer. A record of the owner's words that opens its own thread (`--title`) also subscribes the owner, who confirms it. `yard topic subscribe <id>` and `yard topic unsubscribe <id>` change it. The console shows the thread's subscribers and an Unsubscribe control.
 
 ### Who gets a post
 
@@ -787,9 +828,16 @@ A role's alert escalates to the owner after `owner_after_minutes`.
 
 ### Tags
 
-`yard post --tag <name>` tags a configured role or `owner`. A tag subscribes one who is not subscribed, so it gets this post and the rest. A tag is how to bring someone in, never needed to get an answer from a subscriber. `--tag` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). `--tag` is valid only on a thread's root or a reply; on a post that belongs to no thread it is refused. Tags have no count limit of their own.
+One flag names a post's recipients: `yard post --to <name>`, repeatable.
 
-A role that wants the owner to see a thread tags the owner.
+- On a thread's root each name is an addressee and is subscribed. With several, `posts.addressee` holds the first, for older readers, and `posts.tags` holds every one, so each is a tag and the rules below hold for each. `all` stands alone.
+- On a reply each name is a tag: one not yet subscribed is subscribed, so it gets this post and the rest; naming one already subscribed is allowed and changes nothing. A tag is how to bring someone in, never needed to get an answer from a subscriber.
+- On an answer `--to` is unchanged: the question's writer, or omitted.
+- `--tag <name>`, the older flag, is taken as `--to` for one release with a line on stderr saying it is deprecated, then refused.
+
+A tag names a configured role or `owner`. `--to` is a command-line flag and never read from the body, so text a job copied from a repository cannot start a role. `yardd` stores tags in `posts.tags` (a JSON array). Tags are valid only on a thread's root or a reply; on a post that belongs to no thread they are refused, and so is a second `--to` there. Tags have no count limit of their own. The console shows a post's tags as "to a, b".
+
+A role that wants the owner to see a thread names the owner in `--to`.
 
 ### Needs you
 
@@ -809,7 +857,7 @@ The owner can take an alert out of Needs you without its cause ending: the owner
 | Item | Rule |
 |---|---|
 | What can be dismissed | An alert in Needs you: a topic whose root is an `alert` addressed to `owner`, `yardd`'s or a role's. A question, a park the owner takes and a permission card cannot be dismissed: each ends only by the owner's answer or the park's end |
-| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, members and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
+| What it does | The alert leaves Needs you, `nav.needs_you` and the icon's count. Its thread stays where it is placed, and keeps its posts, subscribers and replies. Dismissing does not resolve the alert: `yardd` or the role still resolves it when its cause ends, with the clearing line, as for any alert |
 | What the thread shows | An `event` from `owner`: "You dismissed this alert". It is not unread and adds to no count |
 | A role's alert handed to the owner | Dismissing the owner's card leaves the role's alert as it was: the role still has the fault |
 | What comes back | Nothing comes back by itself. A new alert is a new topic, and it is in Needs you until it is dismissed too: a park that stops again, or moves to a new taker, raises its own alert (parks.md section 4) |
@@ -854,6 +902,13 @@ An `alert` addressed to `owner` is a thread root, so trouble arrives as a thread
 A Direct thread has no channel, and its subscribers are the owner and one role. The Direct conversation with a role is those threads, shown as one conversation.
 
 - The Direct composer always replies in the role's standing topic with the owner (roles.md section 10). A thread the role split out of the standing topic still shows in the Direct conversation, and a reply to one of its posts, made with that post's Reply control, goes to that thread.
+- A Direct conversation threads as a channel does (D-998-1). Every message in the standing topic has Reply. Inside the standing topic, a post whose `reply_to` is the standing root, or null, is a message of the conversation. A post whose `reply_to` names any other post is in the thread of the message its `reply_to` chain reaches. Threads are flat: a reply to any post in a thread, its message included, goes to that thread. This is computed on read, with no store column, so older quote-replies read as threads under the message they answered.
+- A message with a thread is an entry with its fold and its own thread screen, at the message's place in time; its thread's posts are not drawn in the conversation. The Direct read's `threads[]` gives each such message its reply count, `last_at` and unread count.
+- The owner's seen mark is kept per thread: `POST /api/topics/{message}/seen` marks that message's thread, and marking the standing topic leaves a thread's replies unread.
+- A message's thread keeps what its posts have: a post's `quote` and pick-ups and the role's `has_it` activity are read by the thread's own post ids. Its `summary` is the empty summary, since the stored summary and its jobs belong to the whole conversation. A reply's `reply_to` must be the message or a post in its thread; a post of another thread, or of none, is refused 400.
+- A role's `unread` and the channel read's `unread {count, oldest}` count message threads, each by its message: a thread is unread when a post in it, from someone other than the owner, is newer than that thread's seen mark. `oldest` is the message of the oldest such thread, which the app finds in `threads[]`.
+- Rename, Summarise and Unsubscribe act on a topic, and the standing topic is the whole conversation. Sent with a message's id, they are refused 409 rather than renaming, summarising or unsubscribing from every subject at once; the thread's menu offers Move and Details only.
+- Moving a message's thread to a channel is `POST /api/topics/{message}/place`, as `yard topic place`. It first splits the thread out: the message and its thread's posts get the message's id as their `topic`, and an event says so. Ids do not change, so links and quotes still work. Then the thread is placed.
 - A talk with several roles is a thread in a channel. A role that tags another role into a Direct thread through `yard post` subscribes it, and the thread shows in General from then: a role pulling another role in is how work is handed on. "Screens", The Direct box, says what the page offers.
 
 ### The owner as a participant
@@ -862,7 +917,7 @@ A Direct thread has no channel, and its subscribers are the owner and one role. 
 |---|---|
 | Starts a thread with no role named | A `post` from `owner` to the triage role, with the channel when the owner picked one. One exception: when the owner picked a channel and the first message tags a role, nothing is left to triage, so the post goes to the first role tagged and the triage role is not started |
 | Starts a thread to one or more roles, or writes in Direct | A `post` from `owner` to that role, with no channel. With several roles the root is addressed to the first role named and the others are tagged, so each is subscribed and no other role gets it |
-| Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply |
+| Replies | A `post`. With a post selected, `reply_to` is that post and the screen shows it quoted above the reply. In Direct, Reply on a message opens its thread, and the reply joins that thread; the composer at the foot replies to the standing root, so its post is a new message (Direct) |
 | Tags a role | Typing `@` in the box picks a role from a list; the page sends the picked names as `tags` beside the text, not as text for `yardd` to parse. The role is subscribed and an activation starts. Before sending, the box shows which roles the post will start |
 | Refers to a post | `#<post id>` in a body renders as a link to that post in its thread |
 | Refers to a ticket | `t-<n>` in a post's body is a link to that ticket's page; an id the store does not hold is left as text. The app cannot know the store: it links every `t-<n>` matched on a word boundary outside code spans, code blocks and a link's own text, and a press on an id the server does not hold (404) opens a page reading "No ticket t-<n>" with Back. That page is the app's form of the store rule |
@@ -890,7 +945,7 @@ The press answers 200 with `{"ok": true, "text": "...", "summary": {...}, "job":
 |---|---|
 | Picked up | A role has picked a post up when `yardd` first gave it to that role: returned from `yard wait --for <role>`, printed by `yard read --for <role>`, printed by `yard read --id` or `--topic` to a call made with that role's own token, or put in the brief of the role's job (an entry that the brief renders, not text a post body holds). A `--for` read made by anyone but that role records nothing. A `yard wait --for <role>` made by that role or by admin records the pick-up: until each role's session runs on the box with its own token (identities.md section 1), role sessions call `yard` as admin, and `wait` is the call a session makes to receive its posts. Once role sessions hold role tokens, an admin wait records nothing again. `yardd` records the first time, per post and role (`post_pickups`: `post`, `role`, `at`) |
 | Whose pick-up counts | Each role subscribed to the thread when the owner's post is written |
-| The tick | The owner's own post carries one tick: grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two: stored and delivered are one moment here. It is not told by colour alone: the read tick is filled and its label says "Picked up by <role>, <time>", one line per role |
+| The tick | The owner's own post carries one tick at the end of its text: a bare check mark, grey when `yardd` has stored it, blue when every role above has picked it up. One tick, not two: stored and delivered are one moment here. Its label says the state, "Sent" or "Picked up by <role>, <time>", one line per role, so it is not told by colour alone. |
 | What it does not say | That the role has read the message with understanding, or will act. A session that is running but busy picks a post up at its next wait |
 
 ### Whether anything is being done
@@ -1044,7 +1099,7 @@ Parks no job wrote:
 | Reason | Cause | Next |
 |---|---|---|
 | `merge_conflict` | `conflicts with main in <first file> and <n> more files` | `Next: repair the conflict, or unpark to let a fix job try (yard unpark <id>).` |
-| `ci_failed` | `<check name> failed after a fix` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling <text>).` |
+| `ci_failed` | `<check name> failed after a fix`; for a shared failure (`seen` `shared failure: ...`), `<tests> also fail on <tickets>` | `Next: read the failing check, then unpark with a ruling (yard unpark <id> --ruling <text>).` |
 | `ci_missing` | `no check started on <short sha>`, with `: the PR conflicts with main` when GitHub reports it | `Next: unpark once checks can run (yard unpark <id>).` |
 | `merge_refused` | `GitHub refused the merge: <GitHub's message, first line>` | `Next: fix what GitHub names, then unpark (yard unpark <id>).` |
 | `head_moved` | `someone else pushed to <branch>` | `Next: decide whose commits stay, then unpark (yard unpark <id>).` |
@@ -1053,10 +1108,12 @@ Parks no job wrote:
 | `spend.stopped` | `reached its spending limit of <limit>` | `Next: unpark if the rest is worth it (yard unpark <id>).` |
 | `workflow_edit` | `it edits <workflow path>` | `Next: the owner approves the workflow change.` |
 | `pr_closed` | `its pull request was closed without merging` | `Next: reopen it and unpark, or close the ticket.` |
+| `merge_workflow` | The reason's headline in the Headlines table: `Merge this PR by hand: it changes a workflow file` | `Next: merge the PR by hand with --match-head-commit, as the detail says, then unpark (yard unpark <id>).` |
 | `nothing_built` | `the builder made no change` | `Next: rule on what to build, then unpark (yard unpark <id> --ruling <text>).` |
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
 | `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
+| `too_big` | `the change is <n> lines: split it or rule it whole` | `Next: split it into tickets and close it, or rule that it stays whole (yard unpark <id> --ruling <text>).` |
 | `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the Headlines table | `Next: read the detail, then unpark or close (yard unpark <id>).` |
 
 A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
@@ -1103,7 +1160,7 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 | Item | Rule |
 |---|---|
-| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel |
+| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel. A notice `yardd` writes about a ticket (a repeated-conflict report, outside comments) records a `notice.sent` event with its taker and headline in the same transaction, and the ticket's Activity draws it as "Notice to <taker>: <headline>" |
 | A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
 | A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket follows "One rule for every card to the owner" |
 
@@ -1115,10 +1172,11 @@ The look: `mocks/mac/mock-tickets.html`.
 |---|---|
 | Order | Newest first by ticket number, every ticket open or done, so any ticket is found here. A sort menu also offers oldest, recently updated (the time of the ticket's latest event), milestone order (milestone rank, then priority, then number) and "By milestone" |
 | By milestone | The list is grouped under each milestone in milestone order, then "No milestone". A group's header holds a chevron, the name, "<n> of <m> done" and a thin bar of that share, and folds; the first two open groups start open. Inside a group: parked, running, ready, blocked, held, then by priority, then by number. It is a sort, not the standing view: a count of tickets says nothing of what is working or failing, which is what a report is for |
-| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age, the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the ticket read's `park`, `running`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
+| A row | A state mark; the title on the first line, wrapping in full; and a quiet second line: `t-<n>`, its age (since `created_at`), the pull request while it has one open, the milestone or "no milestone", then its chips. Chips sit on the second line after the facts and wrap with it, never on a line of their own. At the right, across both lines, what it is doing or waits on, from the list's `park`, `host`, `position`, `hold_until` and `blocked_by`: a running ticket's step and host; a hold's date; "waits on t-<n>" for the first open blocker; a park, drawn in the warning ink with its role, cause and age |
 | Chips | "urgent" first, then labels, then "bug", each 18px tall |
 | States | Ready: nothing holds it, drawn as a grey ring. Running: a ring with a centre dot. Parked: a filled disc in the warning colour. Blocked: a ring holding a bar, for a ticket that waits on another. Held: a dashed ring, for a hold with a date. Done: a disc holding a check. Each mark has its state as its accessible name |
 | Above the list | The tabs Open, Running, Parked and Done with counts; the text filter; then the State, Labels, Milestone, Kind and Repo menus and the sort menu. The State menu lists "All states" and each state with its mark and count, so it is also the legend, and no other legend is drawn. The Labels menu shows each label's open and done counts. A menu with a choice made shows the choice and an accent border |
+| A filtered arrival | The ticket page's milestone or a label opens the list with only that filter set: the default sort, an empty text filter, and the tab that holds the ticket just left, Open for one ready, blocked or held, else Running, Parked or Done. The Labels menu chooses one label at a time; several labels are not built (D-713-1) |
 | When narrow | By the card's own width: under 1080px the filter shortens; under 920px Labels, Milestone, Kind and Repo fold into one "Filters" menu; under 760px the tabs fold into one menu naming the current tab and the filter into a search button |
 | Long titles | A title wraps in full, never cut with an ellipsis. A title too long for a row is fixed where it is written, not hidden in the list |
 | A press | From 900px, opens the ticket in a second card beside the list ("Two cards"), whose header holds `t-<n>`, "Open as a page", ⋯ and Close. Under 900px it opens the ticket's page |
@@ -1133,7 +1191,7 @@ The look: `mocks/mac/mock-ticket.html`.
 | The head | "← Tickets" on a page and nothing in the second card; the title; then the status block |
 | The status block | The state's mark, one sentence of what the ticket is doing, and where it helps a quiet second line. Running: the step and host, then "Started <time>". Merged: "Merged <date> after <n> review rounds." Ready, blocked and held: what it waits on. Parked: the block is filled in the soft warning colour with a bar at its left; the sentence is "Parked for <role>: <cause>.", the second line gives the park's reason and since when, and Unpark and Answer are at the right. They are the page's only buttons; Move to a role is in ⋯ |
 | Answer | Always drawn on a parked ticket and never disabled: a park always waits on someone, and Answer is how the owner speaks to it. With `question` set it opens that question; else it opens the ticket's newest linked thread with the box focused; with no linked thread it opens the Direct conversation with the park's taker, the box focused and starting "t-<n>: ". A job-failed park takes the second or third case |
-| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it; a thread opens the thread. The app has no Tickets list yet, so it draws the milestone and labels as plain text until t-713 builds the list and the link |
+| The facts | In the rail, each a quiet label over its value, in this order: State, Milestone, PR, Review, Cost, Labels, Threads, Filed. Then links to Changes and the issue. A fact with no value is left out, and Cost with no recorded cost reads "<n> jobs, not recorded". The milestone and each label open Tickets filtered to it ("A filtered arrival" under "The Tickets place"); a thread opens the thread |
 | Sections | Problem as prose, then "Done when" and "Activity", then Decisions when it holds something, the Sessions card (see "Sessions"), then Spend, then Blocks when `blocked_by[]` or `blocks[]` holds something. Each section has a hairline above it and a heading with a quiet count: "<n> of <m>" for Done when, "<n> steps, <m> failures" for Activity |
 | Blocks | Heading "Blocks" with a quiet count of the open edges. Up to two groups: "Waits on" (`blocked_by[]`) and "Holds up" (`blocks[]`); a group with no rows is not drawn. A row is the state's mark, `t-<n>` and the title; a closed row (state `done`) is quiet, and a row opens that ticket |
 | Done when | A box per line, ticked once the ticket merges. A ticked box's accessible description, shown on hover and on focus, says who claimed it and which review confirmed it: the claim step's `source` (else its `host`), and the review's reviewers and round |
@@ -1285,7 +1343,7 @@ Inbox is a page at every width. Its route is `#inbox`, and `#needs` opens it. It
 | A post | The writer's picture or mark, the name, the time, then the text at full width, the same for every writer. The owner's name reads "You". Consecutive posts by one writer within five minutes show the picture and name once |
 | A role's post | Drawn in full in every thread, with "Show more" past 2,000 bytes, cut at a line end. The headline is what a notification and search show. A card from `yardd` keeps its own "Show the detail": that fold holds a command and log names, not the message |
 | An event | One quiet line |
-| The tick | On the owner's posts, beside the time (under "Pick-ups") |
+| The tick | On the owner's posts (under "Pick-ups"): a bare check after the last word of the text, on the text's baseline and no taller than its x-height, never in the header or at the column's edge. A post that ends in a code block, an image or another block that is not text carries it at the start of a line of its own after the block. A long press on iPhone and hover on the Mac show its label, "Sent" or "Picked up by <role>, <time>". The web page keeps the tick beside the time, because the page takes no new work |
 | Days | A line for each day between posts |
 | Activity | The activity line (under "Pick-ups") sits after the last post |
 | Where the thread stands | A thread opens at its newest post. While the newest post is in view, a new one is scrolled to. When the owner has scrolled up, nothing moves, and a "New messages" button at the foot goes to the newest. A thread or channel whose posts do not fill the screen draws them at the foot, against the box, on the page and in the app |
@@ -1389,13 +1447,13 @@ Anyone in a thread may react to a post: the owner and every role. A reaction is 
 | Writes | `POST /api/posts/{id}/reactions` `{"emoji": "..."}` and `DELETE` with the same body, from the owner. `yard react <post> <emoji> --from <role>`, and `--remove`. A reactor is any configured role or the owner, as for a post |
 | Reads | Every post in a thread read, and each entry's root, carries `reactions`: a list of `{"emoji", "by": [...]}` in the order each emoji was first used |
 | Drawn | Chips under the post: the emoji and its count, tinted when the owner is among them. Pressing a chip adds or removes the owner's reaction. Hovering it names who reacted |
-| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a `wake_on` match of a post would: a `due` activation on the item, which a clean exit settles with no reply, and which is the same activation as the author's own `wake_on = ["post:report"]` match, not a second. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
+| Delivered | A reaction reaches the post's author as an inbox item that reads "<Name> reacted <emoji> to your post <id>: <its first line>", and wakes the author as a `wake_on` match of a post would: a `due` activation on the item, which a clean exit settles with no reply, and which is the same activation as the author's own `wake_on = ["post:post"]` match, not a second. It is sent 5 seconds after the reaction; removed within those 5 seconds, it is not sent, and several reactions in them arrive as one item. A reaction to one's own post, and a removal after the item is sent, send nothing. A reaction to the owner's post marks the thread unread and sends no notification. In an unsubscribed thread nothing wakes the owner |
 | What a reaction is not | An answer to a question card, an approval of anything on the keep list, or a request. Nothing replies to a reaction. Roles' briefs carry one line: react "+1" to agree instead of posting agreement, and react as a person would, sparingly |
 
 Settled in D-448-1:
 
 1. Unread from a reaction. A thread is unread for the owner when the post rule for unread holds, and also when it holds a reaction by anyone but the owner, to a post the owner wrote, whose `at` is later than the time on the owner's `reads` row; with no `reads` row, any such reaction counts. `POST /api/topics/{id}/seen` moves that time forward on every call, even when the post id does not change, so opening the thread clears the mark. The same test feeds every `unread` the reads give: thread rows, channel and Direct counts, and Inbox's unread list. They stay booleans and counts of threads, and no read gains a reaction id. Muted, closed and non-member threads are left out, as for posts. Removing the reaction ends the mark.
-2. The window is one pending item per author and post, and it is fixed. The 5 seconds start at the first reaction to that post by anyone but its author and do not restart. When they end, one item is sent if any of those reactions is still there. A reaction after the item is sent opens a new window. Reactions to two posts are two items. With one reactor the item reads `<Name> reacted <emoji> to your post <id>: <its first line>`; with several, `<Name> reacted <emoji> and <Name> reacted <emoji> <emoji> to your post <id>: <its first line>`, the reactors in the order they first reacted, each with its emojis in order, joined by ", " and a final " and ". The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike; D-448-1 allowed it to be held in memory and lost on a restart. `yardd` sends the items due every 2 seconds, so an item arrives 5 to 7 seconds after the first reaction. The window is settled at its deadline, not at the tick: a reaction or removal that arrives after the 5 seconds and before the tick first sends the item the window held, then applies. A reaction belongs to the window with `opened_at <= at < opened_at + 5s`, so one made in the millisecond a window ends opens the next. An author that is no longer a configured role when the window ends gets no item and its window is dropped. The item is a `report` from `yardd` to the author that replies to the post and is in no thread.
+2. The window is one pending item per author and post, and it is fixed. The 5 seconds start at the first reaction to that post by anyone but its author and do not restart. When they end, one item is sent if any of those reactions is still there. A reaction after the item is sent opens a new window. Reactions to two posts are two items. With one reactor the item reads `<Name> reacted <emoji> to your post <id>: <its first line>`; with several, `<Name> reacted <emoji> and <Name> reacted <emoji> <emoji> to your post <id>: <its first line>`, the reactors in the order they first reacted, each with its emojis in order, joined by ", " and a final " and ". The pending window is a row in `reaction_windows`, written with the reaction, so the CLI and the console, which write through their own stores, open it alike; D-448-1 allowed it to be held in memory and lost on a restart. `yardd` sends the items due every 2 seconds, so an item arrives 5 to 7 seconds after the first reaction. The window is settled at its deadline, not at the tick: a reaction or removal that arrives after the 5 seconds and before the tick first sends the item the window held, then applies. A reaction belongs to the window with `opened_at <= at < opened_at + 5s`, so one made in the millisecond a window ends opens the next. An author that is no longer a configured role when the window ends gets no item and its window is dropped. The item is a `post` from `yardd` to the author whose `reply_to` names the post; it is in no thread and starts none. Only `yardd` writes such a post: another writer's `post` with a `reply_to` is a post in that post's thread.
 3. The owner's reaction does not make the owner a member. It does not join the reply line, the thread does not count toward bold or unread, and nothing later wakes the owner because of it. The chip still shows the owner among the reactors.
 4. One emoji is the string `+1`, or exactly one extended grapheme cluster of at most 32 bytes whose first scalar is U+00A9 or above and is not alphanumeric. Skin tones, ZWJ sequences and flags pass. `ab`, `:+1:`, `é`, a CJK character, two emoji, and a keycap that starts with an ASCII digit are refused. The CLI and both console writes refuse with the words `a reaction is one emoji, or +1`: `yard react` exits non-zero and the console write returns 400.
 5. An item is sent only when the post's author is a configured role. The owner as author gets only the unread mark. `yardd`, a lane, and any name that is not a configured role get nothing: the reaction is stored and drawn. A role that wrote in the thread is a member, so it gets its item.
@@ -1432,7 +1490,7 @@ The text decides, by its picks, in this order. `POST /api/topics` takes `work`, 
 
 | Picks | The thread |
 |---|---|
-| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work, so one whose slug is `general` is still that piece of work |
+| A piece of work | `work` is its slug; tagged roles go in `tags`; no `to`. The pick, not the text, gives the piece of work. The slug `general` is reserved for General: opening a piece of work or a stream with it is refused, so `in=general` and `#general` always mean General. A store that holds one anyway keeps it readable through `work=general`, and `in=general` marks General |
 | General, or no channel, and no tagged role | No `work` and no `to`. The triage role is the addressee and places the thread. A thread whose only roles are the owner and the triage role reads as Direct with the triage role |
 | General and one tagged role | No `work` and no `to`; the role goes in `tags`. The triage role is the addressee, as for any General thread, and the tagged role is subscribed, so the thread shows in General, where it was started. When the tagged role is the triage role it adds no subscriber, and the root's tag keeps the thread, a triage note, out of Direct. A thread sent `to` a role, with that role also tagged, is still Direct |
 | No channel and one tagged role | `to` is that role: the Direct conversation with it |
@@ -1711,7 +1769,7 @@ Quota is the fuel yard burns to do work; spend is what work cost, in dollars, an
 
 | Item | Rule |
 |---|---|
-| Readings | `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_readings` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days |
+| Readings | `yardd` records a reading per subscription from the quota source (models.md section 2) at most every 15 minutes in `quota_history` (`provider`, `quota_key`, `at`, `percent_left`, `resets_at`), kept 30 days. It is a table of its own because `quota_readings` holds each provider's current reading, which picks read and each feed read replaces. A provider's own reading (its tightest limit) is not recorded: the limit it follows can change between reads |
 | The burn rate | Over the readings of the last 24 hours, in order: the sum of each drop from one reading to the next, where a rise (a reset) counts as zero, divided by the hours the readings span and multiplied by 24. Projected at reset: `percent_left` minus the rate times the days to `resets_at`. Below zero, it runs out in `percent_left` divided by the rate, in days |
 | Too few readings | With fewer than two readings in the window the row shows "<n>% left" alone: no rate, no runway, and the row is not counted as running out |
 | What the app derives | The heading's count is the rows whose `runs_out_at` is set. "lasts, <n>% to spare" is `at_reset`. "<n> days early" is `resets_at` minus `runs_out_at`, rounded down to whole days, and "less than a day early" below one. The tooltip gives `rate_per_day` as "<n>% a day". `reset` stays for the frozen page; the app formats `resets_at` itself |
@@ -1748,20 +1806,20 @@ Each row opens a screen of its own.
 | This device and your others | One row per passkey: its label and when it was last used. "Add a device", the "Add another passkey" flow in the app: it opens the "Enrol with a code" sheet (`app.md`, Sign-in), and the list is read again once the passkey is added. A passkey's screen renames it and removes it; the last one cannot be removed. A kind that is `unknown` is not drawn |
 | What you see | In the app, "Text size": its percentage, opening the steps (app.md, Text size). "Notifications": the notification sheet. "Hidden channels": the list of hidden channels by latest post, each opening its channel, or "No hidden channels" (a list still being read says "Loading", and one that cannot be read says "Could not read it", never "No hidden channels"); it also stays reachable at the foot of Channels. "Your picture": the picture sheet |
 | How Yard runs | "Models", "Limits and timeouts": the operating settings (settings.md), each with its value, its default, who set it and why. "Files": space used of `files_max_total_bytes`, read as "<used> of <limit> used", the kinds and the script hosts. "Roles": each role, opening its sheet ([A role's sheet](#a-roles-sheet)) |
-| The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go |
+| The record | "Answers recorded for you": the list, with "Not what I said". "Backups": the last one, the nightly one, and where they go. The nightly line reads "Nightly push <time>" when the latest push worked, "Nightly push failed, last worked <time>" when it failed (`<time>` is `nightly_at`), "Nightly push failed, none has worked" when it failed and `nightly_at` is null, and "No nightly push yet" when `nightly_ok` is null; a failed push is drawn as bad. The Backups row on the list reads "Last <time>" of the newest copy ("None yet" with none), and "Last <time> · nightly push failed", drawn as bad, while the latest push failed. A stale or missing copy is not marked here: home raises it as trouble |
 | Stopping things | "Restart a role", "Stop a lane", "Restart the workers", each with its sheet. The last two are drawn in red |
 | Foot | The version of `yardd` and the console's address |
 
 | Item | Rule |
 |---|---|
 | Changing an operating setting | The owner may set any operating setting from its row, within the bound settings.md gives, with a reason. It is `yard set` by `owner`, and the value is held as one admin set: a role cannot change it. "Use the default" clears it, and a role may set it again. The rules that let a role move a value one way only do not bind the owner, as they do not bind admin. A role's refused `yard set` names who holds the value and since when ("set by owner at <time>"), and `yard settings` and the row show the same |
-| How a value is edited | Each operating setting's row edits its value with the control its `input` names (`GET /api/settings`), never a free text field. `int`: a number with its unit beside it and a stepper, held within `min` and `max`; the keyboard on iPhone is the number pad. `bytes`: a number and a unit menu (KB, MB, GB), held within `min` and `max`. `models`: the list in order, each row a model's `display` with a handle to move it and a control to remove it, and "Add a model" opening a menu of `choices` not already in the list. `model`: a menu of `choices` with "None" first. `role`: a menu of `choices`. `kinds`: one switch per kind in `choices`, at least one on. A tiered step has no row of its own: each tier (`models.<step>.small`, `.normal`, `.deep`) is a row, grouped under the step's name. The bound's words stay under the control. A value the control cannot reach is not offered, so a refusal for the bound never happens from the app |
+| How a value is edited | Each operating setting's row edits its value with the control its `input` names (`GET /api/settings`), never a free text field. `int`: a number with its unit beside it and a stepper, held within `min` and `max`; the keyboard on iPhone is the number pad. With `off`, 0 is also held and the stepper goes from `min` down to 0 (off) and from 0 up to `min`. `bytes`: a number and a unit menu (KB, MB, GB), held within `min` and `max`. `models`: the list in order, each row a model's `display` with a handle to move it and a control to remove it, and "Add a model" opening a menu of `choices` not already in the list; with `family`, a removal or an addition that would leave the config without a reviewer family outside the authors' is not offered. `model`: a menu of `choices` with "None" first; a value the menu cannot show (a fallback list of several, or tiers) is kept as it is until the owner picks a model or None. `role`: a menu of `choices`; with `many`, each choice is a switch, in the order picked, the first takes the alert and the rest get copies, and at least one stays on; a list read from the file is kept as it is until the owner changes it. `kinds`: one switch per kind in `choices`, at least one on. A tiered step has no row of its own: each tier (`models.<step>.small`, `.normal`, `.deep`) is a row, grouped under the step's name. The bound's words stay under the control. A value the control cannot reach is not offered, so a refusal for the bound never happens from the app |
 | A kept setting | Shown with its value and the line "Changed in the config file". Never a secret: a key file's path and a token are not in the read |
 | An empty group | A row with nothing to show says so on the row ("None in 30 days") and still opens |
 
 | Where | Rule |
 |---|---|
-| `GET /api/settings` | `operating[]`: `{key, value, default, bound, input, set_by, why, at, ignored}`, where `input` is how the value is edited: `{"kind": "int", "min", "max", "unit"}` with `unit` one of `count`, `seconds`, `minutes`, `days` or `percent` and `max` null when unbounded; `{"kind": "bytes", "min", "max"}`; `{"kind": "models", "choices": [{name, display, family}]}`, the file's pool; `{"kind": "model", "choices": [{name, display, family}]}`, one model from the pool or none, for `roles.<name>.model`; `{"kind": "role", "choices": [name]}`, the configured roles; for `alerts.*` and `console.yardd_replies_to`; `{"kind": "kinds", "choices": [kind]}` (not built, t-783); `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. With no `[console]` table, `operating[]` still lists `console.file_max_bytes`, `console.files_max_total_bytes` and `console.file_kinds` with their built-in defaults as both `value` and `default`, the ones the upload check uses (D-583-1); `yard set` refuses them until the table is there. No secret is in it |
+| `GET /api/settings` | `operating[]`: `{key, value, default, bound, input, set_by, why, at, ignored}`, where `input` is how the value is edited: `{"kind": "int", "min", "max", "unit"}` with `unit` one of `count`, `seconds`, `minutes`, `days` or `percent` and `max` null when unbounded, and `"off": true` when 0 is also allowed, to turn the setting off; `{"kind": "bytes", "min", "max"}`, where for `console.file_max_bytes` `max` is the lower of 100 MiB and `files_max_total_bytes` in force, and for `console.files_max_total_bytes` `min` is the larger of 1 KiB and `file_max_bytes` in force; `{"kind": "models", "choices": [{name, display, family}], "family"}`, the file's pool, with `family` for `models.build`, `.fix`, `.review`, `.behaviour` and `.verify`: `{"as": "author", "authors": [family], "reviews": [[family]]}` for a build or fix list, the families of the author lists the key leaves as they are and of each review, behaviour and verify list, each of which needs a family outside the authors' once the edit is in; `{"as": "reviewer", "authors": [family]}` for a review, behaviour or verify list, the families of every author list, of which it needs one outside; `{"kind": "model", "choices": [{name, display, family}]}`, one model from the pool or none, for `roles.<name>.model`; `{"kind": "role", "choices": [name]}`, the configured roles, for `console.yardd_replies_to`, and for `alerts.*` with `"many": true`, where the value may be a list of roles; `{"kind": "kinds", "choices": [kind]}`; `kept[]`: `{key, value}` for the kept settings the rows name, exactly `console.file_script_hosts`, `console.push_hosts` and `service.backup_dir` as `{host, directory}`; `files`: `{used_bytes}`, the bytes `files/` holds now, by the same count the upload check uses. With no `[console]` table, `operating[]` still lists `console.file_max_bytes`, `console.files_max_total_bytes` and `console.file_kinds` with their built-in defaults as both `value` and `default`, the ones the upload check uses (D-583-1); `yard set` refuses them until the table is there. No secret is in it |
 | `POST /api/settings` | A session write: `{"key", "value", "why"}`, or `{"key", "clear": true, "why"}`. `why` is required in both, as `yard set` requires it. Refused as `yard set` refuses, with the same words |
 | `POST /api/passkeys/{id}` | A session write: `{"label"}` renames; `{"remove": true}` removes, refused for the last one |
 
@@ -1796,7 +1854,7 @@ The page is a list at the left and the open report beside it. The list has two g
 |---|---|
 | Range | This week, 30 days, 90 days |
 | The sentences | Up to four, as System opens: merged against filed and what that did to the open list; the median and one-in-ten time from filed to merged; parks, parks per merge and the two largest causes; spend in dollars, saying how many jobs have no cost recorded when any lack one |
-| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, a value on each bar's total, and a hover with the day's numbers |
+| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, This week: a value on each bar's total, always. With 30 and 90 days: a value on the highest bar and on the latest day only, and every day's numbers in the hover (on iPhone, press and hold), and as one VoiceOver element per day (app.md, Reports in the app) |
 | Findings | Review findings by cause over the range, as one line of counts |
 | Spend | Dollars from jobs' recorded cost, which are absolute. Quota is not here; it is fuel, in System |
 | The read | `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone |
@@ -1813,7 +1871,7 @@ Yard can count; it cannot say which count matters this week or what is being don
 | Folded detail | Named sections, each a row with its name and a one-line summary, that open to Markdown: tables of every number the findings rest on |
 | An old report | A standing report written more than 24 hours ago carries the watch mark in the list and "written <n> days ago" in its byline |
 | The write | `yard report write --repo <owner>/<name> --file <json> --from <role>`, from that repo's report owner or admin; anyone else is refused, "only <role> writes <title>'s report". The file is `{verdict: {state, line}, path: [{name, note, here}], findings: [{state, claim, doing, figure: {value, unit, series}, body}], detail: [{name, summary, body}]}` with `state` one of `good`, `watch`, `bad`; `path`, `figure` and `detail` are optional, and a file that breaks the shape is refused naming the field. Each write is kept in `reports` (`repo`, `by`, `at`, `body`), and the page shows the latest |
-| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole |
+| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole, `{repo, title, by, at, verdict, path, findings, detail}`, in the write's shape |
 | Not here | What a report measures and when its owner writes it. Those are the owning role's, by its charter |
 
 ## Sessions

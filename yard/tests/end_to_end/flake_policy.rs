@@ -3,16 +3,16 @@
 //! are independent (D-657-1).
 
 use super::*;
-use yard::config::FlakePolicy;
+use yard::config::{FlakePolicy, Repo};
 
 const FLAKY: &str = "widgets::holds_three";
 
-fn fail(config: &mut Config) {
-    config.flake = FlakePolicy::Fail;
+fn fail(repo: &mut Repo) {
+    repo.flake = FlakePolicy::Fail;
 }
 
-fn no_filing(config: &mut Config) {
-    config.file_flake_tickets = false;
+fn no_filing(repo: &mut Repo) {
+    repo.file_flake_tickets = false;
 }
 
 /// The "Flaky test" tickets in the store.
@@ -142,7 +142,7 @@ fn a_receipt_from_pass_on_rerun_does_not_answer_a_check_under_flake_fail() {
     let world = World::new();
     world.git.track_changes();
     world.jobs.use_check_command(Some(&CHECK));
-    let drive = |ticket: TicketId, change: fn(&mut Config)| {
+    let drive = |ticket: TicketId, change: fn(&mut Repo)| {
         let started = |kind| {
             if matches!(kind, JobKind::Build | JobKind::Fix) {
                 world.git.touch();
@@ -156,10 +156,12 @@ fn a_receipt_from_pass_on_rerun_does_not_answer_a_check_under_flake_fail() {
         };
         let mut conductor = Conductor {
             fresh: None,
+            hosts: None,
+            others: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };
-        change(&mut conductor.config);
+        change(conductor.repo_mut());
         conductor.run(ticket).unwrap().outcome
     };
     let _ = earlier_receipt(&world, "test-host");

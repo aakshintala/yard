@@ -312,6 +312,7 @@ fn every_wait_maps_to_its_reason() {
             Some("t-12 priority"),
         ),
         (Wait::HostDown("mac".into()), false, Reason::Host, None),
+        (Wait::Marked("mac".into()), false, Reason::Host, None),
         (Wait::NoTools("mac".into()), false, Reason::NoTools, None),
         (Wait::PassRunning, false, Reason::Pass, None),
         (Wait::Rerun, false, Reason::Ci, None),
@@ -330,6 +331,12 @@ fn every_wait_maps_to_its_reason() {
             false,
             Reason::Merge,
             Some("second_review"),
+        ),
+        (
+            Wait::Overlap("waits for t-3 (src/a.rs)".into()),
+            false,
+            Reason::Merge,
+            Some("overlap"),
         ),
     ];
     for (wait, queued, reason, cause) in cases {

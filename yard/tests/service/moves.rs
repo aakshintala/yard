@@ -94,15 +94,13 @@ fn a_ticket_parked_environment_moves_and_its_park_stays_open() {
         (parks[0].reason.as_str(), &parks[0].taker),
         ("environment", &taker)
     );
-    let topic = world.store.topic(parks[0].topic).unwrap();
-    assert!(topic.open);
-    let lines: Vec<_> = topic
-        .replies
-        .iter()
-        .map(|post| post.body.as_str())
-        .collect();
-    // The board writes host names as `[host]`.
-    assert_eq!(lines, ["Moved from [host] to [host] by admin"]);
+    // The park stays open (it is still listed above); the move is its
+    // `placement.moved` event, on Activity, and no post (t-697).
+    let posts = world.store.posts_since(Timestamp(0)).unwrap();
+    assert!(
+        !posts.iter().any(|post| post.body.contains("Moved from")),
+        "{posts:?}"
+    );
     assert!(world.store.parked(a).unwrap());
     assert_eq!(world.tick(), []);
 

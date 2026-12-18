@@ -1,7 +1,6 @@
-//! The topic writes of the console API: reply, close, answer and note
+//! The topic writes of the console API: reply, answer and note
 //! (`docs/design/console-api.md`, Write endpoints). Each is a post from
-//! `owner` made through the same store calls as `yard post` and
-//! `yard close`, so the board's rules are checked in one place. The ticket
+//! `owner` made through the same store calls as `yard post`, so the board's rules are checked in one place. The ticket
 //! writes, unpark and park-move, are `yard unpark` and `yard park move` by
 //! `owner`, through the same store calls. Retract takes back an owner answer
 //! a role recorded from its session (`docs/design/identities.md`, section
@@ -29,16 +28,19 @@ pub enum Target {
     Hidden(String),
     /// `POST /api/topics/{id}/place`.
     Place(String),
-    /// `POST /api/topics/{id}/mute`.
-    Mute(String),
+    /// `POST /api/topics/{id}/subscribe`.
+    Subscribe(String),
+    /// `POST /api/topics/{id}/unsubscribe`.
+    Unsubscribe(String),
     /// `POST /api/topics/{id}/seen`: the owner's last look.
     Seen(String),
+    /// `POST /api/seen?in=<channel>`: Mark all read. [`Target::of`] reads
+    /// only the path, so it names an empty channel; the route fills it from
+    /// the query.
+    SeenIn(String),
     /// `POST /api/topics/{id}/title`: rename the thread.
     Title(String),
     Reply(String),
-    Close(String),
-    /// `POST /api/topics/{id}/reopen`: Reopen, and Done's Undo.
-    Reopen(String),
     Answer(String),
     Note(String),
     Unpark(String),
@@ -93,6 +95,7 @@ impl Target {
             "picture" => return Some(Target::Picture),
             "files" => return Some(Target::Files),
             "settings" => return Some(Target::Settings),
+            "seen" => return Some(Target::SeenIn(String::new())),
             _ => {}
         }
         let parts: Vec<&str> = rest.split('/').collect();
@@ -111,12 +114,11 @@ impl Target {
             ("works", "hidden") => Some(Target::Hidden(id)),
             ("topics", "reply") => Some(Target::Reply(id)),
             ("topics", "place") => Some(Target::Place(id)),
-            ("topics", "mute") => Some(Target::Mute(id)),
+            ("topics", "subscribe") => Some(Target::Subscribe(id)),
+            ("topics", "unsubscribe") => Some(Target::Unsubscribe(id)),
             ("topics", "seen") => Some(Target::Seen(id)),
             ("topics", "title") => Some(Target::Title(id)),
-            ("topics", "close") => Some(Target::Close(id)),
             ("topics", "summary") => Some(Target::Summary(id)),
-            ("topics", "reopen") => Some(Target::Reopen(id)),
             ("questions", "answer") => Some(Target::Answer(id)),
             ("roles", "notes") => Some(Target::Note(id)),
             ("tickets", "unpark") => Some(Target::Unpark(id)),
@@ -209,6 +211,23 @@ fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
     in_root(store.topic(post), root)
 }
 
+/// Refuses, with 409, a write that would change a whole Direct conversation (its title, its
+/// summary, the owner's subscription) when `id` names a message's thread inside it: those belong
+/// to the conversation, whose own id the write must name (console-api.md, Direct, D-998-1).
+fn whole_conversation(store: &Store, id: i64) -> Result<(), Refusal> {
+    match store.dm_thread(id) {
+        Ok(Some(_)) => Err(Refusal::new(
+            409,
+            format!(
+                "post {id} is in a thread of a Direct conversation, which has no title, summary \
+                 or subscription of its own: name the conversation"
+            ),
+        )),
+        Ok(None) | Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// [`in_topic`] for the answer of the lookup.
 pub(super) fn in_root(
     found: Result<crate::store::Topic, StoreError>,
@@ -225,9 +244,8 @@ impl From<StoreError> for Refusal {
     fn from(error: StoreError) -> Refusal {
         let status = match &error {
             StoreError::NoPost(_) | StoreError::NotInTopic(_) | StoreError::NotAQuestion(_) => 404,
-            StoreError::TopicClosed(_) => 409,
-            StoreError::TopicOpen(_) => return Refusal::coded(409, "open", &error.to_string()),
-            StoreError::NotAParty { .. } | StoreError::MayNotClose { .. } => 403,
+            StoreError::Settled(_) => 409,
+            StoreError::NotAParty { .. } => 403,
             StoreError::BlankPost | StoreError::BlankWhy | StoreError::BadSeen(_) => 400,
             // A board rule refused it: a tag of a name that is no role, say.
             StoreError::Board(_) | StoreError::BadName(_) => 400,
@@ -271,8 +289,6 @@ struct Reply {
     reply_to: Option<i64>,
     #[serde(default)]
     tags: Vec<String>,
-    #[serde(default)]
-    cc: Vec<String>,
     /// The newest post of the thread the owner had read: the reply is
     /// refused, 409 `stale`, while a newer one by someone else is there.
     #[serde(default)]
@@ -292,9 +308,7 @@ struct Open {
     to: Option<To>,
     #[serde(default)]
     tags: Vec<String>,
-    #[serde(default)]
-    cc: Vec<String>,
-    /// A closed topic this one continues.
+    /// A thread this one continues.
     #[serde(default)]
     continues: Option<i64>,
     /// Uploads to put on the root.
@@ -334,12 +348,6 @@ pub(super) struct Works {
     pub(super) stream: bool,
     #[serde(default)]
     keeper: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Mute {
-    muted: bool,
 }
 
 #[derive(Deserialize)]
@@ -395,14 +403,6 @@ struct Reaction {
 #[serde(deny_unknown_fields)]
 struct Seen {
     post: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Close {
-    /// Omitted is empty; `null` is not a string and is refused.
-    #[serde(default)]
-    text: String,
 }
 
 #[derive(Deserialize)]
@@ -630,6 +630,7 @@ pub fn run(
         Target::Summary(id) => {
             let Summarise {} = parse(body)?;
             let id = post_id(id)?;
+            whole_conversation(store, id)?;
             let pressed = store
                 .press_summary(id, limits)
                 .map_err(|error| match error {
@@ -664,15 +665,9 @@ pub fn run(
         Target::Title(id) => {
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
-            let event =
-                store
-                    .rename_topic(post_id(id)?, OWNER, &title)
-                    .map_err(|error| match error {
-                        StoreError::TopicClosed(_) => {
-                            Refusal::coded(409, "closed", &error.to_string())
-                        }
-                        error => error.into(),
-                    })?;
+            let id = post_id(id)?;
+            whole_conversation(store, id)?;
+            let event = store.rename_topic(id, OWNER, &title)?;
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
@@ -685,14 +680,17 @@ pub fn run(
                 None,
             ))
         }
-        Target::Mute(id) => {
-            let Mute { muted } = parse(body)?;
-            store.set_muted(post_id(id)?, OWNER, muted)?;
-            let text = match muted {
-                true => "Muted",
-                false => "Unmuted",
-            };
-            Ok((json!({ "ok": true, "text": text }), None))
+        Target::Subscribe(id) => {
+            let Nothing {} = parse(body)?;
+            store.subscribe_topic(post_id(id)?, OWNER)?;
+            Ok((json!({ "ok": true, "text": "Subscribed" }), None))
+        }
+        Target::Unsubscribe(id) => {
+            let Nothing {} = parse(body)?;
+            let id = post_id(id)?;
+            whole_conversation(store, id)?;
+            store.unsubscribe_topic(id, OWNER)?;
+            Ok((json!({ "ok": true, "text": "Unsubscribed" }), None))
         }
         Target::React(id) => {
             let Reaction { emoji } = parse(body)?;
@@ -706,10 +704,16 @@ pub fn run(
         }
         Target::Seen(id) => {
             let Seen { post } = parse(body)?;
-            let root = store.topic(post_id(id)?)?.root.id;
+            // A post's thread inside a Direct conversation has a mark of
+            // its own (D-998-1).
+            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
+            let root = topic.root.id;
             // The post must be in the thread; a lower id than the one held
             // is accepted and changes nothing.
-            if !in_topic(store, root, post)? {
+            let held = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .any(|held| held.id == post);
+            if !held {
                 return Err(Refusal::new(
                     400,
                     format!("post {post} is not in topic {root}"),
@@ -718,17 +722,22 @@ pub fn run(
             store.mark_read(root, post)?;
             Ok((json!({ "ok": true, "text": "Seen" }), None))
         }
+        Target::SeenIn(name) => {
+            // The body is none; an empty object is taken too.
+            if !body.iter().all(u8::is_ascii_whitespace) {
+                let Nothing {} = parse(body)?;
+            }
+            let channel = super::topics::channel::Channel::of(name);
+            let Some(marked) = super::topics::channel::mark(store, roles, channel)? else {
+                return Err(Refusal::new(
+                    404,
+                    format!("no channel or role is named {name}"),
+                ));
+            };
+            let text = format!("Marked {marked} threads read");
+            Ok((json!({ "ok": true, "text": text, "marked": marked }), None))
+        }
         Target::Reply(id) => reply_write(store, id, body),
-        Target::Close(id) => {
-            let Close { text } = parse(body)?;
-            let post = store.close_topic(post_id(id)?, OWNER, Some(&text))?;
-            Ok((json!({ "ok": true, "text": "Topic closed" }), Some(post.id)))
-        }
-        Target::Reopen(id) => {
-            let Nothing {} = parse(body)?;
-            let event = store.reopen_topic(post_id(id)?, OWNER, None)?;
-            Ok((json!({ "ok": true, "text": "Reopened" }), Some(event.id)))
-        }
         Target::Answer(id) => answer_write(store, id, body, signed),
         Target::Note(name) => {
             let Text { text } = parse(body)?;
@@ -738,7 +747,7 @@ pub fn run(
             let post = store.new_post(&NewPost {
                 sender: OWNER.to_string(),
                 addressee: Some(name.clone()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: text,
@@ -884,7 +893,6 @@ fn open_write(
         work,
         to,
         mut tags,
-        cc,
         continues,
         files,
     } = parse(body)?;
@@ -950,12 +958,6 @@ fn open_write(
                 }
                 error => error.into(),
             })?;
-            if topic.open {
-                return Err(Refusal::new(
-                    409,
-                    format!("topic {} is open: continue a closed one", topic.root.id),
-                ));
-            }
             Some(topic.root.id)
         }
     };
@@ -963,12 +965,12 @@ fn open_write(
         let new = NewPost {
             sender: OWNER.to_string(),
             addressee: Some(addressee.clone()),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
-            reply_to: from,
+            reply_to: None,
             body: text,
         };
-        let write = || store.new_post_placed(&new, &tags, &cc, work.as_deref(), None);
+        let write = || store.new_post_placed(&new, &tags, work.as_deref(), None);
         // A note to be triaged opens its own thread; a Direct one lands in
         // the role's standing topic (roles.md section 10).
         let post = match triaged {
@@ -979,6 +981,9 @@ fn open_write(
             store.mark_triage(post.id)?;
         }
         if let Some(from) = from {
+            if post.topic.is_none() {
+                store.point_continues(post.id, from)?;
+            }
             store.note_continued(from, post.id)?;
         }
         store.attach_files(post.id, &files, OWNER)?;
@@ -1066,7 +1071,7 @@ fn place_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
             .work(slug)
             .map_err(|_| Refusal::new(404, format!("no piece of work has slug {slug}")))?;
     }
-    // What is left to refuse: a closed thread, one already there, and
+    // What is left to refuse: a thread already there, and
     // a key the stream holds open already.
     let event = store
         .place_topic(id, to.as_deref(), OWNER)
@@ -1083,7 +1088,6 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
         text,
         reply_to,
         tags,
-        cc,
         seen,
         files,
     } = parse(body)?;
@@ -1092,19 +1096,18 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     // owner chose to quote; without it the reply answers the root and quotes
     // nothing (console-cards.md, A quoted post).
     let quote = reply_to;
-    // The owner's reply to a done thread reopens it first, in this
-    // write's transaction: the event, then the reply
-    // (console-api.md, Amendment 2026-12-06 (10)). A reply that carries
-    // `seen` is refused instead: 409 `closed` tells it from 409 `stale`
-    // apart, and a bad `seen` stays a 400.
-    if !store.topic(id)?.open && seen.is_none() {
-        store.reopen_topic(id, OWNER, None)?;
-    }
     let reply_to = match reply_to {
         None => id,
         Some(quoted) => {
-            let root = store.topic(id)?.root.id;
-            if !in_topic(store, root, quoted)? {
+            // In a Direct conversation a post names a thread: the one it is in, whose posts
+            // are the only ones to quote (D-998-1).
+            let scope = super::topics::dm::thread_of(store, id)?;
+            let root = scope.root.id;
+            let found = match super::topics::dm::standing_of(store, &scope)? {
+                Some(_) => root == quoted || scope.replies.iter().any(|post| post.id == quoted),
+                None => in_topic(store, root, quoted)?,
+            };
+            if !found {
                 return Err(Refusal::new(
                     400,
                     format!("post {quoted} is not in topic {root}"),
@@ -1121,19 +1124,17 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
                 &NewPost {
                     sender: OWNER.to_string(),
                     addressee: None,
-                    kind: PostKind::Reply,
+                    kind: PostKind::Post,
                     ticket: None,
                     reply_to: Some(reply_to),
                     body: text,
                 },
                 &tags,
-                &cc,
                 &files,
                 OWNER,
                 seen,
             )
             .map_err(|error| match error {
-                StoreError::TopicClosed(_) => Refusal::coded(409, "closed", &error.to_string()),
                 // A reply written against a stale read of its thread.
                 StoreError::Stale { newest, newer, .. } => {
                     match crate::cli::file::posts_json(store, &newer) {
@@ -1175,7 +1176,7 @@ fn answer_write(
         error => error,
     })?;
     if !topic.open {
-        return Err(StoreError::TopicClosed(topic.root.id).into());
+        return Err(StoreError::Settled(topic.root.id).into());
     }
     // `{id}` names a question inside the thread, or any post of a
     // topic whose root is the question.

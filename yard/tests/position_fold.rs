@@ -818,12 +818,14 @@ impl World {
                     ci_job: None,
                     waive_proof: false,
                     recheck: false,
+                    why: None,
+                    pushed: None,
                 });
             }
         };
         match self.rng.below(12) {
             0 | 1 if facts.worktree.is_some() => self.git_head = Some(self.commit("h")),
-            2 => {
+            2 if !self.parked => {
                 let thread = self.rng.below(3);
                 self.push(Event::Other {
                     name: "board.posted".to_string(),
@@ -863,18 +865,20 @@ impl World {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
                 by: "surveyor".to_string(),
             }),
-            9 if facts.worktree.is_some() && facts.raised.is_none() => {
+            9 if facts.worktree.is_some() && facts.raised.is_none() && !self.parked => {
                 self.push(Event::TierRaised {
                     to: Tier::Deep,
                     paths: vec!["src/store/mod.rs".to_string()],
                 })
             }
-            10 => self.push(Event::JobRetried {
+            10 if !self.parked => self.push(Event::JobRetried {
                 job: JobId(self.jobs),
                 kind: JobKind::Build,
                 rule: "harness refused".to_string(),
@@ -924,6 +928,7 @@ impl World {
                 job: self.job(),
                 report: "logs/diagnose.log".to_string(),
                 verdict: None,
+                host_refused: None,
                 node: None,
             },
             Step::Build => {
@@ -1007,6 +1012,7 @@ impl World {
                     })
                     .collect();
                 Event::RerunRequested {
+                    checks: Vec::new(),
                     commit: pushed,
                     tests: vec!["flaky::test".to_string()],
                     runs,
@@ -1241,6 +1247,7 @@ fn any_event(rng: &mut Rng) -> Event {
             job,
             report: "logs/d.log".to_string(),
             verdict: None,
+            host_refused: None,
             node: None,
         },
         4 => Event::Built {
@@ -1270,6 +1277,7 @@ fn any_event(rng: &mut Rng) -> Event {
         10 => Event::PrOpened { pr: PrNumber(5) },
         11 => Event::CiPassed { commit },
         12 => Event::RerunRequested {
+            checks: Vec::new(),
             commit,
             tests: vec!["a".to_string()],
             runs: vec![RunAttempt {
@@ -1388,6 +1396,8 @@ fn any_event(rng: &mut Rng) -> Event {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1733,6 +1743,8 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1795,6 +1807,8 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1872,6 +1886,8 @@ fn a_conflict_park_holds_until_its_unpark() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1898,6 +1914,8 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(

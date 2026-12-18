@@ -6,6 +6,9 @@ use super::*;
 mod ci_merge;
 mod diagnose;
 mod empty_surveyor;
+mod failed_first;
+mod fix_cancel;
+mod fix_ci;
 mod gap_ruling;
 mod pipeline;
 mod rounds;
@@ -274,6 +277,8 @@ fn ruled(findings: &[i64]) -> Event {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     }
 }
 
@@ -296,12 +301,15 @@ fn unparked(ruling: Option<&str>) -> Event {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     }
 }
 
 /// GitHub accepted a rerun of Actions run `run` on `commit`, to attempt 2.
 fn rerun(commit: &str, run: i64) -> Event {
     Event::RerunRequested {
+        checks: Vec::new(),
         commit: sha(commit),
         tests: Vec::new(),
         runs: vec![RunAttempt { run, attempt: 2 }],
@@ -328,4 +336,28 @@ fn other(name: &str) -> Event {
         name: name.to_string(),
         payload: serde_json::json!({"tier": "deep", "by": "surveyor"}),
     }
+}
+
+/// The pipeline before review moved ahead of the first push: check →
+/// publish → wait_ci → the reviews → merge. A test whose record is
+/// written in that order, pushed before any review, places it here.
+fn publish_first() -> &'static Pipeline {
+    let mut pipeline = Pipeline::default_pipeline().clone();
+    for (from, outcome, to) in [
+        ("check", "pass", "publish"),
+        ("wait_ci", "pass", "code_review"),
+        ("second_review", "approved", "merge"),
+    ] {
+        let node = pipeline.nodes.iter_mut().find(|n| n.name == from).unwrap();
+        node.edges.retain(|(o, _)| o != outcome);
+        node.edges.push((outcome.to_string(), to.to_string()));
+    }
+    pipeline.name = "publish_first".to_string();
+    Pipeline::keep(pipeline)
+}
+
+/// [`at`] on [`publish_first`].
+fn at_published(events: &[Event], pr: Option<&PrRead>) -> Position {
+    let shape = Shape::from(TicketKind::Task).on(publish_first());
+    position(shape, events, pr).position
 }

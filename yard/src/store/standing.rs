@@ -52,27 +52,21 @@ impl Store {
             at: self.now(),
             sender: YARDD.to_string(),
             addressee: role.to_string(),
-            kind: PostKind::Note,
+            kind: PostKind::Post,
             ticket: None,
             reply_to: None,
             body: root_body(role),
             topic: None,
             tags: Vec::new(),
-            cc: Vec::new(),
             decision: None,
-            headline: None,
-            quiet: true,
             detail: None,
             card: None,
             card_text: None,
             card_answer: None,
         })?;
-        // The topic is between the owner and the role: `yardd` only opened it.
-        self.conn.execute(
-            "DELETE FROM topic_members WHERE topic = ?1 AND name = ?2",
-            params![root.id, YARDD],
-        )?;
-        self.add_member(root.id, OWNER, YARDD)?;
+        // The topic is between the owner and the role: `yardd` only opened
+        // it, and is never subscribed.
+        self.subscribe(root.id, OWNER)?;
         self.conn.execute(
             "INSERT INTO standing_topics (role, topic, at) VALUES (?1, ?2, ?3)",
             params![role, root.id, root.at.0],
@@ -111,16 +105,6 @@ impl Store {
         Ok(self.standing_role(topic)?.is_some())
     }
 
-    /// Refused for a standing topic: it is never closed.
-    pub(super) fn refuse_standing_close(&self, root: i64) -> Result<(), StoreError> {
-        match self.standing_role(root)? {
-            Some(role) => Err(StoreError::Board(format!(
-                "topic {root} is {role}'s standing topic with the owner: it is never closed"
-            ))),
-            None => Ok(()),
-        }
-    }
-
     /// Run `f` with the standing-topic rule off: a post it writes opens its
     /// own topic. For the console's triage note, which goes to the triage
     /// role to be triaged, not to its standing topic.
@@ -133,24 +117,20 @@ impl Store {
 
     /// The standing topic `new` lands in as a reply (D-208-1): a note from
     /// the owner to a role with a standing topic, with no ticket, no
-    /// `reply_to`, no piece of work, no tag and no copy. Any other post
-    /// opens its own topic.
+    /// `reply_to`, no piece of work and no tag. Any other post opens its
+    /// own topic.
     pub(super) fn standing_for(
         &self,
         new: &NewPost,
         tags: &[String],
-        cc: &[String],
         work: Option<&str>,
-        quiet: bool,
     ) -> Result<Option<i64>, StoreError> {
         let plain = new.sender == OWNER
-            && new.kind == PostKind::Note
+            && new.kind == PostKind::Post
             && new.ticket.is_none()
             && new.reply_to.is_none()
             && work.is_none()
             && tags.is_empty()
-            && cc.is_empty()
-            && !quiet
             && !self.no_standing.get();
         match (plain, new.addressee.as_deref()) {
             (true, Some(role)) if role != "all" && role != OWNER => self.standing_topic(role),
@@ -159,27 +139,23 @@ impl Store {
     }
 
     /// [`Store::standing_for`]'s post as the reply it is written as, when it
-    /// lands in a standing topic: its addressee is derived there.
+    /// lands in a standing topic: it goes to the topic's subscribers.
     pub(super) fn standing_post(
         &self,
         new: &NewPost,
         tags: &[String],
-        cc: &[String],
         work: Option<&str>,
-        quiet: bool,
     ) -> Result<Option<NewPost>, StoreError> {
-        Ok(self
-            .standing_for(new, tags, cc, work, quiet)?
-            .map(|root| NewPost {
-                addressee: None,
-                kind: PostKind::Reply,
-                reply_to: Some(root),
-                ..new.clone()
-            }))
+        Ok(self.standing_for(new, tags, work)?.map(|root| NewPost {
+            addressee: None,
+            kind: PostKind::Post,
+            reply_to: Some(root),
+            ..new.clone()
+        }))
     }
 
-    /// The role a standing topic's owner post is for, to tag so it owes the
-    /// post once a third member makes an untagged reply go to `all`: the
+    /// The role a standing topic's owner post is for, to tag so the post is
+    /// sent to it, not only reaching it as a subscriber: the
     /// addressee of a note `rewritten` into the topic, or the topic's role
     /// for an owner reply (the Direct composer) to a post in it with no tag.
     pub(super) fn standing_owed(
@@ -192,27 +168,12 @@ impl Store {
             return Ok(new.addressee.clone());
         }
         match (new.sender == OWNER, new.kind, new.reply_to, tags.is_empty()) {
-            (true, PostKind::Reply, Some(id), true) => match self.topic_root(id) {
+            (true, PostKind::Post, Some(id), true) => match self.topic_root(id) {
                 Ok(root) => self.standing_role(root.id),
                 Err(_) => Ok(None),
             },
             _ => Ok(None),
         }
-    }
-
-    /// Who a reply by `sender` in the standing topic of `root` goes to, by
-    /// two names, when `root` is one: the role for the owner, the owner for
-    /// the role. `yardd` opened it but is no party to it.
-    pub(super) fn standing_other_party(
-        &self,
-        root: i64,
-        sender: &str,
-    ) -> Result<Option<String>, StoreError> {
-        Ok(match self.standing_role(root)? {
-            Some(role) if sender == OWNER => Some(role),
-            Some(role) if sender == role => Some(OWNER.to_string()),
-            _ => None,
-        })
     }
 
     /// What `restore` adds at its end for session `session`: the line of
@@ -277,7 +238,7 @@ mod tests {
                 store.new_post(&NewPost {
                     sender: OWNER.to_string(),
                     addressee: Some("flywheel".to_string()),
-                    kind: PostKind::Note,
+                    kind: PostKind::Post,
                     ticket: None,
                     reply_to: None,
                     body: "the owner's own".to_string(),

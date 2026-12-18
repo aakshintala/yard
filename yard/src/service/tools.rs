@@ -164,7 +164,7 @@ impl Deployer {
         let body = note(store, &self.pr_text, &newest, round, &waiting, None)?;
         store.atomically(|| {
             for role in &notify {
-                post(store, PostKind::Note, role, newest.ticket, &body)?;
+                post(store, PostKind::Post, role, newest.ticket, &body)?;
             }
             store.note_tools(newest.n, &waiting)
         })
@@ -211,7 +211,7 @@ impl Deployer {
             let body = note(store, &self.pr_text, &old, &round, &waiting, Some(newest))?;
             store.atomically(|| {
                 for role in &notify {
-                    post(store, PostKind::Note, role, old.ticket, &body)?;
+                    post(store, PostKind::Post, role, old.ticket, &body)?;
                 }
                 store.note_tools(old.n, &waiting)
             })?;
@@ -544,6 +544,11 @@ fn record_move(
     // record after the link moved.
     let headline = fit_headline(&format!("{by} moved job {} to tools {to}", job.0));
     store.atomically(|| {
+        // The event `tools.changed` {`job`, `from`, `to`, `by`, `why`}: `yard job retool` moved
+        // the running job `job` from tools version `from` to `to` on its host
+        // (`docs/design/worker.md`, section 9). Appended by yardd after the worker moved the
+        // job's link, with the job's recorded version and, when `by` is not flywheel, a
+        // `report` to flywheel, in one transaction. The conductor skips it.
         store.append_event(ticket, "tools.changed", &payload)?;
         store.set_job_tools(job, to, unpinned)?;
         store.end_job_move(job)?;
@@ -552,14 +557,13 @@ fn record_move(
                 &NewPost {
                     sender: by.to_string(),
                     addressee: Some(FLYWHEEL.to_string()),
-                    kind: PostKind::Report,
+                    kind: PostKind::Post,
                     ticket: Some(ticket),
                     reply_to: None,
                     body: format!("{by} moved job {} from tools {from} to {to}: {why}", job.0),
                 },
                 &[],
-                &[],
-                Some(&headline),
+                &headline,
             )?;
         }
         Ok::<_, StoreError>(())
@@ -868,7 +872,7 @@ mod tests {
         let note = &posts[0];
         assert_eq!(
             (note.kind, note.addressee.as_str()),
-            (PostKind::Note, "switchyard")
+            (PostKind::Post, "switchyard")
         );
         let body = &note.body;
         assert!(body.contains("PR: faster delegate (#7)"), "{body}");
@@ -1141,11 +1145,11 @@ mod tests {
         let posts = store.posts_since(Timestamp(0)).unwrap();
         let report = posts
             .iter()
-            .find(|post| post.kind == PostKind::Report)
+            .find(|post| post.kind == PostKind::Post)
             .expect("the report to flywheel");
         assert_eq!(report.addressee, "flywheel");
-        assert!(report.body.contains(&why), "{}", report.body);
-        assert!(report.headline.as_ref().unwrap().len() <= 140);
+        assert!(report.body.contains(why.trim_end()), "{}", report.body);
+        assert!(report.headline().len() <= 140);
     }
 
     /// A retool whose first try moved the link and died before the record

@@ -257,3 +257,215 @@ fn a_bare_refusal_says_the_reason_is_in_yardds_log() {
         "yardd refused this worker: worker version 1 is not yardd's 2"
     );
 }
+
+/// A ticket placed on `lane-host`, with a run there.
+fn placed_ticket(store: &Store) -> (TicketId, crate::types::RunId) {
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    (ticket, run)
+}
+
+/// t-857, D-857-1: a host that registers again without a job the store runs
+/// there (it rebooted) has it ended as lost, failed, with no park; the
+/// ticket's next pass reserves a new job, not the lost one. A job with no
+/// handle on a claimed ticket is left, as a pass may be launching it.
+#[test]
+fn a_job_a_rebooted_host_no_longer_has_ends_lost_and_the_next_pass_starts_anew() {
+    use crate::ports::job_runner::JobState;
+    use crate::store::Held;
+    let dir = temp_dir("reboot-lost");
+    // yardd already served this host once: no start-up wait is left.
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let lease = Duration::from_secs(600);
+    // A pass waits on a job the host ran before it rebooted.
+    let (ticket, run) = placed_ticket(&store);
+    store.claim(ticket, "lane-host", lease).unwrap();
+    let lost = store.new_job(run, ticket, JobKind::Build).unwrap();
+    store.set_job_handle(lost.id, &lost.key).unwrap();
+    // A pass on another ticket has reserved a job and not yet launched it.
+    let (launching, other_run) = placed_ticket(&store);
+    store.claim(launching, "lane-host", lease).unwrap();
+    let starting = store.new_job(other_run, launching, JobKind::Build).unwrap();
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    let jobs = store.jobs(ticket).unwrap();
+    let ended = jobs.iter().find(|job| job.id == lost.id).unwrap();
+    assert_eq!(ended.state, Some(JobState::Failed));
+    assert_eq!(ended.log.as_deref(), Some(crate::service::LOST_ON_REGISTER));
+    let parked = crate::dispatcher::parked(&store, &[ticket]).unwrap();
+    assert!(parked.is_empty(), "parked: {parked:?}");
+    let held = Held {
+        ticket,
+        holder: "lane-host",
+        lease,
+    };
+    let (next, left_behind) = store.reserve_job(held, run, JobKind::Build).unwrap();
+    assert!(!left_behind, "the lost job was reserved again");
+    assert_ne!(next.id, lost.id);
+    let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
+    assert!(
+        unfinished.iter().any(|job| job.key == starting.key),
+        "{unfinished:?}"
+    );
+}
+
+/// t-857: `yard job stop` on a job the host's worker does not have (the
+/// host rebooted) ends it in the store as lost, and says so.
+#[test]
+fn a_job_stop_on_a_job_the_host_does_not_have_ends_it_in_the_store() {
+    use crate::ports::job_runner::JobState;
+    use crate::service::{Lanes, LiveLanes, tokens::LaneTokens};
+    let dir = temp_dir("stop-unknown");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    // A job the store says runs there, which the worker has no dir for.
+    let (ticket, run) = placed_ticket(&store);
+    store
+        .claim(ticket, "lane-host", Duration::from_secs(600))
+        .unwrap();
+    let job = store.new_job(run, ticket, JobKind::Build).unwrap();
+    store.set_job_handle(job.id, &job.key).unwrap();
+    let lanes = LiveLanes {
+        config: crate::config::Live::from(config.clone()),
+        yard: yard_binary(),
+        workers: shared.workers.clone(),
+        tokens: Default::default(),
+        lane_tokens: LaneTokens::default(),
+    };
+    let by = Some("owner".to_string());
+    let stopped = crate::cli::stop_jobs(&store, ticket, &by, "stuck", None, &|key| {
+        lanes.stop_job(ticket, key)
+    })
+    .unwrap();
+    assert!(
+        stopped.text.contains("lane-host has no such job"),
+        "{}",
+        stopped.text
+    );
+    assert!(
+        stopped.text.contains("ended in the store as lost"),
+        "{}",
+        stopped.text
+    );
+    let row = store
+        .jobs(ticket)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.id == job.id)
+        .unwrap();
+    assert_eq!(row.state, Some(JobState::Failed));
+    assert!(store.unfinished_jobs(ticket).unwrap().is_empty());
+}
+
+/// t-920: a check, a fix and a questions job a cancel took before their
+/// supervisors started (a lock of `STOPPED`, an `exit` of `stopped`, no other
+/// file) are collected through a real worker: the stop of the ticket's jobs ends each in the store, twice.
+#[test]
+fn a_job_a_cancel_stopped_before_it_started_is_collected_through_a_real_worker() {
+    let dir = temp_dir("stopped-no-files");
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let (ticket, run) = placed_ticket(&store);
+    store
+        .claim(ticket, "lane-host", Duration::from_secs(600))
+        .unwrap();
+    let wconfig = worker_config(&dir, "127.0.0.1:1", RIGHT);
+    let mut keys = Vec::new();
+    for (kind, name) in [
+        (JobKind::Check, "check"),
+        (JobKind::Fix, "fix"),
+        (JobKind::Questions, "questions"),
+    ] {
+        let job = store.new_job(run, ticket, kind).unwrap();
+        store.set_job_handle(job.id, &job.key).unwrap();
+        let at = wconfig.state.join(&job.key);
+        fs::create_dir_all(&at).unwrap();
+        fs::write(at.join("kind"), name).unwrap();
+        fs::write(at.join("lock"), STOPPED).unwrap();
+        fs::write(at.join("exit"), "stopped").unwrap();
+        keys.push(job.key);
+    }
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    // The ticket's stop, as a pass makes it, over the real worker's
+    // connection: it stops each job and collects its result, which has no
+    // files. Before t-920 that read failed and left each job `running`.
+    fs::create_dir_all(dir.join("yardd-side")).unwrap();
+    let runner = crate::ports::job_runner::remote::RemoteJobRunner {
+        workers: shared.workers.clone(),
+        host: "lane-host".to_string(),
+        lane_token: crate::ports::job_runner::remote::no_lane_token(),
+        policy: crate::ports::job_runner::live::LiveJobRunner::new(
+            // yardd's own jobs dir, apart from the worker's: no local dir
+            // for the job exists, as on the host that ran into it.
+            worker_config(&dir.join("yardd-side"), "127.0.0.1:1", RIGHT).live(),
+        ),
+        review: None,
+        order_review: None,
+        send_mid_run: true,
+    };
+    for pass in 0..2 {
+        crate::service::pass::stop_jobs(&store, "lane-host", &shared, &runner, ticket, None)
+            .unwrap();
+        assert!(
+            shared.lock().unstopped.is_empty(),
+            "pass {pass}: {:?}",
+            shared.lock().unstopped
+        );
+        assert!(
+            store.unfinished_jobs(ticket).unwrap().is_empty(),
+            "pass {pass}"
+        );
+    }
+    let rows = store.jobs(ticket).unwrap();
+    for key in &keys {
+        let row = rows.iter().find(|row| &row.key == key).unwrap();
+        assert!(row.state.is_some(), "{key} still running");
+        // Ended with the worker's exit: yardd's copy of it says `stopped`.
+        let mark = runner.policy.state().join(key).join("exit");
+        assert_eq!(fs::read_to_string(mark).unwrap(), "stopped", "{key}");
+    }
+}

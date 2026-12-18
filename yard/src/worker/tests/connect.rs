@@ -525,6 +525,8 @@ fn a_job_of_a_remote_worker_clones_through_the_helper_and_its_push_is_refused() 
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     lane.jobs.start("t-1-check-1000-1", &spec).unwrap();
     let rc = |name: &str| worktree.path.join(name);
@@ -664,6 +666,8 @@ fn a_launch_whose_lane_token_cannot_be_issued_is_not_sent() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let error = lane.jobs.start("t-1-check-1000-1", &spec).unwrap_err();
     assert!(error.to_string().contains("no token for t-1"), "{error}");
@@ -1123,4 +1127,45 @@ fn a_worker_hosts_unfinished_job_is_reserved_once_its_worker_registers() {
     assert_eq!(shared.slots("lane-host").jobs_in_use(), 1);
     let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
     assert_eq!(unfinished.len(), 1, "{unfinished:?}");
+}
+
+#[test]
+fn a_job_the_registering_worker_no_longer_has_ends_as_lost_t857() {
+    let dir = temp_dir("lostjob");
+    // yardd already served this host once: no start-up wait is left.
+    let shared = Arc::new(Shared::new(1));
+    let (config, addr) = listen(&dir, shared.clone());
+    let store = Store::open(&config.database, Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Work".to_string(),
+            body: String::new(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let placed = serde_json::json!({"host": "lane-host"});
+    store
+        .append_event(ticket, crate::dispatcher::PLACED, &placed)
+        .unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    store.new_job(run, ticket, JobKind::Build).unwrap();
+    // The worker's state holds no dir for the job: the host was rebooted.
+    let relay = Relay::new(&addr);
+    let worker = Arc::new(Worker::new(worker_config(&dir, &relay.addr, RIGHT)).unwrap());
+    let _serving = Serving {
+        relay,
+        thread: Some(serve_in_thread(worker)),
+    };
+    wait_until("the worker registers", || {
+        shared.workers.get("lane-host").is_some()
+    });
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let unfinished = store.unfinished_jobs_on("lane-host").unwrap();
+    assert!(unfinished.is_empty(), "still running: {unfinished:?}");
 }

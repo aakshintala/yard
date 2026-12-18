@@ -14,6 +14,8 @@ pub struct BuildSlots {
 /// How long a take's first wait is kept for its retry.
 const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
 
+mod test_slots;
+
 #[derive(Default)]
 pub(super) struct Taken {
     /// The keys of the builds holding a slot, each with what it was
@@ -26,8 +28,8 @@ pub(super) struct Taken {
     /// them, each with when it is given back if none does. Kept with the hold
     /// (`claim_by_ms`), so a restart restores it with the same end.
     unclaimed: HashMap<String, Instant>,
-    /// When the kept holds were last read for one past its end whose guard
-    /// is gone ([`BuildSlots::reap_ended`]).
+    /// When the kept holds were last read for one past its deadline or whose
+    /// command is gone ([`BuildSlots::reap_ended`]).
     ends_read: Option<Instant>,
     /// The repos whose build cache is being cleared, each with how many
     /// clears: no build of one takes a slot meanwhile.
@@ -100,7 +102,19 @@ pub(super) struct Taken {
     /// The clock the start spacing is read on; the system's when none is
     /// set. A test sets a fake one.
     clock: Option<Arc<dyn Clock>>,
+    /// How often a waiting build asks again who is a red main's fix;
+    /// [`REFRESH_EVERY`] when none is set. A test sets a shorter one.
+    refresh_every: Option<Duration>,
+    /// The host's test slots (`slots/test_slots.rs`).
+    tests: test_slots::TestPool,
+    /// The build slot each ticket's last build took, which its next prefers
+    /// (ci-throughput.md section 5). In memory only.
+    last_slot: HashMap<TicketId, u32>,
 }
+
+/// How often a waiting build asks again who is a red main's fix, when no
+/// slot has freed for it.
+pub const REFRESH_EVERY: Duration = Duration::from_secs(1);
 
 /// A ticket waiting for a job slot.
 struct Waiter {
@@ -262,7 +276,8 @@ impl Taken {
         if need.mem_mb > 0
             && let Some(memory) = gauges.memory
         {
-            let promised: u64 = self.keys.values().map(|held| held.mem_mb).sum();
+            let promised: u64 =
+                self.keys.values().map(|held| held.mem_mb).sum::<u64>() + self.tests.promised().0;
             let have_mb = memory.avail_mb.saturating_sub(promised);
             let need_mb = need.mem_mb + gauges.floor_mb();
             if have_mb < need_mb {
@@ -275,7 +290,8 @@ impl Taken {
         if need.disk_gb > 0
             && let Some(disk) = gauges.lanes_disk()
         {
-            let promised: u64 = self.keys.values().map(|held| held.disk_gb).sum();
+            let promised: u64 =
+                self.keys.values().map(|held| held.disk_gb).sum::<u64>() + self.tests.promised().1;
             let have_gb = disk.free_gb.saturating_sub(promised);
             let need_gb = need.disk_gb + disk.min_free_gb;
             if have_gb < need_gb {
@@ -301,6 +317,12 @@ impl BuildSlots {
         self.lock().clock = Some(clock);
     }
 
+    /// Ask who is a red main's fix every `every` while a build waits: a
+    /// test's shorter [`REFRESH_EVERY`].
+    pub fn set_refresh(&self, every: Duration) {
+        self.lock().refresh_every = Some(every);
+    }
+
     /// Keep this host's holds in `ledger`, so a restart finds them again.
     pub fn keep_in(&self, host: &str, ledger: Arc<dyn HoldLedger>) {
         let _ = self.ledger.set((host.to_string(), ledger));
@@ -324,6 +346,7 @@ impl BuildSlots {
                     .map(|secs| after(Duration::from_secs(secs) + HOLD_GRACE)),
                 claim_by_ms: need.claim_within.map(after),
                 guard_pid: None,
+                started_ms: None,
             });
         }
         Ok(())
@@ -342,12 +365,30 @@ impl BuildSlots {
         }
     }
 
-    /// Give back every claimed slot whose hold is past its end and whose
-    /// guard and command's group are gone, as yardd's start does
-    /// ([`super::reserve_unfinished`]): a guard killed outright never frees
-    /// its slot. A hold whose guard still runs is extended. A hold on a host
-    /// yardd does not run is left alone. Reads the kept
-    /// holds at most every [`ENDS_EVERY`]; whether a slot was given back.
+    /// Read the kept holds of `yard slot run`s and free each claimed one whose
+    /// command is over (repos.md, The command), at most every [`ENDS_EVERY`]:
+    /// the dispatcher's tick calls it, and so does a take that finds no slot.
+    pub fn sweep_holds(&self) {
+        let mut taken = self.lock();
+        self.reap_ended(&mut taken);
+    }
+
+    /// [`BuildSlots::sweep_holds`] without waiting out [`ENDS_EVERY`].
+    #[cfg(test)]
+    pub fn sweep_holds_now(&self) {
+        let mut taken = self.lock();
+        taken.ends_read = None;
+        self.reap_ended(&mut taken);
+    }
+
+    /// Give back every claimed slot whose hold is past its deadline, whatever
+    /// still runs (D-848-1, [`HoldLedger::expired`]), and, on a host yardd
+    /// runs, every one whose guard and command's group are gone, as yardd's
+    /// start does ([`super::reserve_unfinished`]): a guard killed outright
+    /// never frees its slot. A worker host's live holds are judged by its
+    /// guard listings ([`crate::service::dead_holds`]) and, each sweep, by the
+    /// guards it names now ([`HoldLedger::check_on_worker`]). Reads the kept holds
+    /// at most every [`ENDS_EVERY`]; whether a slot was given back.
     fn reap_ended(&self, taken: &mut Taken) -> bool {
         let Some((host, ledger)) = self.ledger.get() else {
             return false;
@@ -360,25 +401,26 @@ impl BuildSlots {
         let here = ledger.runs_here(host);
         let mut gave = false;
         for hold in ledger.holds(host) {
-            let ended = hold.until_ms.is_some_and(|until| until < now_ms);
+            let ended = ledger.passed(&hold, now_ms);
             let claimed = hold.claim_by_ms.is_none() && !taken.unclaimed.contains_key(&hold.key);
             let run = hold.key.contains(crate::service::slot::MARK);
-            if !run || !ended || !claimed || !taken.keys.contains_key(&hold.key) {
+            if !run || !claimed || !taken.keys.contains_key(&hold.key) {
                 continue;
             }
-            // A worker's guard and group cannot be asked after from here:
-            // its hold is kept, as nothing says its command is gone.
-            if !here {
-                continue;
-            }
-            if crate::service::slot::guard_alive(&hold) {
-                let grace = i64::try_from(HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
-                ledger.extended(&hold.key, now_ms.saturating_add(grace));
-            } else {
-                taken.give_back(&hold.key);
+            if ended {
+                if !ledger.expired(&hold) {
+                    continue;
+                }
+            } else if here && hold.guard_pid.is_some() && !ledger.runs(&hold) {
                 ledger.dropped(&hold.key);
-                gave = true;
+            } else {
+                if !here && hold.guard_pid.is_some() {
+                    ledger.check_on_worker(&hold);
+                }
+                continue;
             }
+            taken.give_back(&hold.key);
+            gave = true;
         }
         if gave {
             self.changed.notify_all();
@@ -785,7 +827,7 @@ impl BuildSlots {
     }
 
     /// [`BuildSlots::take_unless`], asking `fix_now` about once a second
-    /// whether the ticket is still a red main's fix: a mark cleared, or main
+    /// ([`REFRESH_EVERY`]) whether the ticket is still a red main's fix: a mark cleared, or main
     /// gone green, while the build waits sends it back to the plain order,
     /// and a mark set since takes it to the front (order.md, Amendment
     /// 2026-12-12). `fix_now` runs outside the slots' lock.
@@ -828,7 +870,8 @@ impl BuildSlots {
             // (and about once a second), not only as of when each began to
             // wait, so the order follows the state as the slot frees.
             let fits = taken.fits(self.cap(), &need).is_none();
-            if asked.elapsed() >= Duration::from_secs(1) || (!synced && fits) {
+            let every = taken.refresh_every.unwrap_or(REFRESH_EVERY);
+            if asked.elapsed() >= every || (!synced && fits) {
                 let others: Vec<(String, Need)> = taken
                     .waiting
                     .iter()
@@ -898,7 +941,7 @@ impl BuildSlots {
                 None => {
                     // The slot is given only once its hold is kept, so a
                     // restart finds every slot in use.
-                    let number = taken.lowest_free();
+                    let number = taken.preferred_free(&need);
                     match self.keep(key, number, &need) {
                         Ok(()) => {
                             taken.wait_began.remove(key);
@@ -944,6 +987,9 @@ impl BuildSlots {
             }
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
+            if let Some(ticket) = need.ticket {
+                taken.last_slot.insert(ticket, number);
+            }
             if let Some(within) = need.claim_within {
                 taken
                     .unclaimed

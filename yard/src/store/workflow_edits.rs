@@ -18,19 +18,24 @@ use crate::conductor::WorkflowEdits;
 use crate::ports::git::live::bundle::Outgoing;
 use crate::types::{CommitSha, TicketId};
 
-/// The event the conductor appends before a `workflow_edit` park: `commit`
-/// (the head it did not push), `branch` (the remote branch the push goes
-/// to), `remote` (that branch's head as the compare read it, null when the
-/// branch was not on the remote; absent in records from before it was
-/// kept), `paths` (the workflow paths the push changes), `permissions` (of
-/// those, the ones whose `permissions:` change) and `question` (the owner's
-/// question post, null when none).
+/// The event the conductor appends at `push` before a `workflow_edit` park,
+/// with the question in the same transaction: `commit` (the head it did not
+/// push), `branch` (the remote branch the push goes to), `remote` (that
+/// branch's head as the compare read it, null when the branch was not on the
+/// remote; absent in records from before it was kept, which a ruling reads as
+/// unknown), `paths` (the workflow paths the push changes), `permissions` (of
+/// those, the ones whose `permissions:` key changes) and `question` (the
+/// owner's question post, null when none). A later `push.held` with no
+/// `permissions:` change, or a push that goes through, closes each question an
+/// earlier `push.held` since the last `push.done` asked and that is still open,
+/// with a `closed` post by `yardd` saying the change was withdrawn.
 pub const PUSH_HELD: &str = "push.held";
 
-/// The event the conductor appends before the `workflow_edit` park a close
-/// opens when the commit its save would push changes a workflow (parks.md
-/// section 3b): `commit` (the commit the save would have pushed),
-/// `reference` (`refs/yard/closed/<ticket>`) and `paths`.
+/// The event the conductor appends at `after_merge` before the `workflow_edit`
+/// park a close opens when the commit its save would push changes a workflow
+/// (parks.md section 3b): `commit` (the commit the save would have pushed),
+/// `reference` (`refs/yard/closed/<ticket>`) and `paths` (the workflow paths it
+/// changes).
 pub const CLOSE_HELD: &str = "close.held";
 
 /// What `yardd` writes when it closes a `permissions:` question because the
@@ -124,11 +129,11 @@ impl Store {
             .collect();
         questions.dedup();
         for question in questions {
-            match self.refuse_closed(question) {
+            match self.refuse_settled(question) {
                 Ok(()) => {
-                    self.close_topic(question, YARDD, Some(WITHDRAWN))?;
+                    self.resolve_topic(question, YARDD, Some(WITHDRAWN))?;
                 }
-                Err(StoreError::TopicClosed(_)) => {}
+                Err(StoreError::Settled(_)) => {}
                 Err(error) => return Err(error),
             }
         }
@@ -339,6 +344,33 @@ impl Store {
         }
     }
 
+    /// The commit a held close's hand push put on [`closed_ref`], for the
+    /// `pushed` of the unpark that follows (identities.md, section 5): the
+    /// ref's head on the remote, read by `yardd`, when it is the commit the
+    /// close held. `None` when the park is not a held close, nothing is
+    /// readable, or the ref is anywhere else; the unpark goes on as before,
+    /// since the close saves again once unparked.
+    ///
+    /// [`closed_ref`]: crate::ports::git::closed_ref
+    pub(super) fn closed_push(&self, ticket: TicketId, rows: &[EventRow]) -> Option<String> {
+        let open = since_release(rows);
+        let park = open.iter().rposition(|row| row.name == "parked")?;
+        if open[park].payload["reason"] != "workflow_edit"
+            || open[park].payload["step"] != "after_merge"
+        {
+            return None;
+        }
+        let held = open[..park]
+            .iter()
+            .rev()
+            .find(|row| row.name == CLOSE_HELD)?;
+        let commit = held.payload["commit"].as_str()?;
+        let heads = self.branch_heads.as_ref()?;
+        let repo = self.ticket(ticket).ok()?.repo;
+        let head = heads(&repo, &crate::ports::git::closed_ref(ticket)).ok()??;
+        (head.0 == commit).then_some(commit.to_string())
+    }
+
     /// Whether the owner approved the push, where it counts as approval of
     /// a keep-list item (`docs/design/identities.md`, sections 4 and 4a):
     /// the console answer that holds on `question` picks the option that
@@ -502,3 +534,6 @@ pub(super) fn since_release(rows: &[EventRow]) -> &[EventRow] {
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..])
 }
+
+#[cfg(test)]
+mod tests;

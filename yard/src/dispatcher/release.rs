@@ -24,9 +24,6 @@ const RED: [&str; 3] = ["failure", "timed_out", "startup_failure"];
 #[derive(Default)]
 pub struct Reads {
     last: HashMap<String, Duration>,
-    /// The repos whose last read failed, whose `github` conditions this
-    /// read opened.
-    failing: std::collections::HashSet<String>,
     jobs: HashMap<(String, i64, u32), Vec<RunJob>>,
 }
 
@@ -160,18 +157,16 @@ impl Dispatcher {
                 eprintln!("yardd: the {name} condition: {error}");
             }
         }
-        self.releases.failing.insert(repo.to_string());
     }
 
-    /// A read answered: the outage this repo's failed read opened is over.
+    /// A read answered: GitHub answers for this repo, so `github` and
+    /// `github:<repo>` close whoever opened them, as a pass past an outage
+    /// closes them. The store says what is open, not memory: a condition a
+    /// read opened before `yardd` restarted closes too (t-904).
     fn read_answered(&mut self, repo: &str) {
-        if !self.releases.failing.remove(repo) {
-            return;
-        }
         for name in ["github".to_string(), format!("github:{repo}")] {
             if let Err(error) = self.store.condition_close(&name) {
                 eprintln!("yardd: the {name} condition: {error}");
-                self.releases.failing.insert(repo.to_string());
             }
         }
     }
@@ -306,6 +301,7 @@ mod tests {
                     .map(|(name, conclusion)| RunJob {
                         name: name.to_string(),
                         conclusion: Some(conclusion.to_string()),
+                        seconds: 0,
                     })
                     .collect(),
             )

@@ -4,6 +4,7 @@
 //! A drawing holds each text's place and size, so it measures text with nothing taken from the
 //! host (see [`headless`]): it is the same file on the Mac and on Linux.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex};
@@ -15,10 +16,11 @@ use rune::{App, Env, Key, KeyEvent, Mods, Runtime};
 use crate::bundle::Info;
 use crate::client::{Answer, Fetch, NoAnswer};
 use crate::fixtures::Fake;
+use crate::flags::Flags;
 use crate::profile::Profile;
 use crate::ui::home::Read;
 use crate::ui::stub::Stub;
-use crate::ui::thread::Read as ThreadRead;
+use crate::ui::thread::{Read as ThreadRead, tick::is_tick};
 use crate::ui::{self, Device, Screen, State};
 
 pub(crate) const PHONE: (f32, f32) = (390.0, 844.0);
@@ -38,6 +40,7 @@ fn utc(ms: i64) -> rune::LocalTime {
 pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
     Device {
         phone: size == PHONE,
+        formatting: true,
         profile,
         info: Info {
             version: "7.8.9".into(),
@@ -50,6 +53,9 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         band: 0.0,
         unsaved: false,
         boxed: Default::default(),
+        // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
+        // the access check (`access_tests::check`).
+        text_size: 100,
     }
 }
 
@@ -69,6 +75,10 @@ pub(crate) fn headless(app: App<State>, size: (f32, f32)) -> Runtime<State> {
     rt.set_font_families("Inter", mono);
     rt.set_languages(["en-US"]);
     rt
+}
+
+pub(crate) fn device_for(size: (f32, f32)) -> Device {
+    device(size, Profile::None)
 }
 
 pub(crate) fn runtime(fake: &Arc<Fake>, prefs: Prefs, size: (f32, f32)) -> Runtime<State> {
@@ -98,6 +108,19 @@ fn runtime_with(
     rt
 }
 
+/// The app started as `main` starts it: its arguments through `Flags::parse` and `ui::start`.
+pub(crate) fn runtime_args(
+    fake: &Arc<Fake>,
+    args: &[&str],
+    device: Device,
+    size: (f32, f32),
+) -> Runtime<State> {
+    let flags = Flags::parse(args.iter().map(std::ffi::OsString::from)).unwrap();
+    let mut rt = headless(ui::start(Arc::clone(fake) as _, device, flags), size);
+    rt.frame(0.0);
+    rt
+}
+
 pub(crate) fn kept(origin: &str) -> Prefs {
     let mut prefs = Prefs::memory();
     prefs.set("origin", origin).unwrap();
@@ -113,6 +136,15 @@ pub(crate) fn read<T: 'static>(rt: &mut Runtime<State>, f: impl FnOnce(&State) -
 
 /// Draws frames until `done` holds: a read runs off the UI thread and lands on a frame.
 pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    until_within(rt, Duration::from_secs(10), done);
+}
+
+/// `until` with its own limit, for a run of several reads on a host busy with the whole suite.
+pub(crate) fn until_within(
+    rt: &mut Runtime<State>,
+    limit: Duration,
+    done: impl Fn(&State) -> bool,
+) {
     let start = Instant::now();
     loop {
         rt.frame(1.0 / 60.0);
@@ -120,10 +152,7 @@ pub(crate) fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
             rt.frame(1.0 / 60.0);
             return;
         }
-        assert!(
-            start.elapsed() < Duration::from_secs(10),
-            "the read never landed"
-        );
+        assert!(start.elapsed() < limit, "the read never landed");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
@@ -207,13 +236,26 @@ pub(crate) fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -
         ((x + rw).ceil() as u32).min(w),
         ((y + rh).ceil() as u32).min(h),
     );
-    let mut seen: std::collections::BTreeMap<[u8; 3], u32> = Default::default();
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let i = ((py * w + px) * 4) as usize;
-            *seen.entry([rgba[i], rgba[i + 1], rgba[i + 2]]).or_default() += 1;
+    // Counted a run of one colour at a time: a test is built unoptimised, and a map entry per
+    // pixel took seconds a drawing (t-949). Most of a row is one colour, so most pixels cost a
+    // compare.
+    let mut runs: std::collections::HashMap<[u8; 3], u32> = Default::default();
+    if x0 < x1 && y0 < y1 {
+        for py in y0..y1 {
+            let row = &rgba[((py * w + x0) * 4) as usize..((py * w + x1) * 4) as usize];
+            let mut run = ([row[0], row[1], row[2]], 0);
+            for px in row.as_chunks::<4>().0 {
+                let c = [px[0], px[1], px[2]];
+                if c != run.0 {
+                    *runs.entry(run.0).or_default() += run.1;
+                    run = (c, 0);
+                }
+                run.1 += 1;
+            }
+            *runs.entry(run.0).or_default() += run.1;
         }
     }
+    let seen: std::collections::BTreeMap<[u8; 3], u32> = runs.into_iter().collect();
     let Some((&bg, _)) = seen.iter().max_by_key(|(_, n)| **n) else {
         return "empty".into();
     };
@@ -236,7 +278,7 @@ fn below(rect: [f32; 4], top: f32) -> Option<[f32; 4]> {
 
 /// The drawing of a screen and any sheet over it: each keyed element of the app and each text,
 /// with where it sits and the colours rendered there, in tree order.
-fn drawing(rt: &mut Runtime<State>) -> String {
+pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
     const KEYS: &[&str] = &[
         "field",
         "address",
@@ -258,7 +300,8 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "back",
         "stub-name",
         "home-title",
-        "home-status",
+        "home-health",
+        "home-settings",
         "home-list",
         "home-bar",
         "bar-home",
@@ -266,12 +309,13 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "bar-inbox",
         "bar-tickets",
         "home-new",
+        "home-tickets",
         "home-system",
+        "home-reports",
         "needs-more",
         "needs",
         "main",
         "rail",
-        "side-system",
         "side-settings",
         "settings",
         "settings-picture",
@@ -279,12 +323,23 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-foot",
         "settings-version",
         "settings-yardd",
+        "settings-origin",
         "settings-address",
+        "text-size",
+        "text-size-sample",
+        "text-size-steps",
+        "text-size-actual",
         "notifications",
         "notifications-off",
         "section",
         "setting",
         "setting-value",
+        "setting-unit",
+        "setting-less",
+        "setting-more",
+        "setting-choice",
+        "setting-add",
+        "setting-models",
         "setting-bound",
         "setting-refused",
         "setting-why",
@@ -307,6 +362,11 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "thread-bar",
         "thread-heading",
         "thread-place",
+        "thread-rail",
+        "thread-more",
+        "thread-details",
+        "rail-panel",
+        "rail-body",
         "thread-top",
         "thread-about",
         "thread-continues",
@@ -363,15 +423,72 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         "hand-60",
         "dismiss-60",
         "owner-line-60",
-        "dismiss-215",
-        "dismiss-alerts",
-        "dismiss-alerts-ask",
-        "dismiss-alerts-confirm",
-        "dismiss-alerts-cancel",
-        "dismiss-line",
+        "needs-select",
+        "needs-done",
+        "swipe-215-content",
+        "row-line-215",
+        "select-215",
+        "select-217",
+        "dismissed-215",
+        "dismissed-217",
+        "select-bar",
+        "select-line",
+        "dismiss-chosen",
         "ticket-block",
         "ticket-rail",
         "ticket-facts",
+        "reports",
+        "reports-list",
+        "reports-example-yard",
+        "reports-example-fiber",
+        "reports-week",
+        "report",
+        "report-body",
+        "report-byline",
+        "report-verdict",
+        "range-week",
+        "range-30d",
+        "range-90d",
+        "week-sentences",
+        "chart-flow",
+        "chart-flow-box",
+        "chart-parks",
+        "chart-parks-box",
+        "chart-spend",
+        "chart-spend-box",
+        "week-findings",
+        "finding-0",
+        "finding-1",
+        "finding-2",
+        "finding-0-doing",
+        "finding-0-body",
+        "report-detail-0",
+        "report-detail-1",
+        "report-detail-0-body",
+        "side-tickets",
+        "tickets",
+        "tickets-title",
+        "tickets-tab",
+        "tickets-tab-open",
+        "tickets-tab-running",
+        "tickets-tab-parked",
+        "tickets-tab-done",
+        "tickets-filter-capsule",
+        "tickets-find",
+        "tickets-state",
+        "tickets-filters",
+        "tickets-labels",
+        "tickets-milestone",
+        "tickets-kind",
+        "tickets-repo",
+        "tickets-sort",
+        "tickets-list",
+        "tickets-row-t-55",
+        "tickets-row-t-41",
+        "tickets-loading",
+        "tickets-error",
+        "tickets-none",
+        "pick-sort-0",
     ];
     // The kit's root holds the screen and, over it, any sheet.
     let screen = rt
@@ -389,17 +506,14 @@ fn drawing(rt: &mut Runtime<State>) -> String {
     let mut out = String::new();
     let all = rt.elements();
     // What a panel covers is hidden: under 1100 points the rail covers the main column, and a
-    // dialog covers the screen behind it. What is drawn before the panel and inside it is not
-    // seen, and the pixels at its places are the panel's, which differ with the host's text
-    // measure and rasteriser. Its words are left out; its keyed elements stay.
+    // dialog, sheet or popover (role "dialog") covers the screen behind it. What is drawn before
+    // the panel and inside it is not seen; the pixels at its places are the panel's, which differ
+    // with the host's rasteriser and the toolkit's layout. Its words are left out; keys stay.
+    let rail_or_dialog = |k: &str| k == "rail" || k.ends_with("-dialog");
     let covers: Vec<(usize, [f32; 4])> = all
         .iter()
         .enumerate()
-        .filter(|(_, e)| {
-            e.key
-                .as_deref()
-                .is_some_and(|k| k == "rail" || k.ends_with("-dialog"))
-        })
+        .filter(|(_, e)| e.role == "dialog" || e.key.as_deref().is_some_and(rail_or_dialog))
         .map(|(at, e)| {
             let [rx, ry, rw, rh] = e.rect;
             (at, [rx, ry, rx + rw, ry + rh])
@@ -416,7 +530,7 @@ fn drawing(rt: &mut Runtime<State>) -> String {
         .position(|e| e.key.as_deref() == Some("system-list"))
         .map(|at| (at, all[at].rect[1]));
     for (i, e) in all.into_iter().enumerate().filter(|(_, e)| !e.exiting) {
-        let key = e.key.as_deref().filter(|k| KEYS.contains(k));
+        let key = e.key.as_deref().filter(|k| KEYS.contains(k) || is_tick(k));
         let text = e.text.as_deref().filter(|t| !t.is_empty());
         if key.is_none() && text.is_none() {
             continue;
@@ -443,6 +557,20 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             Some((at, ly)) if i > at => below(e.rect, ly),
             _ => (e.rect[1] >= screen[1]).then_some(e.rect),
         };
+        // A text that reaches past the window's foot is checked on the part inside it. A sliver of
+        // under half its height shows only glyph tips, whose inks differ with the host's
+        // rasteriser (macOS and Linux sample different ones there): it is marked, with the colour the
+        // text is set in, not sampled.
+        let foot = screen[1] + screen[3];
+        let sliver = text.is_some()
+            && seen.is_some_and(|[_, y, _, h]| y < foot && (foot - y) < h * 0.5 - 0.5);
+        let seen = seen.map(|[x, y, w, h]| {
+            if text.is_some() && y + h > foot + 0.5 {
+                [x, y, w, (foot - y).max(0.0)]
+            } else {
+                [x, y, w, h]
+            }
+        });
         let [x, y, rw, rh] = e.rect.map(f32::round);
         out += &format!(
             "{} {:?} {x} {y} {rw} {rh} {}",
@@ -450,6 +578,12 @@ fn drawing(rt: &mut Runtime<State>) -> String {
             text.unwrap_or(""),
             if under_bar {
                 "under the bar".to_owned()
+            } else if sliver {
+                // The text's own colour stands for the ink the sliver cannot show.
+                format!(
+                    "cut by the foot ink={}",
+                    e.text_color.map_or("none".to_owned(), |c| c.hex())
+                )
             } else if let Some(seen) = seen {
                 colours(w, h, &rgba, scale, seen)
             } else {
@@ -495,6 +629,11 @@ fn clear_of_the_window_buttons(rt: &mut Runtime<State>, name: &str) {
 }
 
 pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
+    compare_with(rt, name, crate::shots::dir());
+}
+
+/// [`compare`] with the screenshot directory given, which `compare` takes from `SCREENSHOTS`.
+pub(crate) fn compare_with(rt: &mut Runtime<State>, name: &str, shots: Option<PathBuf>) {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("screens")
         .join(format!("{name}.txt"));
@@ -507,6 +646,9 @@ pub(crate) fn compare(rt: &mut Runtime<State>, name: &str) {
     clear_of_the_window_buttons(rt, name);
     crate::ui::split::level(rt, name);
     let now = drawing(rt);
+    if let Some(dir) = shots {
+        crate::shots::write(rt, &dir, name);
+    }
     if std::env::var_os("UPDATE_SCREENS").is_some() {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, &now).unwrap();
@@ -591,12 +733,20 @@ fn a_good_origin_is_kept_and_home_shows() {
         until(&mut rt, field_settled);
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
-        // Home reads Needs you and System after the field's check.
+        // Home reads Needs you and the tickets after the field's check.
         until(&mut rt, |st| st.landed == 2);
-        assert!(has(&rt, "needs-you") && has(&rt, "owed-2"));
+        assert!(has(&rt, "home-tickets") && !has(&rt, "owed-2"));
         compare(&mut rt, name);
     }
-    let lists = ["nav", "needs-you", "system"].map(|r| format!("{KEPT}/api/{r}"));
+    // The Mac then opens General beside the left column, and reads its threads.
+    let lists = [
+        "nav",
+        "needs-you",
+        "tickets",
+        "system",
+        "topics?general=1&state=any&order=started",
+    ]
+    .map(|r| format!("{KEPT}/api/{r}"));
     assert!(
         fake.asked().iter().all(|url| lists.contains(url)),
         "{:?}",
@@ -656,7 +806,7 @@ fn a_later_launch_goes_straight_to_home() {
     assert!(fake.asked().is_empty(), "no check before Home");
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
-    assert!(has(&rt, "needs-you"));
+    assert!(has(&rt, "channel-general"));
 }
 
 #[test]
@@ -671,7 +821,7 @@ fn home_that_cannot_read_offers_try_again_and_change_address() {
     fake.come_back();
     rt.click("try-again");
     until(&mut rt, home_settled);
-    assert!(has(&rt, "needs-you"));
+    assert!(has(&rt, "channel-general"));
 }
 
 #[test]
@@ -774,13 +924,13 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     }
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, |st| st.landed == 1);
-    assert!(has(&rt, "needs-you"), "the newer read is shown");
+    assert!(has(&rt, "channel-general"), "the newer read is shown");
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    // The gated read failed at the nav; the newer one read the nav, Needs you and System.
+    // The gated read failed at the nav; the newer one read the nav, Needs you and the tickets.
     assert_eq!(gate.reads(), 4);
-    assert!(has(&rt, "needs-you"), "{:?}", texts(&rt));
+    assert!(has(&rt, "channel-general"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
 
@@ -1018,7 +1168,7 @@ fn back_returns_to_the_screen_that_opened_the_stub() {
     rt.click("back");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "home") && !has(&rt, "stub"));
-    assert!(has(&rt, "needs-you"), "Home keeps its read");
+    assert!(has(&rt, "channel-general"), "Home keeps its read");
     assert_eq!(read(&mut rt, State::depth), 1);
 }
 
@@ -1110,34 +1260,61 @@ pub(crate) fn home_owing(n: usize, size: (f32, f32)) -> Runtime<State> {
     rt
 }
 
+/// Opens Needs you over a settled Home: the Mac's Inbox row, or straight in under 900 points,
+/// where Home draws no Needs you; then waits for its list.
+pub(crate) fn inbox(rt: &mut Runtime<State>) {
+    if has(rt, "needs-you") {
+        rt.click("needs-you");
+    } else {
+        rt.update(|st, _| ui::home::open_needs(st));
+    }
+    until(rt, |st| matches!(st.top(), ui::Screen::Needs(_)));
+    rt.frame(1.0 / 60.0);
+}
+
 pub(crate) const WIDE: (f32, f32) = (1200.0, 800.0);
 
 #[test]
-fn home_draws_the_card_roles_and_channels_at_390_and_1200() {
+fn home_draws_channels_direct_and_the_yard_list_at_390_and_1200() {
     let mut rt = home_ready(PHONE);
     for key in [
-        "home-status",
-        "needs-you",
-        "owed-2",
-        "role-surveyor",
+        "home-title",
+        "home-health",
+        "home-settings",
         "channel-general",
+        "role-surveyor",
+        "home-tickets",
+        "home-system",
+        "home-reports",
     ] {
         assert!(has(&rt, key), "{key}");
     }
     assert!(has(&rt, "home-bar") && !has(&rt, "main"));
-    // The status line is the first trouble line, in place of lanes and mains.
+    // No Needs you card and no trouble sentence: Inbox is the bar's.
+    assert!(!has(&rt, "needs-you") && !has(&rt, "owed-2"));
     assert!(
-        texts(&rt).contains(
-            &"Design has no daily budget: 3 posts to it since 09:50 started nothing.".to_owned()
-        ),
+        !texts(&rt).iter().any(|t| t.contains("daily budget")),
         "{:?}",
         texts(&rt)
     );
     compare(&mut rt, "home-phone");
 
     let mut rt = home_ready(WIDE);
-    assert!(has(&rt, "main") && has(&rt, "needs") && !has(&rt, "home-bar"));
-    assert!(has(&rt, "side-system") && !has(&rt, "rail"));
+    assert!(has(&rt, "main") && !has(&rt, "home-bar") && !has(&rt, "rail"));
+    for key in [
+        "needs-you",
+        "side-search",
+        "home-tickets",
+        "home-system",
+        "home-reports",
+        "side-settings",
+    ] {
+        assert!(has(&rt, key), "{key}");
+    }
+    assert!(
+        !has(&rt, "home-settings"),
+        "the Mac's gear is at the column's foot"
+    );
     compare(&mut rt, "home-1200");
 }
 
@@ -1149,17 +1326,6 @@ fn width_decides_the_layout_at_899_and_900() {
     let mut rt = home_ready((900.0, 800.0));
     assert!(has(&rt, "main") && !has(&rt, "home-bar"));
     compare(&mut rt, "home-900");
-}
-
-#[test]
-fn the_status_line_reads_lanes_and_mains_with_no_trouble() {
-    let mut s: crate::client::system::System =
-        serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
-    s.trouble.clear();
-    assert_eq!(
-        ui::home::status(&s),
-        "4 of 6 lanes busy · fiber green · yard green"
-    );
 }
 
 #[test]
@@ -1203,6 +1369,8 @@ fn a_row_opens_its_channel_role_page_or_thread() {
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "home"));
     }
+    // An owed row, in Needs you.
+    inbox(&mut rt);
     rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let thread = read(&mut rt, |st| match st.top() {
@@ -1213,12 +1381,12 @@ fn a_row_opens_its_channel_role_page_or_thread() {
 }
 
 #[test]
-fn the_card_holds_five_and_more_opens_every_owed_thread() {
+fn needs_you_lists_every_owed_thread_and_a_row_opens_it() {
+    // Home draws no Needs you card (console-api.md, The phone, under 900px): the list is the
+    // Needs you screen's, with every owed thread.
     let mut rt = home_owing(7, PHONE);
-    assert!(has(&rt, "owed-5") && !has(&rt, "owed-6"));
-    assert!(texts(&rt).contains(&"2 more".to_owned()));
-    rt.click("needs-more");
-    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "owed-1"));
+    inbox(&mut rt);
     assert!(has(&rt, "needs") && !has(&rt, "home"));
     assert!(has(&rt, "owed-1") && has(&rt, "owed-7"));
     rt.click("owed-7");
@@ -1230,9 +1398,9 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
     assert_eq!(opened, Some(7), "owed-7 opens thread 7");
     assert_eq!(read(&mut rt, State::depth), 3);
 
-    // On the Mac the Needs you row opens the same list in the main column.
+    // On the Mac the Inbox row opens the same list in the main column, over General.
     let mut rt = home_owing(7, WIDE);
-    rt.click("channel-general");
+    until(&mut rt, |st| st.depth() > 1);
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "needs"));
     rt.click("needs-you");
@@ -1242,7 +1410,8 @@ fn the_card_holds_five_and_more_opens_every_owed_thread() {
 
 #[test]
 fn nothing_owed_reads_nothing_needs_you() {
-    let rt = home_owing(0, PHONE);
+    let mut rt = home_owing(0, PHONE);
+    inbox(&mut rt);
     assert!(texts(&rt).contains(&"Nothing needs you".to_owned()));
 }
 
@@ -1258,6 +1427,7 @@ pub(crate) fn rect(rt: &Runtime<State>, key: &str) -> [f32; 4] {
 #[test]
 fn the_mac_keeps_the_list_beside_the_thread() {
     let mut rt = home_ready(WIDE);
+    inbox(&mut rt);
     rt.click("owed-1");
     until(
         &mut rt,
@@ -1337,6 +1507,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     until(&mut rt, home_settled);
     // The tell's answer is held, to show the wait does not end before it.
     fake.hold_writes();
+    inbox(&mut rt);
     rt.click("owed-1");
     let told = |fake: &Fake| {
         fake.written()
@@ -1371,7 +1542,7 @@ fn under_1100_the_rail_covers_the_main_column() {
     compare(&mut rt, "home-1000-rail");
     // The drawing leaves out the words under the rail, so the settled ink is checked on text it
     // keeps: a channel row of the left column, still unread, and two lines of the thread's card
-    // in the rail. The thread opens at its newest end, so its day line is above the view.
+    // in the rail. The thread opens at its newest end, so its first option is above the view.
     let left = (0.0, x);
     let rail = (x, x + w);
     assert_eq!(
@@ -1379,8 +1550,8 @@ fn under_1100_the_rail_covers_the_main_column() {
             &mut rt,
             &[
                 ("General", left),
-                ("Coordinator recommends this.", rail),
-                ("Create them now", rail)
+                ("Create each repo when its task first runs", rail),
+                ("Create the first 5 now and the rest later", rail)
             ]
         ),
         [
@@ -1449,20 +1620,20 @@ fn a_pull_past_the_top_reads_again() {
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
 /// to the paths in `failing`.
-struct Console {
+pub(crate) struct Console {
     edit: fn(&str, &mut serde_json::Value),
     failing: Mutex<Vec<&'static str>>,
 }
 
 impl Console {
-    fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
+    pub(crate) fn new(edit: fn(&str, &mut serde_json::Value)) -> Arc<Console> {
         Arc::new(Console {
             edit,
             failing: Mutex::default(),
         })
     }
 
-    fn fail(&self, paths: &[&'static str]) {
+    pub(crate) fn fail(&self, paths: &[&'static str]) {
         *self.failing.lock().unwrap() = paths.to_vec();
     }
 }
@@ -1490,7 +1661,7 @@ impl Fetch for Console {
     }
 }
 
-fn unedited(_: &str, _: &mut serde_json::Value) {}
+pub(crate) fn unedited(_: &str, _: &mut serde_json::Value) {}
 
 /// Home over `fetch`, read once.
 fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
@@ -1505,56 +1676,58 @@ fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
+    if size.0 >= ui::WIDE {
+        // The Mac opens General once Home's read lands.
+        until(&mut rt, |st| st.depth() > 1);
+    }
     rt
 }
 
-/// Reads Home again and waits for the answer: the `n`th read to land.
-fn reread(rt: &mut Runtime<State>, n: u32) {
+/// Reads Home again and waits for its answer to land.
+fn reread(rt: &mut Runtime<State>) {
     rt.update(|st, _| ui::home::refresh(st));
-    until(rt, |st| st.landed == n);
+    until(rt, |st| !ui::home::reading(st));
 }
 
 #[test]
 fn a_failed_needs_you_read_is_not_an_empty_inbox() {
-    for size in [PHONE, WIDE] {
-        let console = Console::new(unedited);
-        console.fail(&["/api/needs-you"]);
-        let mut rt = home_over(&console, size);
-        assert!(has(&rt, "needs-error"), "{:?}", texts(&rt));
-        assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
-        // Trying again, with the console back, reads it.
-        console.fail(&[]);
-        rt.click("needs-try-again");
-        until(&mut rt, |st| st.landed == 2);
-        assert!(has(&rt, "owed-2") || has(&rt, "needs-you"));
-        assert!(!has(&rt, "needs-error"));
-    }
-    // On the Mac the Needs you row reads again instead of opening an empty list.
+    // Home under 900 points draws no Needs you; the Mac's Inbox row reads again instead of
+    // opening an empty list.
     let console = Console::new(unedited);
     console.fail(&["/api/needs-you"]);
     let mut rt = home_over(&console, WIDE);
-    assert!(has(&rt, "needs-error"), "the main column says so too");
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "needs-list"), "no list was read to open");
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
+    // Trying again, with the console back, reads it.
+    console.fail(&[]);
+    rt.click("needs-you");
+    until(&mut rt, |st| !ui::home::reading(st));
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "owed-2"), "{:?}", texts(&rt));
 }
 
 #[test]
 fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     let console = Console::new(unedited);
-    let mut rt = home_over(&console, PHONE);
-    assert!(has(&rt, "owed-2"));
+    let mut rt = home_over(&console, WIDE);
     console.fail(&["/api/needs-you"]);
-    reread(&mut rt, 2);
+    reread(&mut rt);
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
     assert!(has(&rt, "owed-2") && !has(&rt, "needs-error"));
     assert!(!texts(&rt).contains(&"Nothing needs you".to_owned()));
     // The nav is read all the same: it is the read that must answer.
     let mut rt = home_over(&console, WIDE);
-    assert!(has(&rt, "needs-error"), "never read, so it says so");
+    rt.click("needs-you");
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "needs-list"), "never read, so nothing opens");
     console.fail(&[]);
-    reread(&mut rt, 2);
+    reread(&mut rt);
     console.fail(&["/api/needs-you"]);
-    reread(&mut rt, 3);
+    reread(&mut rt);
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
     assert!(
@@ -1563,18 +1736,52 @@ fn a_needs_you_read_that_fails_later_keeps_the_last_list() {
     );
 }
 
+/// The open count Home's Tickets row shows, if any, with Home drawn.
+fn open_count(rt: &mut Runtime<State>) -> Option<u32> {
+    read(rt, |st| match st.top() {
+        Screen::Home(h) => match &h.read {
+            Read::Ready(lists) => lists.tickets,
+            _ => None,
+        },
+        _ => None,
+    })
+}
+
 #[test]
-fn a_failed_system_read_says_so_or_keeps_the_last_status() {
+fn the_tickets_row_counts_open_tickets_and_keeps_the_last_count() {
+    let open = crate::client::tickets::get(&*Arc::new(Fake::console()), KEPT)
+        .unwrap()
+        .iter()
+        .filter(|t| t.group.as_deref() != Some("done"))
+        .count() as u32;
+    assert!(open > 0);
     let console = Console::new(unedited);
-    console.fail(&["/api/system"]);
+    console.fail(&["/api/tickets"]);
     let mut rt = home_over(&console, PHONE);
-    assert!(has(&rt, "home-status-error") && !has(&rt, "home-status"));
+    assert_eq!(open_count(&mut rt), None);
+    assert!(has(&rt, "home-tickets"), "the row is drawn with no count");
     console.fail(&[]);
-    reread(&mut rt, 2);
-    assert!(has(&rt, "home-status") && !has(&rt, "home-status-error"));
-    console.fail(&["/api/system"]);
-    reread(&mut rt, 3);
-    assert!(has(&rt, "home-status") && !has(&rt, "home-status-error"));
+    reread(&mut rt);
+    assert_eq!(open_count(&mut rt), Some(open));
+    assert!(texts(&rt).contains(&open.to_string()), "{:?}", texts(&rt));
+    console.fail(&["/api/tickets"]);
+    reread(&mut rt);
+    assert_eq!(open_count(&mut rt), Some(open));
+}
+
+fn nav_owes_eleven(url: &str, body: &mut serde_json::Value) {
+    if url.ends_with("/api/nav") {
+        body["needs_you"] = 11.into();
+    }
+}
+
+#[test]
+fn the_inbox_count_is_the_navs_needs_you_not_the_topic_rows() {
+    // Needs you lists fewer topics than `nav.needs_you`, which also counts what else is owed.
+    let console = Console::new(nav_owes_eleven);
+    let rt = home_over(&console, WIDE);
+    let t = texts(&rt);
+    assert!(t.contains(&"11".to_owned()), "{t:?}");
 }
 
 fn on_the_address_screen_rt() -> Runtime<State> {
@@ -1656,7 +1863,10 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     );
     slow.let_through();
     until(&mut rt, home_settled);
-    assert!(has(&rt, "needs-you"), "the first read's answer is drawn");
+    assert!(
+        has(&rt, "channel-general"),
+        "the first read's answer is drawn"
+    );
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),
         3,
@@ -1761,9 +1971,40 @@ fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
     }
 }
 
+/// A park the owner takes sits first in Needs you, with no thread.
+fn with_an_owner_park(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/needs-you") {
+        body["topics"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({"kind": "park", "ticket": "t-49", "title": "A parked ticket",
+                "reason": "ci_failed", "since": 1_796_300_000_000_i64}),
+        );
+    }
+}
+
+#[test]
+fn a_park_the_owner_takes_is_a_row_and_does_not_hide_the_other_owed_threads() {
+    let mut rt = home_over(&Console::new(with_an_owner_park), PHONE);
+    inbox(&mut rt);
+    let shown = texts(&rt);
+    assert!(has(&rt, "owed-park-t-49"), "{shown:?}");
+    assert!(
+        shown.contains(&"t-49 parked: ci_failed".to_owned()),
+        "{shown:?}"
+    );
+    // The threads read beside it still list.
+    assert!(has(&rt, "owed-2"), "{shown:?}");
+}
+
 #[test]
 fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
-    let rt = home_over(&Console::new(placed_and_hidden), PHONE);
+    let mut rt = home_over(&Console::new(placed_and_hidden), PHONE);
+    assert!(has(&rt, "channel-eval") && has(&rt, "channel-flaky-tests"));
+    assert!(
+        !has(&rt, "channel-secret"),
+        "a hidden channel is not listed"
+    );
+    inbox(&mut rt);
     let shown = texts(&rt);
     for row in [
         "Switchyard in Eval",
@@ -1772,11 +2013,6 @@ fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     ] {
         assert!(shown.contains(&row.to_owned()), "{row}: {shown:?}");
     }
-    assert!(has(&rt, "channel-eval") && has(&rt, "channel-flaky-tests"));
-    assert!(
-        !has(&rt, "channel-secret"),
-        "a hidden channel is not listed"
-    );
     assert!(!shown.contains(&"Secret".to_owned()));
     let rt = home_over(&Console::new(placed_and_hidden), WIDE);
     assert!(has(&rt, "channel-eval") && !has(&rt, "channel-secret"));
@@ -1827,4 +2063,103 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn t788_inbox_tab_is_not_the_stub() {
+    let mut rt = home_ready(PHONE);
+    rt.click("bar-inbox");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        shown_stub(&mut rt).is_none(),
+        "the Inbox tab opens the 'Not built yet' stub"
+    );
+}
+
+/// A drawing's colours count runs of one colour (t-949); they name the same two colours a count
+/// of each pixel did, ties included: the most common, and the furthest from it, each the last in
+/// colour order among equals.
+#[test]
+fn colours_counted_by_runs_match_a_count_of_each_pixel() {
+    let each = |w: u32, rgba: &[u8], [x0, y0, x1, y1]: [u32; 4]| {
+        let mut seen: std::collections::BTreeMap<[u8; 3], u32> = Default::default();
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let i = ((py * w + px) * 4) as usize;
+                *seen.entry([rgba[i], rgba[i + 1], rgba[i + 2]]).or_default() += 1;
+            }
+        }
+        let (&bg, _) = seen.iter().max_by_key(|(_, n)| **n).unwrap();
+        let apart =
+            |c: &[u8; 3]| -> i32 { (0..3).map(|i| (c[i] as i32 - bg[i] as i32).abs()).sum() };
+        let ink = seen.keys().max_by_key(|c| apart(c)).copied().unwrap();
+        let hex = |c: [u8; 3]| {
+            let [r, g, b] = c.map(|v| (v as u32 + 0x10).min(0xff) & !0x1f);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        format!("bg={} ink={}", hex(bg), hex(ink))
+    };
+    let (w, h) = (24u32, 16u32);
+    // Stripes, a block and scattered pixels, so rows hold runs of several lengths, and two
+    // colours tie for most common, and two for furthest.
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let c: [u8; 3] = match (x, y) {
+                (x, _) if x < 12 => [0x20, 0x40, 0x60],
+                (_, y) if y < 8 => [0xc0, 0xa0, 0x80],
+                (x, y) if (x + y) % 5 == 0 => [0xff, 0xff, 0xff],
+                (x, y) if (x * y) % 7 == 0 => [0x00, 0x00, 0x00],
+                _ => [0x80, 0x80, 0x80],
+            };
+            rgba[i..i + 3].copy_from_slice(&c);
+            rgba[i + 3] = 0xff;
+        }
+    }
+    for rect in [
+        [0, 0, w, h],
+        [0, 0, 12, 8],
+        [6, 2, 18, 14],
+        [11, 7, 13, 9],
+        [12, 8, w, h],
+        [3, 5, 4, 6],
+    ] {
+        let [x0, y0, x1, y1] = rect;
+        let points = [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32];
+        assert_eq!(
+            colours(w, h, &rgba, 1.0, points),
+            each(w, &rgba, rect),
+            "{rect:?}"
+        );
+    }
+    // A rect wholly past the right or foot holds no pixels.
+    assert_eq!(colours(w, h, &rgba, 1.0, [30.0, 0.0, 4.0, 4.0]), "empty");
+    assert_eq!(colours(w, h, &rgba, 1.0, [0.0, 20.0, 4.0, 4.0]), "empty");
+}
+
+#[test]
+fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
+    let fake = Arc::new(Fake::console());
+    for size in [MAC, PHONE] {
+        let mut rt = runtime(&fake, Prefs::memory(), size);
+        type_address(&mut rt, "yard.example.ts.net");
+        rt.click("connect");
+        until(&mut rt, field_settled);
+        until(&mut rt, |st| st.landed == 2);
+        let t = texts(&rt);
+        assert!(
+            t.iter().any(|s| s == "Direct"),
+            "no Direct at {size:?}: {t:?}"
+        );
+        assert!(
+            t.iter().any(|s| s == "Tickets"),
+            "no Tickets at {size:?}: {t:?}"
+        );
+        assert!(
+            t.iter().any(|s| s == "Reports"),
+            "no Reports at {size:?}: {t:?}"
+        );
+        assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
+    }
 }

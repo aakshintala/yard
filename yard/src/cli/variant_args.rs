@@ -105,20 +105,21 @@ pub struct AdoptArgs {
     pub rewritten: bool,
 }
 
-/// The flags of `yard close`.
+/// The flags of `yard resolve`.
 #[derive(Debug, Clone, Args, Serialize, Deserialize)]
-pub struct CloseArgs {
-    /// The topic's root, or any post in it.
+pub struct ResolveArgs {
+    /// The thread's root, or any post in it.
     pub id: i64,
-    /// Who closes it: the root's author or recipient. Checked against the caller's token: it must
-    /// be the caller's own name.
+    /// Who resolves it: the role an alert was sent to, or a stand-up's
+    /// chair. Checked against the caller's token: it must be the caller's
+    /// own name.
     #[arg(long)]
     pub by: String,
-    /// Why it closes.
+    /// The line saying what ended.
     #[arg(long)]
     pub text: Option<String>,
     /// The newest post in the thread you have read (`seen:` of `yard
-    /// read --topic`): the close is refused, exit 3, while a newer post
+    /// read --topic`): the resolve is refused, exit 3, while a newer post
     /// by someone else is there.
     #[arg(long)]
     pub seen: Option<i64>,
@@ -152,6 +153,13 @@ pub struct PauseArgs {
     /// for the box's own user).
     #[arg(long)]
     pub by: Option<String>,
+    /// Pause only this configured repo (`<owner>/<name>`): its tickets
+    /// start no job and its issues are not imported; other repos go on.
+    /// Pausing a paused repo again replaces its reason and who paused.
+    /// Default: the global pause.
+    #[arg(long)]
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 /// The flags of `yard resume`.
@@ -161,6 +169,11 @@ pub struct ResumeArgs {
     /// to that name when it is a role.
     #[arg(long)]
     pub why: Option<String>,
+    /// Lift only this repo's own pause; the global pause, if any, still
+    /// holds. Default: lift only the global pause.
+    #[arg(long)]
+    #[serde(default)]
+    pub repo: Option<String>,
 }
 
 /// The flags of `yard caps`.
@@ -394,6 +407,19 @@ pub struct TicketCloseArgs {
     /// Why it closes: won't-do, duplicate, split, abandoned.
     #[arg(long, value_parser = parse_note)]
     pub note: String,
+    /// Close it as covered by this other open ticket of the same repo. A flake
+    /// ticket's test is then tracked on that ticket.
+    #[arg(long, value_parser = parse_ticket)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub into: Option<TicketId>,
+    /// Split a ticket parked `too_big` by hand: a JSON list of 2 or 3 slices,
+    /// each {"title", "body", "leaves"}. yardd files them in order, each
+    /// blocked by the one before, makes whatever waited on this ticket wait on
+    /// the last, and closes this one, all in one write. Only the triage role,
+    /// and only at that park (pipeline.md, "Splitting a big ticket").
+    #[arg(long, conflicts_with = "into")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub split: Option<String>,
     /// The role deciding the close. Checked against the caller's token: it must be the caller's own name.
     /// Default: the caller.
     #[arg(long)]

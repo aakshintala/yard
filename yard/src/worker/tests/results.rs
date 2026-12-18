@@ -110,9 +110,12 @@ fn with_no_worker_connected_a_wait_lasts_its_timeout_and_a_connection_ends_it() 
         send_mid_run: true,
     };
     let started = Instant::now();
-    assert_eq!(absent.wait_for(&job, Duration::from_secs(2)).unwrap(), None);
+    assert_eq!(
+        absent.wait_for(&job, Duration::from_millis(300)).unwrap(),
+        None
+    );
     assert!(
-        started.elapsed() >= Duration::from_millis(1900),
+        started.elapsed() >= Duration::from_millis(290),
         "the wait returned after {:?}",
         started.elapsed()
     );
@@ -243,7 +246,17 @@ fn runner_with_usage(
                     max,
                     ..
                 } => {
-                    let data = &files.iter().find(|(name, _)| *name == file).unwrap().1;
+                    let Some((_, data)) = files.iter().find(|(name, _)| *name == file) else {
+                        let error = protocol::CallError {
+                            kind: "failed".to_string(),
+                            message: format!("{file}: No such file or directory"),
+                            wait_secs: None,
+                        };
+                        replies
+                            .write_all(Message::Error { id, error }.line().as_bytes())
+                            .unwrap();
+                        continue;
+                    };
                     let from = (offset as usize).min(data.len());
                     let to = (from + max as usize).min(data.len());
                     let fetched = Fetched {
@@ -364,5 +377,76 @@ fn a_result_carries_the_worktree_build_size_the_worker_measured() {
         .result(&JobHandle("t-1-check-1000-1".to_string()))
         .unwrap();
     assert_eq!(result.usage.worktree_build_mb, Some(1536));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// A `finished` the worker queued for the key, as a check that failed
+/// `t::x` and listed `files`.
+fn queue_finished(runner: &RemoteJobRunner, key: &str, files: &[(&str, u64)]) {
+    use crate::ports::job_runner::{JobOutput, JobState};
+    use protocol::{Ended, JobFile};
+    let ended = Ended {
+        state: JobState::Failed,
+        exit: "exit 1".to_string(),
+        log: "stdout".to_string(),
+        tokens: None,
+        usage: Default::default(),
+        cut: false,
+        output: JobOutput::Check {
+            failed: vec!["t::x".to_string()],
+            failed_on_base: Vec::new(),
+            exit: String::new(),
+            flaky: Vec::new(),
+            running: Vec::new(),
+            base_timed_out: false,
+            token_lost: false,
+            test_report: None,
+        },
+        files: files
+            .iter()
+            .map(|(name, bytes)| JobFile {
+                name: name.to_string(),
+                bytes: *bytes,
+            })
+            .collect(),
+    };
+    let connection = runner.workers.get("lane-host").unwrap();
+    connection.receive(Message::Finished {
+        key: key.to_string(),
+        ended,
+    });
+}
+
+/// t-1003: a file `finished` listed that is gone when yardd copies it is
+/// dropped from the copy, and the check's failed tests `finished` carried
+/// stay.
+#[test]
+fn a_result_whose_listed_file_is_gone_keeps_what_finished_said_of_the_check() {
+    let files = vec![("text".to_string(), b"report".to_vec())];
+    let (runner, dir) = runner_with_files("gone", files, 0);
+    let key = "t-1-check-1000-2";
+    queue_finished(&runner, key, &[("stdout", 9), ("text", 6)]);
+    let result = runner.result(&JobHandle(key.to_string())).unwrap();
+    match result.output {
+        crate::ports::job_runner::JobOutput::Check { failed, .. } => {
+            assert_eq!(failed, vec!["t::x".to_string()]);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(dir.join("yardd-jobs").join(key).join("text").exists());
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// t-1003: a file that is still there but shorter than `finished` said was
+/// cut, and the ask again does not take the shorter size for the whole.
+#[test]
+fn a_result_whose_listed_file_was_cut_short_still_fails_the_copy() {
+    let files = vec![("text".to_string(), b"half a rep".to_vec())];
+    let (runner, dir) = runner_with_files("cut", files, 0);
+    let key = "t-1-check-1000-3";
+    queue_finished(&runner, key, &[("text", 15)]);
+    let error = runner.result(&JobHandle(key.to_string())).unwrap_err();
+    assert!(error.to_string().contains("ended at 10 of 15"), "{error}");
+    assert!(!dir.join("yardd-jobs").join(key).join("exit").exists());
     let _ = fs::remove_dir_all(&dir);
 }

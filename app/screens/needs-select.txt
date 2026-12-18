@@ -1,0 +1,41 @@
+needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Inbox" 68 8 241 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
+needs-done "" 317 12 57 24 bg=#e0e0e0 ink=#202020 label="Done"
+- "Done" 329 14 33 20 bg=#e0e0e0 ink=#202020
+- "Needs you" 0 48 390 32 bg=#e0e0e0 ink=#606060
+needs-recorded "" 0 80 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 16 88 358 40 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 144 250 60 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 50 206 250 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 310 175 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 234 253 60 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 50 296 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 265 61 12 bg=#e0e0e0 ink=#808080
+select-215 "" 0 316 390 90 bg=#e0e0e0 ink=#202020 label="t-38 parked twice on the same step: merge conflict after updating from main."
+- "✓" 22 355 10 12 bg=#2080e0 ink=#e0e0e0
+- "t-38 parked twice on the same step: merge conflict after updating from main." 82 324 221 60 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 82 386 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 355 61 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 82 414 221 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 82 436 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 425 61 12 bg=#e0e0e0 ink=#808080
+select-217 "" 0 456 390 50 bg=#e0e0e0 ink=#202020 label="Fiber's main is red"
+- "✓" 22 475 10 12 bg=#2080e0 ink=#e0e0e0
+- "Fiber's main is red" 82 464 221 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 82 486 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 475 61 12 bg=#e0e0e0 ink=#808080
+- "Unread" 0 506 390 32 bg=#e0e0e0 ink=#606060
+- "#General" 16 546 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 550 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 16 582 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 586 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 16 618 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 622 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 16 654 344 20 bg=#e0e0e0 ink=#202020
+- "1" 370 658 4 12 bg=#e0e0e0 ink=#606060
+select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
+- "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
+dismiss-chosen "" 282 804 84 24 bg=#e0e0e0 ink=#202020 label="Dismiss 2"
+- "Dismiss 2" 294 806 60 20 bg=#e0e0e0 ink=#202020

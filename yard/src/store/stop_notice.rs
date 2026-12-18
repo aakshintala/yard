@@ -284,6 +284,12 @@ fn other_cause(
     let first = seen.lines().map(str::trim).find(|line| !line.is_empty())?;
     let first = first.trim_end_matches('.');
     let cause = match reason {
+        "ci_failed" if seen.starts_with("shared failure: ") => {
+            // "shared failure: <tests> also on <tickets>" (t-847).
+            let rest = first.strip_prefix("shared failure: ")?;
+            let (tests, tickets) = rest.split_once(" also on ")?;
+            format!("{tests} also fail on {tickets}")
+        }
         "ci_failed" => {
             let names = match seen.strip_prefix("CI failed on ") {
                 Some(rest) => rest.split(';').next(),
@@ -325,6 +331,12 @@ fn other_cause(
             format!("yard failed three times on this: {last}")
         }
         "host_lost" => first.to_string(),
+        // The record reads "the branch changes <n> lines, over <limit> ...".
+        "too_big" => {
+            let rest = first.strip_prefix("the branch changes ")?;
+            let lines = rest.split(' ').next()?;
+            format!("the change is {lines} lines: split it or rule it whole")
+        }
         _ => return None,
     };
     Some((cause, seen.to_string()))
@@ -358,6 +370,10 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
         "spend.stopped" => format!("Next: unpark if the rest is worth it (yard unpark {id})."),
         "workflow_edit" => "Next: the owner approves the workflow change.".to_string(),
         "pr_closed" => "Next: reopen it and unpark, or close the ticket.".to_string(),
+        "merge_workflow" => format!(
+            "Next: merge the PR by hand with --match-head-commit, as the detail says, then \
+             unpark (yard unpark {id})."
+        ),
         "stopped" => format!("Next: unpark when it should run again (yard unpark {id})."),
         "pass_failed" => format!("Next: fix yard, then unpark (yard unpark {id})."),
         "host_lost" => format!(
@@ -365,6 +381,10 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
              (yard unpark {id})."
         ),
         "spec_gap" => format!("Next: decide it (yard unpark {id} --ruling <text>)."),
+        "too_big" => format!(
+            "Next: split it into tickets and close it, or rule that it stays whole \
+             (yard unpark {id} --ruling <text>)."
+        ),
         "questions" | "question" => format!("Next: answer it (yard answer {id} --text <text>)."),
         "environment" => {
             format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")

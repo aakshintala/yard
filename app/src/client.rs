@@ -1,6 +1,9 @@
 //! Reads from the console (`console-api.md`), behind one seam: [`Fetch`]. The app speaks JSON to
 //! `yardd` and shares no crate with it. Each read is a file of its own under `src/client/`,
 //! holding its `get` and the types of the fields the app draws.
+//!
+//! The real client, [`Http`], gives a read [`LIMIT`] (10 seconds) to answer; `src/client.rs` lists
+//! the reads, one `pub mod` each.
 
 // The reads. A new read adds one line here.
 pub mod auth;
@@ -10,6 +13,8 @@ pub mod nav;
 pub mod needs_you;
 pub mod picture;
 pub mod push;
+pub mod reactions;
+pub mod reports;
 pub mod roles;
 pub mod search;
 pub mod settings;
@@ -247,6 +252,13 @@ impl Fetch for Http {
                     },
                 )
                 .send(body),
+            // A reaction's removal carries its emoji; a picture's carries nothing.
+            Method::Delete if !body.is_empty() => {
+                add(self.session(self.0.delete(url), url), url, headers)
+                    .header("Content-Type", "application/json")
+                    .force_send_body()
+                    .send(body)
+            }
             Method::Delete => add(self.session(self.0.delete(url), url), url, headers)
                 .header("Content-Type", KIND)
                 .call(),

@@ -5,14 +5,14 @@ use super::*;
 impl Conductor<'_> {
     /// Whether the code `text` cites is on main as it says: every file it
     /// cites is at `origin/<main>` as it is now, and the code it quotes is in
-    /// one of them. A text that cites no file cannot be shown to hold: it
-    /// does not.
+    /// one of them; its line numbers are not read here. A text that cites
+    /// no file cannot be shown to hold: it does not.
     pub(super) fn holds_on_main(
         &self,
         worktree: &Worktree,
         text: &str,
     ) -> Result<bool, ConductorError> {
-        let (paths, quotes) = citation(text);
+        let (paths, cited) = citation(text);
         if paths.is_empty() {
             return Ok(false);
         }
@@ -21,6 +21,7 @@ impl Conductor<'_> {
                 return Ok(false);
             }
         }
+        let quotes = code_of(&cited);
         if quotes.is_empty() {
             return Ok(true);
         }
@@ -30,6 +31,60 @@ impl Conductor<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `text` cites code the branch at `commit` added: it names a
+    /// file, and that file is not at the merge-base, a line it cites is one
+    /// the branch added or changed, or no cited file at the merge-base holds
+    /// the code it quotes (t-1024). Such a finding was introduced here, so it
+    /// is never pre-existing. A text that cites no file cannot be checked:
+    /// it is not shown to be the branch's.
+    pub(super) fn branch_added(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        text: &str,
+    ) -> Result<bool, ConductorError> {
+        let (paths, cited) = citation(text);
+        // Every `<path>:<line>` the text cites is checked, not only the
+        // first: a later one may be the branch's.
+        let mut sites: Vec<(String, u32, u32)> = text
+            .split_whitespace()
+            .filter_map(|word| {
+                let word = word
+                    .trim_matches(|c: char| "`'\"()[]{},;".contains(c))
+                    .trim_end_matches(['.', ':']);
+                cited_lines(word)
+            })
+            .collect();
+        if let Some(first) = cited_lines(text.trim().trim_start_matches('`')) {
+            sites.push(first);
+        }
+        for (path, from, to) in &sites {
+            // A range wider than this cannot be shown to be old.
+            if to - from >= CITED_LINES_MAX {
+                return Ok(true);
+            }
+            let lines: Vec<u32> = (*from..=*to).collect();
+            if !self.git.base_holds(worktree, commit, path, &lines, &[])? {
+                return Ok(true);
+            }
+        }
+        for path in &paths {
+            if !self.git.base_holds(worktree, commit, path, &[], &[])? {
+                return Ok(true);
+            }
+        }
+        let quotes = code_of(&cited);
+        if paths.is_empty() || quotes.is_empty() {
+            return Ok(false);
+        }
+        for path in &paths {
+            if self.git.base_holds(worktree, commit, path, &[], &quotes)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Mark the draft PR `pr` ready and record it. An error that may clear
@@ -87,8 +142,7 @@ impl Conductor<'_> {
         ticket: TicketId,
         facts: &Facts,
     ) -> Result<bool, Halt> {
-        let config = self.config();
-        let Some(gate) = &config.second_review else {
+        let Some(gate) = self.settings().second_review() else {
             return Ok(false);
         };
         let worktree = need(&facts.worktree, "a worktree")?;
@@ -207,7 +261,7 @@ impl Conductor<'_> {
         );
         if let (Some(worktree), true, None) = (&facts.worktree, launches, facts.raised) {
             let paths = self.git.changed_paths(worktree)?;
-            if touches_deep(&self.config().deep_paths, &paths) {
+            if touches_deep(&self.settings().deep_paths(), &paths) {
                 let to = Tier::Deep;
                 self.append(ticket, &Event::TierRaised { to, paths })?;
                 return Ok(to);
@@ -271,8 +325,8 @@ impl Conductor<'_> {
             return Ok(known);
         };
         let pattern = self
-            .config()
-            .failed_test_pattern
+            .settings()
+            .failed_test_pattern()
             .as_ref()
             .and_then(|patterns| patterns.compile().ok());
         let fix = self.store.red_main_fix(&ticket.repo)?;
@@ -303,8 +357,8 @@ impl Conductor<'_> {
             .map(|pr| format!(" (PR #{})", pr.0))
             .unwrap_or_default();
         let text = self
-            .config()
-            .briefs
+            .settings()
+            .briefs()
             .fill(EXISTING_WORK_BRIEF, &[("pr", &pr)])
             .map_err(|message| PortError::Failed {
                 port: "briefs",
@@ -324,7 +378,7 @@ impl Conductor<'_> {
         repairs: Option<&str>,
     ) -> Result<String, ConductorError> {
         self.with_pr_parts(ticket, repairs, |_, parts| {
-            describe::render(&self.config.pr_template, parts)
+            describe::render(&self.started().pr_template(), parts)
         })
     }
 
@@ -338,24 +392,69 @@ impl Conductor<'_> {
         ticket: &Ticket,
         pr: PrNumber,
         facts: &Facts,
-    ) -> Result<Squash, ConductorError> {
+        step: Step,
+    ) -> Result<Squash, Halt> {
         let repairs = (!facts.repairs.is_empty()).then(|| merge_note(&facts.repairs));
-        let (title, body, message) =
+        let (current, body, message) =
             self.with_pr_parts(ticket, repairs.as_deref(), |ticket, parts| {
                 (
-                    ticket.title.clone(),
-                    describe::render(&self.config.pr_template, parts),
-                    describe::squash_message(&self.config.pr_template, parts),
+                    ticket.clone(),
+                    describe::render(&self.started().pr_template(), parts),
+                    describe::squash_message(&self.started().pr_template(), parts),
                 )
             })?;
+        let title = self.pr_title(&current, step)?;
+        // The repo's `commit_message` is the whole subject; unset, it is
+        // `<PR title> (#N)` (repos.md section 2, D-655-1).
+        let subject = match &self.started().subjects().commit_message {
+            Some(template) => self.subject(&current, template, "commit_message", step)?,
+            None => format!("{title} (#{pr})"),
+        };
         let github = self.github.for_ticket(ticket.id);
         github.set_pr_title(&ticket.repo, pr, &title)?;
         github.set_pr_body(&ticket.repo, pr, &body)?;
         Ok(Squash {
-            title: format!("{} (#{pr})", describe::unlink_closing(&title)),
+            title: describe::unlink_closing(&subject).to_string(),
             message,
-            method: self.config.merge_method,
+            method: self.started().merge_method(),
         })
+    }
+
+    /// The PR's title: the repo's `pr_title` filled for `ticket`.
+    pub(super) fn pr_title(&self, ticket: &Ticket, step: Step) -> Result<String, Halt> {
+        self.subject(
+            ticket,
+            &self.started().subjects().pr_title,
+            "pr_title",
+            step,
+        )
+    }
+
+    /// `template`, the repo's `key`, filled for `ticket` as one line cut at
+    /// `title_max`. One that names `{issue}` on a ticket with no linked
+    /// issue parks `no_issue` at `step`, naming the ticket and the key.
+    fn subject(
+        &self,
+        ticket: &Ticket,
+        template: &crate::subjects::Subject,
+        key: &str,
+        step: Step,
+    ) -> Result<String, Halt> {
+        let max = self.started().title_max();
+        template
+            .render(ticket.id, &ticket.title, ticket.github_issue, max)
+            .map_err(|crate::subjects::NoIssue| {
+                Halt::Park(ParkReport {
+                    step,
+                    reason: ParkReason::NoIssue,
+                    seen: format!(
+                        "{} has no linked issue, and the repo's `{key}` uses {{issue}}: \
+                         give the ticket an issue, or change `{key}`",
+                        ticket.id
+                    ),
+                    logs: Vec::new(),
+                })
+            })
     }
 
     /// `make` given the ticket as stored now and the parts of its PR body.
@@ -419,6 +518,7 @@ impl Conductor<'_> {
             },
         };
         let evidence = Facts::fold(&self.events(ticket.id)?).evidence;
+        let forgiven = self.forgiven_note(ticket.id)?;
         Ok(make(
             ticket,
             &describe::Parts {
@@ -431,6 +531,7 @@ impl Conductor<'_> {
                 decisions,
                 evidence,
                 repairs,
+                forgiven: forgiven.as_deref(),
                 note: None,
             },
         ))
@@ -474,6 +575,25 @@ impl Conductor<'_> {
         Ok(true)
     }
 
+    /// Whether `remote` and `head` have the same first parent: `head`
+    /// amends `remote`, and the push sends a merge of the two (parks.md, "A
+    /// rewritten pushed head", D-894-1). A commit this clone does not hold
+    /// is no sibling.
+    pub(super) fn siblings(
+        &self,
+        worktree: &Worktree,
+        remote: &CommitSha,
+        head: &CommitSha,
+    ) -> bool {
+        let first = |commit| {
+            self.git
+                .parents(worktree, commit)
+                .ok()
+                .and_then(|parents| parents.first().cloned())
+        };
+        matches!((first(remote), first(head)), (Some(a), Some(b)) if a == b)
+    }
+
     /// Whether a push that rebuilt `head` on `pushed`, the ticket's last
     /// push, stopped before it was recorded or before the branch moved. The
     /// push goes first, then `push.rebuilt`, then the branch moves, so a stop
@@ -494,31 +614,43 @@ impl Conductor<'_> {
         pushed: Option<&CommitSha>,
         remote: Option<&CommitSha>,
     ) -> Result<bool, ConductorError> {
-        let Some(pushed) = pushed else {
-            return Ok(false);
-        };
         let current = self.git.current_head(worktree)?;
-        let tree = self.git.tree(worktree, head)?;
-        let on_pushed = |commit: &CommitSha| -> bool {
-            // A commit this clone does not hold is nobody's rebuild of ours.
-            self.git.parents(worktree, commit).ok().as_deref() == Some(std::slice::from_ref(pushed))
-                && self.git.tree(worktree, commit).ok().as_ref() == Some(&tree)
+        // `commit` rebuilt `replaced`: its tree, and either the last push as
+        // its only parent, or a merge of a sibling of `replaced` (whoever
+        // pushed it) and `replaced`. A commit this clone does not hold is
+        // nobody's rebuild of ours.
+        let rebuilds = |commit: &CommitSha, replaced: &CommitSha| -> bool {
+            let Some(parents) = self.git.parents(worktree, commit).ok() else {
+                return false;
+            };
+            let shape = match parents.as_slice() {
+                [only] => pushed == Some(only),
+                [tip, second] => second == replaced && self.siblings(worktree, tip, replaced),
+                _ => false,
+            };
+            shape && self.git.tree(worktree, commit).ok() == self.git.tree(worktree, replaced).ok()
         };
-        if &current != head && on_pushed(head) && self.git.tree(worktree, &current)? == tree {
+        if &current != head && rebuilds(head, &current) {
             self.git.move_branch(worktree, &current, head)?;
             return Ok(true);
         }
         let commit = match remote {
             _ if &current != head => current.clone(),
-            Some(remote) if remote != pushed && remote != head => remote.clone(),
+            Some(remote) if Some(remote) != pushed && remote != head => remote.clone(),
             _ => return Ok(false),
         };
-        if !on_pushed(&commit) {
+        // The commit a rebuild replaced: the head, or for a recorded one the
+        // head the record still names.
+        if !rebuilds(&commit, head) {
             return Ok(false);
         }
+        let parents = self.git.parents(worktree, &commit)?;
+        let Some(tip) = parents.first() else {
+            return Ok(false);
+        };
         let rebuilt = Event::PushRebuilt {
             replaced: head.clone(),
-            remote: pushed.clone(),
+            remote: tip.clone(),
             commit: commit.clone(),
         };
         self.append(ticket, &rebuilt)?;

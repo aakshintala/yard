@@ -1,0 +1,60 @@
+//! The scratch checkout a host check runs in: apart from the ticket's own
+//! worktree (t-917).
+
+use super::*;
+
+#[test]
+fn a_scratch_checkout_leaves_the_ticket_worktree_and_its_unpublished_work_alone() {
+    let sandbox = Sandbox::new();
+    let (worktree, _) = dirty(&sandbox);
+    let pushed = sandbox.git.push(&worktree, None).unwrap();
+    // A commit not yet pushed, and files not yet committed.
+    sandbox.write(&worktree.path, "local", "unpublished\n");
+    let local = sandbox.git.commit(&worktree, "t-7: local").unwrap();
+    sandbox.write(&worktree.path, "untracked2", "more\n");
+    let status = sandbox.run(&worktree.path, &["status", "--porcelain"]);
+
+    let scratch = sandbox
+        .git
+        .scratch_checkout(REPO, TICKET, &pushed)
+        .unwrap()
+        .expect("the remote has the commit");
+
+    assert_ne!(scratch.path, worktree.path);
+    assert_ne!(scratch.branch, worktree.branch);
+    assert_eq!(sandbox.run(&scratch.path, &["rev-parse", "HEAD"]), pushed.0);
+    assert!(!scratch.path.join("local").exists());
+    // The ticket's worktree: same branch head, same files, same status.
+    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), local.0);
+    assert_eq!(
+        sandbox.run(&worktree.path, &["status", "--porcelain"]),
+        status
+    );
+    assert!(worktree.path.join("local").exists());
+
+    // Again: the scratch is moved to the new commit, files a check wrote in
+    // it are cleaned, and the ticket's worktree is still untouched.
+    sandbox.write(&scratch.path, "build-output", "x\n");
+    let again = sandbox
+        .git
+        .scratch_checkout(REPO, TICKET, &pushed)
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.path, scratch.path);
+    assert!(!scratch.path.join("build-output").exists());
+    assert_eq!(sandbox.run(&worktree.path, &["rev-parse", "HEAD"]), local.0);
+
+    // A commit the remote does not have is no checkout.
+    let missing = CommitSha("0123456789abcdef0123456789abcdef01234567".to_string());
+    assert!(
+        sandbox
+            .git
+            .scratch_checkout(REPO, TICKET, &missing)
+            .unwrap()
+            .is_none()
+    );
+
+    // Removing the ticket's worktree removes the scratch too.
+    sandbox.git.remove_worktree(REPO, TICKET).unwrap();
+    assert!(!scratch.path.exists());
+}

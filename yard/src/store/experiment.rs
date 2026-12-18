@@ -1,6 +1,12 @@
 //! The records the roles experiment compares (`docs/design/roles.md`,
 //! sections 6 and 9): misses marked against posts, a long session's usage
 //! per day, and the activations' usage per day beside it.
+//!
+//! Holds: Misses (`M-<n>`; a `spec_gap` miss names a ticket, a finding and
+//! `against` in place of a post, written by `yard unpark --ruling`) and session
+//! days.
+//!
+//! Edit it for: `yard miss`, `yard session` (`docs/design/roles.md`).
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -766,7 +772,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT a.role, date(p.at / 1000, 'unixepoch') AS day, count(*)
              FROM posts p JOIN activations a ON a.id = p.activation
-             WHERE p.kind = 'note' AND p.reply_to IS NULL
+             WHERE p.kind = 'post' AND p.reply_to IS NULL
                AND date(p.at / 1000, 'unixepoch') >= ?1
              GROUP BY a.role, day",
         )?;
@@ -1099,7 +1105,7 @@ mod tests {
             .new_post(&NewPost {
                 sender: "flywheel".to_string(),
                 addressee: Some("owner".to_string()),
-                kind: PostKind::Note,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "x".to_string(),
@@ -1133,7 +1139,7 @@ mod tests {
                 .new_post(&NewPost {
                     sender: sender.to_string(),
                     addressee: Some("owner".to_string()),
-                    kind: PostKind::Note,
+                    kind: PostKind::Post,
                     ticket: None,
                     reply_to: None,
                     body: "x".to_string(),
@@ -1482,7 +1488,7 @@ mod tests {
                 ..NewReach::default()
             };
             store
-                .new_post_with(&new, &[], &[], Some("Rule"), (None, None), Some(&reach))
+                .new_post_with(&new, &[], (None, None), Some(&reach))
                 .unwrap()
                 .id
         };
@@ -1490,15 +1496,12 @@ mod tests {
             let new = NewPost {
                 sender: sender.to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(decision),
                 body,
             };
-            store
-                .new_post_headed(&new, &[], &[], Some("Rule"))
-                .unwrap()
-                .id
+            store.new_post(&new).unwrap().id
         };
         let bare = decide(true, None);
         reply("flywheel", bare, format!("RATIFIED {bare}"));

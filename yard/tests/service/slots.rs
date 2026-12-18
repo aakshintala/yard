@@ -37,6 +37,8 @@ fn a_restart_reserves_a_slot_for_each_unfinished_build_or_check_on_its_host_the_
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     jobs.start(&build.key, &spec).unwrap();
     world.store.new_job(here, a, JobKind::Review).unwrap();
@@ -139,6 +141,7 @@ fn a_restart_keeps_a_running_checks_kept_slot_number_with_no_check_started_event
             until_ms: None,
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         })
         .unwrap();
     let shared = Shared::new(2);
@@ -640,6 +643,8 @@ impl World {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let jobs = self.lanes.jobs.lock().unwrap();
         let handle = jobs.start(&build.key, &spec).unwrap();
@@ -1044,4 +1049,42 @@ fn a_reviewer_token_takes_claims_and_frees_a_slot_for_its_own_job_only() {
         assert!(matches!(freed, Response::Ok(_)), "{enforce}: {freed:?}");
         assert!(world.shared.slots(&host).number(&key).is_none());
     }
+}
+
+/// D-857-1: a pass waiting on a job its host then lost (the host registered
+/// again without it, and yardd ended it as lost) counts toward no failure
+/// limit: reboots in a row never park the ticket `pass_failed`.
+#[test]
+fn a_pass_waiting_on_a_job_its_host_lost_counts_no_failure() {
+    // One error would park the ticket.
+    let mut world = World::with("lost-no-failure", |text| {
+        format!("{text}\n[limits]\npass_errors = 1\n")
+    });
+    let a = world.ticket("a", TicketKind::Task);
+    world.running_build(a);
+    for _ in 0..=MAX_ERRORS {
+        let (path, clock) = (world.config().database.clone(), world.clock.clone());
+        world.lanes.jobs.lock().unwrap().fail_next_wait(move || {
+            let store = Store::open(&path, clock).unwrap();
+            for job in store.unfinished_jobs(a).unwrap() {
+                let none = (None, Usage::default());
+                store
+                    .end_job_unfenced(&job.key, yard::service::LOST_ON_REGISTER, none)
+                    .unwrap();
+            }
+        });
+        assert_eq!(world.tick(), [a]);
+        world.clock.advance(WAIT);
+    }
+    let parked = world.store.events(a).unwrap();
+    assert!(
+        parked.iter().all(|event| event.name != "parked"),
+        "{:?}",
+        parked.iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    let runs = world.store.jobs(a).unwrap();
+    assert!(
+        runs.iter()
+            .any(|job| job.log.as_deref() == Some(yard::service::LOST_ON_REGISTER))
+    );
 }

@@ -38,6 +38,7 @@ fn build(
             until_ms: job.then_some(i64::MAX),
             claim_by_ms: job.then_some(i64::MAX),
             guard_pid: None,
+            started_ms: None,
         })
         .unwrap();
     if job {
@@ -180,6 +181,8 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                 job_slot_ms: 15 * MIN,
                 cache_suspect: 0,
                 worktree_build_mb: None,
+                test_peak_mem_mb: None,
+                test_disk_mb: None,
             },
             RepoHostBuilds {
                 repo: "example/widgets".to_string(),
@@ -199,6 +202,8 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
                 job_slot_ms: 0,
                 cache_suspect: 0,
                 worktree_build_mb: None,
+                test_peak_mem_mb: None,
+                test_disk_mb: None,
             },
         ]
     );
@@ -217,6 +222,7 @@ fn known_checks_and_slot_holds_give_the_expected_figures() {
             until_ms: None,
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         })
         .unwrap();
     clock.advance(Duration::from_secs(7 * 60));
@@ -248,6 +254,7 @@ fn hold(
         until_ms,
         claim_by_ms,
         guard_pid: None,
+        started_ms: None,
     }
 }
 
@@ -588,4 +595,33 @@ fn worktree_build_output_gives_the_median_and_most() {
             high: 2000
         })
     );
+}
+
+/// What a split check's test slot measured (ci-throughput.md section 7,
+/// measure 7) is kept with its build, and a measure that names only the
+/// build's own run leaves it.
+#[test]
+fn a_test_slots_peak_memory_and_disk_are_kept_with_its_build() {
+    let (store, clock) = store();
+    store
+        .keep_slot_hold(&hold("c", 1, None, None, None))
+        .unwrap();
+    clock.advance(Duration::from_secs(60));
+    let measure = BuildMeasure {
+        test_peak_mem_mb: Some(5000),
+        test_disk_mb: Some(900),
+        ..BuildMeasure::default()
+    };
+    store.note_build_measure("c", &measure).unwrap();
+    let later = BuildMeasure {
+        peak_mem_mb: Some(100),
+        ..BuildMeasure::default()
+    };
+    store.note_build_measure("c", &later).unwrap();
+    store.drop_slot_hold("c").unwrap();
+
+    let figures = &store.repo_host_builds(&BTreeMap::new()).unwrap()[0];
+    let one = |mb| Pair { mid: mb, high: mb };
+    assert_eq!(figures.test_peak_mem_mb, Some(one(5000)));
+    assert_eq!(figures.test_disk_mb, Some(one(900)));
 }

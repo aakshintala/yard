@@ -1,4 +1,9 @@
 //! Calls to Apple APIs (app.md, Where the code lives). The rest of the app is plain Rust.
+//!
+//! Here and under `src/platform/`: the one-image picker and the files picker (the photo library or
+//! the Files picker on iPhone, the open panel on the Mac), opening a page in the browser, and the
+//! passkey prompts, signing and making one (`passkey.rs`). Tests answer Rune's scripted dialog and
+//! a fake passkey (`fixtures::Passkeys`).
 
 use std::sync::Arc;
 
@@ -79,6 +84,26 @@ thread_local! {
 #[cfg(test)]
 pub fn badges() -> Vec<u32> {
     BADGES.with(|b| b.borrow().clone())
+}
+
+/// Opens the system's character picker, the one Control-Command-Space opens, at the caret of the
+/// focused field. A no-op off the Mac; under test, counted.
+pub fn character_palette() {
+    #[cfg(all(target_os = "macos", not(test)))]
+    mac::character_palette();
+    #[cfg(test)]
+    PALETTES.with(|p| p.set(p.get() + 1));
+}
+
+#[cfg(test)]
+thread_local! {
+    static PALETTES: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// Test only: how many times [`character_palette`] was asked for on this thread.
+#[cfg(test)]
+pub fn palettes() -> u32 {
+    PALETTES.with(|p| p.get())
 }
 
 /// What the picker gave: the file's bytes, `None` when the owner cancelled, or why none came.

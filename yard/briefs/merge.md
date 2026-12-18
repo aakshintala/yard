@@ -5,7 +5,7 @@ Merging main ({{main}}) into this branch conflicts. The merge is in progress in 
 Conflicted files:
 
 {{files}}
-Resolve each conflict so both sides' behaviour stays: keep what this branch adds and what main adds. Remove every conflict marker. Run the repo's check (fmt and clippy) and the tests for the files the conflict touched, through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish. Then commit the merge with `git commit --no-edit`. Change nothing else. Never push, rebase, abort the merge or reset.
+{{generated}}Resolve each conflict so both sides' behaviour stays: keep what this branch adds and what main adds. Remove every conflict marker. Run the repo's check (fmt and clippy) and the tests for the files the conflict touched, through `yard slot run --`. A failure in code identical to main's is main's, not yours: name it in `traps` and finish. Then commit the merge with `git commit --no-edit`. Change nothing else. Never push, rebase, abort the merge or reset.
 
 <!-- t-507: remove this paragraph when the harness raises its own open-file limit. -->
 On macOS, raise the open-file limit in the same command: `ulimit -n 61440 && yard slot run -- <test command>`. A failure that says 'too many open files' is the host's limit, not the change: raise the limit and run it again before reporting it.

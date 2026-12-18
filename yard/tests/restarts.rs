@@ -1,0 +1,328 @@
+//! The restart suite (t-934): a real `yardd` and real `yard slot run`
+//! guards, killed with SIGKILL in the middle of work and started again on
+//! the same root, and the end state checked against what the docs say must
+//! hold across a restart (worker.md section 5, repos.md section 3).
+//!
+//! Each case puts the system in one state, kills, restarts and asserts. A
+//! case for a bug not yet fixed is marked `#[should_panic]` with the
+//! ticket that fixes it: it fails on main, and the fix's PR drops the mark.
+//!
+//! The cases with a worker (`worker_cases.rs`) run real processes: a `yardd`,
+//! a `yard runner`, a `yard worker` and a `yard supervise` job, each killed with
+//! SIGKILL and started again, up to the point where the restarted yardd has the
+//! job's state settled (t-980, D-980-2).
+//!
+//! The cases that need a pass run real processes too (t-988): `pass.rs`
+//! starts the fake GitHub server of `github.rs` (and `github/`) on a free
+//! port, writes throwaway App keys and a repo config pointing yardd at it,
+//! and a stand-in model ends each job with `yard job end`. One ticket runs
+//! from pick to merge; a question pass, check or fix held while yardd, the
+//! worker or both die, a ticket between pass steps and a park being written
+//! when yardd dies (`passes.rs`); and a build that ends `done`, `stopped` or
+//! `lost`, with or without files, while yardd or the worker is down
+//! (`pass_ends.rs`). Each must merge or park with its reason, with no job
+//! left running, lost without a rerun, or run twice. The in-process restart
+//! cases left in `src/worker/tests/restarts.rs` test what needs no pass.
+//!
+//! Edit it for: a case for a state a restart must survive.
+
+#[path = "restarts/github.rs"]
+mod github;
+#[path = "restarts/harness.rs"]
+mod harness;
+#[path = "../src/testing/hermetic.rs"]
+mod hermetic;
+#[path = "restarts/pass.rs"]
+mod pass;
+#[path = "restarts/pass_ends.rs"]
+mod pass_ends;
+#[path = "restarts/passes.rs"]
+mod passes;
+#[path = "restarts/worker.rs"]
+mod worker;
+#[path = "restarts/worker_cases.rs"]
+mod worker_cases;
+
+use std::time::Duration;
+
+use harness::Yard;
+
+/// How many times one line may repeat in yardd's log after a restart,
+/// within a case.
+const MAX_REPEATS: usize = 20;
+
+/// How long a second build is watched while the first holds the only slot:
+/// longer than the 30 s spacing between build starts, so the spacing alone
+/// cannot be what keeps it waiting.
+const SPACING_PAST: Duration = Duration::from_secs(35);
+
+/// Fail when any line repeats more than [`MAX_REPEATS`] times in yardd's
+/// log since its last start.
+fn assert_no_repeating_error(yard: &Yard) {
+    let (count, line) = yard.most_repeated_since_start();
+    assert!(
+        count <= MAX_REPEATS,
+        "yardd's log repeats a line {count} times after the restart: {line}\n{}",
+        yard.log()
+    );
+}
+
+/// The holds kept for the host never exceed its cap.
+fn assert_within_cap(yard: &Yard, cap: usize) {
+    let holds = yard.holds();
+    assert!(
+        holds.len() <= cap,
+        "{} holds on a host with {cap} build slots: {holds:?}",
+        holds.len()
+    );
+}
+
+/// t-922: a build that holds the host's only slot across a yardd restart
+/// keeps it; a second build waits for it to end, and the holds never exceed
+/// the cap.
+#[test]
+fn a_live_hold_at_the_cap_is_never_given_to_a_second_build_after_a_restart() {
+    let mut yard = Yard::new("cap", 1, |text| text);
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    let two = yard.lane();
+    yard.kill();
+    yard.start();
+    let mut second = yard.build(&two);
+    let started = yard.wait_for(
+        SPACING_PAST,
+        || second.started(),
+        || assert_within_cap(&yard, 1),
+    );
+    assert!(
+        !started,
+        "a second build started while the first held the only slot"
+    );
+    first.release();
+    assert_eq!(first.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(60),
+            || second.started(),
+            || { assert_within_cap(&yard, 1) }
+        ),
+        "the second build never got the freed slot:\n{}",
+        yard.log()
+    );
+    second.release();
+    assert_eq!(second.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(yard.wait_for(Duration::from_secs(10), || yard.holds().is_empty(), || ()));
+    assert!(yard.alive());
+    assert_no_repeating_error(&yard);
+}
+
+/// Start `lane`'s build and wait until its command runs and its guard has
+/// recorded it.
+fn started(yard: &Yard, lane: &harness::Lane) -> harness::Build {
+    let build = yard.build(lane);
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(60),
+            || build.started() && build.recorded(yard),
+            || ()
+        ),
+        "the build never started:\n{}",
+        yard.log()
+    );
+    build
+}
+
+/// After a restart, a second build gets the host's only slot within
+/// `within` (the 30 seconds between build starts and the freer's 10 s
+/// between asks fit in it), the holds never over the cap; then it ends and
+/// no hold is left.
+fn second_build_gets_the_slot(yard: &Yard, within: Duration) {
+    let lane = yard.lane();
+    let mut second = yard.build(&lane);
+    assert!(
+        yard.wait_for(within, || second.started(), || assert_within_cap(yard, 1)),
+        "the slot was never freed for a second build: {:?}\n{}",
+        yard.holds(),
+        yard.log()
+    );
+    second.release();
+    assert_eq!(second.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(yard.wait_for(Duration::from_secs(15), || yard.holds().is_empty(), || ()));
+    assert_no_repeating_error(yard);
+}
+
+/// A build whose command ends while yardd is down: its guard hands the free
+/// to a freer, which frees the slot once yardd is back (repos.md section 3:
+/// a slot is freed when its command ends).
+#[test]
+fn a_build_that_ends_while_yardd_is_down_frees_its_slot_after_the_restart() {
+    let mut yard = Yard::new("ended", 1, |text| text);
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    yard.kill();
+    first.release();
+    let code = first.exit_within(Duration::from_secs(30));
+    assert_eq!(code, Some(0), "{}", first.stderr());
+    yard.start();
+    second_build_gets_the_slot(&yard, Duration::from_secs(60));
+    assert!(yard.alive());
+    assert_no_repeating_error(&yard);
+}
+
+/// A build whose caller dies while yardd is down: the guard kills the
+/// command and frees the slot once yardd is back (repos.md section 3: a
+/// slot is freed when its caller dies).
+#[test]
+fn a_build_whose_caller_dies_while_yardd_is_down_frees_its_slot_after_the_restart() {
+    let mut yard = Yard::new("caller", 1, |text| text);
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    yard.kill();
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    yard.start();
+    second_build_gets_the_slot(&yard, Duration::from_secs(60));
+    assert!(yard.alive());
+    assert_no_repeating_error(&yard);
+}
+
+/// A build past its check timeout while yardd is down: the guard kills it
+/// at the timeout and the slot is freed once yardd is back (repos.md
+/// section 3: a slot is freed after `check_timeout_secs`).
+#[test]
+fn a_build_past_its_timeout_while_yardd_is_down_frees_its_slot_after_the_restart() {
+    let mut yard = Yard::new("timeout", 1, |text| {
+        text.replace("check_timeout_secs = 1800", "check_timeout_secs = 5")
+    });
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    yard.kill();
+    let code = first.exit_within(Duration::from_secs(30));
+    assert_eq!(code, Some(124), "{}", first.stderr());
+    yard.start();
+    second_build_gets_the_slot(&yard, Duration::from_secs(60));
+    assert!(yard.alive());
+    assert_no_repeating_error(&yard);
+}
+
+/// t-848: a build whose guard and command are killed while yardd is down
+/// (a host's OOM kill, a `kill -9` of the process tree) leaves nothing to
+/// free its slot. yardd's restart must see the guard gone and free it, not
+/// hold it until the check timeout.
+#[test]
+fn t848_a_build_killed_while_yardd_is_down_frees_its_slot_after_the_restart() {
+    let mut yard = Yard::new("killed", 1, |text| text);
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    let pids = first.guard_pids(&yard);
+    assert!(!pids.is_empty(), "the guard wrote no guard file");
+    yard.kill();
+    // The guard and its command's group, as one kill of the tree.
+    for pid in &pids {
+        // SAFETY: SIGKILL to processes this test started.
+        unsafe {
+            libc::kill(*pid, libc::SIGKILL);
+            libc::kill(-*pid, libc::SIGKILL);
+        }
+    }
+    first.child.kill().unwrap();
+    first.child.wait().unwrap();
+    yard.start();
+    second_build_gets_the_slot(&yard, Duration::from_secs(60));
+}
+
+/// A port taken between its choice and yardd's bind does not fail the
+/// start: the harness picks another and starts again (D-934-3).
+#[test]
+fn a_start_whose_port_is_taken_tries_another() {
+    let mut yard = Yard::new("port-taken", 1, |text| text);
+    let first = yard.listen().to_string();
+    let _squatter = std::net::TcpListener::bind(&first).unwrap();
+    yard.start();
+    assert!(yard.alive());
+    assert!(yard.tried.len() >= 2, "{:?}", yard.tried);
+    assert_eq!(yard.tried[0], first);
+    assert_ne!(yard.listen(), first, "{:?}", yard.tried);
+    assert!(
+        yard.log()
+            .contains(&format!("console listening on {}", yard.listen())),
+        "{}",
+        yard.log()
+    );
+}
+
+/// A build that holds one of two slots across a restart keeps its slot's
+/// number: a second build gets the other slot, never the first's directory.
+#[test]
+fn a_live_hold_keeps_its_slot_number_across_a_restart() {
+    let mut yard = Yard::new("number", 2, |text| text);
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    let before = yard.holds();
+    assert_eq!(before.len(), 1, "{before:?}");
+    yard.kill();
+    yard.start();
+    let mut second = started(&yard, &yard.lane());
+    let after = yard.holds();
+    assert_eq!(after.len(), 2, "{after:?}");
+    let first_now = after.iter().find(|hold| hold.key == before[0].key);
+    assert_eq!(first_now.map(|hold| hold.slot), Some(before[0].slot));
+    assert_ne!(
+        after[0].slot, after[1].slot,
+        "two builds share a slot: {after:?}"
+    );
+    first.release();
+    second.release();
+    assert_eq!(first.exit_within(Duration::from_secs(30)), Some(0));
+    assert_eq!(second.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(yard.wait_for(Duration::from_secs(15), || yard.holds().is_empty(), || ()));
+    assert_no_repeating_error(&yard);
+}
+
+/// yardd killed again within its first tick after a restart, then started:
+/// the build that held the only slot through both keeps it, a second build
+/// waits for it to end, and yardd's log does not repeat an error.
+#[test]
+fn a_restart_during_a_restart_keeps_a_live_hold() {
+    let mut yard = Yard::new("twice", 1, |text| text);
+    yard.start();
+    let mut first = started(&yard, &yard.lane());
+    yard.kill();
+    // Held before its first tick by the test's own signal: the mark file
+    // says yardd is there, and it is killed there.
+    let held = yard.root.join("run").join("first-tick");
+    yard.start_with(&[("YARD_TEST_HOLD_FIRST_TICK", &held)]);
+    assert!(
+        yard.wait_for(Duration::from_secs(30), || held.exists(), || ()),
+        "yardd never reached its first tick:\n{}",
+        yard.log()
+    );
+    yard.kill();
+    yard.start();
+    let lane = yard.lane();
+    let mut second = yard.build(&lane);
+    let early = yard.wait_for(
+        SPACING_PAST,
+        || second.started(),
+        || assert_within_cap(&yard, 1),
+    );
+    assert!(
+        !early,
+        "a second build started while the first held the only slot"
+    );
+    first.release();
+    assert_eq!(first.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(
+        yard.wait_for(
+            Duration::from_secs(60),
+            || second.started(),
+            || { assert_within_cap(&yard, 1) }
+        ),
+        "the second build never got the freed slot:\n{}",
+        yard.log()
+    );
+    second.release();
+    assert_eq!(second.exit_within(Duration::from_secs(30)), Some(0));
+    assert!(yard.alive());
+    assert_no_repeating_error(&yard);
+}

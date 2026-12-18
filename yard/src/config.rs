@@ -16,6 +16,7 @@ use crate::types::Tier;
 pub mod authority;
 mod console;
 pub mod glob;
+mod host_checks;
 mod hosts;
 pub mod limits;
 pub mod live;
@@ -28,6 +29,7 @@ mod sections;
 
 pub use console::*;
 pub use glob::Glob;
+pub use host_checks::HostCheck;
 pub use hosts::*;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;
@@ -58,6 +60,11 @@ pub struct Config {
     /// the keeper first fails (`MIN_MERGE_LOCK_LEASE_SECS`).
     #[serde(default = "default_merge_lock_lease_secs")]
     pub merge_lock_lease_secs: u64,
+    /// The merge lock's lease in place of `merge_lock_lease_secs`. Not a
+    /// key of the file: `None` but in tests, which shorten it to
+    /// milliseconds.
+    #[serde(skip)]
+    pub merge_lock_lease_override: Option<Duration>,
     /// Jobs of one step in a row that fail on a host before any model
     /// turn, with the same error, before yardd stops dispatching that step
     /// there and alerts (models.md, amendment 2026-12-11). From 2 to 50.

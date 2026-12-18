@@ -6,6 +6,7 @@
   "from": "coordinator",
   "to": "all",
   "ticket": null,
+  "ticket_repo": null,
   "label": "yard",
   "keep_list": false,
   "title": "Clock test fails near midnight",
@@ -15,10 +16,9 @@
   "last": "Fixed by pinning the time zone. Watching for a week.",
   "closed_at": null,
   "closed_by": null,
-  "muted": false,
   "work": "flaky-tests",
   "headline": "Fixed by pinning the time zone. Watching for a week.",
-  "members": [
+  "subscribers": [
     "coordinator"
   ],
   "root_tags": [],
@@ -41,8 +41,9 @@
       "card_answer": null,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
-      "cc": [],
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -64,6 +65,7 @@
   "ci_failed": null,
   "park_offer": null,
   "continued_in": [],
+  "refs": [],
   "reading": [],
   "root_text": "Fixed by pinning the time zone.",
   "root_more": false,
@@ -71,5 +73,6 @@
   "repliers": [],
   "unread": false,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

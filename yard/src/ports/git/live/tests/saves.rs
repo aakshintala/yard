@@ -434,9 +434,53 @@ fn a_recorded_commit_is_bundled_though_the_worktree_changed() {
             TICKET,
             crate::ports::git::live::bundle::Outgoing::Commit(held.clone()),
             true,
+            false,
         )
         .unwrap()
         .unwrap();
     assert_eq!(bundled.commit, held);
     assert!(bundled.bundle.is_some());
+}
+
+/// t-918: a saved head beside the remote branch's head, both merges of main
+/// into the same commit, is pushed as a merge, as `push_commit` does, not
+/// refused; and sent again once pushed, it is already there, not an error.
+#[test]
+fn a_saved_head_beside_the_remote_branch_is_pushed_as_a_merge() {
+    let sandbox = Sandbox::new();
+    let worktree = sandbox.git.worktree(REPO, TICKET).unwrap();
+    let path = &worktree.path;
+    sandbox.write(path, "work", "one\n");
+    let base = sandbox.git.commit(&worktree, "t-7: work").unwrap();
+    let merge_main = |name: &str, file: &str| {
+        sandbox.push_to_main(name, file, "x\n");
+        sandbox.run(path, &["fetch", "--quiet", "origin", "main"]);
+        sandbox.run(path, &["merge", "--quiet", "--no-edit", "FETCH_HEAD"]);
+        sandbox.run(path, &["rev-parse", "HEAD"])
+    };
+    let saved_head = merge_main("one", "m1");
+    let saved = sandbox.git.save_wip(&worktree).unwrap();
+    assert_eq!(saved.0, saved_head.trim());
+    // A sibling merge of main lands on the remote branch.
+    sandbox.run(path, &["checkout", "--quiet", "--detach", &base.0]);
+    let sibling = merge_main("two", "m2");
+    sandbox.run(path, &["push", "origin", "HEAD:refs/heads/fix/out"]);
+    assert!(
+        sandbox
+            .git
+            .push_saved(REPO, TICKET, &saved, "fix/out")
+            .unwrap()
+    );
+    // The branch's new head merges the sibling and the saved head.
+    sandbox.run(path, &["fetch", "--quiet", "origin", "fix/out"]);
+    let parents = sandbox.run(path, &["rev-list", "--parents", "-n1", "FETCH_HEAD"]);
+    let parents: Vec<&str> = parents.split_whitespace().skip(1).collect();
+    assert_eq!(parents, [sibling.trim(), saved.0.as_str()]);
+    // A repeat, as after a failed record, finds it pushed.
+    assert!(
+        !sandbox
+            .git
+            .push_saved(REPO, TICKET, &saved, "fix/out")
+            .unwrap()
+    );
 }

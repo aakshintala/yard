@@ -17,15 +17,6 @@ use crate::types::{CommitSha, TicketId};
 /// git checkout (`build.rs`), so it differs between builds of different code.
 pub const VERSION: &str = env!("YARD_VERSION");
 
-/// The protocol both sides speak: a worker whose `register.protocol` differs
-/// from `yardd`'s is refused (`docs/design/worker.md`, section 2). Raise it
-/// with any change to a message either side sends: a new message or call, a
-/// new required field, a changed meaning. `PROTOCOL` changes with the
-/// messages, which the crate version does not (t-719): the test in
-/// `protocol/fingerprint.rs` fails when this module's types change and it
-/// did not.
-pub const PROTOCOL: u32 = 9;
-
 /// The commit this binary was built from, its first 12 hex characters, or
 /// `unknown` (`build.rs`).
 pub const BUILD: &str = match option_env!("YARD_BUILD") {
@@ -110,7 +101,8 @@ pub enum JobDirState {
 /// How a call failed, as `PortError` names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CallError {
-    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing` or `no_tools`.
+    /// `failed`, `head_moved`, `rate_limited`, `not_mergeable`, `claim_lost`, `branch_missing`,
+    /// `merge_blocked`, `workflow_refused` or `no_tools`.
     pub kind: String,
     /// The error's message without its port, which the receiving side adds.
     pub message: String,
@@ -131,6 +123,9 @@ impl CallError {
             PortError::ClaimLost { message, .. } => ("claim_lost", message.clone(), None),
             PortError::BranchMissing { message, .. } => ("branch_missing", message.clone(), None),
             PortError::MergeBlocked { message, .. } => ("merge_blocked", message.clone(), None),
+            PortError::WorkflowRefused { message, .. } => {
+                ("workflow_refused", message.clone(), None)
+            }
             // The host's name alone, so the receiver says it as its own.
             PortError::NoTools { host } => ("no_tools", host.clone(), None),
             PortError::NotImplemented { .. }
@@ -152,6 +147,7 @@ impl CallError {
             "claim_lost" => PortError::ClaimLost { port, message },
             "branch_missing" => PortError::BranchMissing { port, message },
             "merge_blocked" => PortError::MergeBlocked { port, message },
+            "workflow_refused" => PortError::WorkflowRefused { port, message },
             "no_tools" => PortError::NoTools { host: message },
             "rate_limited" => PortError::RateLimited {
                 port,
@@ -162,6 +158,24 @@ impl CallError {
             _ => PortError::Failed { port, message },
         }
     }
+}
+
+/// One call on the test half of a split check (ci-throughput.md section 5,
+/// D-874-1), answered by the runner: the hand-off runs on the check's own
+/// host, inside the gate, so these are the three job-runner calls of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum TestCall {
+    /// Whether the check's build ended in success and waits for its test
+    /// job; the reply is a bool.
+    Awaits,
+    /// The test slot the check's test job runs in; the reply is a number,
+    /// or null when it is not running.
+    SlotOf,
+    /// Start the check's test job in test slot `slot`, with `threads` as
+    /// `NEXTEST_TEST_THREADS`. Started once. After it, the worker waits on
+    /// the check's key again and sends `ended` when the test job ends.
+    Start { slot: u32, threads: Option<u32> },
 }
 
 /// One call on a lane host's repo caches (repos.md section 3), answered by
@@ -178,6 +192,18 @@ pub enum CacheCall {
     /// `[String]`, or null when the host cannot say. The worker cannot enter the lane user's worktrees, so it
     /// asks the runner, which can.
     Guards,
+    /// Expire the build of `job` that held slot `slot` of `repo` past its
+    /// deadline (D-848-1): kill its command's group, `group` when the slot
+    /// holds no group file, and set its directory aside when a process is
+    /// left. `started_ms` is when the command started: a group whose leader
+    /// started later is another command. The reply is an `Expired`.
+    Expire {
+        repo: String,
+        slot: u32,
+        group: Option<u32>,
+        job: String,
+        started_ms: Option<i64>,
+    },
 }
 
 /// One `Git` port call: `op` is the method's name, `args` its arguments.
@@ -240,6 +266,14 @@ pub enum GitCall {
     AbortMerge {
         worktree: Worktree,
     },
+    ClampCeilings {
+        worktree: Worktree,
+        merge: CommitSha,
+    },
+    TakeMain {
+        worktree: Worktree,
+        paths: Vec<String>,
+    },
     RenumberMigrations {
         worktree: Worktree,
         migrations: crate::ports::git::Migrations,
@@ -252,6 +286,11 @@ pub enum GitCall {
         head: CommitSha,
     },
     Reset {
+        worktree: Worktree,
+        to: CommitSha,
+    },
+    /// [`crate::ports::git::Git::reset_keep`].
+    ResetKeep {
         worktree: Worktree,
         to: CommitSha,
     },
@@ -278,6 +317,10 @@ pub enum GitCall {
         commit: CommitSha,
     },
     Tree {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
+    MergeBase {
         worktree: Worktree,
         commit: CommitSha,
     },
@@ -311,6 +354,10 @@ pub enum GitCall {
     ChangedPaths {
         worktree: Worktree,
     },
+    DifferFrom {
+        worktree: Worktree,
+        commit: CommitSha,
+    },
     PushedPaths {
         worktree: Worktree,
         source: String,
@@ -324,8 +371,22 @@ pub enum GitCall {
     DiffStat {
         worktree: Worktree,
     },
+    /// [`crate::ports::git::Git::branch_lines`].
+    BranchLines {
+        worktree: Worktree,
+    },
     Uncommitted {
         worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::restore_saved`].
+    RestoreSaved {
+        worktree: Worktree,
+    },
+    /// [`crate::ports::git::Git::unused_save`].
+    UnusedSave {
+        repo: String,
+        #[serde(default)]
+        head: Option<CommitSha>,
     },
     WorktreeDiff {
         worktree: Worktree,
@@ -345,6 +406,22 @@ pub enum GitCall {
         path: String,
         quotes: Vec<String>,
     },
+    BaseHolds {
+        worktree: Worktree,
+        commit: CommitSha,
+        path: String,
+        lines: Vec<u32>,
+        quotes: Vec<String>,
+    },
+    MainDir {
+        worktree: Worktree,
+        dir: String,
+    },
+    DirAt {
+        worktree: Worktree,
+        commit: CommitSha,
+        dir: String,
+    },
     AheadOfMain {
         worktree: Worktree,
     },
@@ -355,6 +432,11 @@ pub enum GitCall {
     },
     RemoveWorktree {
         repo: String,
+    },
+    /// [`crate::ports::git::Git::scratch_checkout`].
+    ScratchCheckout {
+        repo: String,
+        commit: CommitSha,
     },
     /// Delete the build output in the ticket's worktree at `paths`; the
     /// reply is each path cleared or skipped
@@ -393,6 +475,23 @@ pub enum GitCall {
         /// `yard park bundle` hands it to a clone that may lack it.
         #[serde(default)]
         whole: bool,
+        /// Leave nothing out, not even what the base branch held: yardd
+        /// keeps a `workflow_edit` park's head in a clone that may lack it
+        /// (parks.md section 3b, D-816-1).
+        #[serde(default)]
+        entire: bool,
+        /// Keep the bundle (always whole) in a file and answer its size in
+        /// `bytes`, not its bytes: yardd reads it with `bundle_part`, so no
+        /// reply passes the cap on a worker's line.
+        #[serde(default)]
+        kept: bool,
+    },
+    /// The next part of the bundle a `bundle` call with `kept` kept: up to
+    /// 4 MiB from `offset`. The runner answers a `BundlePart`, and removes
+    /// the file once a part reaches its end.
+    BundlePart {
+        repo: String,
+        offset: u64,
     },
 }
 
@@ -407,14 +506,18 @@ impl GitCall {
             | GitCall::SaveWip { worktree }
             | GitCall::MergeMain { worktree }
             | GitCall::AbortMerge { worktree }
+            | GitCall::ClampCeilings { worktree, .. }
+            | GitCall::TakeMain { worktree, .. }
             | GitCall::RenumberMigrations { worktree, .. }
             | GitCall::UndoRenumber { worktree, .. }
             | GitCall::Reset { worktree, .. }
+            | GitCall::ResetKeep { worktree, .. }
             | GitCall::StrayPaths { worktree }
             | GitCall::DiscardStrays { worktree, .. }
             | GitCall::MoveBranch { worktree, .. }
             | GitCall::Parents { worktree, .. }
             | GitCall::Tree { worktree, .. }
+            | GitCall::MergeBase { worktree, .. }
             | GitCall::ConflictMarkers { worktree, .. }
             | GitCall::IsMainMerge { worktree, .. }
             | GitCall::ReproducesMerge { worktree, .. }
@@ -422,15 +525,21 @@ impl GitCall {
             | GitCall::Resolution { worktree, .. }
             | GitCall::FollowUp { worktree, .. }
             | GitCall::ChangedPaths { worktree }
+            | GitCall::DifferFrom { worktree, .. }
             | GitCall::PushedPaths { worktree, .. }
             | GitCall::Workflows { worktree }
             | GitCall::WorkflowFiles { worktree }
             | GitCall::DiffStat { worktree }
+            | GitCall::BranchLines { worktree }
             | GitCall::Uncommitted { worktree }
+            | GitCall::RestoreSaved { worktree }
             | GitCall::WorktreeDiff { worktree }
             | GitCall::OnMain { worktree, .. }
             | GitCall::HasLine { worktree, .. }
             | GitCall::MainHolds { worktree, .. }
+            | GitCall::BaseHolds { worktree, .. }
+            | GitCall::MainDir { worktree, .. }
+            | GitCall::DirAt { worktree, .. }
             | GitCall::AheadOfMain { worktree }
             | GitCall::IsAncestor { worktree, .. } => Some(worktree),
             GitCall::Worktree { .. }
@@ -438,13 +547,16 @@ impl GitCall {
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
+            | GitCall::ScratchCheckout { .. }
             | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
+            | GitCall::UnusedSave { .. }
             | GitCall::SaveClosed { .. }
             | GitCall::DeleteClosed { .. }
             | GitCall::ClosedWorkflows { .. }
-            | GitCall::Bundle { .. } => None,
+            | GitCall::Bundle { .. }
+            | GitCall::BundlePart { .. } => None,
         }
     }
 
@@ -474,8 +586,16 @@ impl GitCall {
         )
     }
 
+    /// Whether the call makes a scratch checkout of a commit, which is not
+    /// the ticket's worktree: a removal tombstone of the ticket on the host
+    /// does not refuse it, and it clears none.
+    pub fn scratch(&self) -> bool {
+        matches!(self, GitCall::ScratchCheckout { .. })
+    }
+
     /// Whether the call is one of those a closed ticket still takes: the
-    /// removals, clearing its build output, deleting its saved ref 30 days
+    /// removals, clearing its build output, reading its wip ref for an unused
+    /// save before the branch's delete removes it, deleting its saved ref 30 days
     /// on, and the save a close
     /// retries. A close that died after the worktree went but before it
     /// recorded that retries the save, which finds no worktree and does
@@ -485,6 +605,7 @@ impl GitCall {
             self,
             GitCall::RemoveWorktree { .. }
                 | GitCall::ClearBuild { .. }
+                | GitCall::UnusedSave { .. }
                 | GitCall::DeleteBranch { .. }
                 | GitCall::SaveClosed { .. }
                 | GitCall::ClosedWorkflows { .. }
@@ -493,6 +614,7 @@ impl GitCall {
                     outgoing: Outgoing::Closed | Outgoing::Commit(_),
                     ..
                 }
+                | GitCall::BundlePart { .. }
         )
     }
 }
@@ -561,10 +683,6 @@ pub struct Scope {
     pub review: bool,
 }
 
-fn is_zero(n: &u32) -> bool {
-    *n == 0
-}
-
 /// One lives per line read or written, briefly, so the size of `Launch`
 /// costs nothing worth a box.
 #[allow(clippy::large_enum_variant)]
@@ -576,10 +694,6 @@ pub enum Message {
         host: String,
         token: String,
         version: String,
-        /// The protocol the worker speaks ([`PROTOCOL`]). A worker from
-        /// before it sends none: protocol 0, which no `yardd` speaks.
-        #[serde(default, skip_serializing_if = "is_zero")]
-        protocol: u32,
         /// The commit the worker was built from ([`BUILD`]); absent from a
         /// worker before it, shown as [`UNKNOWN_BUILD`].
         #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -645,6 +759,11 @@ pub enum Message {
         /// (worker.md section 6c), 0 for none; absent from an older worker.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         test_threads: Option<u32>,
+        /// The host's OS, from the worker's build target: `mac` for macOS,
+        /// `linux` (worker.md section 6, the placement by label). Absent
+        /// from an older worker: its host is of no kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        os: Option<String>,
     },
     /// yardd: the worker is not accepted, and the connection closes.
     Refused { reason: String },
@@ -719,6 +838,13 @@ pub enum Message {
         /// never the worker's own. Absent as for `launch`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
+    },
+    /// yardd: one call on the test half of the split check under `key`.
+    Test {
+        id: u64,
+        key: String,
+        #[serde(flatten)]
+        call: TestCall,
     },
     /// yardd: one call on the host's repo caches.
     Cache {
@@ -878,6 +1004,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Test { id, .. }
             | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
@@ -905,6 +1032,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Test { id, .. }
             | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
@@ -927,10 +1055,6 @@ impl Message {
         line
     }
 }
-
-#[cfg(test)]
-#[path = "protocol/fingerprint.rs"]
-mod fingerprint;
 
 #[cfg(test)]
 mod tests {
@@ -1016,7 +1140,6 @@ mod tests {
             host: "box".to_string(),
             token: "secret".to_string(),
             version: VERSION.to_string(),
-            protocol: PROTOCOL,
             build: BUILD.to_string(),
             clones: PathBuf::from("/c"),
             worktrees: PathBuf::from("/w"),
@@ -1136,6 +1259,7 @@ mod tests {
             check: Some(CheckOrder {
                 builds: None,
                 build_threads: None,
+                split: None,
                 check: "cargo test".to_string(),
                 check_tests: None,
                 base_branch: "main".to_string(),
@@ -1143,13 +1267,17 @@ mod tests {
                 check_env: vec!["CI".to_string()],
                 base_timeout_ms: None,
                 failed_test_pattern: None,
+                passed_test_pattern: None,
                 cache_max_gb: None,
                 running_test_pattern: None,
                 test_report: None,
+                phase: None,
+                failed_first: Vec::new(),
             }),
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(60),
             harness: None,
             permission: None,
@@ -1278,6 +1406,22 @@ mod tests {
     }
 
     #[test]
+    fn test_calls_round_trip() {
+        let key = "t-1-check-1-1".to_string();
+        for call in [
+            TestCall::Awaits,
+            TestCall::SlotOf,
+            TestCall::Start {
+                slot: 2,
+                threads: Some(4),
+            },
+        ] {
+            let key = key.clone();
+            round_trip(Message::Test { id: 5, key, call }, "test");
+        }
+    }
+
+    #[test]
     fn tokens_round_trips() {
         let key = "t-0-activation-1-1".to_string();
         round_trip(Message::Tokens { id: 8, key }, "tokens");
@@ -1352,6 +1496,19 @@ mod tests {
             Message::Cache {
                 id: 7,
                 call: CacheCall::Guards,
+            },
+            "cache",
+        );
+        round_trip(
+            Message::Cache {
+                id: 8,
+                call: CacheCall::Expire {
+                    repo: "o/r".to_string(),
+                    slot: 2,
+                    group: Some(4242),
+                    job: "t-1-build-1".to_string(),
+                    started_ms: Some(1_000),
+                },
             },
             "cache",
         );
@@ -1445,6 +1602,7 @@ mod tests {
             refuse_harness: vec!["claude".to_string()],
             check_env: vec!["CARGO_BUILD_JOBS=2".to_string()],
             test_threads: Some(4),
+            os: Some("mac".to_string()),
         };
         round_trip(message, "capacity");
     }
@@ -1530,6 +1688,10 @@ mod tests {
                 message: message.clone(),
             },
             PortError::MergeBlocked {
+                port,
+                message: message.clone(),
+            },
+            PortError::WorkflowRefused {
                 port,
                 message: message.clone(),
             },

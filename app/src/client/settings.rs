@@ -31,12 +31,95 @@ pub struct Operating {
     /// Shown as it is given; never parsed (D-326-1).
     #[serde(default)]
     pub bound: Option<String>,
+    /// How the value is edited; none from a `yardd` older than the field.
+    #[serde(default)]
+    pub input: Option<Input>,
     #[serde(default)]
     pub set_by: Option<String>,
     #[serde(default)]
     pub why: Option<String>,
     #[serde(default)]
     pub at: Option<i64>,
+}
+
+/// How an operating setting's value is edited (console-api.md, `GET /api/settings`).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum Input {
+    /// A whole number of `unit` (`count`, `seconds`, `minutes`, `days` or `percent`).
+    Int {
+        min: i64,
+        max: Option<i64>,
+        unit: String,
+        /// 0 is also held: the setting is turned off.
+        #[serde(default)]
+        off: bool,
+    },
+    Bytes {
+        min: u64,
+        max: u64,
+    },
+    /// An ordered list of models from the pool.
+    Models {
+        choices: Vec<Choice>,
+        /// The families the file's lists must keep apart, for the steps the rule names.
+        #[serde(default)]
+        family: Option<Family>,
+    },
+    /// One model from the pool, or none.
+    Model {
+        choices: Vec<Choice>,
+    },
+    /// One of the configured roles, or with `many` an ordered list of them: the first takes the
+    /// alert, the rest get copies.
+    Role {
+        choices: Vec<String>,
+        #[serde(default)]
+        many: bool,
+    },
+    /// One or more file kinds.
+    Kinds {
+        choices: Vec<String>,
+    },
+}
+
+/// The family rule (models.md): each reviewer list needs a model whose family no author list
+/// holds. Each list is the families of its models, in order.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "as", rename_all = "lowercase")]
+pub enum Family {
+    /// The key is a build or fix list: `authors` are the families of the author lists it leaves
+    /// as they are, `reviews` the families of every review, behaviour and verify list.
+    Author {
+        authors: Vec<String>,
+        reviews: Vec<Vec<String>>,
+    },
+    /// The key is a review, behaviour or verify list: `authors` are the families of every author
+    /// list.
+    Reviewer { authors: Vec<String> },
+}
+
+impl Family {
+    /// Whether a list of `families` may stand under this rule.
+    pub fn allows(&self, families: &[String]) -> bool {
+        let outside = |list: &[String], held: &[String]| list.iter().any(|f| !held.contains(f));
+        match self {
+            Family::Author { authors, reviews } => {
+                let held: Vec<String> = authors.iter().chain(families).cloned().collect();
+                reviews.iter().all(|review| outside(review, &held))
+            }
+            Family::Reviewer { authors } => outside(families, authors),
+        }
+    }
+}
+
+/// A model of the pool: its name, as `yard set` takes it, and the name shown.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct Choice {
+    pub name: String,
+    pub display: String,
+    #[serde(default)]
+    pub family: Option<String>,
 }
 
 impl Operating {
@@ -89,29 +172,19 @@ fn post(fetch: &dyn Fetch, origin: &str, path: &str, body: Value) -> Result<Stri
     .map(|w| w.text)
 }
 
-/// `value` as the typed JSON the console takes: a number or a list as it is, a name as a string.
-/// A name typed bare (`switchyard`) is not JSON, and goes as the string it is.
-fn typed_json(value: &str) -> Value {
-    let value = value.trim();
-    match serde_json::from_str::<Value>(value) {
-        Ok(v @ (Value::Number(_) | Value::String(_) | Value::Array(_))) => v,
-        _ => Value::String(value.to_owned()),
-    }
-}
-
-/// `POST /api/settings`: `value` as typed, sent as the typed JSON the console takes.
+/// `POST /api/settings`: `value` as the typed JSON the console takes, a number, a name or a list.
 pub fn set(
     fetch: &dyn Fetch,
     origin: &str,
     key: &str,
-    value: &str,
+    value: &Value,
     why: &str,
 ) -> Result<String, WriteError> {
     post(
         fetch,
         origin,
         "/api/settings",
-        json!({"key": key, "value": typed_json(value), "why": why}),
+        json!({"key": key, "value": value, "why": why}),
     )
 }
 
@@ -142,16 +215,6 @@ pub fn remove(fetch: &dyn Fetch, origin: &str, id: i64) -> Result<String, WriteE
         origin,
         &format!("/api/passkeys/{id}"),
         json!({"remove": true}),
-    )
-}
-
-/// `POST /api/decisions/{id}/retract`: "Not what I said".
-pub fn retract(fetch: &dyn Fetch, origin: &str, decision: &str) -> Result<String, WriteError> {
-    post(
-        fetch,
-        origin,
-        &format!("/api/decisions/{decision}/retract"),
-        json!({}),
     )
 }
 
@@ -286,17 +349,97 @@ mod tests {
     }
 
     #[test]
-    fn a_typed_value_goes_as_json_a_number_a_list_or_a_name() {
-        assert_eq!(typed_json("7200"), json!(7200));
-        assert_eq!(typed_json(r#"["a", "b"]"#), json!(["a", "b"]));
-        assert_eq!(typed_json(r#""switchyard""#), json!("switchyard"));
-        assert_eq!(typed_json("switchyard"), json!("switchyard"));
+    fn each_setting_reads_its_input() {
+        let s = get(&Fake::console(), ORIGIN).unwrap();
+        let input = |key: &str| {
+            s.operating
+                .iter()
+                .find(|o| o.key == key)
+                .and_then(|o| o.input.clone())
+                .unwrap()
+        };
+        assert_eq!(
+            input("jobs.job_timeout_secs"),
+            Input::Int {
+                min: 60,
+                max: Some(86400),
+                unit: "seconds".into(),
+                off: false
+            }
+        );
+        assert_eq!(
+            input("waits.ci_minutes"),
+            Input::Int {
+                min: 1,
+                max: None,
+                unit: "minutes".into(),
+                off: false
+            }
+        );
+        assert_eq!(
+            input("console.file_max_bytes"),
+            Input::Bytes {
+                min: 1024,
+                max: 104_857_600
+            }
+        );
+        let Input::Models { choices, .. } = input("models.fix") else {
+            panic!("models.fix is a list of models");
+        };
+        assert_eq!(choices[0].display, "Claude Opus 5.5");
+        assert!(matches!(input("roles.surveyor.model"), Input::Model { .. }));
+        assert!(
+            matches!(input("alerts.host"), Input::Role { choices, many: true } if choices.contains(&"switchyard".to_owned()))
+        );
+        assert!(
+            matches!(input("console.file_kinds"), Input::Kinds { choices } if choices.len() == 11)
+        );
+
+        assert!(matches!(
+            input("service.lane_wait_move_secs"),
+            Input::Int {
+                min: 300,
+                max: Some(86400),
+                off: true,
+                ..
+            }
+        ));
+        assert!(matches!(
+            input("console.yardd_replies_to"),
+            Input::Role { many: false, .. }
+        ));
+    }
+
+    #[test]
+    fn the_family_rule_is_read_and_applied() {
+        let s = get(&Fake::console(), ORIGIN).unwrap();
+        let family = |key: &str| match s.operating.iter().find(|o| o.key == key).unwrap().input {
+            Some(Input::Models { ref family, .. }) => family.clone().unwrap(),
+            _ => panic!("{key} is a list of models"),
+        };
+        let f = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        // An author list: the build's anthropic and the reviews' google stay apart from it.
+        let fix = family("models.fix");
+        assert!(fix.allows(&f(&["anthropic"])));
+        assert!(
+            fix.allows(&f(&["anthropic", "openai"])),
+            "the deep review keeps google"
+        );
+        assert!(
+            !fix.allows(&f(&["google"])),
+            "the small review would have no family outside"
+        );
+        // A reviewer list: it needs a family outside every author list.
+        let small = family("models.review.small");
+        assert!(small.allows(&f(&["google"])));
+        assert!(!small.allows(&f(&["openai", "anthropic"])));
+        assert!(!small.allows(&[]));
     }
 
     #[test]
     fn each_write_sends_its_body() {
         let fake = Fake::console();
-        set(&fake, ORIGIN, "jobs.job_timeout_secs", "4", "calmer").unwrap();
+        set(&fake, ORIGIN, "jobs.job_timeout_secs", &json!(4), "calmer").unwrap();
         assert_eq!(
             sent(&fake),
             (
@@ -319,11 +462,6 @@ mod tests {
         );
         remove(&fake, ORIGIN, 2).unwrap();
         assert_eq!(sent(&fake).1, json!({"remove": true}));
-        retract(&fake, ORIGIN, "D-131-1").unwrap();
-        assert_eq!(
-            sent(&fake),
-            (format!("{ORIGIN}/api/decisions/D-131-1/retract"), json!({}))
-        );
         stop(
             &fake,
             &Passkeys::signing(),

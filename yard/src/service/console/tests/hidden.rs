@@ -41,7 +41,6 @@ fn placed(world: &World, work: &str, kind: PostKind, body: &str) -> i64 {
                 body: body.to_string(),
             },
             &[],
-            &[],
             Some(work),
             None,
         )
@@ -103,7 +102,7 @@ fn the_hidden_write_stores_the_flag_and_refuses_general_and_an_unknown_work() {
 fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_needs_you() {
     let (world, _phone) = enrolled_with("hidden-counts", false);
     open_work(&world, "eval");
-    placed(&world, "eval", PostKind::Note, "An update");
+    placed(&world, "eval", PostKind::Post, "An update");
     let asked = placed(&world, "eval", PostKind::Question, "Ship it?");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
@@ -133,7 +132,7 @@ fn a_hidden_channel_adds_to_no_unread_count_and_what_the_owner_owes_is_still_in_
         "{needs}"
     );
     // A new post in it does not show it again.
-    placed(&world, "eval", PostKind::Note, "Another update");
+    placed(&world, "eval", PostKind::Post, "Another update");
     let nav = json_of(&world, "/api/nav");
     assert_eq!(
         (&row(&nav, "eval")["hidden"], &row(&nav, "eval")["unread"]),
@@ -166,9 +165,36 @@ fn a_finished_piece_of_work_is_hidden_only_when_the_owner_hides_it() {
 }
 
 #[test]
-fn general_is_refused_by_the_write_even_when_a_work_has_that_slug() {
+fn general_is_refused_by_the_write_and_no_work_can_have_that_slug() {
     let (world, phone) = enrolled_with("hidden-general", false);
-    open_work(&world, "general");
+    // The slug is reserved (D-937-2): opening it is refused, so the write
+    // refusal is General's alone.
+    let opened = world.store.open_work(&NewWork {
+        slug: "general".to_string(),
+        name: "general".to_string(),
+        scope: "All of general.".to_string(),
+        keeper: None,
+        by: "surveyor".to_string(),
+    });
+    assert!(opened.unwrap_err().to_string().contains("General's name"));
+    let (code, value) = hidden(&world, &phone, "general", r#"{"hidden":true}"#);
+    assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")));
+    assert!(world.store.work("general").is_err());
+}
+
+#[test]
+fn general_is_refused_by_the_write_even_when_a_store_holds_a_work_with_that_slug() {
+    let (world, phone) = enrolled_with("hidden-general-row", false);
+    // The reservation keeps new ones out; a row that is there anyway (the
+    // known edge, D-937-2) is not hidden by hiding General.
+    rusqlite::Connection::open(&world.config.database)
+        .unwrap()
+        .execute(
+            "INSERT INTO works (slug, name, kind, scope, opened_by, keeper, at, last_at)
+             VALUES ('general', 'The general', 'work', 'Scope', 'flywheel', NULL, 0, 0)",
+            [],
+        )
+        .unwrap();
     let (code, value) = hidden(&world, &phone, "general", r#"{"hidden":true}"#);
     assert_eq!((code.as_str(), &value["error"]), ("400", &json!("general")));
     assert!(!world.store.work("general").unwrap().hidden);

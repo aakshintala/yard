@@ -20,6 +20,7 @@ fn the_review_worker_s_kept_slot_run_hold_is_restored_when_it_registers() {
         yard: PathBuf::from("yard"),
         shared: shared.clone(),
         silence: SILENCE,
+        register_timeout: REGISTER_TIMEOUT,
     };
     std::thread::spawn(move || listener.serve(tcp));
     let store = Store::open_configured(&config(&dir, &addr, TOKEN), Arc::new(SystemClock)).unwrap();
@@ -43,13 +44,13 @@ fn the_review_worker_s_kept_slot_run_hold_is_restored_when_it_registers() {
         until_ms: None,
         claim_by_ms: None,
         guard_pid: Some(1),
+        started_ms: None,
     };
     store.keep_slot_hold(&hold).unwrap();
     let register = Message::Register {
         host: "review".to_string(),
         token: review_token(&dir, &addr),
         version: VERSION.to_string(),
-        protocol: PROTOCOL,
         build: BUILD.to_string(),
         clones: PathBuf::from("clones"),
         worktrees: PathBuf::from("review"),

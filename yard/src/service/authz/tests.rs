@@ -57,10 +57,14 @@ impl Facts for Fixed {
     }
 }
 
-/// The example config: no `[roles]` table, so the three built-ins.
-fn config() -> Config {
-    let text = crate::config::testing::text("yard.db");
-    Config::parse(&text, std::path::Path::new("")).unwrap()
+/// The example config: no `[roles]` table, so the three built-ins. Parsed
+/// once for every test: the tables ask it for each actor of each row.
+fn config() -> &'static Config {
+    static CONFIG: std::sync::LazyLock<Config> = std::sync::LazyLock::new(|| {
+        let text = crate::config::testing::text("yard.db");
+        Config::parse(&text, std::path::Path::new("")).unwrap()
+    });
+    &CONFIG
 }
 
 fn command(args: &[&str]) -> Command {
@@ -90,7 +94,7 @@ fn row(args: &[&str], facts: &Fixed, allowed: &str) {
     let command = command(args);
     let seen: String = actors()
         .iter()
-        .map(|actor| match authorize(actor, &command, facts, &config()) {
+        .map(|actor| match authorize(actor, &command, facts, config()) {
             Ok(()) => 'y',
             Err(_) => '-',
         })
@@ -169,7 +173,7 @@ fn ticket_new_with_a_host_holds_under_every_enforce_and_refuses_worker_and_owner
         "T"
     ])));
     let worker = Actor::Identity("worker:h".to_string());
-    assert!(authorize(&worker, &command(&with), &facts, &config()).is_err());
+    assert!(authorize(&worker, &command(&with), &facts, config()).is_err());
 }
 
 /// A lane or worker may not queue or stop a role's activation, and the
@@ -210,10 +214,10 @@ fn helper_jobs_are_a_roles_and_refused_to_a_lane_under_every_enforce() {
 }
 
 /// harness.md section 2 (H6): a note to the lane is a role's or the
-/// owner's, never a lane's, under every `enforce` value; any other post
-/// keeps its warn period.
+/// owner's, never a lane's, under every `enforce` value; and so is every
+/// other post (console-api.md, The board, "Who may post").
 #[test]
-fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
+fn every_post_is_refused_to_a_lane_under_every_enforce() {
     let facts = holding();
     let note = [
         "post",
@@ -222,7 +226,7 @@ fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
         "--to",
         "lane",
         "--kind",
-        "note",
+        "post",
         "--ticket",
         "t-1",
         "--text",
@@ -232,8 +236,11 @@ fn a_note_to_the_lane_is_refused_to_a_lane_under_every_enforce() {
     row(&note, &facts, "yyyyy----");
     assert!(always_applied(&command(&note)));
     let other = [
-        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "note", "--text", "x",
+        "post", "--from", "surveyor", "--to", "flywheel", "--kind", "post", "--text", "x",
     ];
+    row(&other, &facts, "yyyyy----");
+    // A post to a role is a lane's refusal alone, which `Server::refuse`
+    // holds whatever `enforce`; for any other caller it follows `enforce`.
     assert!(!always_applied(&command(&other)));
 }
 
@@ -519,7 +526,7 @@ fn every_row_of_the_table_for_every_column() {
     ])));
     row(
         &[
-            "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
         ],
         &facts,
         "yyyyy----",
@@ -536,7 +543,7 @@ fn every_row_of_the_table_for_every_column() {
     row(&["export", "--topic", "1"], &facts, "yyyyyy---");
     assert!(!always_applied(&command(&["export", "--topic", "1"])));
     row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
-    row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
+    row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
     // Pieces of work and streams: a role or the owner, never a lane.
     row(&["work", "list"], &facts, "yyyyyyyy-");
     let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
@@ -669,16 +676,32 @@ fn the_rows_the_later_designs_added() {
         &facts,
         "yyyyy----",
     );
-    // A lane: `read` and `wait`, never `post` or `close`, whatever the
+    // A lane: `read` and `wait`, never `post` or `resolve`, whatever the
     // post's kind.
-    for kind in ["note", "question", "report", "decision"] {
+    for kind in ["post", "question", "alert", "decision"] {
         let post = [
             "post", "--from", "x", "--to", "all", "--kind", kind, "--text", "T",
         ];
         row(&post, &facts, "yyyyy----");
     }
+    // Nor a reply in any thread, which any role and the owner may post.
+    let reply = [
+        "post",
+        "--from",
+        "x",
+        "--reply-to",
+        "1",
+        "--kind",
+        "post",
+        "--text",
+        "T",
+    ];
+    row(&reply, &facts, "yyyyy----");
+    // Subscribing and unsubscribing: a role's or the owner's, never a lane's.
+    row(&["topic", "subscribe", "1"], &facts, "yyyyy----");
+    row(&["topic", "unsubscribe", "1"], &facts, "yyyyy----");
     row(&["read", "--for", "x"], &facts, "yyyyyy---");
-    row(&["close", "1", "--by", "x"], &facts, "yyyyy----");
+    row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
     // Lists are open to everyone.
     row(
         &["commitment", "list", "--role", "flywheel"],
@@ -700,7 +723,7 @@ fn a_role_sets_only_its_own_mark_and_admin_any() {
     let flywheel = Actor::Identity("role:flywheel".to_string());
     let set = |role: &str| command(&["role", "mark", "--role", role, "--glyph", "star"]);
     assert_eq!(
-        authorize(&flywheel, &set("flywheel"), &facts, &config()),
+        authorize(&flywheel, &set("flywheel"), &facts, config()),
         Ok(())
     );
     assert_eq!(
@@ -708,19 +731,19 @@ fn a_role_sets_only_its_own_mark_and_admin_any() {
             &flywheel,
             &command(&["role", "mark", "--colour", "teal"]),
             &facts,
-            &config()
+            config()
         ),
         Ok(())
     );
-    let refused = authorize(&flywheel, &set("surveyor"), &facts, &config()).unwrap_err();
+    let refused = authorize(&flywheel, &set("surveyor"), &facts, config()).unwrap_err();
     assert!(refused.0.contains("another role"), "{refused}");
     assert_eq!(
-        authorize(&Actor::Admin, &set("surveyor"), &facts, &config()),
+        authorize(&Actor::Admin, &set("surveyor"), &facts, config()),
         Ok(())
     );
-    assert!(authorize(&Actor::Owner, &set("surveyor"), &facts, &config()).is_err());
+    assert!(authorize(&Actor::Owner, &set("surveyor"), &facts, config()).is_err());
     let read = command(&["role", "mark", "--role", "surveyor"]);
-    assert_eq!(authorize(&flywheel, &read, &facts, &config()), Ok(()));
+    assert_eq!(authorize(&flywheel, &read, &facts, config()), Ok(()));
     assert!(always_applied(&set("flywheel")));
 }
 
@@ -732,13 +755,13 @@ fn a_role_sets_only_its_own_picture() {
     let flywheel = Actor::Identity("role:flywheel".to_string());
     let set = |by: &str| command(&["role", "picture", "face.png", "--by", by]);
     assert_eq!(
-        authorize(&flywheel, &set("flywheel"), &facts, &config()),
+        authorize(&flywheel, &set("flywheel"), &facts, config()),
         Ok(())
     );
-    let refused = authorize(&flywheel, &set("surveyor"), &facts, &config()).unwrap_err();
+    let refused = authorize(&flywheel, &set("surveyor"), &facts, config()).unwrap_err();
     assert!(refused.0.contains("another name's picture"), "{refused}");
     for actor in [Actor::Owner, Actor::Admin] {
-        assert!(authorize(&actor, &set("surveyor"), &facts, &config()).is_err());
+        assert!(authorize(&actor, &set("surveyor"), &facts, config()).is_err());
     }
     assert!(always_applied(&set("flywheel")));
 }
@@ -766,26 +789,26 @@ fn a_role_is_refused_another_roles_commitments_and_lessons() {
             "x",
         ])
     };
-    let refused = authorize(&flywheel, &lesson("surveyor"), &facts, &config()).unwrap_err();
+    let refused = authorize(&flywheel, &lesson("surveyor"), &facts, config()).unwrap_err();
     assert!(refused.0.contains("another role"), "{refused}");
     assert_eq!(
-        authorize(&flywheel, &lesson("flywheel"), &facts, &config()),
+        authorize(&flywheel, &lesson("flywheel"), &facts, config()),
         Ok(())
     );
     assert_eq!(
-        authorize(&Actor::Admin, &lesson("surveyor"), &facts, &config()),
+        authorize(&Actor::Admin, &lesson("surveyor"), &facts, config()),
         Ok(())
     );
     let drop = command(&["commitment", "drop", "C-1", "--why", "W"]);
-    let refused = authorize(&flywheel, &drop, &facts, &config()).unwrap_err();
+    let refused = authorize(&flywheel, &drop, &facts, config()).unwrap_err();
     assert!(refused.0.contains("another role"), "{refused}");
-    assert_eq!(authorize(&surveyor, &drop, &facts, &config()), Ok(()));
+    assert_eq!(authorize(&surveyor, &drop, &facts, config()), Ok(()));
     // A commitment that cannot be read refuses.
     let broken = Fixed {
         broken: true,
         ..holding()
     };
-    assert!(authorize(&surveyor, &drop, &broken, &config()).is_err());
+    assert!(authorize(&surveyor, &drop, &broken, config()).is_err());
 }
 
 #[test]
@@ -803,7 +826,7 @@ fn a_github_token_is_for_admin_workers_and_a_lane_on_its_own_repo() {
     let worker = Actor::Identity("worker:mac".to_string());
     let review = Actor::Identity("worker:review".to_string());
     let config = config();
-    let perms = |actor: &Actor| gh_token_permissions(actor, false, false, &config);
+    let perms = |actor: &Actor| gh_token_permissions(actor, false, false, config);
     assert_eq!(
         perms(&lane),
         Some(serde_json::json!({ "contents": "read" }))
@@ -835,19 +858,19 @@ fn a_read_only_token_is_contents_read_for_every_actor_that_gets_a_token() {
         Actor::Identity("worker:review".to_string()),
     ] {
         assert_eq!(
-            gh_token_permissions(&actor, false, true, &config),
+            gh_token_permissions(&actor, false, true, config),
             read,
             "{actor:?}"
         );
         // `workflows` and `read_only` together are refused.
-        assert_eq!(gh_token_permissions(&actor, true, true, &config), None);
+        assert_eq!(gh_token_permissions(&actor, true, true, config), None);
     }
     assert_eq!(
         gh_token_permissions(
             &Actor::Identity("surveyor".to_string()),
             false,
             true,
-            &config
+            config
         ),
         None
     );
@@ -896,12 +919,12 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
     );
     let config = config();
     let switchyard = Actor::Identity("role:switchyard".to_string());
-    let held = gh_token_permissions(&switchyard, true, false, &config).unwrap();
+    let held = gh_token_permissions(&switchyard, true, false, config).unwrap();
     assert_eq!(held["workflows"], "write");
     assert_eq!(held["contents"], "write");
     assert!(held.get("administration").is_none());
     assert_eq!(
-        gh_token_permissions(&switchyard, false, false, &config),
+        gh_token_permissions(&switchyard, false, false, config),
         None
     );
     for actor in [
@@ -911,12 +934,12 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
         Actor::Identity("worker:mac".to_string()),
     ] {
         assert_eq!(
-            gh_token_permissions(&actor, true, false, &config),
+            gh_token_permissions(&actor, true, false, config),
             None,
             "{actor:?}"
         );
         assert!(
-            gh_token_permissions(&actor, false, false, &config)
+            gh_token_permissions(&actor, false, false, config)
                 .is_none_or(|set| set.get("workflows").is_none())
         );
     }
@@ -926,8 +949,33 @@ fn a_workflows_token_is_for_the_grant_holder_only() {
 fn rotate_is_for_whoever_carries_a_token_but_not_for_no_one() {
     let rotate = command(&["token", "rotate"]);
     let lane = Actor::Identity("lane:t-1".to_string());
-    assert_eq!(authorize(&lane, &rotate, &holding(), &config()), Ok(()));
-    assert!(authorize(&Actor::Uid(501), &rotate, &holding(), &config()).is_err());
+    assert_eq!(authorize(&lane, &rotate, &holding(), config()), Ok(()));
+    assert!(authorize(&Actor::Uid(501), &rotate, &holding(), config()).is_err());
+}
+
+/// t-837: a role, the owner and admin upload a post's file; a lane is
+/// still refused, whatever name its upload claims.
+#[test]
+fn a_lane_is_refused_an_upload() {
+    row(
+        &["file", "begin", "--name", "a.png", "--size", "3"],
+        &holding(),
+        "yyyyy----",
+    );
+    row(
+        &[
+            "file",
+            "begin",
+            "--name",
+            "a.png",
+            "--size",
+            "3",
+            "--by",
+            "coordinator",
+        ],
+        &holding(),
+        "yyyyy----",
+    );
 }
 
 /// Descriptions D3, D-88-1: every role and admin edits any open ticket,
@@ -1025,7 +1073,7 @@ fn a_lane_unparks_only_the_parks_that_are_not_brakes() {
     };
     for reason in LANE_UNPARKS {
         assert_eq!(
-            authorize(&lane, &unpark, &with(Some(reason)), &config()),
+            authorize(&lane, &unpark, &with(Some(reason)), config()),
             Ok(())
         );
     }
@@ -1040,11 +1088,11 @@ fn a_lane_unparks_only_the_parks_that_are_not_brakes() {
         ParkReason::NoProgress,
         ParkReason::SpecGap,
     ] {
-        let refused = authorize(&lane, &unpark, &with(Some(reason)), &config());
+        let refused = authorize(&lane, &unpark, &with(Some(reason)), config());
         assert!(refused.is_err(), "{reason:?}");
     }
     // No park at the end of the record: a spend stop, or nothing to lift.
-    assert!(authorize(&lane, &unpark, &with(None), &config()).is_err());
+    assert!(authorize(&lane, &unpark, &with(None), config()).is_err());
 }
 
 #[test]
@@ -1058,18 +1106,18 @@ fn a_worker_acts_only_on_tickets_its_host_holds() {
         ..Fixed::default()
     };
     assert_eq!(
-        authorize(&worker, &run, &facts(Some("run@mac"), false), &config()),
+        authorize(&worker, &run, &facts(Some("run@mac"), false), config()),
         Ok(())
     );
-    assert!(authorize(&worker, &run, &facts(Some("run@box"), false), &config()).is_err());
-    assert!(authorize(&worker, &run, &facts(None, false), &config()).is_err());
+    assert!(authorize(&worker, &run, &facts(Some("run@box"), false), config()).is_err());
+    assert!(authorize(&worker, &run, &facts(None, false), config()).is_err());
     // Close: held, and after the merge only.
     assert_eq!(
-        authorize(&worker, &close, &facts(Some("run@mac"), true), &config()),
+        authorize(&worker, &close, &facts(Some("run@mac"), true), config()),
         Ok(())
     );
-    assert!(authorize(&worker, &close, &facts(Some("run@mac"), false), &config()).is_err());
-    assert!(authorize(&worker, &close, &facts(Some("run@box"), true), &config()).is_err());
+    assert!(authorize(&worker, &close, &facts(Some("run@mac"), false), config()).is_err());
+    assert!(authorize(&worker, &close, &facts(Some("run@box"), true), config()).is_err());
 }
 
 #[test]
@@ -1087,12 +1135,12 @@ fn a_worker_files_no_ticket_through_the_command() {
         &["--kind", "bug", "--blocked-by", "t-2"],
     ] {
         let args: Vec<&str> = new.iter().chain(extra).copied().collect();
-        let refused = authorize(&worker, &command(&args), &holding(), &config());
+        let refused = authorize(&worker, &command(&args), &holding(), config());
         assert!(refused.is_err(), "{extra:?}");
         // A lane files any of them.
         let lane = Actor::Identity("lane:t-1".to_string());
         assert_eq!(
-            authorize(&lane, &command(&args), &holding(), &config()),
+            authorize(&lane, &command(&args), &holding(), config()),
             Ok(())
         );
     }
@@ -1126,11 +1174,11 @@ fn a_fact_that_cannot_be_read_refuses() {
     };
     let lane = Actor::Identity("lane:t-1".to_string());
     let worker = Actor::Identity("worker:mac".to_string());
-    assert!(authorize(&lane, &command(&["unpark", "t-1"]), &broken, &config()).is_err());
-    assert!(authorize(&worker, &command(&["run", "t-1"]), &broken, &config()).is_err());
+    assert!(authorize(&lane, &command(&["unpark", "t-1"]), &broken, config()).is_err());
+    assert!(authorize(&worker, &command(&["run", "t-1"]), &broken, config()).is_err());
     // A row that needs no fact reads none.
     assert_eq!(
-        authorize(&Actor::Admin, &command(&["run", "t-1"]), &broken, &config()),
+        authorize(&Actor::Admin, &command(&["run", "t-1"]), &broken, config()),
         Ok(())
     );
 }
@@ -1140,7 +1188,7 @@ fn an_identity_no_column_covers_is_refused() {
     // A bare role name is no column, and nor is a role the config lacks.
     for name in ["lane:nonsense", "nobody", "surveyor", "role:coordinator"] {
         let actor = Actor::Identity(name.to_string());
-        assert!(authorize(&actor, &command(&["status"]), &holding(), &config()).is_err());
+        assert!(authorize(&actor, &command(&["status"]), &holding(), config()).is_err());
     }
 }
 
@@ -1186,7 +1234,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
         &["ack", "t-1"],
         &["answer", "t-1", "--text", "A"],
         &[
-            "post", "--from", "x", "--to", "all", "--kind", "note", "--text", "T",
+            "post", "--from", "x", "--to", "all", "--kind", "post", "--text", "T",
         ],
     ] {
         assert_eq!(
@@ -1204,7 +1252,7 @@ fn a_role_named_only_in_the_config_holds_every_role_command() {
 #[test]
 fn every_built_in_role_holds_every_role_command_whatever_the_grants() {
     for config in [
-        config(),
+        config().clone(),
         config_with("\n[roles.coordinator]\n"),
         config_with(
             "\n[roles.flywheel]\nmay = [\"workflows\"]\n\n[roles.switchyard]\nmay_not = [\"workflows\"]\n",
@@ -1295,7 +1343,7 @@ fn a_verify_brief_offers_slot_run_only_when_the_token_permits_it() {
     let offered = include_str!("../../../briefs/ending.md").contains("yard slot run");
     let slot = command(&["slot", "run", "--job", "t-530-verify-1", "--", "true"]);
     let reviewer = Actor::Identity("reviewer:t-530".to_string());
-    let permitted = authorize(&reviewer, &slot, &holding(), &config()).is_ok();
+    let permitted = authorize(&reviewer, &slot, &holding(), config()).is_ok();
     assert!(
         !offered || permitted,
         "the brief offers `yard slot run` but the reviewer token refuses it"

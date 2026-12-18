@@ -3,10 +3,11 @@
 use super::*;
 
 impl Store {
-    /// Record a press of a button: an `action` post from `by` (`owner` for
-    /// the console) to `all`, about `ticket` when the press named one, whose
-    /// body and headline are `line`, one plain line saying what the press
-    /// did.
+    /// Record a press of a button: a `post` from `by` (`owner` for the
+    /// console) to `all`, about `ticket` when the press named one, whose
+    /// body is `line`, one plain line saying what the press did. It starts
+    /// no thread: it is a record of the press, as an `action` post was
+    /// before t-695.
     pub fn action_post(
         &self,
         by: &str,
@@ -21,44 +22,64 @@ impl Store {
         if let Some(ticket) = ticket {
             self.ticket(ticket)?;
         }
-        let post = self.insert_post(Post {
-            id: 0,
-            at: self.now(),
-            sender: by.to_string(),
-            addressee: "all".to_string(),
-            kind: PostKind::Action,
-            ticket,
-            reply_to: None,
-            body: line.to_string(),
-            topic: None,
-            tags: Vec::new(),
-            cc: Vec::new(),
-            decision: None,
-            headline: Some(line.to_string()),
-            quiet: false,
-            detail: None,
-            card: None,
-            card_text: None,
-            card_answer: None,
-        })?;
+        let post = self.insert_row(
+            Post {
+                id: 0,
+                at: self.now(),
+                sender: by.to_string(),
+                addressee: "all".to_string(),
+                kind: PostKind::Post,
+                ticket,
+                reply_to: None,
+                body: line.to_string(),
+                topic: None,
+                tags: Vec::new(),
+                decision: None,
+                detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
+            },
+            false,
+        )?;
         if let Some(tx) = tx {
             tx.commit()?;
         }
         Ok(post)
     }
 
-    /// The headline stored with a post: `None` for a kind that carries none.
-    pub fn post_headline(&self, id: i64) -> Result<Option<String>, StoreError> {
-        let headline = self
-            .conn
-            .query_row("SELECT headline FROM posts WHERE id = ?1", [id], |row| {
-                row.get(0)
-            })
-            .optional()?;
-        Ok(headline.flatten())
+    /// Write `new` as a row past the board's rules, as a post written before
+    /// t-695 may stand: a question inside a thread, say. For the tests of
+    /// such old rows.
+    #[cfg(test)]
+    pub fn insert_old_post(&self, new: &NewPost) -> Result<Post, StoreError> {
+        let topic = match new.reply_to {
+            Some(id) => Some(self.post(id)?.topic.unwrap_or(id)),
+            None => None,
+        };
+        self.insert_row(
+            Post {
+                id: 0,
+                at: self.now(),
+                sender: new.sender.clone(),
+                addressee: new.addressee.clone().unwrap_or_else(|| "all".to_string()),
+                kind: new.kind,
+                ticket: new.ticket,
+                reply_to: new.reply_to,
+                body: new.body.clone(),
+                topic,
+                tags: Vec::new(),
+                decision: None,
+                detail: None,
+                card: None,
+                card_text: None,
+                card_answer: None,
+            },
+            true,
+        )
     }
 
-    /// The store with `redactor` run over every post's body and headline
+    /// The store with `redactor` run over every post's body
     /// before it is stored.
     pub fn with_redactor(mut self, redactor: Known) -> Store {
         self.redactor = Some(redactor);
@@ -196,24 +217,32 @@ impl Store {
     }
 
     /// Insert `post`, ignoring its id, and return it with the id given. Its
-    /// body and headline go through the redactor first, whoever wrote it.
+    /// body goes through the redactor first, whoever wrote it.
     pub(in crate::store) fn insert_post(&self, post: Post) -> Result<Post, StoreError> {
+        self.insert_row(post, true)
+    }
+
+    /// [`Store::insert_post`] for a post that opens no thread whatever its
+    /// kind: a standup's summary, which asks nothing.
+    pub(in crate::store) fn insert_unrooted(&self, post: Post) -> Result<Post, StoreError> {
+        self.insert_row(post, false)
+    }
+
+    /// [`Store::insert_post`]; a post of a kind that opens a thread opens
+    /// one only when `roots`.
+    fn insert_row(&self, post: Post, roots: bool) -> Result<Post, StoreError> {
         let post = Post {
             body: self.redacted_body(post.kind, &post.body),
-            headline: post
-                .headline
-                .as_deref()
-                .map(|headline| self.redacted(headline)),
             detail: post.detail.as_deref().map(|detail| self.redacted(detail)),
             ..post
         };
         let decision = post.decision.as_ref();
         let id: i64 = self.conn.query_row(
             "INSERT INTO posts (at, sender, addressee, kind, ticket, reply_to, body, topic, tags, cc,
-                                headline, reach, repo, doc, doc_ticket, replaces, quiet, activation,
+                                reach, repo, doc, doc_ticket, replaces, quiet, activation,
                                 detail, lane, major)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-                     ?19, ?20, ?21)
+                     ?19, ?20)
              RETURNING id",
             params![
                 post.at.0,
@@ -225,14 +254,14 @@ impl Store {
                 post.body,
                 post.topic,
                 serde_json::to_string(&post.tags)?,
-                serde_json::to_string(&post.cc)?,
-                post.headline,
+                // `cc` and `quiet` are kept for posts written before t-696.
+                "[]",
                 decision.map(|reach| reach.reach.word()),
                 decision.and_then(|reach| reach.repo.as_deref()),
                 decision.and_then(|reach| reach.doc.as_deref()),
                 decision.and_then(|reach| reach.doc_ticket.map(|ticket| ticket.0)),
                 decision.and_then(|reach| reach.replaces),
-                post.quiet,
+                false,
                 self.activation
                     .as_ref()
                     .filter(|(_, role)| *role == post.sender)
@@ -247,21 +276,14 @@ impl Store {
             ],
             |row| row.get(0),
         )?;
-        // The suppression is decided now, under today's routing, and kept:
-        // a later change of budget does not rewrite what happened to it.
         let post = Post { id, ..post };
-        for withheld in post_activations(&post, &self.routing) {
-            if let PostActivation::Unbudgeted(role) = withheld {
-                self.conn.execute(
-                    "INSERT OR IGNORE INTO unstarted_posts (post, role) VALUES (?1, ?2)",
-                    params![id, role],
-                )?;
-            }
-        }
-        // A root's first members are its author and addressee; an alert
+        // A root's first subscribers are its author and addressee; an alert
         // to the owner is a root, and so is one from `yardd` to a role
-        // (console-api.md Amendment 15).
-        let root = post.topic.is_none()
+        // (console-api.md Amendment 15). A root to `all` subscribes only its
+        // writer, and `yardd`, which reads nothing, is never subscribed.
+        let root = roots
+            && post.topic.is_none()
+            && (post.kind != PostKind::Post || post.reply_to.is_none())
             && (post.kind.opens_topic()
                 || post.kind == PostKind::Decision
                 || (post.kind == PostKind::Alert
@@ -269,23 +291,86 @@ impl Store {
                         || (post.sender == super::super::commitments::YARDD
                             && post.addressee != "all"))));
         if root {
+            self.conn
+                .execute("INSERT INTO topic_roots (root) VALUES (?1)", [id])?;
             for name in [&post.sender, &post.addressee] {
-                if name != "all" {
-                    self.conn.execute(
-                        "INSERT OR IGNORE INTO topic_members (topic, name, since, added_by)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![id, name, post.at.0, post.sender],
-                    )?;
+                if name != "all" && name != super::super::commitments::YARDD {
+                    self.subscribe(id, name)?;
                 }
+            }
+        }
+        // Posting in a thread subscribes its writer, and a tag the name it
+        // tags (console-api.md, The board, Subscriptions). An `event` and
+        // `yardd`'s own replies subscribe no one: resolving a thread is not
+        // joining it.
+        let thread = post.topic.or(root.then_some(id));
+        if let Some(thread) = thread {
+            let writes =
+                post.kind != PostKind::Event && post.sender != super::super::commitments::YARDD;
+            if writes {
+                self.subscribe(thread, &post.sender)?;
+            }
+            for tag in &post.tags {
+                self.subscribe(thread, tag)?;
+            }
+        }
+        self.record_recipients(&post)?;
+        // The suppression is decided now, under today's routing, and kept:
+        // a later change of budget does not rewrite what happened to it.
+        for withheld in self.post_activations(&post)? {
+            if let PostActivation::Unbudgeted(role) = withheld {
+                self.conn.execute(
+                    "INSERT OR IGNORE INTO unstarted_posts (post, role) VALUES (?1, ?2)",
+                    params![id, role],
+                )?;
             }
         }
         Ok(post)
     }
 
+    /// Record who `post` is for (t-891): in a thread, or a root, the
+    /// thread's subscribers now and the names it tags; if it is to `all` in
+    /// no thread, a root too, the configured roles and the owner. Run again
+    /// once a write's own subscriptions are made, so a post that brings a
+    /// name in is for it; a name that subscribes or unsubscribes later
+    /// changes nothing. A post in no thread to a name
+    /// records nothing: it is that name's.
+    pub(in crate::store) fn record_recipients(&self, post: &Post) -> Result<(), StoreError> {
+        let mut insert = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO post_recipients (post, name) VALUES (?1, ?2)")?;
+        let thread = match post.topic {
+            Some(thread) => Some(thread),
+            None => self.is_root(post)?.then_some(post.id),
+        };
+        if let Some(thread) = thread {
+            self.conn.execute(
+                "INSERT OR IGNORE INTO post_recipients (post, name)
+                 SELECT ?1, name FROM subscriptions WHERE topic = ?2",
+                params![post.id, thread],
+            )?;
+            for name in &post.tags {
+                insert.execute(params![post.id, name])?;
+                // A reply that tags a name brings it into the thread: the
+                // root is the context it needs, so the root is its too.
+                if post.topic.is_some() {
+                    insert.execute(params![thread, name])?;
+                }
+            }
+        }
+        if post.topic.is_none() && post.addressee == "all" {
+            for name in std::iter::once(OWNER).chain(self.routing.roles.iter().map(String::as_str))
+            {
+                insert.execute(params![post.id, name])?;
+            }
+        }
+        Ok(())
+    }
+
     /// One post by id, unfiltered.
     pub fn post(&self, id: i64) -> Result<Post, StoreError> {
         let post = self.conn.query_row(
-            &format!("SELECT {COLUMNS} FROM posts WHERE id = ?1"),
+            &format!("SELECT {COLUMNS} FROM posts WHERE id = ?1 AND kind <> 'closed'"),
             [id],
             row_post,
         );
@@ -296,11 +381,17 @@ impl Store {
         }
     }
 
-    /// The posts a filter selects, oldest first. A question is open while
-    /// its topic is. A post to `all` inside a topic is for the topic's
-    /// members: a name other than `all` gets it only as a member or when the
-    /// post tags or copies it. A root, and a post in no topic, to `all` is
-    /// for every name.
+    /// The posts a filter selects, oldest first, leaving out the `closed`
+    /// rows threads had before t-695. An open question is one to the owner
+    /// that is not answered and whose thread `yardd` has not resolved. A name
+    /// gets a post it did not write when (console-api.md, The board, "Who
+    /// gets a post"): it is in a thread and the name is among the recipients
+    /// recorded when it was written ([`Self::record_recipients`]), not
+    /// whoever is subscribed now; or it is in no thread and addressed to the
+    /// name or to `all`. A post to `all` in no thread is also for every name
+    /// that is not a configured role or the owner, a lane's for one. A post
+    /// with no recipients recorded, written before they were, is judged by
+    /// the current subscriptions. `all` reads the posts addressed to `all`.
     pub fn read_posts(&self, filter: &PostFilter<'_>) -> Result<Vec<Post>, StoreError> {
         if filter.addressee != "all" {
             check_name(filter.addressee)?;
@@ -314,23 +405,32 @@ impl Store {
         };
         let mut statement = self.conn.prepare(&format!(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
-                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
              FROM posts p
-             WHERE (p.addressee = ?1
-                    OR (p.addressee = 'all'
-                        AND (?1 = 'all' OR p.topic IS NULL
-                             OR EXISTS (SELECT 1 FROM topic_members m
-                                        WHERE m.topic = p.topic AND m.name = ?1)
-                             OR EXISTS (SELECT 1 FROM json_each(p.tags) WHERE value = ?1)
-                             OR EXISTS (SELECT 1 FROM json_each(p.cc) WHERE value = ?1))))
+             WHERE (CASE WHEN ?1 = 'all' THEN p.addressee = 'all'
+                    WHEN p.sender = ?1 THEN 0
+                    WHEN EXISTS (SELECT 1 FROM post_recipients r WHERE r.post = p.id)
+                    THEN EXISTS (SELECT 1 FROM post_recipients r
+                                 WHERE r.post = p.id AND r.name = ?1)
+                         OR (p.topic IS NULL AND p.addressee = 'all'
+                             AND ?1 <> ?6
+                             AND NOT EXISTS (SELECT 1 FROM json_each(?5) WHERE value = ?1))
+                    WHEN p.topic IS NOT NULL
+                    THEN EXISTS (SELECT 1 FROM subscriptions s
+                                 WHERE s.topic = p.topic AND s.name = ?1
+                                   AND s.since <= p.at)
+                    WHEN EXISTS (SELECT 1 FROM topic_roots t WHERE t.root = p.id)
+                    THEN p.addressee = 'all'
+                         OR EXISTS (SELECT 1 FROM subscriptions s
+                                    WHERE s.topic = p.id AND s.name = ?1)
+                    ELSE p.addressee IN (?1, 'all')
+                    END)
                AND p.id > ?2
+               AND p.kind <> 'closed'
                AND (?3 IS NULL OR p.kind = ?3)
-               AND (?4 = 0 OR (CASE WHEN p.topic IS NULL
-                    THEN NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})
-                    ELSE NOT EXISTS (SELECT 1 FROM posts a WHERE a.kind = 'answer' AND a.reply_to = p.id)
-                         AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.topic AND {CLOSES})
-                    END))
+               AND (?4 = 0 OR (p.topic IS NULL AND p.addressee = 'owner'
+                    AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.topic = p.id AND {CLOSES})))
              ORDER BY p.id"
         ))?;
         let rows = statement.query_map(
@@ -338,7 +438,9 @@ impl Store {
                 filter.addressee,
                 filter.after,
                 kind,
-                i64::from(filter.open_questions)
+                i64::from(filter.open_questions),
+                serde_json::to_string(&self.routing.roles)?,
+                OWNER,
             ],
             row_post,
         )?;
@@ -346,9 +448,26 @@ impl Store {
     }
 
     /// The activations `post` starts: [`post_activations`] under this store's
-    /// routing.
-    pub fn post_activations(&self, post: &Post) -> Vec<PostActivation> {
-        post_activations(post, &self.routing)
+    /// routing, with its thread's subscribers as they are now.
+    pub fn post_activations(&self, post: &Post) -> Result<Vec<PostActivation>, StoreError> {
+        let thread = match post.topic {
+            Some(root) => Some(root),
+            None => self.is_root(post)?.then_some(post.id),
+        };
+        let mut subscribers = match thread {
+            Some(root) => self.subscribers(root)?,
+            None => Vec::new(),
+        };
+        // A root to `all` reaches every name, so it starts every role that
+        // activates, as `activate_on_post` does.
+        if post.topic.is_none() && post.addressee == "all" && thread.is_some() {
+            for role in &self.routing.starting {
+                if !subscribers.contains(role) {
+                    subscribers.push(role.clone());
+                }
+            }
+        }
+        Ok(post_activations(post, &self.routing, &subscribers))
     }
 
     /// For each role with `activations` on and no `max_tokens_per_day`, the
@@ -382,11 +501,11 @@ impl Store {
     }
 
     /// The roles of `roles` that are silent (console-api.md Amendment 23,
-    /// "A silent role"): a post a role owes on, in an open topic, has waited
-    /// longer than `minutes`, and the role has written no post in any topic
-    /// and run no command since it (t-832). `since` is the oldest such
-    /// post's time. Oldest first, then by name; a role owing nothing so old
-    /// is left out.
+    /// "A silent role"): a post sent to a role ([`Topic::waiting_on`]), in
+    /// an open thread it is subscribed to, has waited longer than `minutes`,
+    /// and the role has written no post in any thread and run no command
+    /// since it (t-832). `since` is the oldest such post's time. Oldest
+    /// first, then by name; a role with none so old is left out.
     pub fn silent(&self, roles: &[&str], minutes: u32) -> Result<Vec<Silent>, StoreError> {
         let cut = self.now().0 - i64::from(minutes) * 60_000;
         let mut silent = Vec::new();
@@ -403,7 +522,7 @@ impl Store {
             let oldest = self
                 .open_topics(role)?
                 .iter()
-                .filter_map(|topic| topic.owed_after(role, cleared).map(|post| post.at))
+                .filter_map(|topic| topic.waiting_after(role, cleared).map(|post| post.at))
                 .min();
             if let Some(since) = oldest.filter(|since| since.0 < cut) {
                 silent.push(Silent {
@@ -443,12 +562,13 @@ impl Store {
     ) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT p.id, p.at, p.sender, p.addressee, p.kind, p.ticket, p.reply_to, p.body, p.topic,
-                    p.tags, p.cc, p.headline, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
+                    p.tags, p.cc, p.reach, p.repo, p.doc, p.doc_ticket, p.replaces,
                     p.quiet, p.detail, p.card, p.card_text, p.card_answer, p.major
              FROM posts p
-             WHERE (?1 IS NOT NULL AND (p.ticket = ?1
+             WHERE ((?1 IS NOT NULL AND (p.ticket = ?1
                     OR p.topic IN (SELECT id FROM posts WHERE ticket = ?1)))
-                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2)
+                OR (?2 IS NOT NULL AND COALESCE(p.topic, p.id) = ?2))
+               AND p.kind <> 'closed'
              ORDER BY p.id DESC",
         )?;
         let rows = statement.query_map(params![ticket.map(|t| t.0), topic], row_post)?;
@@ -458,7 +578,7 @@ impl Store {
     /// Every post with an id above `id`, oldest first.
     pub fn posts_after(&self, id: i64) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts WHERE id > ?1 ORDER BY id"
+            "SELECT {COLUMNS} FROM posts WHERE id > ?1 AND kind <> 'closed' ORDER BY id"
         ))?;
         let rows = statement.query_map([id], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)
@@ -476,7 +596,7 @@ impl Store {
     /// Every post from `since` on, whoever it is for, oldest first.
     pub fn posts_since(&self, since: Timestamp) -> Result<Vec<Post>, StoreError> {
         let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts WHERE at >= ?1 ORDER BY id"
+            "SELECT {COLUMNS} FROM posts WHERE at >= ?1 AND kind <> 'closed' ORDER BY id"
         ))?;
         let rows = statement.query_map([since.0], row_post)?;
         Ok(rows.collect::<Result<_, _>>()?)

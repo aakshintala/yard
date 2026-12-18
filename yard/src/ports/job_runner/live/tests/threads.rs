@@ -7,6 +7,7 @@ fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) ->
     CheckOrder {
         builds,
         build_threads,
+        split: None,
         check: "true".to_string(),
         check_tests: None,
         test_report: None,
@@ -15,8 +16,11 @@ fn order(builds: Option<u32>, build_threads: Option<u32>, check_env: &[&str]) ->
         check_env: check_env.iter().map(|entry| entry.to_string()).collect(),
         base_timeout_ms: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         cache_max_gb: None,
+        phase: None,
+        failed_first: Vec::new(),
     }
 }
 
@@ -66,4 +70,36 @@ fn a_hosts_build_threads_reach_the_check_it_orders() {
     let plain = LiveJobRunner::new(setup.config());
     let check = plain.prepare(&spec).unwrap().check.unwrap();
     assert_eq!(check.build_threads, None);
+}
+
+#[test]
+fn an_order_carries_its_repos_timeouts_to_the_runner() {
+    let setup = Setup::new("order-timeouts");
+    let order = CheckOrder {
+        builds: Some(5),
+        build_threads: None,
+        split: None,
+        check: "true".to_string(),
+        check_tests: None,
+        base_branch: "develop".to_string(),
+        check_timeout_ms: 5_400_000,
+        check_env: Vec::new(),
+        base_timeout_ms: Some(600_000),
+        failed_test_pattern: None,
+        passed_test_pattern: None,
+        cache_max_gb: None,
+        running_test_pattern: None,
+        test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&order));
+    assert_eq!(runner.check_order(), order);
+    // An older order without a base timeout takes the check's.
+    let older = CheckOrder {
+        base_timeout_ms: None,
+        ..order
+    };
+    let runner = LiveJobRunner::new(setup.config().with_check(&older));
+    assert_eq!(runner.check_order().base_timeout_ms, Some(5_400_000));
 }

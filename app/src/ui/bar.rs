@@ -7,6 +7,8 @@
 //! list.
 
 use rune::{El, Icon, col, el, icon, row, text};
+
+use super::icons::{HOME, INBOX, SEARCH, TICKETS};
 use rune_kit::Kit;
 
 use super::{Screen, State, home};
@@ -26,39 +28,18 @@ enum Tab {
     Search,
 }
 
-/// The tab the screen drawn belongs to: Search, Inbox (Needs you, or its stub until Inbox is
-/// built), the Tickets stub, else Home.
+/// The tab the screen drawn belongs to: Search, Inbox, Tickets, else Home.
 fn current(st: &State) -> Tab {
     match st.top() {
         Screen::Search(_) => Tab::Search,
         Screen::Needs(_) => Tab::Inbox,
-        Screen::Stub(s) if s.name == "Inbox" => Tab::Inbox,
-        Screen::Stub(s) if s.name == "Tickets" => Tab::Tickets,
+        Screen::Tickets(_) => Tab::Tickets,
         _ => Tab::Home,
     }
 }
 
 /// A tab's icon is this many points square, over its 10 point label (phone mock, INVENTORY.md 4).
 const ICON: f32 = 22.0;
-
-/// The phone mock's own tab icons (`yard/docs/design/mocks/phone/index.html`, `HOME`, `INBOX`,
-/// `TIX` and `MAG`): 24-unit outlines with no fill, stroked 2 wide in the tab's text colour.
-static HOME: Icon = Icon::svg(
-    "tab-home",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/></svg>"#,
-);
-static INBOX: Icon = Icon::svg(
-    "tab-inbox",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></svg>"#,
-);
-static TICKETS: Icon = Icon::svg(
-    "tab-tickets",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>"#,
-);
-static SEARCH: Icon = Icon::svg(
-    "tab-search",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>"#,
-);
 
 /// The current tab's icons (INVENTORY.md 4): the same paths as the outlines with their bodies
 /// filled, the magnifier's handle still a stroke.
@@ -205,13 +186,40 @@ fn home_icon(health: Option<home::Health>, now: bool, k: &Kit) -> El {
     )
 }
 
+/// Inbox's icon, with the Needs you count at its top right while anything needs the owner
+/// (console-api.md, Inbox, "Its count"): unread threads add no number.
+fn inbox_icon(count: u32, now: bool, k: &Kit) -> El {
+    let icon = glyph("bar-inbox", &INBOX_FORMS, now, k);
+    if count == 0 {
+        return icon;
+    }
+    el().child(icon).child(
+        el().key("bar-inbox-count")
+            .min_w(16.0)
+            .h(16.0)
+            .px(4.0)
+            .radius(8.0)
+            .fill(k.c.warning.bg)
+            .center()
+            .a11y_hidden()
+            .child(
+                text(count.to_string())
+                    .font(k.ty.small_medium)
+                    .color(k.c.warning.fg),
+            )
+            .pin(None, Some(-6.0), Some(-16.0), None),
+    )
+}
+
 fn go_home(st: &mut State) {
+    home::cancel_inbox(st);
     home::go_home(st);
 }
 
 /// Leaves what is open for the place a tab names. `open_place` keeps an open thread in the rail
 /// of a wide window; here there is no rail, and the thread would stay on top of the place.
 pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
+    home::cancel_inbox(st);
     drop(st.nav.pop_to_root());
     st.prune();
     open(st);
@@ -219,16 +227,17 @@ pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
 
 /// Search keeps the place it is opened from (its In chip), so it does not leave the stack first.
 fn open_search(st: &mut State) {
+    home::cancel_inbox(st);
     super::search::open(st);
 }
 
-/// Inbox and Tickets open as stubs until their screens are built (app/README.md).
+/// Inbox opens the Inbox screen from Home's read; Tickets opens its list.
 fn open_inbox(st: &mut State) {
-    leave(st, |st| home::open_stub("Inbox".into())(st));
+    leave(st, home::open_needs);
 }
 
 fn open_tickets(st: &mut State) {
-    leave(st, |st| home::open_stub("Tickets".into())(st));
+    leave(st, super::tickets::open);
 }
 
 /// The bar for the screen drawn, `None` where it does not belong: the address field.
@@ -238,6 +247,11 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
     }
     let now = current(st);
     let health = home::health(st);
+    let needs = home::nav_now(st).map_or(0, |n| n.needs_you);
+    let inbox_label = match needs {
+        0 => "Inbox".to_owned(),
+        n => format!("Inbox, {n} {} you", if n == 1 { "needs" } else { "need" }),
+    };
     let home_label = match health {
         Some(h) => format!("Home, {}", h.word()),
         None => "Home".to_owned(),
@@ -269,9 +283,9 @@ pub fn view(st: &State, k: &Kit) -> Option<El> {
                     ))
                     .child(tab(
                         "bar-inbox",
-                        glyph("bar-inbox", &INBOX_FORMS, now == Tab::Inbox, k),
+                        inbox_icon(needs, now == Tab::Inbox, k),
                         "Inbox",
-                        "Inbox".into(),
+                        inbox_label,
                         now == Tab::Inbox,
                         open_inbox,
                         k,
@@ -345,7 +359,12 @@ mod tests {
         let check = |rt: &Runtime<State>, screen: &str| {
             let tabs = tabs(rt);
             let names: Vec<&str> = tabs.iter().map(|(n, _)| n.as_str()).collect();
-            assert_eq!(names, ["Home", "Inbox", "Tickets", "Search"], "{screen}");
+            // Inbox's name carries its count (`inbox_carries_the_needs_you_count`).
+            assert_eq!(
+                names,
+                ["Home", "Inbox, 5 need you", "Tickets", "Search"],
+                "{screen}"
+            );
             for (name, r) in &tabs {
                 assert!(r[3] >= 44.0, "{screen}: {name} is {r:?}");
             }
@@ -374,6 +393,44 @@ mod tests {
     }
 
     #[test]
+    fn inbox_carries_the_needs_you_count() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        assert!(has(&rt, "bar-inbox-count"));
+        // The count sits beside the icon, not over it.
+        let (icon, count) = (rect(&rt, "bar-inbox-icon"), rect(&rt, "bar-inbox-count"));
+        assert!(count[0] >= icon[0] + icon[2] - 0.5, "{icon:?} {count:?}");
+        // The tab opens Inbox, titled with its two counts, the first the tab's own, and stays the current tab.
+        click(&mut rt, "bar-inbox");
+        assert!(matches!(rt.state.top(), Screen::Needs(_)));
+        let shown = texts(&rt);
+        assert!(shown.contains(&"Inbox".to_owned()));
+        assert!(
+            shown
+                .iter()
+                .any(|t| t.starts_with("5 need you, ") && t.ends_with(" unread")),
+            "{shown:?}"
+        );
+        assert!(shown.contains(&"Needs you".to_owned()) && shown.contains(&"Unread".to_owned()));
+        assert!(has(&rt, "bar-inbox-count"));
+    }
+
+    #[test]
+    fn the_bar_is_hidden_while_the_keyboard_is_up_for_search_or_any_box() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake);
+        click(&mut rt, "bar-search");
+        assert!(matches!(rt.state.top(), Screen::Search(_)) && has(&rt, "home-bar"));
+        // The keyboard comes up for Search's field: the bar goes, not floating over the results.
+        rt.set_keyboard_inset(300.0);
+        rt.frame(1.0 / 60.0);
+        assert!(!has(&rt, "home-bar"));
+        rt.set_keyboard_inset(0.0);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "home-bar"));
+    }
+
+    #[test]
     fn the_tabs_draw_icons_not_text_glyphs() {
         let fake = Arc::new(Fake::console());
         let rt = home(&fake);
@@ -390,7 +447,8 @@ mod tests {
             .filter(|e| !e.exiting && e.path.starts_with(&bar))
             .filter_map(|e| e.text)
             .collect();
-        assert_eq!(shown, ["Home", "Inbox", "Tickets", "Search"]);
+        // The 5 is Inbox's count, drawn as a number beside its icon.
+        assert_eq!(shown, ["Home", "5", "Inbox", "Tickets", "Search"]);
         for g in ["⌂", "✉", "◇", "⌕"] {
             assert!(!shown.contains(&g.to_owned()), "{g} is drawn as text");
         }

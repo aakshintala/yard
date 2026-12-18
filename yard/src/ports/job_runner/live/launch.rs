@@ -20,7 +20,13 @@ impl LiveJobRunner {
         // rides beside the prompt, not in it: a resume replaces the prompt,
         // and the supervisor puts the section last, after `ending`.
         if order.prompt.is_some() {
-            order.every_job = Some(self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?);
+            let every = self.config.briefs.read(EVERY_JOB_BRIEF).map_err(failed)?;
+            // The CPU rule reaches every lane: a repo's `every-job.md`
+            // replaces the first file, never this one (t-979).
+            let cpu = crate::briefs::Briefs::from(self.config.briefs.shared.clone())
+                .read(HOST_CPU_BRIEF)
+                .map_err(failed)?;
+            order.every_job = Some(format!("{}\n\n{}\n", every.trim_end(), cpu.trim_end()));
         }
         if let Some(model) = &order.model {
             order.harness = self.config.harness.serving(model);
@@ -46,6 +52,7 @@ impl LiveJobRunner {
             job_timeout_ms: None,
             resume: None,
             env: Vec::new(),
+            thread_env: Vec::new(),
             start_within_secs: Some(START_WITHIN_SECS),
             token: spec.token.clone(),
             tools: None,
@@ -75,10 +82,17 @@ impl LiveJobRunner {
             if let Some(command) = &spec.command {
                 check.check = command.run.clone();
                 check.check_tests = None;
+                check.split = None;
                 if let Some(timeout) = command.timeout {
                     check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
                 }
             }
+            // The gate runs a split check's tests as a second job, in a test
+            // slot: this one builds alone (ci-throughput.md section 5).
+            if spec.build_only && check.split.is_some() {
+                check.phase = Some(super::super::CheckPhase::Build);
+            }
+            check.failed_first = spec.failed_first.clone();
             order.check = Some(check);
             order.slot = spec.slot;
             order.head = spec.head.clone();
@@ -110,6 +124,15 @@ impl LiveJobRunner {
             });
             return Ok(order);
         }
+        // A repo's `check_env` that names `RUST_TEST_THREADS` keeps the
+        // host's `test_threads` off the job (worker.md section 6c).
+        order.thread_env = self
+            .config
+            .check_env
+            .iter()
+            .filter(|entry| names(entry, "RUST_TEST_THREADS"))
+            .cloned()
+            .collect();
         // A helper job's model and prompt are the activation's choice, and
         // it runs with the activation's id, marked delegated, and no token
         // (`docs/design/harness.md`, section 1): the `yard` it runs refuses
@@ -150,6 +173,13 @@ impl LiveJobRunner {
         let template = briefs.read(&name).map_err(failed)?;
         order.ending = Some(briefs.read(ENDING_BRIEF).map_err(failed)?);
         let mut spec = spec.clone();
+        let generated = match spec.conflict.as_ref().map(|conflict| &conflict.generated) {
+            Some(generated) if !generated.is_empty() => {
+                let section = briefs.read(MERGE_GENERATED_BRIEF).map_err(failed)?;
+                generated_section(&section, generated)
+            }
+            _ => String::new(),
+        };
         if spec.kind == JobKind::Questions && spec.ticket_kind == TicketKind::Task {
             let section = briefs.read(TASK_QUESTIONS_BRIEF).map_err(failed)?;
             spec.brief = format!("{}\n\n{}", spec.brief, section.trim_end());
@@ -170,7 +200,7 @@ impl LiveJobRunner {
             // ticket and its own work already.
             if let Some(news) = &spec.lane.news {
                 let end = template.find(HOW_TO_END).map_or("", |at| &template[at..]);
-                let end = fill(end, &spec, &self.config.base_branch);
+                let end = fill(end, &spec, &self.config.base_branch, &generated);
                 order.prompt = Some(format!(
                     "{section}\n\n{}\n\n{end}",
                     resumed_brief(briefs, news)?.trim_end()
@@ -186,7 +216,7 @@ impl LiveJobRunner {
             spec.brief = resumed_brief(briefs, news)?;
             spec.docs = String::new();
         }
-        order.prompt = Some(fill(&template, &spec, &self.config.base_branch));
+        order.prompt = Some(fill(&template, &spec, &self.config.base_branch, &generated));
         Ok(order)
     }
 
@@ -233,10 +263,9 @@ impl LiveJobRunner {
         let kind = self.kind(key)?;
         let command = match (kind, &order.check) {
             (JobKind::Check, Some(check)) => {
-                let shell = ["-c".to_string(), check.check.clone()];
                 let rev = order.head.as_ref().map(|head| head.0.clone());
                 let (cwd, check) = self.ready_slot(key, order, check, rev.as_deref())?;
-                let mut command = self.check_command_for(key, &dir, &cwd, &shell, &check)?;
+                let mut command = self.whole_check_command(key, &dir, &cwd, None, &check)?;
                 self.tools_env(&mut command, &dir, &[]);
                 command
             }
@@ -325,21 +354,35 @@ impl LiveJobRunner {
     /// Stop a job and, for a check, its base run and the base checkout.
     pub(super) fn stop_job_and_base(&self, key: &str) -> Result<(), PortError> {
         self.stop_run(key)?;
-        if self.kind(key)? == JobKind::Check {
-            // A check's base run goes with it. Claimed before any checkout is
-            // made, so a start that comes later finds it stopped.
-            let base = base_key(key);
-            self.write_base_inputs(&base)?;
-            self.stop_run(&base)?;
-            self.await_base_start(&base);
-            self.drop_base(key, &base)?;
-            // So does its rerun, claimed the same way.
-            let rerun = rerun_key(key);
-            self.write_base_inputs(&rerun)?;
-            self.stop_run(&rerun)?;
-            // A start of it on another thread may be readying the slot's
-            // checkout: the slot is not freed until that has ended.
-            self.await_base_start(&rerun);
+        // The dir went while it was stopped, or under the read of its kind:
+        // nothing is left to stop.
+        if self.kind_if_present(key)? != Some(JobKind::Check) {
+            return Ok(());
+        }
+        // A check's base run goes with it. Claimed before any checkout is
+        // made, so a start that comes later finds it stopped.
+        let base = base_key(key);
+        self.write_base_inputs(&base)?;
+        self.stop_run(&base)?;
+        self.await_base_start(&base);
+        self.drop_base(key, &base)?;
+        // So does its rerun, claimed the same way.
+        let rerun = rerun_key(key);
+        self.write_base_inputs(&rerun)?;
+        self.stop_run(&rerun)?;
+        // A start of it on another thread may be readying the slot's
+        // checkout: the slot is not freed until that has ended.
+        self.await_base_start(&rerun);
+        // A split check's test job goes too, claimed the same way, and the
+        // archive its build left with it.
+        if self.builds_alone(key) {
+            let test = super::super::split::test_key(key);
+            if !self.dir(&test).exists() {
+                self.write_base_inputs(&test)?;
+            }
+            self.stop_job_and_base(&test)?;
+            self.forget_token(&test);
+            self.drop_archive(key);
         }
         Ok(())
     }
@@ -444,6 +487,10 @@ impl LiveJobRunner {
         key: &str,
         timeout: Duration,
     ) -> Result<Option<JobState>, PortError> {
+        // Once a split check's test job started, the check's end is its.
+        if let Some(test) = self.started_test(key) {
+            return self.wait_check(&test, timeout);
+        }
         let begun = Instant::now();
         let Some(ended) = self.supervised(key, timeout)? else {
             return Ok(None);
@@ -452,7 +499,9 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Succeeded));
         }
         let end = CheckEnd::of(&ended);
-        let failed = if end == CheckEnd::Failed {
+        // A split check's build that fails is the check's failure: it is
+        // not rerun, and takes no test slot (ci-throughput.md section 5).
+        let failed = if end == CheckEnd::Failed && !self.builds_alone(key) {
             let rerun = rerun_key(key);
             if !self.dir(&rerun).join("lock").exists() {
                 self.start_rerun(key, &rerun)?;
@@ -461,11 +510,14 @@ impl LiveJobRunner {
             let Some(again) = self.supervised(&rerun, left)? else {
                 return Ok(None);
             };
-            if check_state(&again) == JobState::Succeeded {
+            // A rerun that passed without running a failed test (a
+            // `check_tests` that matches none of them) leaves it failed.
+            let failed = self.after_rerun(key)?.0;
+            if check_state(&again) == JobState::Succeeded && failed.is_empty() {
                 self.stop_base(key)?;
                 return Ok(Some(JobState::Succeeded));
             }
-            self.after_rerun(key)?.0
+            failed
         } else {
             let (failed, running) = self.check_named(key)?;
             failed.into_iter().chain(running).collect()

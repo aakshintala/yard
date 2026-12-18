@@ -6,6 +6,7 @@
   "from": "owner",
   "to": "surveyor",
   "ticket": null,
+  "ticket_repo": null,
   "label": "identities",
   "keep_list": false,
   "title": "Sign-in page wording",
@@ -15,10 +16,9 @@
   "last": "",
   "closed_at": 1795977600000,
   "closed_by": "owner",
-  "muted": false,
   "work": "identities",
   "headline": null,
-  "members": [
+  "subscribers": [
     "owner",
     "design"
   ],
@@ -40,10 +40,11 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "The sign-in page reads like a legal notice.",
       "tags": [],
-      "cc": [],
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -66,8 +67,9 @@
       "card_answer": null,
       "headline": "Rewritten in plain words: one line on what a passkey is.",
       "tags": [],
-      "cc": [],
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -88,10 +90,11 @@
       "card": null,
       "card_text": null,
       "card_answer": null,
-      "headline": null,
+      "headline": "",
       "tags": [],
-      "cc": [],
+      "thread": null,
       "reply_to": null,
+      "repo": null,
       "quote": null,
       "question": null,
       "answered": null,
@@ -118,6 +121,7 @@
       "title": "Sign-in page, second pass"
     }
   ],
+  "refs": [],
   "reading": [],
   "root_text": "The sign-in page reads like a legal notice.",
   "root_more": false,
@@ -127,5 +131,6 @@
   ],
   "unread": false,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

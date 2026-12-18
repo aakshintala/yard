@@ -28,6 +28,8 @@ pub struct Settings {
     /// `GET /api/push`'s `app_off`: why push to the app is off, as `yardd` words it. `None`
     /// while it is on, or when the read failed.
     pub app_off: Option<String>,
+    /// The console's address, as kept, shown at the foot.
+    pub origin: String,
 }
 
 /// A screen's head: Back when a screen is under it, then its title.
@@ -35,11 +37,7 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(super::back)
-                .build(k)
-                .key("back"),
+            super::icons::back(k),
         );
     }
     bar.child(
@@ -55,15 +53,23 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
 /// the left column from 900, and from the Mac's menu.
 pub fn open(st: &mut State) {
-    super::open_place(st, Screen::Settings(Settings { read: None, app_off: None }));
+    let origin = st.kept().unwrap_or_default();
+    let settings = Settings { read: None, app_off: None, origin };
+    super::open_place(st, Screen::Settings(settings));
     load(st);
 }
 
-/// The Mac's "Settings…" on Command-comma. An open thread is closed: kept above Settings it
-/// would cover the main column in a window of 900 to 1100 points and be the only screen below
-/// 900.
+/// The Mac's "Settings…" on Command-comma. From 900 points an open thread is kept, not drawn
+/// while Settings shows, and back when another place is picked (console-api.md, Moving
+/// about), as System keeps it. Below 900 it would be the only screen, so it is closed.
 pub fn open_from_menu(st: &mut State, _: &mut Tx) {
-    if !matches!(st.top(), Screen::Settings(_)) {
+    let place = st.open().filter(|s| !super::thread(s)).last();
+    if matches!(place, Some(Screen::Settings(_))) {
+        return;
+    }
+    if st.width.get() >= super::WIDE {
+        open(st);
+    } else {
         super::bar::leave(st, open);
     }
 }
@@ -261,8 +267,13 @@ pub(super) fn note(words: impl Into<String>, k: &Kit) -> El {
         .py(8.0)
 }
 
-/// A row that opens its screen: its label, what it holds now, and "›".
+/// A row that opens its screen: its label, what it holds now, and a chevron pointing right.
 pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, k: &Kit) -> El {
+    line_inked(key, label, detail, red, false, k)
+}
+
+/// A row as `line` draws it, its detail drawn as bad when `bad`.
+fn line_inked(key: String, label: &str, detail: Option<String>, red: bool, bad: bool, k: &Kit) -> El {
     let mut out = row()
         .key(key)
         .w_full()
@@ -281,9 +292,9 @@ pub(super) fn line(key: String, label: &str, detail: Option<String>, red: bool, 
                 .fit(k),
         );
     if let Some(d) = detail {
-        out = out.child(text(d).font(k.ty.small).color(k.c.text_muted));
+        out = out.child(text(d).font(k.ty.small).color(if bad { k.c.danger.fg } else { k.c.text_muted }));
     }
-    out.child(text("›").font(k.ty.ui).color(k.c.text_faint).a11y_hidden())
+    out.child(super::icons::mark(&super::icons::OPENS, super::icons::GLYPH, k.c.text_faint))
 }
 
 fn devices(system: Option<&System>, k: &Kit) -> El {
@@ -317,7 +328,7 @@ fn running(read: Option<&Read>, k: &Kit) -> El {
         return out.child(note("Could not read the settings", k));
     };
     let count = |kind: Kind| {
-        let n = s.operating.iter().filter(|o| section::holds(kind, &o.key)).count();
+        let n = section::rows(s, kind).count();
         format!("{n} settings")
     };
     let files = s
@@ -353,16 +364,19 @@ fn record(system: Option<&System>, k: &Kit) -> El {
         0 => "None in 30 days".to_owned(),
         n => n.to_string(),
     };
-    let backup = match s.backup.as_ref().and_then(|b| b.last_at) {
+    let last = match s.backup.as_ref().and_then(|b| b.last_at) {
         Some(at) => format!("Last {}", super::when(at)),
         None => "None yet".to_owned(),
     };
+    // A failed nightly push shows on the row, drawn as bad, without opening it.
+    let failed = s.backup.as_ref().is_some_and(|b| b.nightly_ok == Some(false));
+    let backup = if failed { format!("{last} · nightly push failed") } else { last };
     out.child(
         line("settings-answers".into(), "Answers recorded for you", Some(answers), false, k)
             .on_press(open_section(Kind::Answers)),
     )
     .child(
-        line("settings-backups".into(), "Backups", Some(backup), false, k)
+        line_inked("settings-backups".into(), "Backups", Some(backup), false, failed, k)
             .on_press(open_section(Kind::Backups)),
     )
 }
@@ -385,8 +399,9 @@ fn stopping(k: &Kit) -> El {
         )
 }
 
-/// The foot: the app's version, which opens About, beside `yardd`'s, and "Change address".
-fn foot(system: Option<&System>, device: &Device, k: &Kit) -> El {
+/// The foot: the app's version, which opens About, beside `yardd`'s and the console's address,
+/// and "Change address" (console-api.md, Settings' foot).
+fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
     let yardd = system
         .and_then(|s| s.version.as_deref())
         .map_or("yardd: not read".to_owned(), |v| format!("yardd {v}"));
@@ -415,6 +430,14 @@ fn foot(system: Option<&System>, device: &Device, k: &Kit) -> El {
                         .color(k.c.text_muted)
                         .key("settings-yardd"),
                 )
+                .child(
+                    text(origin.to_owned())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .min_w(0.0)
+                        .fit(k)
+                        .key("settings-origin"),
+                )
                 .child(el().grow(1.0))
                 .child(
                     Button::new("Change address")
@@ -430,6 +453,16 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
     let seen = col()
         .w_full()
         .child(heading("What you see", k))
+        .child(
+            line(
+                "settings-text-size".into(),
+                "Text size",
+                Some(super::text_size::percent(device.text_size)),
+                false,
+                k,
+            )
+            .on_press(super::text_size::open),
+        )
         .child(
             line("settings-notifications".into(), "Notifications", None, false, k)
                 .on_press(open_notifications(p.read.is_some(), p.app_off.clone())),
@@ -469,11 +502,11 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         )
-        .child(foot(system, device, k))
+        .child(foot(system, &p.origin, device, k))
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::sync::Arc;
 
     use rune::prefs::Prefs;
@@ -484,7 +517,8 @@ mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, MAC, PHONE, compare, has, home_settled, kept, press, read, runtime, settings_open,
+        KEPT, MAC, PHONE, compare, has, home_settled, kept, press, read, rect, runtime,
+        settings_open,
         texts, until,
     };
 
@@ -495,13 +529,13 @@ mod tests {
         rt
     }
 
-    fn click(rt: &mut Runtime<State>, key: &str) {
+    pub(crate) fn click(rt: &mut Runtime<State>, key: &str) {
         rt.click(key);
         rt.frame(1.0 / 60.0);
     }
 
     /// Scrolls the list of Settings until the row `key` is in view.
-    fn reach(rt: &mut Runtime<State>, key: &str) {
+    pub(crate) fn reach(rt: &mut Runtime<State>, key: &str) {
         for _ in 0..8 {
             let rect = |k: &str| rt.elements().into_iter().find(|e| e.key.as_deref() == Some(k)).map(|e| e.rect);
             let (Some(list), Some(at)) = (rect("settings-list"), rect(key)) else {
@@ -519,14 +553,14 @@ mod tests {
     }
 
     /// Settings on the iPhone, read.
-    fn settings(fake: &Arc<Fake>) -> Runtime<State> {
+    pub(crate) fn settings(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = home(fake, PHONE);
         settings_open(&mut rt);
         rt
     }
 
     /// Types `words` into the field `key` in place of what it holds.
-    fn fill(rt: &mut Runtime<State>, key: &str, words: &str) {
+    pub(crate) fn fill(rt: &mut Runtime<State>, key: &str, words: &str) {
         click(rt, key);
         press(rt, Key::End);
         for _ in 0..80 {
@@ -538,7 +572,7 @@ mod tests {
     }
 
     /// The writes sent, as `(url, body)`.
-    fn sent(fake: &Fake) -> Vec<(String, Value)> {
+    pub(crate) fn sent(fake: &Fake) -> Vec<(String, Value)> {
         fake.written()
             .into_iter()
             .map(|(m, url, body)| {
@@ -549,14 +583,14 @@ mod tests {
     }
 
     /// Every write is done and the read after it has landed.
-    fn settled(rt: &mut Runtime<State>) {
+    pub(crate) fn settled(rt: &mut Runtime<State>) {
         until(rt, |st| {
             st.settings_landed == st.settings_read
                 && st.screens.iter().all(|(_, s)| match s {
                 Screen::Setting(s) => !s.busy,
                 Screen::Passkey(p) => !p.busy,
                 Screen::Act(a) => !a.busy && !a.reading,
-                Screen::Section(s) => !s.busy,
+                Screen::Section(s) => !s.cards.sending(),
                 _ => true,
             })
         });
@@ -581,12 +615,17 @@ mod tests {
             "Stopping things",
             "Yard 7.8.9",
             "yardd 0.1.0",
+            "https://yard.example.ts.net",
             "Change address",
         ] {
             assert!(shown.contains(&words.to_owned()), "{words} in {shown:?}");
         }
+        // The console's address sits beside the versions at the foot.
+        let (yardd, origin) = (rect(&rt, "settings-yardd"), rect(&rt, "settings-origin"));
+        assert!(origin[1] < yardd[1] + yardd[3] + 8.0, "{yardd:?} {origin:?}");
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
+            ("settings-text-size", "text-size"),
             ("settings-notifications", "stub"),
             ("settings-hidden", "hidden"),
             ("settings-picture", "picture"),
@@ -724,7 +763,7 @@ mod tests {
         let shown = texts(&rt);
         assert!(shown.contains(&"60 to 86400".to_owned()), "the bound beside a number: {shown:?}");
         compare(&mut rt, "setting-phone");
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         click(&mut rt, "setting-set");
         settled(&mut rt);
@@ -735,7 +774,7 @@ mod tests {
         assert_eq!(
             sent(&fake),
             [
-                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"})),
+                (url.clone(), json!({"key": "jobs.job_timeout_secs", "value": 90, "why": "calmer"})),
                 (url, json!({"key": "jobs.job_timeout_secs", "clear": true, "why": "back to normal"})),
             ]
         );
@@ -765,20 +804,6 @@ mod tests {
         assert!(has(&rt, "setting-refused"));
         assert!(texts(&rt).contains(&"jobs.job_timeout_secs must be 60 to 86400".to_owned()));
         compare(&mut rt, "setting-refused-phone");
-    }
-
-    #[test]
-    fn a_setting_that_is_not_a_number_shows_no_bound() {
-        let fake = Arc::new(Fake::console());
-        let mut rt = settings(&fake);
-        click(&mut rt, "settings-models");
-        click(&mut rt, "setting-models.fix");
-        assert!(!has(&rt, "setting-bound"));
-        let held = read(&mut rt, |st| match st.top() {
-            Screen::Setting(s) => s.value.text.clone(),
-            _ => String::new(),
-        });
-        assert_eq!(held, r#"["fiber/codex/gpt-6.1-terra","claude-sonnet-5-5"]"#);
     }
 
     /// Opens Stop a lane and waits for the tickets it offers.
@@ -938,22 +963,30 @@ mod tests {
     #[test]
     fn not_what_i_said_asks_before_it_takes_an_answer_back() {
         let fake = Arc::new(Fake::console());
-        fake.answer_writes(200, r#"{"ok":true,"text":"It no longer counts","reparked":null}"#);
+        // After the write the console reports the answer taken back.
+        let mut after: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        after["recorded_answers"][0]["state"] = json!("retracted");
+        fake.after_write("POST /api/decisions/D-131-1/retract", "/api/system", after.to_string());
         let mut rt = settings(&fake);
         reach(&mut rt, "settings-answers");
         click(&mut rt, "settings-answers");
-        assert!(!has(&rt, "retract-D-P412-1"), "a retracted answer has no button");
-        click(&mut rt, "retract-D-131-1");
+        settled(&mut rt);
+        assert!(!has(&rt, "confirm-D-P412-1-no"), "a retracted answer has no button");
+        click(&mut rt, "confirm-D-131-1-no");
         assert!(fake.written().is_empty(), "the first press only asks");
-        assert!(has(&rt, "retract-ask-D-131-1"));
+        assert!(has(&rt, "confirm-send-D-131-1"));
         compare(&mut rt, "section-answers-confirm-phone");
-        click(&mut rt, "retract-cancel-D-131-1");
-        assert!(!has(&rt, "retract-ask-D-131-1") && fake.written().is_empty());
-        click(&mut rt, "retract-D-131-1");
-        click(&mut rt, "retract-confirm-D-131-1");
+        click(&mut rt, "confirm-cancel-D-131-1");
+        assert!(!has(&rt, "confirm-send-D-131-1") && fake.written().is_empty());
+        click(&mut rt, "confirm-D-131-1-no");
+        click(&mut rt, "confirm-send-D-131-1");
         settled(&mut rt);
         assert_eq!(sent(&fake), [(format!("{KEPT}/api/decisions/D-131-1/retract"), json!({}))]);
-        assert!(texts(&rt).contains(&"It no longer counts".to_owned()));
+        // The outcome: the read after the write draws the card with its "Not what I said" tag
+        // and no button, no second press and no error.
+        assert!(!has(&rt, "confirm-send-D-131-1") && !has(&rt, "confirm-error"));
+        assert!(!has(&rt, "confirm-D-131-1-no"), "a retracted answer has no button");
+        assert!(texts(&rt).contains(&"Not what I said".to_owned()), "{:?}", texts(&rt));
     }
 
     #[test]
@@ -996,6 +1029,47 @@ mod tests {
         }
     }
 
+    /// The ink of the first text showing `words`.
+    fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
+        rt.elements()
+            .into_iter()
+            .find(|e| e.text.as_deref() == Some(words))
+            .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))
+            .text_color
+            .expect("text has an ink")
+    }
+
+    #[test]
+    fn a_failed_nightly_push_is_drawn_as_bad_on_the_row_and_its_screen() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", crate::fixtures::system::TROUBLE);
+        let read: Value = serde_json::from_str(crate::fixtures::system::TROUBLE).unwrap();
+        let (last, at) = (read["backup"]["last_at"].as_i64().unwrap(), read["backup"]["nightly_at"].as_i64().unwrap());
+        let mut rt = settings(&fake);
+        // "Stop a lane" is drawn in the bad colour.
+        reach(&mut rt, "settings-stop-lane");
+        let bad = ink_of(&rt, "Stop a lane");
+        reach(&mut rt, "settings-backups");
+        let row = format!("Last {} · nightly push failed", super::super::when(last));
+        assert_eq!(ink_of(&rt, &row), bad, "the row's failed push is bad");
+        click(&mut rt, "settings-backups");
+        let push = format!("Nightly push failed, last worked {}", super::super::when(at));
+        assert_eq!(ink_of(&rt, &push), bad, "the screen's push line is bad");
+        assert_ne!(ink_of(&rt, "Copies go to second disk"), bad);
+    }
+
+    #[test]
+    fn a_nightly_push_that_worked_is_not_drawn_as_bad() {
+        let fake = Arc::new(Fake::console());
+        let read: Value = serde_json::from_str(crate::fixtures::system::SYSTEM).unwrap();
+        let at = read["backup"]["nightly_at"].as_i64().unwrap();
+        let mut rt = settings(&fake);
+        reach(&mut rt, "settings-backups");
+        click(&mut rt, "settings-backups");
+        let push = format!("Nightly push {}", super::super::when(at));
+        assert_eq!(ink_of(&rt, &push), ink_of(&rt, "Copies go to second disk"));
+    }
+
     #[test]
     fn a_passkey_screen_draws_its_name_rename_and_remove() {
         let fake = Arc::new(Fake::console());
@@ -1008,7 +1082,7 @@ mod tests {
     }
 
     /// The settings read with `key` given `set_by` and `value`.
-    fn with(key: &str, value: Value, set_by: Value) -> String {
+    pub(crate) fn with(key: &str, value: Value, set_by: Value) -> String {
         let mut read: Value = serde_json::from_str(crate::fixtures::settings::SETTINGS).unwrap();
         let op = read["operating"]
             .as_array_mut()
@@ -1029,14 +1103,14 @@ mod tests {
         // A setting nobody has set has no "Use the default".
         click(&mut rt, "setting-waits.ci_minutes");
         assert!(!has(&rt, "setting-clear"));
-        fake.after_write("/api/settings", with("waits.ci_minutes", json!(45), json!("owner")));
+        fake.after_write("POST /api/settings", "/api/settings", with("waits.ci_minutes", json!(45), json!("owner")));
         fill(&mut rt, "setting-value", "45");
         fill(&mut rt, "setting-why", "long builds");
         click(&mut rt, "setting-set");
         settled(&mut rt);
         assert!(has(&rt, "setting-clear"), "it is set now, so it can go back to the default");
         // Clearing it: the editor shows the file's value again and the button goes.
-        fake.after_write("/api/settings", with("waits.ci_minutes", json!(30), Value::Null));
+        fake.after_write("POST /api/settings", "/api/settings", with("waits.ci_minutes", json!(30), Value::Null));
         fill(&mut rt, "setting-why", "back to normal");
         click(&mut rt, "setting-clear");
         settled(&mut rt);
@@ -1050,7 +1124,7 @@ mod tests {
         click(&mut rt, "back");
         click(&mut rt, "setting-jobs.job_timeout_secs");
         assert!(has(&rt, "setting-clear"));
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
+        fake.after_write("POST /api/settings", "/api/settings", with("jobs.job_timeout_secs", json!(3600), Value::Null));
         fill(&mut rt, "setting-why", "done with it");
         click(&mut rt, "setting-clear");
         settled(&mut rt);
@@ -1066,11 +1140,11 @@ mod tests {
     fn the_editor_keeps_what_the_owner_typed_after_the_write() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
-        // The console reads 4 once the write is stored; that read is held until the owner has
+        // The console reads 90 once the write is stored; that read is held until the owner has
         // typed again.
-        fake.after_write("/api/settings", with("jobs.job_timeout_secs", json!(4), json!("owner")));
+        fake.after_write("POST /api/settings", "/api/settings", with("jobs.job_timeout_secs", json!(90), json!("owner")));
         fake.hold_reads("/api/settings");
         click(&mut rt, "setting-set");
         until(&mut rt, |st| matches!(st.top(), Screen::Setting(s) if !s.busy));
@@ -1085,7 +1159,7 @@ mod tests {
             Screen::Setting(s) => (s.value.text.clone(), s.op.value.clone()),
             _ => unreachable!("still on the setting"),
         });
-        assert_eq!(held, ("9".to_owned(), json!(4)), "the read landed and left the typed value");
+        assert_eq!(held, ("9".to_owned(), json!(90)), "the read landed and left the typed value");
     }
 
     #[test]
@@ -1111,7 +1185,7 @@ mod tests {
     fn a_write_that_ends_after_back_does_not_land_on_the_screen_opened_next() {
         let fake = Arc::new(Fake::console());
         let mut rt = pass_errors(&fake);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         fake.hold_writes();
         click(&mut rt, "setting-set");
@@ -1184,13 +1258,18 @@ mod tests {
         click(&mut rt, "channel-general");
         assert!(has(&rt, "channel"));
         assert_eq!(bar(&rt), [true; 5], "a channel");
-        // Inbox and Tickets leave the thread for the stub that stands for each.
-        for (tab, name) in [("bar-inbox", "Inbox"), ("bar-tickets", "Tickets")] {
+        // Inbox leaves the thread for Inbox, Tickets for its list.
+        for tab in ["bar-inbox", "bar-tickets"] {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             assert_eq!(bar(&rt), [true; 5], "a thread");
             click(&mut rt, tab);
-            assert!(matches!(rt.state.top(), Screen::Stub(s) if s.name == name), "{tab}");
+            let opened = match rt.state.top() {
+                Screen::Needs(_) => tab == "bar-inbox",
+                Screen::Tickets(_) => tab == "bar-tickets",
+                _ => false,
+            };
+            assert!(opened, "{tab}");
             assert_eq!(read(&mut rt, State::depth), 2, "{tab}");
         }
         // The address field has none: there is no console yet to go to.
@@ -1264,7 +1343,7 @@ mod tests {
         let (fake, passkey) = signed_out();
         let mut rt = pass_errors(&fake);
         with_passkey(&mut rt, &passkey);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         click(&mut rt, "setting-set");
         sheet_open(&mut rt);
@@ -1274,7 +1353,7 @@ mod tests {
         settled(&mut rt);
         let write = (
             format!("{KEPT}/api/settings"),
-            json!({"key": "jobs.job_timeout_secs", "value": 4, "why": "calmer"}),
+            json!({"key": "jobs.job_timeout_secs", "value": 90, "why": "calmer"}),
         );
         assert_eq!(
             api_writes(&fake),
@@ -1320,8 +1399,9 @@ mod tests {
         click(&mut rt, "back");
         reach(&mut rt, "settings-answers");
         click(&mut rt, "settings-answers");
-        click(&mut rt, "retract-D-131-1");
-        click(&mut rt, "retract-confirm-D-131-1");
+        settled(&mut rt);
+        click(&mut rt, "confirm-D-131-1-no");
+        click(&mut rt, "confirm-send-D-131-1");
         sheet_open(&mut rt);
     }
 
@@ -1330,7 +1410,7 @@ mod tests {
         let (fake, passkey) = signed_out();
         let mut rt = pass_errors(&fake);
         with_passkey(&mut rt, &passkey);
-        fill(&mut rt, "setting-value", "4");
+        fill(&mut rt, "setting-value", "90");
         fill(&mut rt, "setting-why", "calmer");
         click(&mut rt, "setting-set");
         sheet_open(&mut rt);
@@ -1369,8 +1449,38 @@ mod tests {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             rt.update(open_from_menu);
-            until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
+            until(&mut rt, |st| {
+                st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some()))
+            });
             assert!(has(&rt, "settings") && !has(&rt, "thread"), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn on_the_mac_settings_keeps_the_open_thread_and_another_place_brings_it_back() {
+        let fake = Arc::new(Fake::console());
+        // From the menu and from the left column's foot alike.
+        for how in ["menu", "side-settings"] {
+            let mut rt = home(&fake, MAC);
+            rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+            until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.idle()));
+            assert!(has(&rt, "rail"));
+            if how == "menu" {
+                rt.update(open_from_menu);
+            } else {
+                click(&mut rt, how);
+            }
+            until(&mut rt, |st| {
+                st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some()))
+            });
+            // Settings fills the main column; the thread is not drawn, but kept.
+            assert!(has(&rt, "settings") && !has(&rt, "rail"), "{how}");
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 10)));
+            // Picking another place on the left draws it again beside that place.
+            rt.update(|st, _| super::super::home::open_needs(st));
+            rt.frame(1.0 / 60.0);
+            assert!(has(&rt, "rail") && !has(&rt, "settings"), "{how}");
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 10)));
         }
     }
 
@@ -1383,9 +1493,9 @@ mod tests {
         let title = crate::ui_tests::rect(&rt, "home-title");
         assert!(gear[0] > PHONE.0 / 2.0 && gear[1] < 60.0, "top right: {gear:?}");
         assert!(gear[0] > title[0], "{gear:?} {title:?}");
-        // The control is the gear glyph, not the word, and the bar holds none.
-        let glyphs = crate::ui_tests::texts(&rt).iter().filter(|t| *t == "⚙").count();
-        assert_eq!(glyphs, 1, "the header's gear alone");
+        // The control is the gear icon, not the word or a ⚙ character.
+        crate::ui::icons::assert_glyph(&rt, "home-settings", "Settings");
+        assert!(!crate::ui_tests::texts(&rt).iter().any(|t| t == "⚙"));
         click(&mut rt, "home-settings");
         until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
         assert!(has(&rt, "settings"));
