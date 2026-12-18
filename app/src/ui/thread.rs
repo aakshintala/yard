@@ -1273,12 +1273,11 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
 
 /// Post `p` of thread `t`, for its actions.
 fn at(t: &Thread, p: &Post) -> post_actions::At {
-    let root = matches!(&t.read, Read::Ready(th) if th.is_root(p.id));
     post_actions::At {
         thread: t.id,
         post: p.id,
         entry: false,
-        root,
+        root: matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
         direct: false,
     }
 }
