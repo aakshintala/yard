@@ -1436,14 +1436,16 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
 
-    // Another place picked on the left keeps the thread in the rail.
+    // Another place picked on the left closes the thread (app.md, On the Mac).
     rt.click("channel-general");
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert!(texts(&rt).contains(&"General".to_owned()));
-    // Another thread takes the rail's place.
+    // Needs you chosen again reopens the thread it kept.
     rt.click("needs-you");
     rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "rail") && has(&rt, "needs"));
+    // Another thread takes the rail's place.
     rt.click("owed-2");
     rt.frame(1.0 / 60.0);
     let threads = read(&mut rt, |st| st.depth());
