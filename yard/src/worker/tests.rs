@@ -571,6 +571,21 @@ impl Lane {
         relayed: bool,
         url: Option<String>,
     ) -> Lane {
+        Lane::open_tests(name, check, split, None, harness, relayed, url)
+    }
+
+    /// [`Lane::open_split`] for a repo whose `check_tests` is `tests`: its
+    /// failed tests run again on the base.
+    #[allow(clippy::too_many_arguments)]
+    fn open_tests(
+        name: &str,
+        check: &str,
+        split: Option<(&str, &str)>,
+        tests: Option<&str>,
+        harness: &str,
+        relayed: bool,
+        url: Option<String>,
+    ) -> Lane {
         let dir = temp_dir(name);
         seed_repo(&dir);
         let claude = dir.join("bin/claude");
@@ -596,6 +611,7 @@ impl Lane {
         config.harness.get_mut("claude").unwrap().program = claude.display().to_string();
         let repo = config.repos.get_mut("example/widgets").unwrap();
         repo.check = check.to_string();
+        repo.check_tests = tests.map(str::to_string);
         if let Some((build, test)) = split {
             repo.check_build = Some(build.to_string());
             repo.check_test = Some(test.to_string());
