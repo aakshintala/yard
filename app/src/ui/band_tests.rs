@@ -493,3 +493,26 @@ fn the_mac_image_screen_keeps_its_close_control_clear_of_the_window_controls() {
         }
     }
 }
+
+/// The sheet's read lands off the UI thread (t-1029): thirty frames take no real time, so while
+/// the read is held they leave the sheet loading, and only waiting on its read, as `every_screen`
+/// does, gets the layout the band checks are made on.
+#[test]
+fn a_sheet_whose_read_is_late_is_still_loading_after_the_settling_frames() {
+    let fake = Arc::new(Fake::console());
+    let mut rt =
+        crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), PHONE);
+    rt.update(|st, _| crate::ui::home::refresh(st));
+    until(&mut rt, crate::ui_tests::home_settled);
+    fake.hold_reads("/api/roles/surveyor");
+    rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(
+        !crate::ui_tests::read(&mut rt, crate::ui::sheet::settled),
+        "the held read has not landed after 30 frames"
+    );
+    fake.release_reads();
+    until(&mut rt, crate::ui::sheet::settled);
+}
