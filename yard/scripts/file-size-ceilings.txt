@@ -2495,7 +2495,10 @@
 # t-697: the last merge of main with t-697's tests
 # t-788: grew 2153 -> 2165 lines
 # t-1019: grew 2165 -> 2172 lines
-2172 app/src/ui_tests.rs
+# t-1040: grew 2172 -> 2196 lines
+# t-1040: grew 2196 -> 2250 lines
+# t-1040: grew 2250 -> 2260 lines
+2260 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
@@ -2532,7 +2535,7 @@
 # t-1024: the worker runs the base_holds git call
 # t-1032: grew 2015 -> 2081 lines
 # t-1032: grew 2081 -> 2096 lines
-2096 yard/src/worker/runner.rs
+2092 yard/src/worker/runner.rs
 2015 yard/src/worker/runner.rs
 # t-1016: the merge of main brought settings.rs to 1514 lines; the card's header, rule and follow wrapper grow it to 1527
 1527 app/src/ui/settings.rs
