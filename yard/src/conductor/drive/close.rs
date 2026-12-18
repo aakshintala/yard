@@ -386,39 +386,49 @@ impl Conductor<'_> {
             .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
-        let seen = match retried.first() {
+        // The retry that spent the shared budget (`no_result`, `cut` or
+        // `no_verdict`), not an unrelated startup retry before it.
+        let rule = retried
+            .iter()
+            .find(|rule| unfinished(rule))
+            .or(retried.first());
+        let both = |rule: &str| {
+            let first =
+                first(rule).map_or_else(|| "not recorded".to_string(), |job| job.0.to_string());
+            format!(
+                "(job {first}), retried once ({rule}), and the retry (job {})",
+                job.0
+            )
+        };
+        let seen = match rule {
             Some(rule) if rule == CUT => format!(
                 "the {kind} job was cut short with no end recorded (a restart, a kill or \
-                 a lost worker), retried once ({CUT}) with the same input, and the retry \
-                 {}",
+                 a lost worker) {} {}",
+                both(CUT),
                 if cut {
                     "was cut short too"
                 } else {
                     "failed too"
                 }
             ),
-            Some(rule) if rule == NO_VERDICT => {
-                let first = first(NO_VERDICT)
-                    .map_or_else(|| "not recorded".to_string(), |job| job.0.to_string());
-                format!(
-                    "the {kind} job failed with no verdict (job {first}), retried once \
-                     ({NO_VERDICT}) on the same commit, and the retry (job {}) {}",
-                    job.0,
-                    if cut {
-                        "was cut short with no end recorded"
-                    } else {
-                        "failed too"
-                    }
-                )
-            }
+            Some(rule) if rule == NO_VERDICT => format!(
+                "the {kind} job failed with no verdict {} {}",
+                both(NO_VERDICT),
+                if cut {
+                    "was cut short with no end recorded"
+                } else {
+                    "failed too"
+                }
+            ),
             Some(rule) if rule == NO_RESULT && cut => format!(
-                "the {kind} job ended its turn with no result recorded, retried once \
-                 ({NO_RESULT}) with the same input, and the retry was cut short with no \
-                 end recorded (a restart, a kill or a lost worker)"
+                "the {kind} job ended its turn with no result recorded {} was cut short \
+                 with no end recorded (a restart, a kill or a lost worker)",
+                both(NO_RESULT)
             ),
             Some(rule) if rule == NO_RESULT => format!(
-                "the {kind} job ended its turn twice with no result recorded: \
-                 retried once ({NO_RESULT})"
+                "the {kind} job ended its turn with no result recorded {} ended its turn \
+                 with no result too",
+                both(NO_RESULT)
             ),
             Some(rule) => format!(
                 "the {kind} job failed, retried once after its first run never reached a \
