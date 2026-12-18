@@ -338,3 +338,78 @@ fn pinning_and_unpinning_are_idempotent_and_removing_takes_the_row() {
         assert_eq!(code(result.unwrap_err()), "missing");
     }
 }
+
+fn handle(db: &std::path::Path, clock: &Arc<FakeClock>) -> Store {
+    Store::open(db, clock.clone()).unwrap()
+}
+
+/// Six connections put one URL at once: one wins and the rest are told
+/// `duplicate`, never a database error.
+#[test]
+fn a_racing_put_of_one_url_has_one_winner_and_the_rest_duplicate() {
+    let world = world("race-put");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    for round in 0..10 {
+        let url = format!("https://example.com/{round}");
+        let barrier = std::sync::Barrier::new(6);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let store = handle(&db, &clock);
+                        barrier.wait();
+                        store.put_on_shelf(None, &link(&url, "X"), "owner")
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        });
+        let won = results.iter().filter(|result| result.is_ok()).count();
+        assert_eq!(won, 1, "round {round}: {results:?}");
+        for error in results.into_iter().filter_map(Result::err) {
+            assert_eq!(code(error), "duplicate", "round {round}");
+        }
+    }
+}
+
+/// Six connections pin one item at once: every answer, and the row, carry
+/// the one first pin.
+#[test]
+fn racing_pins_keep_the_one_first_pin() {
+    let world = world("race-pin");
+    let (db, clock) = (world.dir.join("yard.db"), world.clock.clone());
+    for round in 0..10 {
+        let id = world
+            .store
+            .put_on_shelf(
+                None,
+                &link(&format!("https://example.com/{round}"), "X"),
+                "owner",
+            )
+            .unwrap()
+            .id;
+        let barrier = std::sync::Barrier::new(6);
+        let items: Vec<_> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..6)
+                .map(|n| {
+                    let (barrier, db, clock) = (&barrier, &db, &clock);
+                    scope.spawn(move || {
+                        let store = handle(&db, &clock);
+                        barrier.wait();
+                        store.pin_shelf_item(id, true, &format!("role{n}")).unwrap()
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).collect()
+        });
+        let row = world.store.shelf_item(id).unwrap();
+        for item in &items {
+            assert_eq!(
+                (&item.pinned_by, item.pinned_at),
+                (&row.pinned_by, row.pinned_at),
+                "round {round}"
+            );
+        }
+        world.store.remove_shelf_item(id).unwrap();
+    }
+}
