@@ -107,6 +107,8 @@ pub struct Fake {
     writes_held: (Mutex<bool>, Condvar),
     /// While set, a read of this path is recorded but its answer is held back.
     reads_held: (Mutex<Option<String>>, Condvar),
+    /// A read whose path starts with this is answered with the status.
+    failing: Mutex<Option<(String, u16)>>,
     /// Every upload: its URL, its `X-Yard-File-Name` and its bytes.
     uploads: Mutex<Vec<(String, String, Vec<u8>)>>,
     /// The answer to every upload, or `None` to store each under the next id.
@@ -145,6 +147,7 @@ impl Fake {
             session: Mutex::default(),
             writes_held: (Mutex::new(false), Condvar::new()),
             reads_held: (Mutex::new(None), Condvar::new()),
+            failing: Mutex::new(None),
             uploads: Mutex::default(),
             upload_answer: Mutex::default(),
             held: (Mutex::new(false), Condvar::new()),
@@ -285,6 +288,11 @@ impl Fake {
     }
 
     /// Holds back the answer to every read of `path`, once it is recorded, until `release_reads`.
+    /// From now on answer a read of a path that starts with `prefix` with `status`; `None` stops.
+    pub fn fail_reads(&self, prefix: &str, status: Option<u16>) {
+        *self.failing.lock().unwrap() = status.map(|s| (prefix.to_owned(), s));
+    }
+
     pub fn hold_reads(&self, path: &str) {
         *self.reads_held.0.lock().unwrap() = Some(path.to_owned());
     }
@@ -420,6 +428,14 @@ impl Fake {
             held = self.reads_held.1.wait(held).unwrap();
         }
         drop(held);
+        if let Some((prefix, status)) = &*self.failing.lock().unwrap()
+            && path.starts_with(prefix.as_str())
+        {
+            return Ok(Answer {
+                status: *status,
+                body: "{\"error\":\"boom\"}".into(),
+            });
+        }
         if let (Mode::Console, Some(body)) = (
             &*self.mode.lock().unwrap(),
             self.bodies.lock().unwrap().get(&path),

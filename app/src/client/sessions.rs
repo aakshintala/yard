@@ -154,13 +154,20 @@ impl Hit {
         // A pair that holds another is the text's own brackets around the found words.
         let all: Vec<(usize, usize)> = pairs.iter().map(|(o, c)| (*o, *c)).collect();
         pairs.retain(|o, c| !all.iter().any(|(o2, c2)| o < o2 && c2 < c));
+        // The last query word matches by its start, the others whole.
         let found = |o: usize, c: usize| {
             let held: String = chars[o + 1..c].iter().collect::<String>().to_lowercase();
             held.split(|ch: char| !ch.is_alphanumeric()).any(|t| {
                 !t.is_empty()
-                    && query
-                        .iter()
-                        .any(|w| !w.is_empty() && t.starts_with(&w.to_lowercase()))
+                    && query.iter().enumerate().any(|(i, w)| {
+                        let w = w.to_lowercase();
+                        !w.is_empty()
+                            && if i + 1 == query.len() {
+                                t.starts_with(&w)
+                            } else {
+                                t == w
+                            }
+                    })
             })
         };
         if pairs.iter().any(|(o, c)| found(*o, *c)) {
@@ -240,6 +247,9 @@ mod tests {
         );
         let (text, words) = hit("a ] b [x[y]").marked(&["y"]);
         assert_eq!((text.as_str(), words.len()), ("a ] b [xy", 1));
+        let (text, words) = hit("[parserized] [parser] [fix]").marked(&["parser", "fix"]);
+        assert_eq!(text, "[parserized] parser fix");
+        assert_eq!(words.len(), 2);
         let (text, words) = hit("see [0] and [parser] here").marked(&["parser"]);
         assert_eq!(text, "see [0] and parser here");
         assert_eq!(

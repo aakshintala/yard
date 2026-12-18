@@ -14,6 +14,7 @@ use serde_json::Value;
 use super::settings::note;
 use super::{Device, Screen, State, home};
 use crate::client::search::{self, Found, Page, Query};
+use super::search::Sessions;
 use crate::client::sessions::{self as client, Event, Failed, Hit, Log};
 use crate::client::{Fetch, ReadError};
 
@@ -62,7 +63,10 @@ fn find(st: &mut State, at: u64) -> Option<&mut Session> {
 fn refresh(st: &mut State, at: u64) {
     let Some(s) = find(st, at) else { return };
     let after = match &s.read {
-        Read::Ready(log) if log.run.ended_at.is_some() => return,
+        Read::Ready(log) if log.run.ended_at.is_some() => {
+            s.notice = None;
+            return;
+        }
         Read::Ready(log) => Some(log.events.last().map_or(-1, |e| e.n)),
         _ => None,
     };
@@ -105,6 +109,8 @@ fn landed(st: &mut State, at: u64, answer: Result<Log, Failed>, tx: &mut Tx) {
             s.read = Read::Ready(Box::new(log));
             s.notice = None;
         }
+        // A read that fails after the run has ended has nothing left to fetch.
+        (Err(_), Read::Ready(log)) if log.run.ended_at.is_some() => s.notice = None,
         (Err(e), Read::Ready(_)) => s.notice = Some(e),
         (Err(e), _) => s.read = Read::Failed(e),
     }
@@ -327,31 +333,38 @@ fn capital(s: &str) -> String {
 /// Search's first page for `query`, and the session hits to add after its last page. Sessions
 /// alone ask only the sessions' search; all kinds ask both (In and From narrow posts only), and a
 /// sessions' search that fails leaves the threads and tickets as they are.
-pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page, Vec<Found>, bool), search::Failed> {
-    let hits = |f: &dyn Fetch| {
-        client::search(f, origin, &query.words).map(|h| h.into_iter().map(Found::Session).collect::<Vec<_>>())
-    };
+pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page, Vec<Found>, Sessions), search::Failed> {
     match query.kind.as_deref() {
         Some("session") => {
-            let results = hits(f).map_err(|e| match e {
+            let results = hits(f, origin, &query.words).map_err(|e| match e {
                 Failed::SignIn => search::Failed::SignIn,
                 Failed::Read(r) => search::Failed::Read(r),
                 Failed::Missing | Failed::Refused => search::Failed::Read(ReadError::NotYard),
             })?;
-            Ok((Page { results, next_before: None }, Vec::new(), false))
+            Ok((Page { results, next_before: None }, Vec::new(), Sessions::Ok))
         }
         None => {
             let page = search::get(f, origin, query, None)?;
-            // Sessions need the owner's token: without it the threads and tickets stay and the
-            // list offers Sign in for the sessions.
-            let (held, sign_in) = match hits(f) {
-                Ok(h) => (h, false),
-                Err(e) => (Vec::new(), e == Failed::SignIn),
+            // Sessions need the owner's token. Either failure keeps the threads and tickets and
+            // leaves a line in the sessions' place.
+            let (held, state) = match hits(f, origin, &query.words) {
+                Ok(h) => (h, Sessions::Ok),
+                Err(e) => (Vec::new(), unread(&e)),
             };
-            Ok((page, held, sign_in))
+            Ok((page, held, state))
         }
-        _ => search::get(f, origin, query, None).map(|p| (p, Vec::new(), false)),
+        _ => search::get(f, origin, query, None).map(|p| (p, Vec::new(), Sessions::Ok)),
     }
+}
+
+/// The session hits for `words`.
+pub(super) fn hits(f: &dyn Fetch, origin: &str, words: &str) -> Result<Vec<Found>, Failed> {
+    client::search(f, origin, words).map(|h| h.into_iter().map(Found::Session).collect())
+}
+
+/// What a failed sessions' read leaves beside the other results.
+pub(super) fn unread(e: &Failed) -> Sessions {
+    if *e == Failed::SignIn { Sessions::SignIn } else { Sessions::Failed }
 }
 
 /// A session hit's row key.
@@ -394,6 +407,17 @@ pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit) -> El {
         out = out.fill(k.c.bg_deep);
     }
     out
+}
+
+/// Sessions' half of an All search failed: one line where its hits would be, and Retry.
+pub(super) fn search_failed(k: &Kit, again: fn(&mut State)) -> El {
+    col()
+        .key("search-sessions-failed")
+        .px(16.0)
+        .py(8.0)
+        .gap(8.0)
+        .child(text("Sessions could not be searched").font(k.ty.ui).color(k.c.text_base).wrap())
+        .child(row().child(Button::new("Retry").on_press(again).build(k).key("search-sessions-retry")))
 }
 
 /// Sessions' search wanted a reader: Sign in, then search again.

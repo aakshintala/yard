@@ -317,3 +317,73 @@ fn all_kinds_ask_sessions_with_a_place_or_sender_set() {
     let (_, held, _) = found(&*fake, KEPT, &query).unwrap();
     assert_eq!(held.len(), 3);
 }
+
+fn pages(fake: &Fake, next: Option<&str>) {
+    let all: Value = serde_json::from_str(crate::fixtures::search::SEARCH).unwrap();
+    let results: Vec<Value> = (100..103)
+        .map(|id| {
+            let mut t = all["results"][0].clone();
+            t["id"] = json!(id);
+            t
+        })
+        .collect();
+    fake.serve("/api/search?q=parser", json!({"results": results, "next_before": next}).to_string());
+}
+
+fn session_rows(rt: &mut Runtime<State>) -> (usize, usize) {
+    read(rt, |st| match st.top() {
+        Screen::Search(s) => (s.results.iter().filter(|f| matches!(f, Found::Session(_))).count(), s.results.len()),
+        _ => (0, 0),
+    })
+}
+
+#[test]
+fn session_hits_show_before_the_other_pages_are_read_and_the_next_page_goes_before_them() {
+    let fake = Arc::new(Fake::console());
+    pages(&fake, Some("c1"));
+    fake.serve("/api/search?q=parser&before=c1", json!({"results": [], "next_before": null}).to_string());
+    let mut rt = searched(&fake, PHONE, true, None, "parser");
+    assert_eq!(session_rows(&mut rt), (3, 6), "sessions show with a next page still to read");
+    assert!(has(&rt, "result-s14-1"));
+    rt.update(|st, _| {
+        if let Screen::Search(s) = st.top() {
+            assert!(s.results[..3].iter().all(|f| !matches!(f, Found::Session(_))));
+        }
+    });
+}
+
+#[test]
+fn a_failed_sessions_search_keeps_the_threads_and_retries_only_sessions() {
+    let fake = Arc::new(Fake::console());
+    fake.fail_reads("/api/sessions/search", Some(500));
+    let mut rt = searched(&fake, PHONE, true, None, "parser");
+    assert!(shows(&rt, "Sessions could not be searched"), "{:?}", texts(&rt));
+    assert!(has(&rt, "search-sessions-retry"));
+    assert!(!has(&rt, "search-sign-in"));
+    let (sessions, all) = session_rows(&mut rt);
+    assert!(sessions == 0 && all > 0, "threads and tickets stay");
+    let threads = asked(&fake, "/api/search?q=parser");
+    fake.fail_reads("/api/sessions/search", None);
+    rt.click("search-sessions-retry");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, |st| matches!(st.top(), Screen::Search(s) if s.sessions == crate::ui::search::Sessions::Ok));
+    assert!(!has(&rt, "search-sessions-failed"));
+    assert_eq!(session_rows(&mut rt).0, 3);
+    assert_eq!(asked(&fake, "/api/search?q=parser"), threads, "only sessions are asked again");
+}
+
+#[test]
+fn a_late_failure_after_the_run_ended_leaves_no_sign_in_notice() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 14, true);
+    let ended = serde_json::from_str::<Log>(&long_run(14, 3, Some(1765380700000), 3)).unwrap();
+    rt.update(move |st, _| {
+        let at = st.screens.last().unwrap().0;
+        landed(st, at, Ok(ended), &mut Tx::default());
+        landed(st, at, Err(Failed::SignIn), &mut Tx::default());
+        match st.top() {
+            Screen::Session(s) => assert!(s.notice.is_none()),
+            _ => panic!("no page"),
+        }
+    });
+}

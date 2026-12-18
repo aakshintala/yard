@@ -69,6 +69,17 @@ pub enum Read {
     SignIn,
 }
 
+/// How the sessions' half of an All search went, beside the threads and tickets.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Sessions {
+    /// Read, or not asked.
+    Ok,
+    /// It wanted a reader.
+    SignIn,
+    /// It failed: a line says so and offers Retry.
+    Failed,
+}
+
 pub struct Search {
     origin: String,
     /// Tells this screen from another Search opened before or after it: an answer to a read of
@@ -91,10 +102,10 @@ pub struct Search {
     seq: u64,
     pub read: Read,
     pub results: Vec<Found>,
-    /// The session hits, added after the last page of threads and tickets.
-    held: Vec<Found>,
-    /// All kinds, and the sessions' search wanted a reader: the list offers Sign in.
-    pub sessions_sign_in: bool,
+    /// How many of the last `results` are session hits: the next page goes before them.
+    tail: usize,
+    /// How the sessions' half of an All search went.
+    pub sessions: Sessions,
     next_before: Option<Value>,
     /// A read of the next page is out.
     pub more: bool,
@@ -124,8 +135,8 @@ impl Search {
             seq: 0,
             read: Read::Idle,
             results: Vec::new(),
-            held: Vec::new(),
-            sessions_sign_in: false,
+            tail: 0,
+            sessions: Sessions::Ok,
             next_before: None,
             more: false,
             more_failed: false,
@@ -375,7 +386,8 @@ fn ask(st: &mut State) {
     s.seq += 1;
     s.more = false;
     s.more_failed = false;
-    s.sessions_sign_in = false;
+    s.sessions = Sessions::Ok;
+    s.tail = 0;
     s.sel = None;
     s.next_before = None;
     if query.words.len() < SHORTEST {
@@ -409,7 +421,7 @@ fn more(st: &mut State) {
     let (uid, seq, origin, query) = (s.uid, s.seq, s.origin.clone(), s.asked.clone());
     let work =
         move |fetch: &dyn crate::client::Fetch| {
-            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), false))
+            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), Sessions::Ok))
         };
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), true, answer)
@@ -422,7 +434,7 @@ fn more(st: &mut State) {
 
 /// An answer: dropped unless it answers the last ask of this Search screen. A next page is
 /// added to the list.
-fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>, bool), Failed>) {
+fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>, Sessions), Failed>) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -431,15 +443,17 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Pa
         return;
     };
     match (answer, next) {
-        (Ok((page, held, sign_in)), false) => {
-            s.sessions_sign_in = sign_in;
+        (Ok((page, held, sessions)), false) => {
+            s.sessions = sessions;
             s.results = page.results;
-            s.held = held;
+            s.tail = held.len();
+            s.results.extend(held);
             s.next_before = page.next_before;
             s.read = Read::Ready;
         }
         (Ok((page, ..)), true) => {
-            s.results.extend(page.results);
+            let at = s.results.len() - s.tail;
+            s.results.splice(at..at, page.results);
             s.next_before = page.next_before;
             s.more = false;
         }
@@ -452,9 +466,31 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Pa
         (Err(Failed::SignIn), false) => s.read = Read::SignIn,
         (Err(_), false) => s.read = Read::Failed,
     }
-    if matches!(s.read, Read::Ready) && s.next_before.is_none() {
-        s.results.append(&mut s.held);
+}
+
+/// Reads the sessions' half of the search again, for the words asked, and nothing else.
+fn retry_sessions(st: &mut State) {
+    let Some(s) = find(st) else {
+        return;
+    };
+    if s.sessions == Sessions::Ok {
+        return;
     }
+    let (uid, seq, origin, words) = (s.uid, s.seq, s.origin.clone(), s.asked.words.clone());
+    let work = move |fetch: &dyn crate::client::Fetch| super::session::hits(fetch, &origin, &words);
+    super::run(st, work, move |st, answer, _| {
+        let Some(s) = find(st).filter(|s| s.uid == uid && s.seq == seq) else {
+            return;
+        };
+        match answer {
+            Ok(hits) => {
+                s.tail += hits.len();
+                s.results.extend(hits);
+                s.sessions = Sessions::Ok;
+            }
+            Err(e) => s.sessions = super::session::unread(&e),
+        }
+    });
 }
 
 fn retry(st: &mut State) {
@@ -890,8 +926,12 @@ fn list(s: &Search, k: &Kit) -> El {
             }
         }
     }
-    if matches!(s.read, Read::Ready) && s.sessions_sign_in {
-        rows = rows.child(super::session::search_sign_in(k, retry));
+    if matches!(s.read, Read::Ready) {
+        match s.sessions {
+            Sessions::Ok => {}
+            Sessions::SignIn => rows = rows.child(super::session::search_sign_in(k, retry_sessions)),
+            Sessions::Failed => rows = rows.child(super::session::search_failed(k, retry_sessions)),
+        }
     }
     col()
         .key("search-list")
