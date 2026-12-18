@@ -1,0 +1,242 @@
+//! The restart cases that need a pass (t-988, moved from the in-process
+//! suite where t-980 left them): a real `yardd`, `yard runner` and
+//! `yard worker` run each ticket's jobs under real `yard supervise`
+//! processes, against the fake GitHub server and the stand-in model of
+//! `pass.rs`. One ticket runs from pick to merge; then a question pass, a
+//! check or a fix held at its gate while yardd, the worker or both are
+//! killed with SIGKILL, a ticket between two steps, and a park being
+//! written when yardd dies. Each ticket then merges or parks with its
+//! reason, with no job left running, lost without a rerun, or run twice.
+//! Builds that end while a side is down are in `pass_ends.rs`. Edit it for:
+//! a restart case of a pass's steps.
+
+use std::time::Duration;
+
+use super::pass::{Held, Model, Pass};
+use yard::types::TicketId;
+
+/// worker.md: one ticket goes from pick to merge on a real yardd and worker
+/// against the fake server, and main on the remote holds its widget.
+#[test]
+fn a_ticket_runs_from_pick_to_merge_against_the_fake_github() {
+    let mut pass = Pass::new("pick-merge", Held::Nothing, Model::default());
+    pass.open();
+    pass.start();
+    let ticket = pass.ticket();
+    assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
+    let pulls = pass.github.pulls();
+    assert_eq!(pulls.len(), 1, "{pulls:?}");
+    assert!(pulls[0].merged.is_some(), "{pulls:?}");
+    let remote = pass.github.state().remote().to_path_buf();
+    let widget = super::github::git(&remote, &["show", "main:widget.txt"]);
+    assert_eq!(
+        widget.as_deref(),
+        Some("built\n"),
+        "{}",
+        pass.report(ticket)
+    );
+}
+
+/// A started rig whose ticket's `held` job waits at the gate, with the
+/// model giving a finding when the fix is held; the ticket and the key.
+fn holding(name: &str, held: Held) -> (Pass, TicketId, String) {
+    let model = Model {
+        finds: held == Held::Fix,
+        ..Model::default()
+    };
+    let mut pass = Pass::new(name, held, model);
+    pass.start();
+    let ticket = pass.ticket();
+    let key = pass.held(ticket, held.kind());
+    (pass, ticket, key)
+}
+
+/// Open the gate and wait for the ticket to settle: the held job outlived
+/// the restart or ran again once, and none ran twice.
+fn settles(pass: &Pass, ticket: TicketId, key: &str) {
+    pass.open();
+    pass.settle(ticket);
+    pass.assert_once(ticket, key);
+}
+
+/// yardd dies while the held job runs; a new yardd on the same root takes
+/// the worker's register and passes over the ticket once the job ends.
+fn yardd_dies(held: Held, name: &str) {
+    let (mut pass, ticket, key) = holding(name, held);
+    pass.rig.yard.kill();
+    pass.restart_yardd();
+    settles(&pass, ticket, &key);
+}
+
+/// The worker dies while the held job runs under its supervisor; a new
+/// worker on the same host takes the job up.
+fn worker_dies(held: Held, name: &str) {
+    let (mut pass, ticket, key) = holding(name, held);
+    pass.rig.kill_worker();
+    pass.rig.mark_unregistered();
+    pass.rig.start_worker();
+    pass.rig.wait_registered();
+    settles(&pass, ticket, &key);
+}
+
+/// yardd and the worker die together while the held job runs.
+fn both_die(held: Held, name: &str) {
+    let (mut pass, ticket, key) = holding(name, held);
+    pass.rig.yard.kill();
+    pass.rig.kill_worker();
+    pass.restart_yardd();
+    settles(&pass, ticket, &key);
+}
+
+#[test]
+fn a_question_pass_running_when_yardd_dies_outlives_the_restart() {
+    yardd_dies(Held::Questions, "questions-yardd");
+}
+
+#[test]
+fn a_question_pass_running_when_its_worker_dies_outlives_the_restart() {
+    worker_dies(Held::Questions, "questions-worker");
+}
+
+#[test]
+fn a_question_pass_running_when_yardd_and_its_worker_die_outlives_them() {
+    both_die(Held::Questions, "questions-both");
+}
+
+#[test]
+fn a_check_running_when_yardd_dies_outlives_the_restart() {
+    yardd_dies(Held::Check, "check-yardd");
+}
+
+#[test]
+fn a_check_running_when_its_worker_dies_outlives_the_restart_or_reruns() {
+    worker_dies(Held::Check, "check-worker");
+}
+
+#[test]
+fn a_check_running_when_yardd_and_its_worker_die_outlives_them_or_reruns() {
+    both_die(Held::Check, "check-both");
+}
+
+#[test]
+fn a_fix_running_when_yardd_dies_outlives_the_restart() {
+    yardd_dies(Held::Fix, "fix-yardd");
+}
+
+#[test]
+fn a_fix_running_when_its_worker_dies_outlives_the_restart() {
+    worker_dies(Held::Fix, "fix-worker");
+}
+
+#[test]
+fn a_fix_running_when_yardd_and_its_worker_die_outlives_them() {
+    both_die(Held::Fix, "fix-both");
+}
+
+/// yardd is killed as soon as the build is recorded, before or as the
+/// check starts: the new yardd goes on from the check, building nothing
+/// again and running the check once.
+#[test]
+fn a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was() {
+    let mut pass = Pass::new("between-steps", Held::Nothing, Model::default());
+    pass.open();
+    pass.start();
+    let ticket = pass.ticket();
+    pass.wait("the build to be recorded", || {
+        pass.count(ticket, "build.done") == 1
+    });
+    pass.rig.yard.kill();
+    pass.restart_yardd();
+    assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
+    let report = pass.report(ticket);
+    assert_eq!(pass.count(ticket, "build.done"), 1, "{report}");
+    assert_eq!(pass.jobs(ticket, Held::Build.kind()).len(), 1, "{report}");
+    // One check ran. A check row the killed yardd made but never launched
+    // ends `not started` and another takes its place; one it launched and
+    // had not yet marked `check.started` is found running and taken over
+    // by the new yardd, which writes no `check.started` for it.
+    let checks = pass.jobs(ticket, Held::Check.kind());
+    let ran = checks.iter().filter(|check| {
+        check
+            .log
+            .as_deref()
+            .is_none_or(|log| !log.starts_with("not started"))
+    });
+    assert_eq!(ran.count(), 1, "{report}");
+    assert_eq!(pass.count(ticket, "check.done"), 1, "{report}");
+    assert!(pass.count(ticket, "check.started") <= 1, "{report}");
+}
+
+/// The trigger that fails every write of a park, as a yardd killed while
+/// it writes one leaves no row: the park is one transaction.
+const KILLED_PARKING: &str = "CREATE TRIGGER killed_parking BEFORE INSERT ON events \
+     WHEN NEW.name = 'parked' \
+     BEGIN SELECT RAISE(ABORT, 'yardd was killed writing the park'); END;";
+
+/// yardd dies while it writes the question pass's park: it is written once,
+/// with its reason, after the restart.
+#[test]
+fn a_park_yardd_dies_writing_is_written_once_after_the_restart() {
+    let model = Model {
+        asks: true,
+        ..Model::default()
+    };
+    let mut pass = Pass::new("park-killed", Held::Questions, model);
+    pass.start();
+    let ticket = pass.ticket();
+    pass.held(ticket, Held::Questions.kind());
+    let db = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
+    db.busy_timeout(Duration::from_secs(30)).unwrap();
+    db.execute_batch(KILLED_PARKING).unwrap();
+    pass.open();
+    pass.wait("yardd to fail writing the park", || {
+        pass.rig
+            .yard
+            .log()
+            .contains("yardd was killed writing the park")
+    });
+    pass.rig.yard.kill();
+    assert!(pass.parks(ticket).is_empty(), "{}", pass.report(ticket));
+    db.execute_batch("DROP TRIGGER killed_parking").unwrap();
+    drop(db);
+    pass.restart_yardd();
+    assert_eq!(pass.settle(ticket), "parked", "{}", pass.report(ticket));
+    let (parks, report) = (pass.parks(ticket), pass.report(ticket));
+    assert_eq!(parks.len(), 1, "{report}");
+    assert_eq!(parks[0].payload["reason"], "questions", "{:?}", parks[0]);
+    assert_eq!(pass.count(ticket, "questions.done"), 1, "{report}");
+    // The question pass's end was lost with the park; its job's own record
+    // was not, so the pass after the restart reads it, or asks again.
+    assert!(
+        pass.jobs(ticket, Held::Questions.kind()).len() <= 2,
+        "{report}"
+    );
+}
+
+/// A park written just before yardd dies holds: the new yardd's dispatcher
+/// stands the ticket down and runs no job for it.
+#[test]
+fn a_park_written_just_before_yardd_dies_holds_after_the_restart() {
+    let model = Model {
+        asks: true,
+        ..Model::default()
+    };
+    let mut pass = Pass::new("park-written", Held::Nothing, model);
+    pass.open();
+    pass.start();
+    let ticket = pass.ticket();
+    assert_eq!(pass.settle(ticket), "parked", "{}", pass.report(ticket));
+    let jobs = pass.rig.jobs_of(ticket).len();
+    pass.rig.yard.kill();
+    pass.restart_yardd();
+    // A few of the new yardd's ticks, each of which would pass over it.
+    std::thread::sleep(Duration::from_secs(3));
+    assert_eq!(pass.settle(ticket), "parked", "{}", pass.report(ticket));
+    assert_eq!(pass.parks(ticket).len(), 1, "{}", pass.report(ticket));
+    assert_eq!(
+        pass.rig.jobs_of(ticket).len(),
+        jobs,
+        "{}",
+        pass.report(ticket)
+    );
+}

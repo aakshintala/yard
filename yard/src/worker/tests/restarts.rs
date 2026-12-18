@@ -1,6 +1,6 @@
-//! Restarts of the worker or yardd mid-build, and forgetting a host; the
-//! files under `restarts/` hold the rest of the restart cases that need a
-//! pass (t-934, t-980).
+//! Restarts of the worker or yardd mid-build, and forgetting a host. The
+//! restart cases that need a pass run on real processes against a fake
+//! GitHub server, in `tests/restarts/passes.rs` and `pass_ends.rs` (t-988).
 
 use super::*;
 
@@ -604,8 +604,3 @@ fn a_forgotten_worker_that_connects_again_runs_nothing_and_loses_the_worktree() 
     }
     assert_eq!(builds(&lane), [build]);
 }
-
-mod ends;
-mod kit;
-mod mid_pass;
-mod model_jobs;
