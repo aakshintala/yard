@@ -495,6 +495,8 @@ fn rail(screen: &Screen) -> bool {
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
 pub fn open_place(st: &mut State, screen: Screen) {
+    // Any place opened from Home drops an Inbox tap still waiting on Home's read.
+    home::cancel_inbox(st);
     home::keep_place(st, &screen);
     if st.depth() == 1 {
         return push(st, screen);
@@ -519,6 +521,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
 
 /// Opens a thread or a report: in place of one already open, else over what is drawn.
 pub fn open_thread(st: &mut State, screen: Screen) {
+    home::cancel_inbox(st);
     if rail(st.top()) {
         let id = st.next;
         st.next += 1;

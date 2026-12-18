@@ -22,8 +22,16 @@ fn another_tab_chosen_while_home_reads_is_not_replaced_by_inbox() {
     rt.update(|st, _| home::refresh(st));
     rt.update(|st, _| home::open_needs(st));
     rt.update(|st, _| home::cancel_inbox(st));
-    for _ in 0..600 {
-        rt.frame(1.0 / 60.0);
-    }
+    until(&mut rt, |st| !home::reading(st));
     assert!(!read(&mut rt, |st| matches!(st.top(), Screen::Needs(_))));
+}
+
+#[test]
+fn settings_opened_while_home_reads_is_not_replaced_by_inbox() {
+    let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    rt.update(|st, _| home::open_needs(st));
+    rt.update(|st, _| super::settings::open(st));
+    until(&mut rt, |st| !home::reading(st));
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Settings(_))));
 }
