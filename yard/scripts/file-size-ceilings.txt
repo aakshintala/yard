@@ -2410,7 +2410,8 @@
 1729 yard/src/store/mod.rs
 # t-998: a Direct message thread keeps its quotes, pick-ups and no conversation summary, and unread counts per thread root (D-998-1): grew 1946 -> 1971 lines
 # t-697: grew 1961 -> 1991 lines
-1991 yard/src/service/console/topics.rs
+# t-485: grew 1991 -> 1992 lines
+1992 yard/src/service/console/topics.rs
 # t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
 2813 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
@@ -2433,6 +2434,13 @@
 2466 app/src/ui/cards.rs
 # t-788: the 320-point post column test for Show all
 2486 app/src/ui/cards.rs
+# t-485: GET /api/inbox, its section with a field table and Fixture line: grew 2020 -> 2029 lines
+# t-485: grew 2029 -> 2030 lines
+2030 yard/docs/design/console-api.md
+# t-485: routes GET /api/inbox, whose read lives in topics/inbox.rs: grew 1855 -> 1863 lines
+1863 yard/src/service/console.rs
+# t-485: names the inbox submodule, where GET /api/inbox's read lives: grew 1961 -> 1962 lines
+1962 yard/src/service/console/topics.rs
 # t-697: the last merge of main with t-697's tests
 # t-788: grew 2153 -> 2165 lines
 2165 app/src/ui_tests.rs
