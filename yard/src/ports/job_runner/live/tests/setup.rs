@@ -311,6 +311,8 @@ impl Setup {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         }
     }
 

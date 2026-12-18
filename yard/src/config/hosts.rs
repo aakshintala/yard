@@ -56,6 +56,15 @@ pub struct Host {
     /// worker's host takes `worker.toml`'s. Default 4.
     #[serde(default = "default_test_threads")]
     pub test_threads: u32,
+    /// How many split checks' `check_test` may run at once on this host, in
+    /// test slots apart from its build slots (ci-throughput.md section 5).
+    /// 0 runs a split check's both halves in its build slot. Default 0.
+    #[serde(default)]
+    pub test_slots: u32,
+    /// The `NEXTEST_TEST_THREADS` a test slot's `check_test` gets: the
+    /// cores it is promised. Default none, which sets nothing.
+    #[serde(default)]
+    pub test_slot_threads: Option<u32>,
 }
 
 /// The `RUST_TEST_THREADS` a lane's model job gets when its host sets none

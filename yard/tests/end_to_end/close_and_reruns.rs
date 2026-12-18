@@ -179,6 +179,8 @@ fn running_build(world: &World) -> (TicketId, String) {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let handle = world.jobs.start(&job.key, &spec).unwrap();
     world.store.set_job_handle(job.id, &handle.0).unwrap();
@@ -1348,6 +1350,8 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
     world.run(ticket);

@@ -381,10 +381,22 @@ pub(crate) fn write_tombstone(path: &Path, contents: &[u8]) -> std::io::Result<V
 
 /// Where the job file `name`, one of [`FILES`], of the job under `key` is.
 pub(crate) fn job_file(state: &Path, key: &str, name: &str) -> Option<PathBuf> {
+    let key = &files_key(state, key);
     match name {
         "base/stdout" => Some(state.join(format!("{key}-base")).join("stdout")),
         name if FILES.contains(&name) => Some(state.join(key).join(name)),
         _ => None,
+    }
+}
+
+/// The key whose job dir holds the files of the job under `key`: the test
+/// job's once a split check started it, since the check's result is its
+/// test job's (D-874-1), and `key` itself otherwise.
+pub(crate) fn files_key(state: &Path, key: &str) -> String {
+    let test = crate::ports::job_runner::split::test_key(key);
+    match state.join(&test).join("lock").exists() {
+        true => test,
+        false => key.to_string(),
     }
 }
 

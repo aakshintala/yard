@@ -2992,6 +2992,8 @@ mod tests {
             slot: None,
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let receipt = |key: &str| -> Option<Receipt> { store.review_receipt_of(key).unwrap() };
         let granted = |key: &str| store.review_grant(&repo, Some(key)).unwrap().is_ok();

@@ -344,6 +344,33 @@ impl Store {
         }
     }
 
+    /// The commit a held close's hand push put on [`closed_ref`], for the
+    /// `pushed` of the unpark that follows (identities.md, section 5): the
+    /// ref's head on the remote, read by `yardd`, when it is the commit the
+    /// close held. `None` when the park is not a held close, nothing is
+    /// readable, or the ref is anywhere else; the unpark goes on as before,
+    /// since the close saves again once unparked.
+    ///
+    /// [`closed_ref`]: crate::ports::git::closed_ref
+    pub(super) fn closed_push(&self, ticket: TicketId, rows: &[EventRow]) -> Option<String> {
+        let open = since_release(rows);
+        let park = open.iter().rposition(|row| row.name == "parked")?;
+        if open[park].payload["reason"] != "workflow_edit"
+            || open[park].payload["step"] != "after_merge"
+        {
+            return None;
+        }
+        let held = open[..park]
+            .iter()
+            .rev()
+            .find(|row| row.name == CLOSE_HELD)?;
+        let commit = held.payload["commit"].as_str()?;
+        let heads = self.branch_heads.as_ref()?;
+        let repo = self.ticket(ticket).ok()?.repo;
+        let head = heads(&repo, &crate::ports::git::closed_ref(ticket)).ok()??;
+        (head.0 == commit).then_some(commit.to_string())
+    }
+
     /// Whether the owner approved the push, where it counts as approval of
     /// a keep-list item (`docs/design/identities.md`, sections 4 and 4a):
     /// the console answer that holds on `question` picks the option that
@@ -507,3 +534,6 @@ pub(super) fn since_release(rows: &[EventRow]) -> &[EventRow] {
         .rposition(|row| crate::dispatcher::RELEASES.contains(&row.name.as_str()))
         .map_or(rows, |at| &rows[at + 1..])
 }
+
+#[cfg(test)]
+mod tests;

@@ -534,6 +534,8 @@ fn start(
             permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     // A resume that fails starts fresh, from the full brief.
     let resumed = match resume {
@@ -782,6 +784,8 @@ pub fn run_helper(
             compact_window_tokens: 0,
             permission_wait_secs: None,
         }),
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let handle = match jobs.start(&helper.key, &spec) {
         Ok(handle) => handle,
@@ -1701,7 +1705,7 @@ mod tests {
         let [row] = h.rows().try_into().unwrap();
         assert_eq!(row.subject, format!("park:{seq}"));
         h.tick();
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         h.post("owner", "", PostKind::Post, Some(topic));
         h.post(ROLE, "", PostKind::Post, Some(topic));
         let [row] = h.rows().try_into().unwrap();
@@ -2128,7 +2132,7 @@ mod tests {
         h.jobs.hold(true);
         h.park(t1);
         let [first] = h.tick().try_into().unwrap();
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         let reply = |body: &str| NewPost {
             sender: "owner".to_string(),
             addressee: None,
@@ -2167,7 +2171,7 @@ mod tests {
         h.jobs.hold(true);
         h.park(t1);
         let [first] = h.tick().try_into().unwrap();
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         h.clock.advance(Duration::from_secs(60));
         h.store
             .new_post(&NewPost {
@@ -2765,7 +2769,7 @@ mod tests {
         let [id] = h.tick().try_into().unwrap();
         h.store.stop_activation(id).unwrap();
         h.tick();
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         h.store.attach_topic(topic, ROLE).unwrap();
         h.post("owner", "", PostKind::Post, Some(topic));
         assert_eq!(h.rows().len(), 1, "{:?}", h.rows());
@@ -2792,7 +2796,7 @@ mod tests {
                 .contains(&format!("Park E-{stop}"))
         );
         // A reply in its park topic is an event on the same subject.
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         h.post("owner", "", PostKind::Post, Some(topic));
         assert_eq!(h.rows().len(), 1);
         h.store.append_event(t1, "unparked", &json!({})).unwrap();
@@ -2944,7 +2948,7 @@ mod tests {
         let h = harness("");
         let t1 = ticket(&h.store, "one", &[]).id;
         h.park(t1);
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         h.clock.advance(Duration::from_secs(60));
         let second = h.park(t1);
         assert_eq!(h.store.parks().unwrap().len(), 1, "the topic is kept");
@@ -2961,7 +2965,7 @@ mod tests {
         h.clock.advance(Duration::from_secs(60));
         let payload = json!({"step": "build", "reason": "ci_failed"});
         let third = h.store.append_event(t1, "parked", &payload).unwrap();
-        let newest = h.store.parks().unwrap()[0].topic;
+        let newest = h.store.old_park_root(t1).unwrap();
         assert_ne!(newest, topic);
         assert_eq!(h.store.park_topic(&third).unwrap(), Some(newest));
     }
@@ -3009,7 +3013,7 @@ mod tests {
         let t1 = ticket(&h.store, "one", &[]).id;
         h.park(t1);
         assert_eq!(h.rows().len(), 1);
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         h.store.attach_topic(topic, ROLE).unwrap();
         assert!(h.rows().is_empty() && h.tick().is_empty());
     }
@@ -3124,7 +3128,7 @@ mod tests {
         h.store.stop_activation(first).unwrap();
         h.tick();
         h.clock.advance(Duration::from_secs(60));
-        let topic = h.store.parks().unwrap()[0].topic;
+        let topic = h.store.old_park_root(t1).unwrap();
         let new = NewPost {
             sender: "owner".to_string(),
             addressee: None,

@@ -132,13 +132,7 @@
       }
     ]
   },
-  "threads": [
-    {
-      "place": "General",
-      "title": "t-49 stopped in questions: The builder has questions before it can go on",
-      "topic": 1
-    }
-  ],
+  "threads": [],
   "title": "Renamed panes",
   "tone": "warn",
   "waiting": null
