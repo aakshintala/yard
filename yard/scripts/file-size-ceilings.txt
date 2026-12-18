@@ -2332,3 +2332,9 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-485: GET /api/inbox, its section with a field table and Fixture line: grew 2020 -> 2029 lines
+2029 yard/docs/design/console-api.md
+# t-485: routes GET /api/inbox, whose read lives in topics/inbox.rs: grew 1855 -> 1863 lines
+1863 yard/src/service/console.rs
+# t-485: names the inbox submodule, where GET /api/inbox's read lives: grew 1961 -> 1962 lines
+1962 yard/src/service/console/topics.rs
