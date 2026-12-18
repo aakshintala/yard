@@ -1035,7 +1035,20 @@ impl Conductor<'_> {
                         };
                         format!("{brief}\n\n{}", ci_fix_round(fix, &logs))
                     }
-                    _ => format!("{brief}\n\n{}", ci_failure(commit, &logs)),
+                    _ => {
+                        // A role's ruling with no round of yardd's on this
+                        // head: the checks failed on the head say where it
+                        // is fixed.
+                        let failed: Vec<String> = failed_names(at.pr)
+                            .into_iter()
+                            .map(str::to_string)
+                            .collect();
+                        let brief = match self.to_mac(ticket, &failed)? {
+                            Some(section) => format!("{brief}\n\n{section}"),
+                            None => brief,
+                        };
+                        format!("{brief}\n\n{}", ci_failure(commit, &logs))
+                    }
                 }
             }
             // A ruling sent a held workflow change back: the fix

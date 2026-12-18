@@ -225,3 +225,63 @@ fn a_hand_mark_set_after_the_read_is_kept_and_the_ticket_parks() {
         report.outcome
     );
 }
+
+#[test]
+fn a_ruled_fix_for_a_mac_only_failure_with_no_ci_fix_round_goes_to_the_mac() {
+    use yard::store::DecisionKind;
+
+    let world = World::new().parking_ci();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    super::close_and_reruns::rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
+    // A failed check outside Actions: no yardd round, so the park is the
+    // role's to rule on.
+    let mut failed = checks_at("c1", &[MAC_CHECK], &["check"], 1);
+    for check in &mut failed.checks {
+        check.run = None;
+    }
+    world.github.set_pr(PrNumber(1), failed).unwrap();
+    let Outcome::Park(parked) = run_on(&world, ticket, "test-host", HOSTS).outcome else {
+        panic!("expected a park");
+    };
+    assert_eq!(parked.reason, ParkReason::CiFailed);
+
+    world
+        .store
+        .record_decision(
+            ticket,
+            DecisionKind::Role,
+            "Fix it",
+            None,
+            Some("flywheel"),
+            None,
+        )
+        .unwrap();
+    world.append(
+        ticket,
+        &Event::Unparked {
+            by: "flywheel".to_string(),
+            ruling: Some("D-1-1".to_string()),
+            findings: Vec::new(),
+            not_a_gap: false,
+            causes: Default::default(),
+            ci_job: None,
+            waive_proof: false,
+            recheck: false,
+        },
+    );
+
+    let report = run_on(&world, ticket, "test-host", HOSTS);
+    assert_eq!(
+        report.outcome,
+        Outcome::Wait {
+            step: Step::Fix,
+            on: Wait::Marked("mac".to_string()),
+        }
+    );
+    assert!(jobs_of(&world, JobKind::Fix).is_empty());
+
+    run_on(&world, ticket, "mac", HOSTS);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    assert!(fixes[0].brief.contains("## CI fails only on mac"));
+}
