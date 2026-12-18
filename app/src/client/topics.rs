@@ -100,6 +100,9 @@ pub struct Unread {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Row {
     pub id: u64,
+    /// The root's reactions, as a post's.
+    #[serde(default)]
+    pub reactions: Vec<super::reactions::Reaction>,
     pub title: String,
     /// `open` or `closed`. The app draws both alike: threads never close in it (app.md).
     pub state: String,

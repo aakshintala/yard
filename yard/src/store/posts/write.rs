@@ -298,7 +298,7 @@ impl Store {
             {
                 let said = said.map_err(StoreError::Board)?;
                 // The verdict is sent to the one who answers it, as a tag.
-                let to = self.verdict_addressee(new, root, said)?;
+                let to = self.verdict_addressee(new, root, (said.0, &said.1))?;
                 if !tagged.contains(&to) {
                     tagged.push(to);
                 }

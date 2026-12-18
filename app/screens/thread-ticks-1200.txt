@@ -47,6 +47,7 @@ channel "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 channel-counts "2 threads, 1 needs you" 316 57 428 12 bg=#e0e0e0 ink=#808080
 channel-list "" 300 77 460 582 bg=#e0e0e0 ink=#202020
 - "2 Dec" 515 455 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 515 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 326 487 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 354 479 28 20 bg=#e0e0e0 ink=#202020
 - "needs you" 396 483 55 12 bg=#e0e0e0 ink=#806000
@@ -54,6 +55,7 @@ channel-list "" 300 77 460 582 bg=#e0e0e0 ink=#202020
 - "The failing check is the socket test on Linux. It started with the merge at 15:37." 354 503 390 40 bg=#e0e0e0 ink=#202020
 - "2 replies" 354 549 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 13:00" 426 549 82 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 605 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 316 579 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 326 587 8 12 bg=#e0e0e0 ink=#202020
 - "You" 354 579 24 20 bg=#e0e0e0 ink=#202020
@@ -73,28 +75,36 @@ thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
 back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "Design" 884 42 43 20 bg=#e0e0e0 ink=#606060 label="Design"
+thread-more "" 1151 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 760 76 440 560 bg=#e0e0e0 ink=#202020
 thread-top "" 776 218 408 16 bg=#e0e0e0 ink=#e0e0e0
 - "Wed 2 Dec 2026" 936 246 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 799 285 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 776 274 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 786 282 8 12 bg=#e0e0e0 ink=#202020
 - "You" 814 274 24 20 bg=#e0e0e0 ink=#202020
 - "11:10" 844 278 24 12 bg=#e0e0e0 ink=#808080
 - "Is the rollout ready?\u{a0}\u{e000}" 814 296 370 22 bg=#e0e0e0 ink=#202020
 tick-801 "" 948 304 8 8 bg=#e0e0e0 ink=#606060 label="Sent"
+- "Reply" 799 327 29 12 bg=#e0e0e0 ink=#202020
 - "And the front door?\u{a0}\u{e000}" 814 323 370 22 bg=#e0e0e0 ink=#202020
 tick-802 "" 947 331 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:11"
+- "Reply" 799 353 29 12 bg=#e0e0e0 ink=#202020
 - "Ship it when both are green.\u{a0}\u{e000}" 814 349 370 22 bg=#e0e0e0 ink=#202020
 tick-803 "" 1004 357 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:12"
+- "Reply" 799 395 29 12 bg=#e0e0e0 ink=#202020
 - "Design" 814 383 43 20 bg=#e0e0e0 ink=#202020
 - "11:13" 863 387 23 12 bg=#e0e0e0 ink=#808080
 - "Both green." 814 405 370 22 bg=#e0e0e0 ink=#202020
+- "Reply" 799 473 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 776 440 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 786 448 8 12 bg=#e0e0e0 ink=#202020
 - "You" 814 440 24 20 bg=#e0e0e0 ink=#202020
 - "11:20" 844 444 26 12 bg=#e0e0e0 ink=#808080
 - "The rollout waits for the queue to drain, then the front door switches over and the old path stays up for a day while design reads the logs twice.\u{a0}\u{e000}" 814 462 370 67 bg=#e0e0e0 ink=#202020
 tick-804 "" 1042 515 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:20"
+- "Reply" 799 571 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Run this first:" 814 533 370 22 bg=#e0e0e0 ink=#202020
 - "cargo test" 827 580 345 20 bg=#e0e0e0 ink=#202020
 tick-805 "" 814 616 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21"

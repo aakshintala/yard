@@ -55,6 +55,20 @@ pub fn reply(
     write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|_| ())
 }
 
+/// A write from the thread's ⋯ (console-api.md, Screens, "The thread's bar"): `POST
+/// <origin>/api/topics/<id>/<what>` with `body`, for `title`, `place`, `summary` and
+/// `unsubscribe`. The console's line for it, when it gives one.
+pub fn act(
+    fetch: &dyn Fetch,
+    origin: &str,
+    id: u64,
+    what: &str,
+    body: &serde_json::Value,
+) -> Result<String, WriteError> {
+    let url = format!("{origin}/api/topics/{id}/{what}");
+    write(fetch, Method::Json, &url, body.to_string().as_bytes()).map(|w| w.text)
+}
+
 /// `POST <origin>/api/topics/<id>/seen` with the newest post the owner has seen: the thread is
 /// then read, and `yardd` stops marking it unread.
 pub fn seen(fetch: &dyn Fetch, origin: &str, id: u64, post: u64) -> Result<(), WriteError> {
@@ -184,6 +198,33 @@ pub struct Thread {
     /// Each ticket the thread names or filed (console-api.md, `refs[]`), for its rail.
     #[serde(default)]
     pub refs: Vec<Ref>,
+    /// The thread's summary (console-api.md, the thread read's `summary`).
+    #[serde(default)]
+    pub summary: Summary,
+}
+
+/// The thread's summary: `text` is null until a job succeeds, and `upto` is the newest post it
+/// covers.
+#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
+pub struct Summary {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub upto: Option<u64>,
+    /// When it was made, in milliseconds.
+    #[serde(default)]
+    pub at: Option<i64>,
+    #[serde(default)]
+    pub pending: bool,
+    #[serde(default)]
+    pub error: Option<String>,
+}
+
+impl Thread {
+    /// Whether the summary has text and covers the newest post.
+    pub fn summary_current(&self) -> bool {
+        self.summary.text.is_some() && self.summary.upto == self.posts.last().map(|p| p.id)
+    }
 }
 
 /// Another thread named by this one.
@@ -232,11 +273,21 @@ impl Thread {
             .find(|m| *m != "owner")
             .map(String::as_str)
     }
+
+    /// Whether `post` is the thread's root, which has no Reply: replying to the thread is the box
+    /// itself. A Direct conversation has no root in this sense; every message keeps Reply
+    /// (console-api.md, Screens, "A post's actions", row "The root").
+    pub fn is_root(&self, post: u64) -> bool {
+        self.direct_role().is_none() && self.posts.first().is_some_and(|p| p.id == post)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Post {
     pub id: u64,
+    /// Its reactions, each emoji with who used it, in the order first used.
+    #[serde(default)]
+    pub reactions: Vec<super::reactions::Reaction>,
     /// Milliseconds since 1970 UTC.
     pub at: i64,
     pub sender: String,

@@ -3,10 +3,12 @@ thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-actions "" 330 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 2050 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -505 358 16 empty
 - "Wed 2 Dec 2026" 151 -477 88 12 empty
+- "Reply" 1 -427 29 12 empty
 mark-owner "" 16 -449 28 28 empty
 - "Y" 26 -441 8 12 empty
 - "You" 54 -449 24 20 empty
@@ -14,6 +16,7 @@ mark-owner "" 16 -449 28 28 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 54 -427 320 45 empty
 tick-10 "" 296 -396 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 16 -376 358 12 empty
+- "Reply" 39 97 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 54 -348 43 20 empty
 - "11:14" 103 -344 24 12 empty
 - "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -326 320 112 empty
@@ -23,6 +26,7 @@ tick-10 "" 296 -396 8 8 empty label="Picked up by Surveyor, 11:10"
 - "PDF" 64 535 35 22 bg=#e0e0e0 ink=#606060
 - "rollout-plan.pdf" 109 536 95 20 bg=#e0e0e0 ink=#202020
 - "182.0 KB" 214 540 46 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 609 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 577 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 585 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 577 24 20 bg=#e0e0e0 ink=#202020
@@ -32,6 +36,7 @@ tick-13 "" 271 607 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 - "HTML" 64 633 46 22 bg=#e0e0e0 ink=#606060
 - "timeline.html" 120 634 78 20 bg=#e0e0e0 ink=#202020
 - "6.1 KB" 208 638 31 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 895 29 12 bg=#e0e0e0 ink=#202020
 - "Design" 54 675 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 679 26 12 bg=#e0e0e0 ink=#808080
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 54 697 320 67 bg=#e0e0e0 ink=#202020
@@ -57,13 +62,16 @@ tick-13 "" 271 607 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 86 1012 288 22 bg=#e0e0e0 ink=#202020
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 67 1059 1037 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 54 1115 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1172 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 1150 56 20 bg=#e0e0e0 ink=#202020
 - "11:52" 116 1154 25 12 bg=#e0e0e0 ink=#808080
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 1172 320 45 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1273 29 12 bg=#e0e0e0 ink=#202020
 - "Switchyard" 54 1228 69 20 bg=#e0e0e0 ink=#202020
 - "11:58" 129 1232 25 12 bg=#e0e0e0 ink=#808080
 - "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 54 1250 320 90 bg=#e0e0e0 ink=#202020
 - "Coordinator reviewed the change and is holding the merge for your answer." 16 1346 358 24 bg=#e0e0e0 ink=#808080
+- "Reply" 39 1711 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 54 1386 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 103 1390 28 12 bg=#e0e0e0 ink=#808080
 question-18 "" 54 1408 320 650 bg=#e0e0e0 ink=#202020
@@ -88,6 +96,7 @@ form-18 "" 66 1574 296 472 bg=#e0e0e0 ink=#202020
 - "Schedule it" 78 1994 69 20 bg=#e0e0e0 ink=#808080
 - "Not this week" 179 1994 85 20 bg=#e0e0e0 ink=#808080
 - "You pressed Schedule it." 66 2026 296 20 bg=#e0e0e0 ink=#202020
+- "Reply" 39 2081 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 2070 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 2078 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 2070 24 20 bg=#e0e0e0 ink=#202020

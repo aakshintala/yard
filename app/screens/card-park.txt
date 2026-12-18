@@ -3,10 +3,13 @@ thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "General" 124 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
+thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 1050 bg=#e0e0e0 ink=#202020
 thread-top "" 16 751 358 28 bg=#e0e0e0 ink=#606060
 thread-about "About t-38." 16 763 358 12 bg=#e0e0e0 ink=#606060
 - "Wed 2 Dec 2026" 151 791 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 1 916 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 26 827 8 12 bg=#e0e0e0 ink=#202020
 - "Yard" 54 819 28 20 bg=#e0e0e0 ink=#202020
 - "12:58" 88 823 28 12 bg=#e0e0e0 ink=#808080
@@ -20,6 +23,7 @@ hand-60 "" 54 982 110 24 bg=#e0e0e0 ink=#202020 label="Hand to a role"
 - "Hand to a role" 66 984 86 20 bg=#e0e0e0 ink=#202020
 - "The stop and this thread go to the role you pick, with your reason." 54 1012 320 24 bg=#e0e0e0 ink=#606060
 - "Surveyor added flywheel." 16 1042 358 12 bg=#e0e0e0 ink=#808080
+- "Reply" 39 1081 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 1070 56 20 bg=#e0e0e0 ink=#202020
 - "13:00" 116 1074 28 12 bg=#e0e0e0 ink=#808080
 - "Undoing the merge." 54 1092 320 22 bg=#e0e0e0 ink=#202020
