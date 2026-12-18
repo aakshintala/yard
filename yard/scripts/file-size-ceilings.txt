@@ -20,7 +20,8 @@
 2068 app/src/ui/channel.rs
 # t-308: the Fit import for labels that wrap at large text
 # t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2004 -> 2016 lines
-2016 app/src/ui/search.rs
+# t-1004: grew 2016 -> 2028 lines
+2028 app/src/ui/search.rs
 # t-604: the regression tests for the fake console's write wait must stay beside the restart helper
 # t-605: a failed settings write shows a line by the reply box; its tests use the thread tests' private helpers; one test per write path (send record, unsure answer, removal, attached files)
 # t-307: Command-R quotes the last post (the quote line, quote_last and its test stay with the thread's private helpers)
@@ -1677,7 +1678,8 @@
 1835 app/src/ui_tests.rs
 # t-834: System's machines table decides by whether its measured columns fit, not by the text size (the column widths beside the table they size)
 # t-834: grew 1529 -> 1531 lines
-1531 app/src/ui/system_page.rs
+# t-1004: grew 1531 -> 1532 lines
+1532 app/src/ui/system_page.rs
 # t-834: the test device draws at its own text size, 100%, and the drawing lists the text size screen's keys
 # t-834: grew 1860 -> 1872 lines
 1872 app/src/ui_tests.rs
@@ -2191,7 +2193,8 @@
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
 # t-949: grew 2025 -> 2100 lines
 # t-796: grew 2100 -> 2128 lines
-2128 app/src/ui_tests.rs
+# t-1004: grew 2128 -> 2130 lines
+2130 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
 1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
@@ -2330,7 +2333,7 @@
 # t-994: the port gains failed_runs and rerun_failed_jobs for fix_ci's flake rerun
 1648 yard/src/ports/github/mod.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
-3052 app/src/ui/thread.rs
+3050 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
@@ -2432,9 +2435,11 @@
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
 2431 app/src/ui/cards.rs
 # t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
-2063 app/src/ui/search.rs
+# t-1004: grew 2063 -> 2075 lines
+2075 app/src/ui/search.rs
 # t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
-1514 app/src/ui/settings.rs
+# t-1004: grew 1514 -> 1522 lines
+1522 app/src/ui/settings.rs
 # t-788: the Inbox tab's diagnosis test and the Settings foot's origin key; the merge of main adds its own lines
 2140 app/src/ui_tests.rs
 # t-788: Show all is judged at the narrowest width and the opened command is cut at 2,000 bytes, with their tests
@@ -2490,5 +2495,11 @@
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
 2015 yard/src/worker/runner.rs
+# t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
+2215 yard/src/cli.rs
+# t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
+2006 yard/src/service/console/topics.rs
+# t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
+1740 yard/src/store/mod.rs
 # t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
 2604 app/src/ui/cards.rs

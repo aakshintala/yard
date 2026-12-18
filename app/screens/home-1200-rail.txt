@@ -42,36 +42,23 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-inbox-title "Inbox" 316 36 357 21 bg=#e0e0e0 ink=#202020
-inbox-counts "5 need you, 3 unread" 316 57 357 12 bg=#e0e0e0 ink=#606060
-needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
-- "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
-- "Needs you" 300 76 460 28 bg=#e0e0e0 ink=#808080
-needs-recorded "" 300 104 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 112 428 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 148 320 40 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 190 320 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 680 169 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 218 323 60 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 280 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 683 249 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 701 329 41 12 bg=#e0e0e0 ink=#808080
-swipe-215-content "" 300 300 460 70 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 308 323 40 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 350 323 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 683 329 61 12 bg=#e0e0e0 ink=#808080
-inbox-unread "Unread" 300 370 460 28 bg=#e0e0e0 ink=#808080
-unread-50 "" 300 398 460 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
-- "#console" 316 406 428 12 bg=#e0e0e0 ink=#808080
-- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 420 428 40 bg=#e0e0e0 ink=#202020
-- "Surveyor: Found it: the runner keeps /run between jobs." 316 462 428 12 bg=#e0e0e0 ink=#606060
-- "General" 316 490 428 12 bg=#e0e0e0 ink=#808080
-- "Moving the merge queue to the box." 316 504 428 20 bg=#e0e0e0 ink=#202020
-- "Switchyard: The queue runs on the box from tonight." 316 526 428 12 bg=#e0e0e0 ink=#606060
-- "Flywheel" 316 554 428 12 bg=#e0e0e0 ink=#808080
-- "Should every answer ask for Touch ID?" 316 568 428 20 bg=#e0e0e0 ink=#202020
-- "You: Only for the signed writes." 316 590 428 12 bg=#e0e0e0 ink=#606060
+channel "" 300 28 460 772 bg=#e0e0e0 ink=#202020
+- "Eval" 316 36 364 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread, 1 needs you" 316 57 364 12 bg=#e0e0e0 ink=#808080
+- "More" 700 42 32 20 bg=#e0e0e0 ink=#202020
+channel-list "" 300 77 460 582 bg=#e0e0e0 ink=#202020
+- "2 Dec" 515 575 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 615 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 354 599 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 442 603 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 510 603 26 12 bg=#e0e0e0 ink=#808080
+- "Create the 22 eval repos now?" 354 623 390 20 bg=#e0e0e0 ink=#202020
+new-replies "" 406 89 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 418 91 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 561 91 81 20 bg=#e0e0e0 ink=#202020
+compose "" 312 663 436 126 bg=#e0e0e0 ink=#202020
+compose-text "" 316 709 428 34 bg=#e0e0e0 ink=#808080
+compose-send "" 700 742 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020

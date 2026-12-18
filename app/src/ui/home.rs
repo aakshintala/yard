@@ -527,7 +527,7 @@ fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
         let Some(origin) = find(st).map(|h| h.origin.clone()) else {
             return;
         };
-        super::thread::open(st, origin, id, title.clone())
+        super::places::route(st, id, |st| super::thread::open(st, origin, id, title.clone()))
     };
     let named = t.title.clone();
     let right = t.title.clone();
@@ -1066,6 +1066,7 @@ fn new_thread(k: &Kit) -> El {
 }
 
 pub(super) fn go_home(st: &mut State) {
+    super::places::go_home(st);
     drop(st.nav.pop_to_root_at(st.clock));
 }
 
