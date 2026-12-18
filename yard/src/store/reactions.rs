@@ -25,9 +25,7 @@ use serde::Serialize;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::commitments::YARDD;
-use super::{
-    NewPost, OWNER, Post, PostKind, QuestionBody, Store, StoreError, Subject, SubjectKind, Wake,
-};
+use super::{NewPost, OWNER, Post, PostKind, Store, StoreError, Subject, SubjectKind, Wake};
 
 /// How long after the first reaction to a post its author's item is sent.
 pub const WINDOW_MS: i64 = 5_000;
@@ -66,18 +64,6 @@ pub fn check_emoji(emoji: &str) -> Result<(), StoreError> {
     }
 }
 
-/// A post's text for an item's quote: a question's title, else the body's
-/// first line.
-fn first_line(post: &Post) -> String {
-    let text = match post.kind {
-        PostKind::Question => QuestionBody::parse(&post.body)
-            .map(|question| question.title)
-            .unwrap_or_else(|_| post.body.clone()),
-        _ => post.body.clone(),
-    };
-    text.lines().next().unwrap_or("").to_string()
-}
-
 /// The item's words: "<Name> reacted <emoji> to your post <id>: <line>",
 /// with several reactors in the order they first reacted, each with its
 /// emojis in order, joined by ", " and a final " and ".
@@ -90,7 +76,7 @@ fn item_text(reactors: &[(String, Vec<String>)], post: &Post) -> String {
         Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
         _ => said.concat(),
     };
-    format!("{who} to your post {}: {}", post.id, first_line(post))
+    format!("{who} to your post {}: {}", post.id, post.headline())
 }
 
 impl Store {

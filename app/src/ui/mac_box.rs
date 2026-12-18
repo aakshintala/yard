@@ -3,13 +3,13 @@
 //! and the link popover (D-938-1). The text is `rich`'s; iPhone keeps its own box (`phone_box`).
 
 use rune::prefs::Prefs;
-use rune::{Cx, El, Icon, Key, KeyEvent, Mods, TextEdit, Tx, col, el, icon, row};
+use rune::{Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Placement, TextArea};
 use rune_kit::{Popover, TextInput};
 
 use super::attach::{self, Target};
 use super::rich::{self, Format, LinkForm, Tab};
-use super::{Device, State, channel, icons, thread};
+use super::{Device, State, channel, icons, lines, thread};
 
 /// The prefs key that keeps whether the formatting row is shown.
 const FORMATTING: &str = "box:formatting";
@@ -331,10 +331,11 @@ fn mention(st: &mut State, to: Target, tx: &mut Tx) {
     tx.focus(field_key(to), true);
 }
 
-/// The box's keys, read before the field's: the formatting shortcuts, Tab, and Return.
+/// The box's keys, read before the field's: the formatting shortcuts, Tab, Return, and Backspace
+/// at a list or quote mark.
 pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
-        return false;
+        return phone_key(st, to, ev);
     }
     // Command-Shift-V is not Rune's paste: the field never sees it. The box reads the clipboard
     // itself, once per press, and puts its text in as it stands: no Markdown, link or style is
@@ -388,28 +389,42 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
         None => {}
     }
     let m = ev.mods;
-    if ev.key != Key::Enter || m.cmd || m.alt || m.ctrl {
+    if m.cmd || m.alt || m.ctrl {
         return false;
     }
-    if !m.shift {
-        send(st, to);
-        return true;
+    match ev.key {
+        Key::Backspace if lines::backspace(edit) => {}
+        Key::Enter if !m.shift => {
+            send(st, to);
+            return true;
+        }
+        // Shift-Return, the new-line key: continues or ends a list or quote (app.md).
+        Key::Enter => lines::new_line(edit, m),
+        _ => return false,
     }
-    // Shift-Return: a new item inside a list, where the field's own Return makes one, and a
-    // new line in the same block elsewhere.
-    let mods = match edit.selection_in_list() {
-        true => Mods::default(),
-        false => m,
-    };
-    edit.key(
-        &KeyEvent {
-            key: Key::Enter,
-            mods,
-        },
-        None,
-    );
     changed(st, to);
     true
+}
+
+/// The iPhone box's keys: the keyboard's Return and Backspace on a list or quote line of the
+/// plain text (app.md, Lists and quotes). Send is the button, so Return is the new-line key.
+fn phone_key(st: &mut State, to: Target, ev: &KeyEvent) -> bool {
+    let m = ev.mods;
+    if m.cmd || m.alt || m.ctrl || m.shift {
+        return false;
+    }
+    let Some(edit) = edit(st, to) else {
+        return false;
+    };
+    let done = match ev.key {
+        Key::Enter => lines::plain_new_line(edit),
+        Key::Backspace => lines::plain_backspace(edit),
+        _ => false,
+    };
+    if done {
+        changed(st, to);
+    }
+    done
 }
 
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
@@ -569,7 +584,7 @@ pub fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use rune::{ClipboardContent, Key, KeyEvent, Mods, Runtime};
@@ -577,8 +592,9 @@ mod tests {
     use super::super::thread::tests::opened;
     use super::*;
     use crate::fixtures::Fake;
+    use crate::ui::attach::Attached;
     use crate::ui::home;
-    use crate::ui_tests::{KEPT, MAC, has, press, texts};
+    use crate::ui_tests::{KEPT, MAC, has, placeholder, press, texts};
 
     fn frame(rt: &mut Runtime<State>) {
         rt.frame(1.0 / 60.0);
@@ -692,6 +708,60 @@ mod tests {
         rt.click("reply-at");
         frame(&mut rt);
         assert_eq!(markdown(&mut rt), "@");
+    }
+
+    /// D-1000-1: the new-line key ends a quote on its empty line, and Backspace right after a
+    /// continued quote's mark removes the mark and keeps the text.
+    #[test]
+    fn new_line_and_backspace_end_a_quote_at_its_mark() {
+        use rune::Block;
+        for (keys, what) in [(1, "Backspace"), (2, "new-line on the empty quote line")] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, MAC, 10);
+            type_reply(&mut rt, "> a");
+            chord(&mut rt, Key::Enter, shift());
+            match keys {
+                1 => press(&mut rt, Key::Backspace),
+                _ => chord(&mut rt, Key::Enter, shift()),
+            }
+            let (text, block, lines) = {
+                let mut out = None;
+                rt.update(|st, _| {
+                    let e = thread::draft(st, 10);
+                    out = Some((
+                        e.text.clone(),
+                        e.active_block(),
+                        e.line_of_byte(e.range().0),
+                    ));
+                });
+                out.unwrap()
+            };
+            assert_eq!(
+                (text.as_str(), block, lines),
+                ("a\n", Block::Paragraph, 1),
+                "{what}: the prefix goes, the text stays, the caret is on a plain line"
+            );
+        }
+    }
+
+    /// `1. ` right under a text line starts an item of its own, drawn with its mark: not a
+    /// continuation of the text line, which Rune draws indented with no mark.
+    #[test]
+    fn a_numbered_mark_under_a_text_line_starts_its_own_item() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "a");
+        chord(&mut rt, Key::Enter, shift());
+        for c in "1. b".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        assert_eq!(markdown(&mut rt), "a\n1. b");
+        let e = thread::draft(&mut rt.state, 10);
+        assert_eq!(
+            e.blocks(),
+            &[rune::Block::Paragraph, rune::Block::Numbered(0)]
+        );
+        assert!(e.soft_breaks().is_empty(), "{:?}", e.soft_breaks());
     }
 
     #[test]
@@ -822,6 +892,263 @@ mod tests {
                 serde_json::from_slice::<serde_json::Value>(&body).unwrap()["tags"].clone()
             })
             .collect()
+    }
+
+    /// What the field keyed `key` paints: the colours rendered over it (most common, and the one
+    /// furthest from it), read from its pixels, not from its edit.
+    pub(crate) fn painted(rt: &mut Runtime<State>, key: &str) -> String {
+        let [x, y, w, h] = crate::ui_tests::rect(rt, key);
+        let (pw, ph, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("the screen renders with no window")
+            .to_rgba()
+            .expect("the render has pixels");
+        let screen = crate::ui_tests::rect(rt, "kit-root");
+        crate::ui_tests::colours(pw, ph, &rgba, pw as f32 / screen[2], [x, y, w, h])
+    }
+
+    /// The ink the empty box `key` paints its placeholder in: the colour `drawn` looks for. It
+    /// fails when the box paints no ink, so that no box passes by drawing nothing.
+    pub(crate) fn placeholder_ink(rt: &mut Runtime<State>, key: &str) -> String {
+        let seen = painted(rt, key);
+        let (bg, ink) = seen.split_once(" ink=").expect(&seen);
+        assert_ne!(
+            bg.trim_start_matches("bg="),
+            ink,
+            "the empty box paints its placeholder"
+        );
+        ink.to_owned()
+    }
+
+    /// Whether the field keyed `key` paints its placeholder now: the furthest colour from its
+    /// background is the placeholder's `ink`. Text, a pill or a mark paints in another (t-1001).
+    pub(crate) fn drawn(rt: &mut Runtime<State>, key: &str, ink: &str) -> bool {
+        let seen = painted(rt, key);
+        let (bg, now) = seen.split_once(" ink=").expect(&seen);
+        now == ink && bg.trim_start_matches("bg=") != ink
+    }
+
+    #[test]
+    fn the_placeholder_shows_only_while_the_reply_box_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
+        assert!(shown(&mut rt), "empty box shows it");
+        rt.click("reply");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
+        frame(&mut rt);
+        assert!(
+            !shown(&mut rt),
+            "a list mark with no text still draws the placeholder"
+        );
+        rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 10)));
+        frame(&mut rt);
+        assert!(
+            !shown(&mut rt),
+            "a quote mark with no text still draws the placeholder"
+        );
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 10)));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the mark taken off");
+    }
+
+    #[test]
+    fn the_reply_placeholder_goes_on_text_a_pill_or_a_file_and_comes_back_emptied_or_sent() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
+        let empty = |rt: &mut Runtime<State>| {
+            select_all(rt);
+            press(rt, Key::Backspace);
+            frame(rt);
+        };
+        type_reply(&mut rt, "x");
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        paste_in(&mut rt, ClipboardContent::new("pasted"));
+        assert!(!shown(&mut rt), "a pasted text");
+        empty(&mut rt);
+        assert!(shown(&mut rt));
+        press(&mut rt, Key::Text("@".into()));
+        press(&mut rt, Key::Enter);
+        assert_eq!(
+            rich::tags(thread::draft(&mut rt.state, 10)).len(),
+            1,
+            "a pill"
+        );
+        assert!(!shown(&mut rt), "an inserted pill");
+        empty(&mut rt);
+        assert!(shown(&mut rt));
+        rt.update(|st, _| {
+            thread::files(st, 10)
+                .unwrap()
+                .1
+                .push(Attached::held("a.txt"))
+        });
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| thread::files(st, 10).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        rt.click("reply");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt));
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        press(&mut rt, Key::Enter);
+        crate::ui_tests::until(&mut rt, |_| !sent_tags(&fake).is_empty());
+        crate::ui_tests::until(&mut rt, sent);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
+    }
+
+    /// Whether thread 10's reply went and emptied the box.
+    pub(crate) fn sent(st: &State) -> bool {
+        matches!(st.top(), crate::ui::Screen::Thread(t) if !t.sending && t.draft.text.is_empty())
+    }
+
+    #[test]
+    fn the_new_thread_placeholder_shows_only_while_its_box_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
+        let ink = placeholder_ink(&mut rt, "compose-text");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", &ink);
+        assert!(shown(&mut rt), "empty box shows it");
+        rt.click("compose-text");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Numbered.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a list mark with no text");
+        rt.update(|st, _| Format::Numbered.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the mark taken off");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        rt.update(|st, _| channel::files(st).unwrap().1.push(Attached::held("a.txt")));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| channel::files(st).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        rt.update(|st, _| Format::Quote.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a quote mark with no text");
+        rt.update(|st, _| Format::Quote.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the quote taken off");
+        paste_in(&mut rt, ClipboardContent::new("pasted"));
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| {
+            let e = channel::draft(st).unwrap();
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(&mut rt, Key::Backspace);
+        assert!(shown(&mut rt), "back once emptied");
+        for c in "@sur".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        rt.click("choice-surveyor");
+        frame(&mut rt);
+        assert!(
+            channel::draft(&mut rt.state)
+                .unwrap()
+                .text
+                .starts_with("@surveyor"),
+            "a pick"
+        );
+        assert!(!shown(&mut rt), "an inserted pick");
+        rt.update(|st, _| {
+            let e = channel::draft(st).unwrap();
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Text("x".into()));
+        rt.click("compose-send");
+        crate::ui_tests::until(
+            &mut rt,
+            |st| matches!(st.top(), crate::ui::Screen::Channel(c) if !c.sending && c.draft.blank()),
+        );
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
+    }
+
+    /// Thread 500 as a Direct conversation with design: the box's words are "Message Design"
+    /// on iPhone and "Reply" on the Mac.
+    pub(crate) fn direct(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+        let body = serde_json::json!({
+            "id": 500, "title": "T", "state": "open", "posts": [],
+            "members": ["owner", "design"], "ticket": "t-9",
+        });
+        fake.serve("/api/topics/500", body.to_string());
+        opened(fake, size, 500)
+    }
+
+    #[test]
+    fn a_direct_reply_box_paints_its_placeholder_only_while_it_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = direct(&fake, MAC);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
+        assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Reply"));
+        rt.click("reply");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 500)));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a quote mark with no text");
+        assert_eq!(placeholder(&rt, "reply").unwrap_or_default(), "");
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 500)));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the mark taken off");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        rt.update(|st, _| {
+            thread::files(st, 500)
+                .unwrap()
+                .1
+                .push(Attached::held("a.txt"))
+        });
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| thread::files(st, 500).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        paste_in(&mut rt, ClipboardContent::new("pasted"));
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| {
+            let e = thread::draft(st, 500);
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(&mut rt, Key::Backspace);
+        assert!(shown(&mut rt), "back once emptied");
+        press(&mut rt, Key::Text("@".into()));
+        press(&mut rt, Key::Enter);
+        assert_eq!(
+            rich::tags(thread::draft(&mut rt.state, 500)).len(),
+            1,
+            "a pill"
+        );
+        assert!(!shown(&mut rt), "an inserted pill");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        press(&mut rt, Key::Enter);
+        crate::ui_tests::until(&mut rt, sent);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
     }
 
     #[test]

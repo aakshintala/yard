@@ -115,6 +115,14 @@ pub enum Wait {
     /// not recorded: holds what it waits for. A merge wait, not a park
     /// (`docs/design/move.md`, "A second review for named paths").
     SecondReview(String),
+    /// A host check the head's diff calls for has not passed on it yet:
+    /// it waits for a build slot on its host (repos.md section 2,
+    /// `host_checks`). A merge wait with no limit: a queue, not a fault.
+    HostCheck {
+        check: String,
+        host: String,
+        detail: String,
+    },
     /// Merging main conflicts in files an open ticket ahead also changes:
     /// no repair starts until it merges, closes or parks, or
     /// `overlap_wait_minutes` passes. Holds `waits for t-A (files)`. A merge
@@ -133,7 +141,9 @@ pub enum Wait {
     /// platform, and the ticket was marked for that host and moved there:
     /// this pass ends, and its build runs there (review-rounds.md, section
     /// 2c). Until that host's lane takes it, it waits under the
-    /// `host:<name>` hold, as any marked ticket does.
+    /// `host:<name>` hold, as any marked ticket does. A CI failure only in
+    /// the repo's `mac_checks` marks and moves the ticket the same way
+    /// before its fix job (t-940).
     Marked(String),
 }
 
@@ -251,12 +261,17 @@ pub enum ParkReason {
     /// it by hand with the head pinned, then unparks; the unpark runs the
     /// merge pass again, which finds it merged (parks.md section 2, t-909).
     MergeWorkflow,
+    /// The built branch holds more than twice the repo's `split_lines`, at
+    /// the PR step before the PR opens (pipeline.md, "Splitting a big
+    /// ticket"). The triage role splits the ticket, or rules with `yard
+    /// unpark --ruling` that it stays whole, and the PR goes on.
+    TooBig,
 }
 
 impl ParkReason {
     /// Every reason, in declaration order. The test
     /// `every_park_reason_is_listed` (store/lessons.rs) fails when a new one is left out.
-    pub const ALL: [ParkReason; 31] = [
+    pub const ALL: [ParkReason; 32] = [
         ParkReason::JobFailed,
         ParkReason::MergeConflict,
         ParkReason::CiFailed,
@@ -288,6 +303,7 @@ impl ParkReason {
         ParkReason::Evicted,
         ParkReason::NoIssue,
         ParkReason::MergeWorkflow,
+        ParkReason::TooBig,
     ];
 
     /// Unparking it means a role ruled: `yard unpark` refuses to release it
@@ -296,7 +312,10 @@ impl ParkReason {
     pub fn needs_ruling(self) -> bool {
         matches!(
             self,
-            ParkReason::SpecGap | ParkReason::CauseNotFound | ParkReason::NoCiJob
+            ParkReason::SpecGap
+                | ParkReason::CauseNotFound
+                | ParkReason::NoCiJob
+                | ParkReason::TooBig
         )
     }
 }

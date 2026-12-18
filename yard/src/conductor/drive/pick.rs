@@ -447,8 +447,27 @@ impl Conductor<'_> {
     /// config names nothing.
     pub(super) fn docs(&self, ticket: TicketId, kind: JobKind) -> Result<String, Halt> {
         let docs = &self.settings().docs();
+        // The questions job checks its estimate against this repo's limit,
+        // which it cannot read from the repo.
+        let limit = match kind == JobKind::Questions {
+            true => {
+                let generated = self.settings().generated();
+                let mut text = format!(
+                    "\nThis repo's `split_lines` is {}.\n",
+                    self.store.split_lines(&self.store.ticket(ticket)?.repo)
+                );
+                if !generated.is_empty() {
+                    text.push_str("Its generated paths, which the size does not count:\n");
+                    for entry in &generated {
+                        text.push_str(&format!("- `{}`\n", entry.paths.as_str()));
+                    }
+                }
+                text
+            }
+            false => String::new(),
+        };
         let Some(worktree) = Facts::fold(&self.events(ticket)?).worktree else {
-            return Ok(String::new());
+            return Ok(limit.trim_start().to_string());
         };
         let changed = match Docs::reads_diff(kind) && !docs.by_path.is_empty() {
             true => self.git.changed_paths(&worktree)?,
@@ -470,6 +489,7 @@ impl Conductor<'_> {
         if let Some(rule) = &docs.rule {
             section.push_str(&format!("\n{rule}\n"));
         }
+        section.push_str(&limit);
         Ok(section.trim_start().to_string())
     }
 

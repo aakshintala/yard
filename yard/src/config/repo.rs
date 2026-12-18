@@ -83,6 +83,11 @@ pub struct Repo {
     /// (contracts.md). Unset, the merge step runs none.
     #[serde(default)]
     pub merge_check: Option<String>,
+    /// Checks run before the merge on a named host, for a ticket built
+    /// elsewhere whose diff with main touches their paths (repos.md section
+    /// 2). Empty: none.
+    #[serde(default)]
+    pub host_checks: Vec<crate::config::HostCheck>,
     /// How GitHub merges this repo's PRs: `squash` (default) or `merge`
     /// (repos.md section 2). `rebase` and `queue` fail config load.
     #[serde(default)]
@@ -154,6 +159,15 @@ pub struct Repo {
         deserialize_with = "at_least_one_line"
     )]
     pub merge_full_review_lines: u32,
+    /// The most lines a ticket's change may be expected to hold before its
+    /// questions step splits it into slices; a built branch over twice it
+    /// parks `too_big` (pipeline.md, "Splitting a big ticket"). At least 1.
+    /// Default 800.
+    #[serde(
+        default = "default_split_lines",
+        deserialize_with = "at_least_one_split_line"
+    )]
+    pub split_lines: u32,
     /// Files whose lines a resolution's counts leave out: lockfiles,
     /// snapshots, formatter output.
     #[serde(default)]
@@ -268,6 +282,11 @@ pub struct Repo {
     /// than `mac` or `linux` fails load. Empty: placement ignores labels.
     #[serde(default)]
     pub host_for_label: BTreeMap<String, HostKind>,
+    /// `mac_checks = ["check-macos"]` (repos.md section 2; t-940): the CI
+    /// checks that run only on macOS. A CI failure in these alone sends the
+    /// next fix job to a connected Mac host. Empty: no check is.
+    #[serde(default)]
+    pub mac_checks: Vec<String>,
     /// Optional: this repo's most builds at once on any one host.
     #[serde(default)]
     pub builds: Option<u32>,
@@ -919,6 +938,24 @@ pub const DEFAULT_MERGE_FULL_REVIEW_LINES: u32 = 30;
 
 fn default_merge_full_review_lines() -> u32 {
     DEFAULT_MERGE_FULL_REVIEW_LINES
+}
+
+/// The default `split_lines`.
+pub const DEFAULT_SPLIT_LINES: u32 = 800;
+
+fn default_split_lines() -> u32 {
+    DEFAULT_SPLIT_LINES
+}
+
+/// A limit of zero would split every ticket.
+fn at_least_one_split_line<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    match u32::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("split_lines must be at least 1")),
+        lines => Ok(lines),
+    }
 }
 
 /// A limit of zero would reset the reviews on every resolution.

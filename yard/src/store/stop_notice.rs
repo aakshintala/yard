@@ -331,6 +331,12 @@ fn other_cause(
             format!("yard failed three times on this: {last}")
         }
         "host_lost" => first.to_string(),
+        // The record reads "the branch changes <n> lines, over <limit> ...".
+        "too_big" => {
+            let rest = first.strip_prefix("the branch changes ")?;
+            let lines = rest.split(' ').next()?;
+            format!("the change is {lines} lines: split it or rule it whole")
+        }
         _ => return None,
     };
     Some((cause, seen.to_string()))
@@ -375,6 +381,10 @@ pub fn next_line(reason: &str, id: TicketId) -> String {
              (yard unpark {id})."
         ),
         "spec_gap" => format!("Next: decide it (yard unpark {id} --ruling <text>)."),
+        "too_big" => format!(
+            "Next: split it into tickets and close it, or rule that it stays whole \
+             (yard unpark {id} --ruling <text>)."
+        ),
         "questions" | "question" => format!("Next: answer it (yard answer {id} --text <text>)."),
         "environment" => {
             format!("Next: unpark when the host is fixed or quieter (yard unpark {id}).")

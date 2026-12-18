@@ -404,6 +404,16 @@ pub enum Rerun {
     Refused(String),
 }
 
+/// The failed Actions runs on a commit, read without asking for a rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailedRuns {
+    /// A run with a failed job has not completed: its failed jobs cannot
+    /// be rerun yet.
+    NotDone,
+    /// Each failed run, at the attempt it is on. Empty when none failed.
+    Done(Vec<RunAttempt>),
+}
+
 /// The reruns already made on a commit, read without asking for any.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Reruns {
@@ -670,6 +680,37 @@ pub trait GitHub {
     /// nothing, so it is safe to call on a commit that has no failed run:
     /// only a run past its first attempt is reported.
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError>;
+
+    /// The failed Actions runs on `commit`, each at its latest attempt, for
+    /// a `fix_ci` flake rerun to record before it asks. Asks for nothing.
+    fn failed_runs(&self, _repo: &str, _commit: &CommitSha) -> Result<FailedRuns, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "failed_runs",
+        })
+    }
+
+    /// Rerun the failed jobs of each of `runs` on `commit` at whatever
+    /// attempt it is on: a `fix_ci` flake rerun, outside
+    /// [`GitHub::rerun_failed`]'s once per commit, so a run on attempt 2
+    /// goes to attempt 3. Not idempotent: the caller records each run's
+    /// attempt before asking, and a run past it was taken. A run GitHub
+    /// answers 422 for while it is in progress was taken already, and is
+    /// reported at its current attempt. Any other 403, 404 or 422 is
+    /// [`Rerun::Refused`], as `<status>: <message>`. The tests named are
+    /// those the runs' first attempts' failed jobs' logs name, as
+    /// [`GitHub::rerun_failed`]'s are.
+    fn rerun_failed_jobs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _runs: &[RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "rerun_failed_jobs",
+        })
+    }
 
     /// The failed jobs of the failed Actions runs on `commit`, each run at
     /// its latest attempt, with their logs. Asks for nothing.
@@ -1121,6 +1162,19 @@ impl GitHub for ForTicket<'_> {
 
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError> {
         self.scoped(|github| github.past_reruns(repo, commit))
+    }
+
+    fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
+        self.scoped(|github| github.failed_runs(repo, commit))
+    }
+
+    fn rerun_failed_jobs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        self.scoped(|github| github.rerun_failed_jobs(repo, commit, runs))
     }
 
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {

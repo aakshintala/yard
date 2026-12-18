@@ -106,6 +106,8 @@ impl Conductor<'_> {
                     questions,
                     description,
                     warning,
+                    estimate,
+                    split,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
@@ -118,6 +120,28 @@ impl Conductor<'_> {
                     warning,
                     node: self.job_node(ticket, facts, step, Brief::Questions),
                 };
+                // A split files its slices and closes the ticket, all in
+                // one write: the close request moves the position to the
+                // close (pipeline.md, "Splitting a big ticket").
+                if !split.is_empty() {
+                    let rows = vec![asked.to_record().map_err(StoreError::Json)?];
+                    self.store.file_split(
+                        self.held(ticket.id),
+                        &rows,
+                        &split,
+                        estimate.unwrap_or_default(),
+                        |slices| {
+                            let named: Vec<String> =
+                                slices.iter().map(ToString::to_string).collect();
+                            let close = Event::CloseRequested {
+                                reason: format!("split into {}", named.join(", ")),
+                                by: crate::store::YARDD.to_string(),
+                            };
+                            close.to_record().into_iter().collect()
+                        },
+                    )?;
+                    return Ok(());
+                }
                 // Questions park the ticket. `questions.done` and the park go
                 // in together, so an answer cannot land between them and be
                 // parked over. A missing part of the body parks nothing: the
@@ -255,6 +279,12 @@ impl Conductor<'_> {
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
+                // A branch over twice `split_lines` parks `too_big` for the
+                // triage role, unless that role ruled it whole at this park
+                // (pipeline.md, "Splitting a big ticket").
+                if let Some(park) = self.too_big(step, ticket, facts)? {
+                    return Err(park);
+                }
                 let github = self.github.for_ticket(ticket.id);
                 // The ticket as it is now: the pass's copy may be an edit
                 // behind.
@@ -361,6 +391,9 @@ impl Conductor<'_> {
                 if self.check_second_review(ticket.id, facts)? {
                     return Ok(());
                 }
+                // A host check the head's diff calls for has passed on its
+                // host before the merge (repos.md section 2, t-917).
+                self.host_checks(ticket, run, facts, Step::Merge)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -594,6 +627,33 @@ impl Conductor<'_> {
         })
     }
 
+    /// The `too_big` park of a branch over twice `split_lines`, with its size
+    /// and biggest paths; `None` when it is within that or ruled whole.
+    fn too_big(&self, step: Step, ticket: &Ticket, facts: &Facts) -> Result<Option<Halt>, Halt> {
+        if self.store.is_whole(ticket.id)? {
+            return Ok(None);
+        }
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let size = crate::conductor::split::size(
+            &self.git.branch_lines(worktree)?,
+            &self.settings().generated(),
+        );
+        let limit = self.settings().split_lines().saturating_mul(2);
+        if size.lines <= limit {
+            return Ok(None);
+        }
+        Ok(Some(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::TooBig,
+            seen: format!(
+                "the branch changes {} lines, over {limit} (twice split_lines)\npaths: {}",
+                size.lines,
+                size.named_paths(10)
+            ),
+            logs: Vec::new(),
+        })))
+    }
+
     /// The `workflow_edit` park of a held push, after keeping its `head` in
     /// yardd's own clone as the parked ref of `branch` (parks.md section 3b,
     /// D-816-1). A head the clone could not keep is recorded as
@@ -695,9 +755,25 @@ impl Conductor<'_> {
         host: &str,
         diagnosed: impl Fn(Option<String>) -> Event,
     ) -> Result<(), Halt> {
+        let names = format!("the diagnosis names host {host}");
+        self.mark_placed(ticket, host, &names, |refusal| Some(diagnosed(refusal)))
+            .map(drop)
+    }
+
+    /// [`Self::mark_diagnosed`]'s mark and move, for any `event` that is
+    /// written with it: `names` opens a refusal's text, and an `event` that
+    /// is `None` on a refusal writes nothing, the refusal returned for the
+    /// caller to park on (a host check's failure, t-917).
+    pub(super) fn mark_placed(
+        &self,
+        ticket: &Ticket,
+        host: &str,
+        names: &str,
+        diagnosed: impl Fn(Option<String>) -> Option<Event>,
+    ) -> Result<Option<String>, Halt> {
         let refused = |why: String| {
             Some(format!(
-                "the diagnosis names host {host}, and {} was not marked for it: {why}",
+                "{names}, and {} was not marked for it: {why}",
                 ticket.id
             ))
         };
@@ -710,9 +786,15 @@ impl Conductor<'_> {
             Some(None) => None,
         };
         if refusal.is_some() {
-            return Ok(self.append(ticket.id, &diagnosed(refusal))?);
+            if let Some(event) = diagnosed(refusal.clone()) {
+                self.append(ticket.id, &event)?;
+            }
+            return Ok(refusal);
         }
-        let record = diagnosed(None).to_record().map_err(StoreError::Json)?;
+        let Some(event) = diagnosed(None) else {
+            return Ok(None);
+        };
+        let record = event.to_record().map_err(StoreError::Json)?;
         let from = std::cell::RefCell::new(None::<String>);
         // One transaction under the claim: the diagnosis, then the mark or
         // the move, which releases the claim.
@@ -766,10 +848,14 @@ impl Conductor<'_> {
         let from = from.into_inner();
         match marked {
             Err(StoreError::Refused { reason, .. }) => {
-                Ok(self.append(ticket.id, &diagnosed(refused(reason)))?)
+                let refusal = refused(reason);
+                if let Some(event) = diagnosed(refusal.clone()) {
+                    self.append(ticket.id, &event)?;
+                }
+                Ok(refusal)
             }
             Err(error) => Err(Halt::Error(error.into())),
-            Ok(()) if from.as_deref().is_none_or(|from| from == host) => Ok(()),
+            Ok(()) if from.as_deref().is_none_or(|from| from == host) => Ok(None),
             Ok(()) => Err(Halt::Wait(Step::Build, Wait::Marked(host.to_string()))),
         }
     }
