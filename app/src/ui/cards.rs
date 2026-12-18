@@ -1400,8 +1400,12 @@ mod tests {
         }
     }
 
+    /// Nothing is out for the thread: its read, a card's answer, nor its Send. An option picked
+    /// on a question goes out through the thread's Send (`t.sending`), not `cards.sending`.
     fn settled(st: &State) -> bool {
-        shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending)
+        shown(st).is_some_and(|t| {
+            !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending && !t.sending
+        })
     }
 
     fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
@@ -1849,19 +1853,25 @@ mod tests {
 
     #[test]
     fn a_command_just_over_four_lines_at_the_narrowest_width_offers_show_all() {
+        let card = |input: String| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", &input);
+            opened(&fake, TALL, 10)
+        };
+        // The card measures in its window's fonts, the test monospace face. A measure outside a
+        // view uses the fonts this thread's runtime set, so a card is drawn first and kept while
+        // the test measures: before any runtime, the host's system monospace would judge the
+        // lines, and on a Mac they wrap at another count (t-1031).
+        let short = card("i ".repeat(10));
+        assert!(!has(&short, "show-all-19"));
         let k = Kit::neutral(false);
         let fits = |n: usize| !over_shown(&"i ".repeat(n), &k);
         let n = (1..2000).find(|&n| !fits(n)).expect("a long line wraps");
         assert!(n > 4 && fits(n - 1), "{n}");
         // One line never does, and the card draws the control for the first command past it.
         assert!(fits(10));
-        let shows_all = |input: String| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", &input);
-            has(&opened(&fake, TALL, 10), "show-all-19")
-        };
-        assert!(shows_all("i ".repeat(n)));
-        assert!(!shows_all("i ".repeat(10)));
+        assert!(has(&card("i ".repeat(n)), "show-all-19"));
+        drop(short);
     }
 
     #[test]
