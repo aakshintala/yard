@@ -2131,7 +2131,8 @@
 1522 yard/src/store/parks.rs
 # t-955: grew 1532 -> 1543 lines
 # t-955: grew 1543 -> 1552 lines
-1542 yard/src/store/parks.rs
+# t-447: grew 1542 -> 1543 lines
+1543 yard/src/store/parks.rs
 # t-989: grew 1532 -> 1541 lines
 1531 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
@@ -2182,7 +2183,8 @@
 # t-955: grew 1730 -> 1742 lines
 # t-955: grew 1742 -> 1745 lines
 # t-697: grew 1745 -> 1756 lines
-1756 yard/src/conductor/event.rs
+# t-447: grew 1756 -> 1760 lines
+1760 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
@@ -2360,14 +2362,17 @@
 # t-697: the merge of main: the park row's test opens the Inbox, where Needs you now lives
 2050 app/src/ui_tests.rs
 # t-697: the merge of main with t-697's park tests
-2633 yard/src/cli/tests/parks.rs
+# t-447: grew 2633 -> 2686 lines
+2686 yard/src/cli/tests/parks.rs
 # t-697: the merge of main with t-697's unparked fields
 1737 yard/src/conductor/event.rs
 # t-697: the merge of main with t-697's unparked initializers
-1992 yard/tests/position_fold.rs
+# t-447: grew 1992 -> 1995 lines
+1995 yard/tests/position_fold.rs
 # t-697: a held close's hand push records its sha on the unpark
 # t-697: grew 1507 -> 1527 lines
-1527 yard/src/store/decisions.rs
+# t-447: grew 1527 -> 1528 lines
+1528 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2474,7 +2479,8 @@
 1505 yard/src/service/console/tickets.rs
 # t-697: a notice to a role is drawn whole on the ticket
 # t-697: grew 1516 -> 1522 lines
-1522 yard/src/service/console/tickets.rs
+# t-447: grew 1522 -> 1549 lines
+1549 yard/src/service/console/tickets.rs
 # t-874: the remote runner's test hand-off calls (awaits_test, test_slot_of, start_test) for worker hosts (D-874-1)
 1654 yard/src/ports/job_runner/remote.rs
 # t-874: the worker protocol's test call and its round-trip test (D-874-1)
