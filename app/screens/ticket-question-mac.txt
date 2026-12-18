@@ -45,37 +45,38 @@ main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-49" 368 46 716 12 bg=#e0e0e0 ink=#606060
 - "Renamed panes" 324 76 512 21 bg=#e0e0e0 ink=#202020
-ticket-block "" 324 109 512 112 bg=#e0e0e0 ink=#202020
-- "●" 336 121 12 34 bg=#e0e0e0 ink=#806000 label="Parked"
+ticket-block "" 324 109 512 126 bg=#e0e0e0 ink=#202020
+- "●" 336 121 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked for Surveyor: waiting on answers to its questions." 358 121 466 20 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions. Since 2 Dec \u{2066}10:40\u{2069}." 358 143 466 12 bg=#e0e0e0 ink=#606060
-- "Unpark" 348 167 45 20 bg=#e0e0e0 ink=#202020
-- "Answer" 423 167 47 20 bg=#e0e0e0 ink=#202020
-- "Activity" 324 249 51 21 bg=#e0e0e0 ink=#202020
-- "4 steps, 0 failures" 383 254 453 12 bg=#e0e0e0 ink=#606060
-- "Expand all" 336 280 64 20 bg=#e0e0e0 ink=#202020
-- "✓" 324 314 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Filed" 344 314 30 20 bg=#e0e0e0 ink=#202020
-- "Filed" 381 318 292 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40 – 2 Dec 10:40" 681 318 138 12 bg=#e0e0e0 ink=#808080
-- "▸" 827 314 9 20 bg=#e0e0e0 ink=#808080
-- "●" 324 350 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Build" 344 350 31 20 bg=#e0e0e0 ink=#202020
-- "Parked: waiting on answers to its questions" 383 354 366 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 757 354 62 12 bg=#e0e0e0 ink=#808080
-- "▾" 827 350 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 10:40" 348 382 62 20 bg=#e0e0e0 ink=#808080
-- "Claimed on box" 418 382 418 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 348 406 62 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1 found" 418 406 418 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 348 430 62 20 bg=#e0e0e0 ink=#808080
-- "Parked: waiting on answers to its questions" 418 430 418 20 bg=#e0e0e0 ink=#202020
-- "Sessions" 324 478 60 21 bg=#e0e0e0 ink=#202020
-- "2" 392 483 444 12 bg=#e0e0e0 ink=#606060
-- "Review review" 324 513 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 420 517 388 12 bg=#e0e0e0 ink=#606060
-- "Build" 324 553 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 362 557 446 12 bg=#e0e0e0 ink=#606060
+- "Waiting on answers to its questions" 358 143 466 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 358 157 466 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 348 181 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 423 181 47 20 bg=#e0e0e0 ink=#202020
+- "Activity" 324 263 51 21 bg=#e0e0e0 ink=#202020
+- "4 steps, 0 failures" 383 268 453 12 bg=#e0e0e0 ink=#606060
+- "Expand all" 336 294 64 20 bg=#e0e0e0 ink=#202020
+- "✓" 324 328 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Filed" 344 328 30 20 bg=#e0e0e0 ink=#202020
+- "Filed" 381 332 292 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40 – 2 Dec 10:40" 681 332 138 12 bg=#e0e0e0 ink=#808080
+- "▸" 827 328 9 20 bg=#e0e0e0 ink=#808080
+- "●" 324 364 12 20 bg=#e0e0e0 ink=#806000 label="parked"
+- "Build" 344 364 31 20 bg=#e0e0e0 ink=#202020
+- "Parked: waiting on answers to its questions" 383 368 366 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 757 368 62 12 bg=#e0e0e0 ink=#808080
+- "▾" 827 364 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 10:40" 348 396 62 20 bg=#e0e0e0 ink=#808080
+- "Claimed on box" 418 396 418 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 348 420 62 20 bg=#e0e0e0 ink=#808080
+- "Questions: 1 found" 418 420 418 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 348 444 62 20 bg=#e0e0e0 ink=#808080
+- "Parked: waiting on answers to its questions" 418 444 418 20 bg=#e0e0e0 ink=#202020
+- "Sessions" 324 492 60 21 bg=#e0e0e0 ink=#202020
+- "2" 392 497 444 12 bg=#e0e0e0 ink=#606060
+- "Review review" 324 527 88 20 bg=#e0e0e0 ink=#202020
+- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 420 531 388 12 bg=#e0e0e0 ink=#606060
+- "Build" 324 567 30 20 bg=#e0e0e0 ink=#202020
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 362 571 446 12 bg=#e0e0e0 ink=#606060
 ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "State" 876 84 208 12 bg=#e0e0e0 ink=#606060
 - "●" 876 98 12 20 bg=#e0e0e0 ink=#806000 label="Parked"

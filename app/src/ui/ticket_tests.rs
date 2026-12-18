@@ -725,3 +725,40 @@ fn the_pages_markdown_shows_no_marks_as_typed_and_its_references_are_links() {
     until(&mut rt, settled);
     assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-38"));
 }
+
+#[test]
+fn a_decision_and_a_park_reason_are_markdown_of_their_own_and_done_when_items_draw_boxes() {
+    let fake = Arc::new(Fake::console());
+    served(&fake, "t-51", |d| {
+        d["decisions"] = json!([{
+            "id": "D-51-1", "text": "- first\n- second", "kind": "owner",
+            "decided_by": "flywheel", "ratified_by": null, "replaced_by": null, "at": 1796190000000_i64
+        }]);
+        d["done_when"] = json!(["- [ ] read it", "- [x] write it"]);
+    });
+    let rt = opened(&fake, MAC, "t-51");
+    let shown = texts(&rt);
+    // The id is its own text, so the list in the decision is a list, not a literal "- first".
+    assert!(shown.iter().any(|t| t == "D-51-1"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("- first") || t.contains("D-51-1: ")), "{shown:?}");
+    assert!(shown.iter().any(|t| t.contains("first")) && shown.iter().any(|t| t.contains("second")), "{shown:?}");
+    // Each Done-when item draws a box, not brackets.
+    for i in 0..2 {
+        let b = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("done-box-{i}"))).unwrap();
+        assert_eq!(b.text.as_deref(), Some("☐"), "box {i}");
+    }
+    assert!(!shown.iter().any(|t| t.contains("[ ]") || t.contains("[x]")), "{shown:?}");
+}
+
+#[test]
+fn a_parked_reason_ending_in_a_fence_is_not_joined_to_the_since_words() {
+    let fake = Arc::new(Fake::console());
+    with_phases(&fake);
+    served(&fake, "t-38", |d| {
+        d["park"]["reason"] = json!("needs this:\n\n```\nyard wait\n```");
+    });
+    let rt = opened(&fake, MAC, "t-38");
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t.contains("yard wait") && !t.contains("Since")), "{shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("Since ") && !t.contains("yard wait")), "{shown:?}");
+}

@@ -322,7 +322,9 @@ fn latest(d: &Detail) -> Option<i64> {
 }
 
 /// The status block's sentence and its quiet second line.
-fn status(d: &Detail, taker: &str) -> (String, Option<String>) {
+/// The status block's sentence, then its quiet second part: Markdown text (a park's or wait's
+/// reason, drawn on its own) and plain words after it.
+fn status(d: &Detail, taker: &str) -> (String, Option<String>, Option<String>) {
     let position = d.position.clone().unwrap_or_default();
     let since = latest(d).map(super::when);
     match Kind::of(d) {
@@ -333,28 +335,24 @@ fn status(d: &Detail, taker: &str) -> (String, Option<String>) {
             } else {
                 cause.to_owned()
             };
-            let reason = d.park.as_ref().map(|p| p.reason.trim().trim_end_matches('.').to_owned());
-            let second = match (reason, since) {
-                (Some(r), Some(s)) => Some(format!("{r}. Since {s}.")),
-                (Some(r), None) => Some(format!("{r}.")),
-                (None, s) => s.map(|s| format!("Since {s}.")),
-            };
-            (format!("Parked for {}: {cause}.", home::name(taker)), second)
+            let reason = d.park.as_ref().map(|p| p.reason.trim().to_owned());
+            let since = since.map(|s| format!("Since {s}."));
+            (format!("Parked for {}: {cause}.", home::name(taker)), reason, since)
         }
         Kind::Running => {
             let on = d.host.as_deref().map(|h| format!(" on {h}")).unwrap_or_default();
-            (format!("{}{on}", capital(&position)), since.map(|s| format!("Started {s}")))
+            (format!("{}{on}", capital(&position)), None, since.map(|s| format!("Started {s}")))
         }
         Kind::Done => {
             let rounds = d.review.as_ref().map_or(d.rounds, |r| r.round.max(d.rounds));
             let at = d.closed_at.or_else(|| latest(d)).map(super::when);
             let plural = if rounds == 1 { "" } else { "s" };
             let when = at.map(|a| format!(" {a}")).unwrap_or_default();
-            (format!("Merged{when} after {rounds} review round{plural}."), None)
+            (format!("Merged{when} after {rounds} review round{plural}."), None, None)
         }
         Kind::Ready | Kind::Blocked | Kind::Held => {
             let words = if position.is_empty() { Kind::of(d).word().to_owned() } else { capital(&position) };
-            (words, d.waiting.as_ref().map(|w| w.reason.clone()))
+            (words, d.waiting.as_ref().map(|w| w.reason.clone()), None)
         }
     }
 }
@@ -485,7 +483,7 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         .gap(12.0)
         .child(text(d.title.clone()).font(title).color(k.c.text_base).wrap().key("ticket-title"));
     let kind = Kind::of(d);
-    let (sentence, second) = status(d, &t.taker);
+    let (sentence, second, after) = status(d, &t.taker);
     let mut words = col()
         .grow(1.0)
         .min_w(120.0)
@@ -495,6 +493,9 @@ fn head(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         let quiet = MarkdownStyle::from_kit(k).body_font(k.ty.small).text(k.c.text_muted);
         let s = links::drawn(&links::link(&s, &known(t, d))).style(quiet).build(k);
         words = words.child(el().key("ticket-since").w_full().min_w(0.0).child(s));
+    }
+    if let Some(a) = after {
+        words = words.child(text(a).font(k.ty.small).color(k.c.text_muted).wrap().key("ticket-since-at"));
     }
     let mut block = row().key("ticket-block").w_full().flex_wrap().gap(10.0).padding(12.0).radius(8.0);
     block = block.child(kind.mark(k)).child(words);
@@ -764,7 +765,8 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
                     .key(format!("decision-{}", dec.id))
                     .w_full()
                     .gap(2.0)
-                    .child(prose_in(&format!("{}: {}", escaped(&dec.id), dec.text), &known, ink, k))
+                    .child(text(dec.id.clone()).font(k.ty.ui_medium).color(ink).wrap())
+                    .child(prose_in(&dec.text, &known, ink, k))
                     .child(text(capital(&by.join(", "))).font(k.ty.small).color(k.c.text_muted).wrap()),
             );
         }
@@ -783,11 +785,6 @@ fn sections(t: &Ticket, d: &Detail, at: u64, k: &Kit) -> El {
         out = out.child(blocks(d, k));
     }
     out
-}
-
-/// A decision's id with its dashes escaped, so its own line does not link it.
-fn escaped(id: &str) -> String {
-    id.replace('-', "\\-")
 }
 
 /// Who claimed a merged ticket and which review confirmed it, from what the read holds: the

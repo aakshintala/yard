@@ -37,20 +37,21 @@ ticket-facts "" 16 141 358 72 bg=#e0e0e0 ink=#202020
 - "Filed" 112 682 262 20 bg=#e0e0e0 ink=#606060
 - "Decisions" 16 730 65 21 bg=#e0e0e0 ink=#202020
 - "1" 89 734 285 12 bg=#e0e0e0 ink=#606060
-- "\u{2066}D-51-1\u{2069}: Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 16 759 358 20 under the bar
-- "Decided by Flywheel" 16 781 358 12 under the bar
-- "Sessions" 16 821 60 21 under the bar
-- "0" 84 825 290 12 under the bar
-- "No sessions yet." 16 850 358 20 empty
-- "Blocks" 16 898 45 21 empty
-- "1 open" 69 902 305 12 empty
-- "Waits on" 16 927 358 12 empty
-- "○" 16 951 12 20 empty label="Ready"
-- "t-50" 36 951 26 20 empty
-- "Copy mode" 70 951 304 20 empty
-- "✓" 16 987 12 20 empty label="Done"
-- "t-39" 36 987 26 20 empty
-- "Base-commit check" 69 987 305 20 empty
+- "D-51-1" 16 759 358 20 under the bar
+- "Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 16 781 358 20 under the bar
+- "Decided by Flywheel" 16 803 358 12 under the bar
+- "Sessions" 16 843 60 21 under the bar
+- "0" 84 847 290 12 empty
+- "No sessions yet." 16 872 358 20 empty
+- "Blocks" 16 920 45 21 empty
+- "1 open" 69 924 305 12 empty
+- "Waits on" 16 949 358 12 empty
+- "○" 16 973 12 20 empty label="Ready"
+- "t-50" 36 973 26 20 empty
+- "Copy mode" 70 973 304 20 empty
+- "✓" 16 1009 12 20 empty label="Done"
+- "t-39" 36 1009 26 20 empty
+- "Base-commit check" 69 1009 305 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

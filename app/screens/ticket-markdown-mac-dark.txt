@@ -75,20 +75,21 @@ ticket-block "" 324 109 512 44 bg=#202020 ink=#e0e0e0
 - "Filed" 420 599 416 20 bg=#202020 ink=#a0a0a0
 - "Decisions" 324 647 65 21 bg=#202020 ink=#e0e0e0
 - "1" 397 652 439 12 bg=#202020 ink=#a0a0a0
-- "\u{2066}D-51-1\u{2069}: Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 324 676 512 20 bg=#202020 ink=#e0e0e0
-- "Decided by Flywheel" 324 698 512 12 bg=#202020 ink=#a0a0a0
-- "Sessions" 324 738 60 21 empty
-- "0" 392 743 444 12 empty
-- "No sessions yet." 324 767 512 20 empty
-- "Blocks" 324 815 45 21 empty
-- "1 open" 377 820 459 12 empty
-- "Waits on" 324 844 512 12 empty
-- "○" 324 868 12 20 empty label="Ready"
-- "t-50" 344 868 26 20 empty
-- "Copy mode" 378 868 458 20 empty
-- "✓" 324 904 12 20 empty label="Done"
-- "t-39" 344 904 26 20 empty
-- "Base-commit check" 377 904 459 20 empty
+- "D-51-1" 324 676 512 20 bg=#202020 ink=#e0e0e0
+- "Renew in \u{2066}\u{202f}\u{202f}\u{2066}wait\u{2069}\u{202f}\u{202f}\u{2069}, not in claim" 324 698 512 20 bg=#202020 ink=#e0e0e0
+- "Decided by Flywheel" 324 720 512 12 empty
+- "Sessions" 324 760 60 21 empty
+- "0" 392 765 444 12 empty
+- "No sessions yet." 324 789 512 20 empty
+- "Blocks" 324 837 45 21 empty
+- "1 open" 377 842 459 12 empty
+- "Waits on" 324 866 512 12 empty
+- "○" 324 890 12 20 empty label="Ready"
+- "t-50" 344 890 26 20 empty
+- "Copy mode" 378 890 458 20 empty
+- "✓" 324 926 12 20 empty label="Done"
+- "t-39" 344 926 26 20 empty
+- "Base-commit check" 377 926 459 20 empty
 ticket-rail "" 860 76 240 644 bg=#202020 ink=#e0e0e0
 - "State" 876 84 208 12 bg=#202020 ink=#a0a0a0
 - "⊖" 876 98 18 20 bg=#202020 ink=#a0a0a0 label="Blocked"

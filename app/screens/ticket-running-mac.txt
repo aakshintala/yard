@@ -48,7 +48,7 @@ back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 ticket-block "" 324 130 512 58 bg=#e0e0e0 ink=#202020
 - "◉" 336 142 9 34 bg=#e0e0e0 ink=#202020 label="Running"
 - "Review round 2 on mac" 355 142 469 20 bg=#e0e0e0 ink=#202020
-- "Started 2 Dec \u{2066}13:30\u{2069}" 355 164 469 12 bg=#e0e0e0 ink=#606060
+- "Started 2 Dec 13:30" 355 164 469 12 bg=#e0e0e0 ink=#606060
 - "Problem" 324 216 55 21 bg=#e0e0e0 ink=#202020
 - "A Mac conductor loses its events while yardd is unreachable." 324 245 512 22 bg=#e0e0e0 ink=#202020
 - "After this" 324 275 512 12 bg=#e0e0e0 ink=#606060
@@ -93,13 +93,15 @@ ticket-block "" 324 130 512 58 bg=#e0e0e0 ink=#202020
 - "Code review round 2: 1 finding" 418 727 418 20 empty
 - "Decisions" 324 775 65 21 empty
 - "2" 397 779 439 12 empty
-- "\u{2066}D-44-2\u{2069}: Replay sends events oldest first, one batch per 200 events." 324 804 512 20 empty
-- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 826 512 12 empty
-- "\u{2066}D-44-3\u{2069}: Replay sends events oldest first, one batch per 500 events." 324 846 512 20 empty
-- "Decided by Flywheel, ratified by Switchyard" 324 868 512 12 empty
-- "Sessions" 324 908 60 21 empty
-- "0" 392 912 444 12 empty
-- "No sessions yet." 324 937 512 20 empty
+- "D-44-2" 324 804 512 20 empty
+- "Replay sends events oldest first, one batch per 200 events." 324 826 512 20 empty
+- "Decided by Flywheel, ratified by Switchyard, replaced by D-44-3" 324 848 512 12 empty
+- "D-44-3" 324 868 512 20 empty
+- "Replay sends events oldest first, one batch per 500 events." 324 890 512 20 empty
+- "Decided by Flywheel, ratified by Switchyard" 324 912 512 12 empty
+- "Sessions" 324 952 60 21 empty
+- "0" 392 956 444 12 empty
+- "No sessions yet." 324 981 512 20 empty
 ticket-rail "" 860 76 240 644 bg=#e0e0e0 ink=#202020
 - "State" 876 84 208 12 bg=#e0e0e0 ink=#606060
 - "◉" 876 98 9 20 bg=#e0e0e0 ink=#202020 label="Running"

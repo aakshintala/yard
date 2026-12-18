@@ -1,60 +1,62 @@
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 - "t-38" 68 18 306 12 bg=#e0e0e0 ink=#606060
 - "Ready list skips tickets whose claim lease expired" 16 48 358 42 bg=#e0e0e0 ink=#202020
-ticket-block "" 16 102 358 124 bg=#e0e0e0 ink=#202020
-- "●" 28 114 12 46 bg=#e0e0e0 ink=#806000 label="Parked"
+ticket-block "" 16 102 358 126 bg=#e0e0e0 ink=#202020
+- "●" 28 114 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
 - "Parked for Flywheel: merge conflict in 2 files." 50 114 312 20 bg=#e0e0e0 ink=#202020
-- "Merge conflict in 2 files, second time on the same step. Since 2 Dec \u{2066}08:26\u{2069}." 50 136 312 24 bg=#e0e0e0 ink=#606060
-- "Unpark" 40 172 45 20 bg=#e0e0e0 ink=#202020
-- "Answer" 115 172 47 20 bg=#e0e0e0 ink=#202020
-ticket-facts "" 16 242 358 156 bg=#e0e0e0 ink=#202020
-- "State" 28 254 96 20 bg=#e0e0e0 ink=#606060
-- "●" 136 254 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 154 254 43 20 bg=#e0e0e0 ink=#202020
-- "Milestone" 28 282 96 20 bg=#e0e0e0 ink=#606060
-- "Lanes" 136 282 226 20 bg=#e0e0e0 ink=#202020 label="Lanes"
-- "PR" 28 310 96 20 bg=#e0e0e0 ink=#606060
-- "#45" 136 310 226 20 bg=#e0e0e0 ink=#202020 label="#45"
-- "Filed" 28 338 96 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 136 338 226 20 bg=#e0e0e0 ink=#202020
-- "Changes" 28 366 55 20 bg=#e0e0e0 ink=#202020 label="Changes"
-- "Done when" 16 426 76 21 bg=#e0e0e0 ink=#202020
-- "0 of 2" 100 431 274 12 bg=#e0e0e0 ink=#606060
-- "☐" 16 455 9 45 bg=#e0e0e0 ink=#606060 label="Not done"
-- "A ticket with an expired lease is back on the ready list within one minute" 33 455 341 45 bg=#e0e0e0 ink=#202020
-- "☐" 16 508 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
-- "The old \u{2066}lane's\u{2069} events stay in the log" 33 508 341 22 bg=#e0e0e0 ink=#202020
-- "Activity" 16 558 51 21 bg=#e0e0e0 ink=#202020
-- "4 steps, 1 failure" 75 563 299 12 bg=#e0e0e0 ink=#606060
-- "Expand all" 28 589 64 20 bg=#e0e0e0 ink=#202020
-- "✓" 16 623 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Plan" 36 623 27 20 bg=#e0e0e0 ink=#202020
-- "planned" 70 627 140 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 218 627 140 12 bg=#e0e0e0 ink=#808080
-- "▸" 365 623 9 20 bg=#e0e0e0 ink=#808080
-- "✓" 16 659 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Build" 36 659 31 20 bg=#e0e0e0 ink=#202020
-- "failed once" 74 663 135 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26 – 2 Dec 08:26" 218 663 140 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 659 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 08:26" 40 691 64 20 bg=#e0e0e0 ink=#808080
-- "Build started" 112 691 262 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 40 715 64 20 bg=#e0e0e0 ink=#808080
-- "The gate failed" 112 715 262 20 bg=#e0e0e0 ink=#202020
-- "●" 16 747 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Parked" 36 747 44 20 bg=#e0e0e0 ink=#202020
-- "waits on flywheel" 87 751 198 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 08:26" 293 751 64 12 bg=#e0e0e0 ink=#808080
-- "▾" 365 747 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 08:26" 40 779 64 20 under the bar
-- "Parked: the job failed twice" 112 779 262 20 under the bar
-- "Decisions" 16 827 65 21 under the bar
-- "1" 89 832 285 12 under the bar
-- "\u{2066}D-38-1\u{2069}: An expired lease frees the ticket; the old \u{2066}lane's\u{2069} worktree is kept until the next claim." 16 856 358 40 empty
-- "Decided by Flywheel, ratified by Surveyor" 16 898 358 12 empty
-- "Sessions" 16 938 60 21 empty
-- "0" 84 943 290 12 empty
-- "No sessions yet." 16 967 358 20 empty
+- "Merge conflict in 2 files, second time on the same step." 50 136 312 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 08:26." 50 150 312 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 40 174 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 115 174 47 20 bg=#e0e0e0 ink=#202020
+ticket-facts "" 16 244 358 156 bg=#e0e0e0 ink=#202020
+- "State" 28 256 96 20 bg=#e0e0e0 ink=#606060
+- "●" 136 256 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked" 154 256 43 20 bg=#e0e0e0 ink=#202020
+- "Milestone" 28 284 96 20 bg=#e0e0e0 ink=#606060
+- "Lanes" 136 284 226 20 bg=#e0e0e0 ink=#202020 label="Lanes"
+- "PR" 28 312 96 20 bg=#e0e0e0 ink=#606060
+- "#45" 136 312 226 20 bg=#e0e0e0 ink=#202020 label="#45"
+- "Filed" 28 340 96 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 136 340 226 20 bg=#e0e0e0 ink=#202020
+- "Changes" 28 368 55 20 bg=#e0e0e0 ink=#202020 label="Changes"
+- "Done when" 16 428 76 21 bg=#e0e0e0 ink=#202020
+- "0 of 2" 100 433 274 12 bg=#e0e0e0 ink=#606060
+- "☐" 16 457 9 45 bg=#e0e0e0 ink=#606060 label="Not done"
+- "A ticket with an expired lease is back on the ready list within one minute" 33 457 341 45 bg=#e0e0e0 ink=#202020
+- "☐" 16 510 9 22 bg=#e0e0e0 ink=#606060 label="Not done"
+- "The old \u{2066}lane's\u{2069} events stay in the log" 33 510 341 22 bg=#e0e0e0 ink=#202020
+- "Activity" 16 560 51 21 bg=#e0e0e0 ink=#202020
+- "4 steps, 1 failure" 75 565 299 12 bg=#e0e0e0 ink=#606060
+- "Expand all" 28 591 64 20 bg=#e0e0e0 ink=#202020
+- "✓" 16 625 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Plan" 36 625 27 20 bg=#e0e0e0 ink=#202020
+- "planned" 70 629 140 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 218 629 140 12 bg=#e0e0e0 ink=#808080
+- "▸" 365 625 9 20 bg=#e0e0e0 ink=#808080
+- "✓" 16 661 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Build" 36 661 31 20 bg=#e0e0e0 ink=#202020
+- "failed once" 74 665 135 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26 – 2 Dec 08:26" 218 665 140 12 bg=#e0e0e0 ink=#808080
+- "▾" 365 661 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 08:26" 40 693 64 20 bg=#e0e0e0 ink=#808080
+- "Build started" 112 693 262 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 40 717 64 20 bg=#e0e0e0 ink=#808080
+- "The gate failed" 112 717 262 20 bg=#e0e0e0 ink=#202020
+- "●" 16 749 12 20 bg=#e0e0e0 ink=#806000 label="parked"
+- "Parked" 36 749 44 20 bg=#e0e0e0 ink=#202020
+- "waits on flywheel" 87 753 198 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 08:26" 293 753 64 12 bg=#e0e0e0 ink=#808080
+- "▾" 365 749 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 08:26" 40 781 64 20 under the bar
+- "Parked: the job failed twice" 112 781 262 20 under the bar
+- "Decisions" 16 829 65 21 under the bar
+- "1" 89 834 285 12 under the bar
+- "D-38-1" 16 858 358 20 empty
+- "An expired lease frees the ticket; the old \u{2066}lane's\u{2069} worktree is kept until the next claim." 16 880 358 40 empty
+- "Decided by Flywheel, ratified by Surveyor" 16 922 358 12 empty
+- "Sessions" 16 962 60 21 empty
+- "0" 84 967 290 12 empty
+- "No sessions yet." 16 991 358 20 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
