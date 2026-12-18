@@ -1074,6 +1074,10 @@ impl GitHub for LiveGitHub {
         self.list_commit_runs(repo, commit)
     }
 
+    fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<super::super::OpenPull>, PortError> {
+        self.list_open_prs(repo, base)
+    }
+
     fn run_artifact(
         &self,
         repo: &str,

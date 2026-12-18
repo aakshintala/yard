@@ -2182,3 +2182,9 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
+1804 yard/src/ports/github/fake.rs
+# t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
+1621 yard/src/ports/github/mod.rs
+# t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
+1729 yard/src/store/mod.rs

@@ -123,6 +123,7 @@ pub use standup::{
     ChangeOp, FigureOf, LedgerEntry, LessonChange, Measured, Outcome, ProposedLesson, REPO_FIGURES,
     ROLE_FIGURES, SUMMARY_MAX_BYTES, number, standup_line, standup_name,
 };
+mod hand_verdicts;
 mod tickets;
 mod tokens;
 mod tools;
