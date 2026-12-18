@@ -4,7 +4,7 @@
 //!
 //! The tab bar is hidden while the box is focused.
 
-use rune::{El, Tx, col, el, row, text};
+use rune::{El, KeyEvent, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem, Placement, TextArea};
 
 use super::attach::{self, Target};
@@ -61,7 +61,12 @@ pub struct Parts {
 /// The text field as the box's state wants it: one line while not focused; while focused,
 /// growing with its text up to 40% of the screen's height. The box draws its own border.
 pub fn area(field: TextArea, to: Target, device: &Device) -> TextArea {
-    let field = field.plain().width(None);
+    let field = field
+        .plain()
+        .width(None)
+        .on_key_preview(move |st: &mut State, ev: &KeyEvent, tx: &mut Tx| {
+            super::mac_box::key(st, to, ev, tx)
+        });
     if device.boxed.on == Some(to) {
         field
             .auto_grow(1, 64)

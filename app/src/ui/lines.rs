@@ -84,6 +84,74 @@ pub fn backspace(edit: &mut TextEdit) -> bool {
     true
 }
 
+/// A plain-text line's list or quote mark (the iPhone's box keeps Markdown as typed): its length
+/// with the indent before it, the indent, and the mark the next line starts with.
+fn plain_mark(line: &str) -> Option<(usize, usize, String)> {
+    let indent = line.len() - line.trim_start_matches(' ').len();
+    let rest = &line[indent..];
+    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+    let (len, next) = if digits > 0 && rest[digits..].starts_with(". ") {
+        let n: u64 = rest[..digits].parse().ok()?;
+        (digits + 2, format!("{}. ", n + 1))
+    } else if let Some(m) = ["- ", "* ", "+ ", "> "].iter().find(|m| rest.starts_with(**m)) {
+        (2, m.to_string())
+    } else {
+        return None;
+    };
+    Some((indent + len, indent, format!("{}{next}", " ".repeat(indent))))
+}
+
+fn replace(edit: &mut TextEdit, range: std::ops::Range<usize>, with: &str, caret: usize) {
+    edit.set_selection(range.start, range.end);
+    edit.insert(with);
+    edit.set_caret(caret);
+}
+
+/// The new-line key on the iPhone, where the keyboard's Return makes it: on a marked line with
+/// text it continues the mark, on an empty one it ends the list or quote (a nested item going out
+/// two spaces first). False off a marked line, for the field's own new line.
+pub fn plain_new_line(edit: &mut TextEdit) -> bool {
+    let (a, b) = edit.range();
+    let range = edit.line_range(edit.line_of_byte(a));
+    let line = edit.text[range.clone()].to_string();
+    let Some((len, indent, next)) = plain_mark(&line) else {
+        return false;
+    };
+    if a != b || a < range.start + len {
+        return false;
+    }
+    if a == range.end && line[len..].trim().is_empty() {
+        let (end, keep) = match indent {
+            0 => (range.end, String::new()),
+            i => (range.end, format!("{}{}", " ".repeat(i - i.min(2)), &line[indent..])),
+        };
+        replace(edit, range.start..end, &keep, range.start + keep.len());
+        return true;
+    }
+    edit.insert(&format!("\n{next}"));
+    true
+}
+
+/// Backspace on the iPhone with the caret right after a line's mark: removes the mark and keeps
+/// the text, a nested item going out two spaces. False elsewhere.
+pub fn plain_backspace(edit: &mut TextEdit) -> bool {
+    let (a, b) = edit.range();
+    let range = edit.line_range(edit.line_of_byte(a));
+    let line = edit.text[range.clone()].to_string();
+    let Some((len, indent, _)) = plain_mark(&line) else {
+        return false;
+    };
+    if a != b || a != range.start + len {
+        return false;
+    }
+    let keep = match indent {
+        0 => String::new(),
+        i => format!("{}{}", " ".repeat(i - i.min(2)), &line[indent..len]),
+    };
+    replace(edit, range.start..a, &keep, range.start + keep.len());
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -230,5 +298,70 @@ mod tests {
         e.set_caret(at);
         assert!(backspace(&mut e));
         assert_eq!(e.blocks(), &[Bullet(0), Bullet(0)]);
+    }
+    #[test]
+    fn undo_and_redo_of_a_typed_mark_keep_the_item_its_own_line() {
+        let mut e = box_after("a⏎1. ");
+        let undo = |e: &mut TextEdit, redo: bool| {
+            e.key(
+                &KeyEvent {
+                    key: Key::Command('z'),
+                    mods: Mods {
+                        cmd: true,
+                        shift: redo,
+                        ..Mods::default()
+                    },
+                },
+                None,
+            );
+        };
+        assert!(e.soft_breaks().is_empty());
+        undo(&mut e, false);
+        undo(&mut e, true);
+        assert_eq!(e.blocks()[1], Block::Numbered(0));
+        assert!(e.soft_breaks().is_empty(), "{:?}", e.soft_breaks());
+    }
+
+    /// Return and Backspace in the iPhone's plain text, from `text` with the caret at its end.
+    fn phone_after(text: &str, keys: &[Key]) -> String {
+        let mut e = TextEdit::new(text.to_string());
+        e.set_caret(text.len());
+        for k in keys {
+            let done = match k {
+                Key::Enter => plain_new_line(&mut e),
+                _ => plain_backspace(&mut e),
+            };
+            if !done {
+                e.insert("\n");
+            }
+        }
+        e.text.clone()
+    }
+
+    #[test]
+    fn on_the_phone_return_continues_and_ends_a_list_or_quote_and_backspace_takes_the_mark() {
+        let enter = [Key::Enter];
+        assert_eq!(phone_after("- a", &enter), "- a\n- ");
+        assert_eq!(phone_after("1. a", &enter), "1. a\n2. ");
+        assert_eq!(phone_after("> a", &enter), "> a\n> ");
+        assert_eq!(phone_after("x\n- a", &enter), "x\n- a\n- ");
+        // An empty item or quote line ends: the mark goes, the caret on a plain line.
+        assert_eq!(phone_after("- a\n- ", &enter), "- a\n");
+        assert_eq!(phone_after("> a\n> ", &enter), "> a\n");
+        assert_eq!(phone_after("1. a\n2. ", &enter), "1. a\n");
+        // A nested empty item goes out first.
+        assert_eq!(phone_after("- a\n  - ", &enter), "- a\n- ");
+        // Plain text is the field's own new line.
+        assert_eq!(phone_after("a", &enter), "a\n");
+        // Backspace right after a continued mark removes the mark only.
+        let back = [Key::Backspace];
+        assert_eq!(phone_after("> a\n> ", &back), "> a\n");
+        let mut e = TextEdit::new("- a\n- b".to_string());
+        e.set_caret(6);
+        assert!(plain_backspace(&mut e));
+        assert_eq!(e.text, "- a\nb");
+        // Elsewhere Backspace deletes a character.
+        e.set_caret(5);
+        assert!(!plain_backspace(&mut e));
     }
 }

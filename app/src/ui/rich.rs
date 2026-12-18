@@ -788,8 +788,10 @@ pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String], at: Option<usi
             e.set_selection(ls, p);
             e.insert("");
             e.set_block(block);
+            // Inside the group, so the recorded after-state has no soft break and a redo
+            // keeps the item its own line.
+            super::lines::own_line(e);
         });
-        super::lines::own_line(edit);
         return true;
     }
     if c == ' ' && pill(edit, ls, &line, roles, at) {

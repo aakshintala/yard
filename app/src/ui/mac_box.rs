@@ -335,7 +335,7 @@ fn mention(st: &mut State, to: Target, tx: &mut Tx) {
 /// at a list or quote mark.
 pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
-        return false;
+        return phone_key(st, to, ev);
     }
     // Command-Shift-V is not Rune's paste: the field never sees it. The box reads the clipboard
     // itself, once per press, and puts its text in as it stands: no Markdown, link or style is
@@ -404,6 +404,27 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     }
     changed(st, to);
     true
+}
+
+/// The iPhone box's keys: the keyboard's Return and Backspace on a list or quote line of the
+/// plain text (app.md, Lists and quotes). Send is the button, so Return is the new-line key.
+fn phone_key(st: &mut State, to: Target, ev: &KeyEvent) -> bool {
+    let m = ev.mods;
+    if m.cmd || m.alt || m.ctrl || m.shift {
+        return false;
+    }
+    let Some(edit) = edit(st, to) else {
+        return false;
+    };
+    let done = match ev.key {
+        Key::Enter => lines::plain_new_line(edit),
+        Key::Backspace => lines::plain_backspace(edit),
+        _ => false,
+    };
+    if done {
+        changed(st, to);
+    }
+    done
 }
 
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
