@@ -2542,3 +2542,5 @@
 1758 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
+# t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
+2173 app/src/ui_tests.rs
