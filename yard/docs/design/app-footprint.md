@@ -112,6 +112,26 @@ The largest live callers:
 
 No caller holds more than 1 MB. UNVERIFIED: how much the app was used in that hour; a day-long reading is still the test of whether the zone keeps growing.
 
+## After an hour of normal use
+
+Taken on 2026-12-17 by the owner, step 3 on their own installed copy after 1 h 29 min of normal use (t-1014, D-1014-1). Build 1039, window 3600 × 2260 pixels, scale 2. The snapshots ran 30 to 90 seconds apart and the footprint moved while they ran, so each reading names the tool that took it.
+
+| Measure | Value |
+|---|---|
+| `footprint` physical footprint | 85 MB: IOSurface 32 MB, `MALLOC_SMALL` 30 MB, `IOAccelerator` graphics 3.3 MB |
+| `vmmap --summary` physical footprint | 84.8 MB |
+| Peak footprint over the run | 349.4 MB |
+| `heap -s` physical footprint, taken next | 224.7 MB; live heap 17.3 MB in 65,532 nodes |
+| `top` mem, last sample a minute later | 152 MB |
+| `ps` RSS | 77.6 MB; CPU time 23.9 s over the 1 h 29 min |
+| `top`, 30 samples of 2 s | CPU 0.60%, power 0.60, 62 idle wakeups a second, 8 threads |
+
+At rest the hour's footprint is 85 MB, under app.md's 200 MB row, and the CPU, 0.6%, is under its 1%. The live heap, 17.3 MB, is near the 13.3 MB of the earlier hour and the 14.9 MB after three hours: no sign that the store of posts or the glyph atlas grows without bound.
+
+The footprint does not hold still. It rose from 85 MB to 225 MB within about a minute and was at 152 MB a minute after that, so something (a redraw, or a read landing) allocates about 140 MB for a moment. The 349 MB peak is of the same kind, as were the 356 MB peak of the earlier hour and the 259 MB peak at start. The budget is on the footprint at rest, not the peak. UNVERIFIED: which caller makes the swing; a copy started with `MallocStackLogging=full` and read with `malloc_history -highWaterMark` would show it.
+
+UNVERIFIED: why IOSurface is 32 MB, one drawable, where an open window of this size holds three (95 MB, Hidden and minimised, below). The window may have been covered or not drawing when `footprint` ran.
+
 ## CPU and energy, at rest
 
 Idle with the window open, over 30 samples of 2 seconds: CPU averages 0.3%, never above 1.8%; `top`'s energy impact tracks CPU (0.3 average). The samples are zero except for a short burst about every 10 seconds, which matches the app's periodic reads. Nine threads. No idle wakeups were counted by `top`.
@@ -136,7 +156,7 @@ Rune has an option, `App::release_gpu_when_closed`, that drops the surface, the 
 
 - OPEN: scrolling: footprint, CPU and energy; t-826 records it on the Mac. A window hide and a minimise are measured (Hidden and minimised, above). Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: sizes by owner after use. At launch every part is measured (t-753); after 3 h only the totals are. Which callers own the 128 KB+ heap nodes, and how many image pages the GPU holds, needs the same launch-time trace and malloc history taken after channels with pictures are opened.
-- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
+- OPEN: which caller makes the 140 MB swing seen after an hour of use (After an hour of normal use, above).
 
 Each is step 4 above, taken by the owner or by a job once a script may press keys. The largest cause found then gets a ticket with a target, as the swap chain does below.
 
