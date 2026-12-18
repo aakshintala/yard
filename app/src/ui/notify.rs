@@ -9,7 +9,8 @@
 //! entered later is sent too. Off, it sends none and takes back the device it kept, until the
 //! console says it is gone, so a device turned off in system settings stops getting them. The
 //! system shows its prompt once, from "Turn on notifications"; after a refusal only "Open
-//! settings" turns them on. The Mac waits on Rune for its address (`platform::notify::WAITS`).
+//! settings" turns them on. An id that can not be saved is taken back at once, since no later
+//! launch could, and the sheet does not say on. The Mac waits on Rune for its address (`platform::notify::WAITS`).
 
 use rune::{AppHandle, Tx};
 use serde::{Deserialize, Serialize};
@@ -126,13 +127,35 @@ fn send(st: &mut State) {
 }
 
 fn sent(st: &mut State, origin: String, got: Result<Option<u64>, WriteError>) {
-    st.notify.line = Some(match got {
-        Ok(id) => match id.map(|id| st.prefs.set(KEPT, &Kept { origin, id })) {
-            Some(Err(e)) => format!("{ON}, but this device could not be remembered: {e}"),
-            _ => ON.into(),
+    let line = match got {
+        Ok(Some(id)) => match st.prefs.set(
+            KEPT,
+            &Kept {
+                origin: origin.clone(),
+                id,
+            },
+        ) {
+            Ok(_) => ON.into(),
+            Err(e) => {
+                // An id that is not kept can never be taken back at a later launch: take the
+                // device back now, and do not say it is on.
+                let _ = st.prefs.remove(KEPT);
+                super::run(
+                    st,
+                    move |fetch| {
+                        let _ = push::remove(fetch, &origin, id);
+                    },
+                    |_, (), _| {},
+                );
+                format!(
+                    "Notifications could not be turned on: this device could not be remembered ({e})"
+                )
+            }
         },
+        Ok(None) => ON.into(),
         Err(e) => e.line(),
-    });
+    };
+    st.notify.line = Some(line);
     sync(st);
 }
 
@@ -312,6 +335,47 @@ mod tests {
         assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions"));
         let line = read(&mut rt, |st| st.notify.line.clone());
         assert_eq!(line.as_deref(), Some(ON), "sent with the restored session");
+    }
+
+    #[test]
+    fn a_device_whose_id_can_not_be_kept_is_taken_back_and_not_called_on() {
+        set_permission(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        fake.require_session("session-token");
+        fake.answer_writes(200, r#"{"ok":true,"id":9,"text":"on"}"#);
+        // A prefs file whose folder can not be made: every save fails, the values stay for the run.
+        let dir = std::env::temp_dir().join(format!("yard-t302-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("file"), b"").unwrap();
+        let prefs = Prefs::at(dir.join("file").join("prefs.json"));
+        let mut rt = runtime(&fake, prefs, PHONE);
+        rt.update(|st, _| {
+            assert!(
+                st.prefs.set(super::super::ORIGIN, ORIGIN).is_err(),
+                "saves fail"
+            );
+            let held = super::super::signin::service(ORIGIN);
+            st.keychain.write(&held, ORIGIN, b"session-token").unwrap();
+            super::super::signin::restore(st);
+        });
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0xab])));
+        until(&mut rt, |_| fake.written().len() == 2);
+        let written = fake.written();
+        assert_eq!(written[0].0, Method::Json, "{written:?}");
+        assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions"));
+        assert_eq!(written[1].0, Method::Delete, "{written:?}");
+        assert_eq!(written[1].1, format!("{ORIGIN}/api/push/subscriptions/9"));
+        let (line, kept) = read(&mut rt, |st| {
+            (st.notify.line.clone(), st.prefs.get::<Kept>(KEPT))
+        });
+        let line = line.unwrap();
+        assert!(
+            line.starts_with("Notifications could not be turned on"),
+            "{line}"
+        );
+        assert!(kept.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

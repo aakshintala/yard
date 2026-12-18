@@ -6,7 +6,9 @@
 //! Under test nothing reaches the system: the permission is the one a test sets
 //! ([`set_permission`], [`answer`]) and each settings page opened is counted
 //! ([`settings_opened`]), on the test's own thread. What the system gives, and what the app makes
-//! of it ([`allowed_of`], [`thread_of_click`]), is plain Rust and tested on a Mac.
+//! of it, is plain Rust and tested on a Mac: the production calls ([`permission_via`],
+//! [`on_press_via`]) take `rune-notify`'s entry point as a parameter, and a test gives them its
+//! own. The entry points themselves, and the iPhone's address hook, need a device.
 
 /// What the system lets the app do with notifications.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,6 +50,27 @@ pub fn allowed_of(p: rune_notify::Permission) -> Allowed {
 #[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn thread_of_click(c: &rune_notify::Click) -> Option<u64> {
     thread_of(&c.id, c.get("thread"))
+}
+
+/// Reads the permission through `read`, `rune_notify::permission` or `request_permission`, and
+/// gives what the app makes of it to `done`. The entry point is a parameter so a test can stand in
+/// for the system.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn permission_via(
+    read: impl FnOnce(Box<dyn FnOnce(rune_notify::Permission) + Send>),
+    done: impl FnOnce(Allowed) + Send + 'static,
+) {
+    read(Box::new(move |p| done(allowed_of(p))));
+}
+
+/// Hands `install`, `rune_notify::on_click`, a handler that gives `pressed` the thread of each
+/// press. The entry point is a parameter so a test can press.
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+fn on_press_via(
+    install: impl FnOnce(Box<dyn Fn(rune_notify::Click) + Send + Sync>),
+    pressed: impl Fn(Option<u64>) + Send + Sync + 'static,
+) {
+    install(Box::new(move |c| pressed(thread_of_click(&c))));
 }
 
 /// The push address as `yardd` takes it: lower-case hex.
@@ -160,18 +183,20 @@ pub fn settings_opened() -> u32 {
 /// The calls that reach the system, through `rune-notify` on the Mac and the iPhone.
 #[cfg(not(test))]
 mod system {
-    use super::{Allowed, allowed_of, thread_of_click};
+    use super::Allowed;
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    use super::{on_press_via, permission_via};
 
     pub(super) fn permission(done: impl FnOnce(Allowed) + Send + 'static) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        rune_notify::permission(move |p| done(allowed_of(p)));
+        permission_via(rune_notify::permission, done);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         done(Allowed::Unavailable);
     }
 
     pub(super) fn ask(done: impl FnOnce(Allowed) + Send + 'static) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        rune_notify::request_permission(move |p| done(allowed_of(p)));
+        permission_via(rune_notify::request_permission, done);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         done(Allowed::Unavailable);
     }
@@ -185,7 +210,7 @@ mod system {
 
     pub(super) fn on_press(pressed: impl Fn(Option<u64>) + Send + Sync + 'static) {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
-        rune_notify::on_click(move |c| pressed(thread_of_click(&c)));
+        on_press_via(rune_notify::on_click, pressed);
         #[cfg(not(any(target_os = "macos", target_os = "ios")))]
         drop(pressed);
     }
@@ -307,5 +332,34 @@ mod tests {
         );
         assert_eq!(thread_of_click(&press("thread-412", &[])), Some(412));
         assert_eq!(thread_of_click(&press("A1B2", &[])), None);
+    }
+
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    #[test]
+    fn the_production_calls_turn_the_systems_answers_into_the_apps() {
+        use rune_notify::{Click, Permission as P};
+        use std::sync::{Arc, Mutex};
+        for (p, a) in [(P::Denied, Allowed::Off), (P::Allowed, Allowed::Yes)] {
+            let got = Arc::new(Mutex::new(None));
+            let to = got.clone();
+            // A system that answers at once, as the entry point's callback may.
+            permission_via(move |cb| cb(p), move |a| *to.lock().unwrap() = Some(a));
+            assert_eq!(*got.lock().unwrap(), Some(a), "{p:?}");
+        }
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let to = seen.clone();
+        let mut handler = None;
+        on_press_via(|f| handler = Some(f), move |t| to.lock().unwrap().push(t));
+        let handler = handler.expect("the handler is installed");
+        for (id, thread) in [("A1B2", Some("412")), ("thread-9", None), ("A1B2", None)] {
+            handler(Click {
+                id: id.into(),
+                info: thread
+                    .map(|t| ("thread".to_owned(), t.to_owned()))
+                    .into_iter()
+                    .collect(),
+            });
+        }
+        assert_eq!(*seen.lock().unwrap(), [Some(412), Some(9), None]);
     }
 }
