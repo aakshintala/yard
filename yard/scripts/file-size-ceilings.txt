@@ -2240,6 +2240,10 @@
 1992 yard/tests/position_fold.rs
 # t-697: a held close's hand push records its sha on the unpark
 1507 yard/src/store/decisions.rs
+# t-1003: a failed copy of a job's files asks the worker for its list again
+1571 yard/src/ports/job_runner/remote.rs
+# t-1003: the ask again takes only a list that dropped files, and keeps what finished said
+1580 yard/src/ports/job_runner/remote.rs
 # t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
 1804 yard/src/ports/github/fake.rs
 # t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
