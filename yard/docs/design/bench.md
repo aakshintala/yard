@@ -62,7 +62,7 @@ model = { model = "<model-b>", family = "b", provider = "p2" }
 | Configurations | Two or three. Each is a list of one model for `step` at `tier`. Every other step and tier runs on the first entry of the live `[models]` list at the recorded commit, the same for every configuration. No fallback runs, as eval.md section 5 sets |
 | The incumbent | The first configuration is the live first entry for `step` and `tier`, so a run always measures against what yard uses now |
 | Review family | A configuration of a review step must be of a family other than the build model's, as the live config requires. A `build` suite is checked against the first review model's family, a `review` suite against the first build model's; a suite whose family cannot be told from the base config's pool is refused |
-| Host | One host for every configuration of a run. A suite of tickets that must run on macOS names a Mac host; otherwise the box |
+| Host | One host for every configuration of a run. A suite of tickets that must run on macOS names a Mac host; otherwise yardd's host |
 
 ## 4. The tickets
 
