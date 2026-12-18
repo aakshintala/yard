@@ -142,7 +142,15 @@ jobs:
       # moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         run: bash scripts/quarantine-skips.sh yard --check-listed target/nextest/ci/binaries.json
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+      # A docs-only PR skips the tests above, but the yard/ci verdict wants a report from
+      # every test job that did not skip: with none it fails "uploaded no yard-junit-linux".
+      # So upload an empty one: no suite, no binary with a test to run.
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only == 'true' }}
+        run: |
+          mkdir -p target/nextest/ci
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><testsuites name="nextest-run" tests="0" failures="0" errors="0"></testsuites>' > target/nextest/ci/junit.xml
+          printf '%s' '{"rust-build-meta": {}, "test-count": 0, "rust-suites": {}}' > target/nextest/ci/binaries.json
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yard-junit-linux
