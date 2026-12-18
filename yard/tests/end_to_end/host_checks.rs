@@ -546,23 +546,45 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
         .store
         .append_event(ticket, "placement.moved", &payload)
         .unwrap();
+    // The new host's worktree is another path; the old one is not a worktree
+    // here, as git on the Mac finds it.
+    let new = Worktree {
+        path: std::path::PathBuf::from("destination/worktrees/moved"),
+        branch: recorded.branch.clone(),
+    };
+    world.git.bar_path(&recorded.path);
     world.git.locate_next(Located::Rerooted {
-        worktree: recorded,
+        worktree: new.clone(),
         commit: sha("c1"),
     });
-    let before = world.git.located_starts().len();
+    let before = world.git.read_paths().len();
 
     // An error here is what yardd counts toward a `pass_failed` park.
-    let report = checked_on(&world, &mac, "test-host").run(ticket);
-
+    let conductor = checked_on(&world, &mac, "test-host");
+    let report = conductor.run(ticket);
     assert!(report.is_ok(), "the pass after the move erred: {report:?}");
+    // The ticket goes on to its next job on the new worktree.
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+        )
+        .unwrap();
+    let outcome = drive_with(&world, &conductor, ticket);
+    assert_eq!(outcome, Outcome::Done, "the moved ticket did not go on");
+
+    let paths = world.git.read_paths();
     assert!(
-        world.git.located_starts().len() > before,
-        "the pass ran git for the host check without locating the worktree"
+        paths[before..].iter().all(|path| *path == new.path),
+        "a host-check read used the old path: {paths:?}"
     );
+    let record = world.record(ticket);
+    let rerooted = record.iter().position(|n| n == "worktree.rerooted");
+    assert!(rerooted.is_some(), "{record:?}");
     assert!(
-        world
-            .record(ticket)
-            .contains(&"worktree.rerooted".to_string())
+        !record.iter().any(|name| name.contains("pass_failed")),
+        "{record:?}"
     );
 }
