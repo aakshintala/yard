@@ -29,10 +29,12 @@ const INPUT: usize = 2000;
 /// answered at a glance, so Allow once and Deny stay close under it on a phone's first screen.
 const SHOWN: usize = 4;
 
-/// The narrowest a permission card's command is laid out in, in points: a phone's thread column
-/// inside the card. Whether a command passes [`SHOWN`] lines is judged at this width, so a
-/// command that might wrap past them always offers "Show all".
-const NARROWEST: f32 = 280.0;
+/// The narrowest a permission card's command is laid out in, in points (D-788-10): the smallest
+/// supported iPhone screen (320) less the thread's padding (2 x 16), the card's (2 x 12) and the
+/// command box's (2 x 8). Whether a command passes [`SHOWN`] lines is judged at this width, so a
+/// command that might wrap past them always offers "Show all"; a wider column may offer it for a
+/// command that would have fit (measuring the real layout is t-1019).
+const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - 2.0 * 12.0 - 2.0 * 8.0;
 
 /// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face,
 /// as the text system lays it out: its own glyph widths, so full-width and fallback glyphs count
@@ -1180,10 +1182,15 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     let open = t.cards.all.contains(&post);
     let whole = t.cards.whole.get(&post);
     let cut = super::thread::cut_at(&perm.input, INPUT);
+    // Open or closed, the command the thread read holds is cut at INPUT bytes (D-788-1). The rest
+    // of one the console cut (`input_more`) is read whole on Show all (app.md, Cards).
+    fn capped(s: &str) -> &str {
+        super::thread::cut_at(s, INPUT).unwrap_or(s)
+    }
     let input = match (open, whole) {
         (true, Some(Whole::Ready(all))) => all.as_str(),
         (false, _) => cut.unwrap_or(&perm.input),
-        _ => perm.input.as_str(),
+        _ => capped(&perm.input),
     };
     out = out.child(
         col()
@@ -1838,6 +1845,34 @@ mod tests {
         assert!(shows_all(&"漢".repeat(100)));
         // The same 100 characters in narrow glyphs fit on a few lines.
         assert!(!shows_all(&"i".repeat(100)));
+    }
+
+    #[test]
+    fn a_command_just_over_four_lines_at_the_narrowest_width_offers_show_all() {
+        let k = Kit::neutral(false);
+        let fits = |n: usize| !over_shown(&"i ".repeat(n), &k);
+        let n = (1..2000).find(|&n| !fits(n)).expect("a long line wraps");
+        assert!(n > 4 && fits(n - 1), "{n}");
+        // One line never does, and the card draws the control for the first command past it.
+        assert!(fits(10));
+        let shows_all = |input: String| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", &input);
+            has(&opened(&fake, TALL, 10), "show-all-19")
+        };
+        assert!(shows_all("i ".repeat(n)));
+        assert!(!shows_all("i ".repeat(10)));
+    }
+
+    #[test]
+    fn show_all_opens_no_more_than_the_first_two_thousand_bytes() {
+        let fake = Arc::new(Fake::console());
+        let long = format!("{}\n{}", "a".repeat(1990), "z".repeat(1000));
+        permission_with(&fake, "waiting", &long);
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "show-all-19");
+        rt.frame(1.0 / 60.0);
+        assert!(!shows(&rt, "zzzz"));
     }
 
     #[test]

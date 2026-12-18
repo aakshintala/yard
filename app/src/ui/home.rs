@@ -573,6 +573,14 @@ pub(super) fn owed_parts(
     ]
 }
 
+/// Drops an Inbox tap still waiting on Home's read: the owner chose another tab, and the read
+/// landing must not move them off it.
+pub(super) fn cancel_inbox(st: &mut State) {
+    if let Some(home) = find(st) {
+        home.want_inbox = false;
+    }
+}
+
 /// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
 /// reads again and opens Inbox when the read lands; a read that fails opens nothing.
 pub(crate) fn open_needs(st: &mut State) {

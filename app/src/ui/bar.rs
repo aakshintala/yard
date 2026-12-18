@@ -212,12 +212,14 @@ fn inbox_icon(count: u32, now: bool, k: &Kit) -> El {
 }
 
 fn go_home(st: &mut State) {
+    home::cancel_inbox(st);
     home::go_home(st);
 }
 
 /// Leaves what is open for the place a tab names. `open_place` keeps an open thread in the rail
 /// of a wide window; here there is no rail, and the thread would stay on top of the place.
 pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
+    home::cancel_inbox(st);
     drop(st.nav.pop_to_root());
     st.prune();
     open(st);
@@ -225,6 +227,7 @@ pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
 
 /// Search keeps the place it is opened from (its In chip), so it does not leave the stack first.
 fn open_search(st: &mut State) {
+    home::cancel_inbox(st);
     super::search::open(st);
 }
 

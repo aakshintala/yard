@@ -2326,3 +2326,5 @@
 1514 app/src/ui/settings.rs
 # t-788: the Inbox tab's diagnosis test and the Settings foot's origin key; the merge of main adds its own lines
 2140 app/src/ui_tests.rs
+# t-788: Show all is judged at the narrowest width and the opened command is cut at 2,000 bytes, with their tests
+2466 app/src/ui/cards.rs

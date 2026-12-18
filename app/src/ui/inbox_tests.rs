@@ -15,3 +15,15 @@ fn inbox_asked_for_while_home_is_still_reading_opens_when_the_read_lands() {
     assert!(!read(&mut rt, |st| matches!(st.top(), Screen::Needs(_))));
     until(&mut rt, |st| matches!(st.top(), Screen::Needs(_)));
 }
+
+#[test]
+fn another_tab_chosen_while_home_reads_is_not_replaced_by_inbox() {
+    let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    rt.update(|st, _| home::open_needs(st));
+    rt.update(|st, _| home::cancel_inbox(st));
+    for _ in 0..600 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(!read(&mut rt, |st| matches!(st.top(), Screen::Needs(_))));
+}
