@@ -2229,3 +2229,5 @@
 1195 yard/src/conductor/drive.rs
 # t-1003: a failed copy of a job's files asks the worker for its list again
 1571 yard/src/ports/job_runner/remote.rs
+# t-1003: the ask again takes only a list that dropped files, and keeps what finished said
+1580 yard/src/ports/job_runner/remote.rs

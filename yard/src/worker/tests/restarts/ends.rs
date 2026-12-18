@@ -267,3 +267,42 @@ fn a_build_lost_with_no_files_while_yardd_is_down_ends_lost_and_runs_again() {
     let (lane, job, marker) = ends_while_yardd_is_down("down-lost-bare", End::Lost, false);
     assert_lost_and_rerun(&lane, &job, &marker);
 }
+
+/// D-1003-1: yardd killed as it starts the build, after its row is written
+/// and before any runner, lock or exit exists. The restarted yardd ends the
+/// row as not started and the next pass builds again.
+#[test]
+fn a_build_row_with_no_runner_when_yardd_dies_ends_and_runs_again() {
+    let gate = Gate::new("died-at-start");
+    let lane = Held::Build.lane("died-at-start", &gate, true);
+    gate.open();
+    super::kit::pass_dying(&lane, None, Some(JobKind::Build));
+    let jobs = lane.store.jobs(lane.ticket).unwrap();
+    let row = jobs
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .expect("the build's row is written");
+    let key = row.key.clone();
+    assert!(row.state.is_none() && row.handle.is_none(), "{row:?}");
+    assert!(
+        !lane.state.join(&key).join("lock").exists()
+            && !lane.state.join(&key).join("exit").exists(),
+        "a runner started"
+    );
+    let yardd = Yardd::start(&lane);
+    let (lane, passes) = in_thread(move || {
+        let passes = yardd.settle(&lane, false);
+        (lane, passes)
+    })
+    .end("the passes after the restart");
+    assert_settled(&lane, &passes);
+    let first = job(&lane, &key);
+    assert_eq!(first.state, Some(JobState::Failed), "{first:?}");
+    assert!(
+        lane.store.jobs(lane.ticket).unwrap().iter().any(|b| {
+            b.kind == JobKind::Build && b.key != key && b.state == Some(JobState::Succeeded)
+        }),
+        "no build ran again: {:?}",
+        lane.names()
+    );
+}

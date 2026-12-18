@@ -1437,14 +1437,23 @@ impl JobRunner for RemoteJobRunner {
             Ok(()) => ended,
             // `finished` listed the files the job had as it ended; one gone
             // since, as a job dir emptied while yardd was down, fails every
-            // copy of that list (t-1003). The worker's list now copies.
+            // copy of that list (t-1003). The worker's list now copies, but
+            // only a list that dropped files: a file that is still there with
+            // another size was cut short, and that stays an error. The rest
+            // of `finished` (its output, tokens, cut) is kept as it was.
             Err(error) => {
                 let now = connection.asked_ended(key)?.ok_or_else(unended)?;
-                if now.files == ended.files {
+                let only_dropped = now.files.len() < ended.files.len()
+                    && now.files.iter().all(|file| ended.files.contains(file));
+                if !only_dropped {
                     return Err(error);
                 }
-                self.collect(&connection, key, &now)?;
-                now
+                let kept = Ended {
+                    files: now.files,
+                    ..ended
+                };
+                self.collect(&connection, key, &kept)?;
+                kept
             }
         };
         // A worker that predates the check's `exit` still sends it here.
