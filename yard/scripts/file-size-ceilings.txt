@@ -2125,7 +2125,8 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1989 yard/src/store/commitments.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
-1542 yard/src/store/experiment.rs
+# t-1036: grew 1542 -> 1545 lines
+1545 yard/src/store/experiment.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
@@ -2364,7 +2365,8 @@
 2050 app/src/ui_tests.rs
 # t-697: the merge of main with t-697's park tests
 # t-1036: grew 2633 -> 2637 lines
-2637 yard/src/cli/tests/parks.rs
+# t-1036: grew 2637 -> 2639 lines
+2639 yard/src/cli/tests/parks.rs
 # t-697: the merge of main with t-697's unparked fields
 1737 yard/src/conductor/event.rs
 # t-697: the merge of main with t-697's unparked initializers
@@ -2373,7 +2375,8 @@
 # t-697: a held close's hand push records its sha on the unpark
 # t-697: grew 1507 -> 1527 lines
 # t-1036: grew 1527 -> 1528 lines
-1528 yard/src/store/decisions.rs
+# t-1036: grew 1528 -> 1534 lines
+1534 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2527,6 +2530,7 @@
 1510 yard/src/conductor/drive/steps.rs
 # t-1034: `verify.done`'s warning doc names the new `branch` finding
 # t-1036: grew 1758 -> 1764 lines
-1764 yard/src/conductor/event.rs
+# t-1036: grew 1764 -> 1784 lines
+1784 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
