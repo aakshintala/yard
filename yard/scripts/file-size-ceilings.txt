@@ -2561,3 +2561,5 @@
 1538 yard/src/store/reviews.rs
 # t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
 2173 app/src/ui_tests.rs
+# t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)
+2182 app/src/ui_tests.rs

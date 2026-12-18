@@ -68,7 +68,7 @@ settings-picture "" 300 393 792 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "240 MB of 4.7 GB used" 927 559 121 12 bg=#e0e0e0 ink=#606060
 - "Roles" 316 595 732 20 bg=#e0e0e0 ink=#202020
 - "The record" 300 625 792 32 bg=#e0e0e0 ink=#808080
-- "Answers recorded for you" 316 667 717 20 bg=#e0e0e0 ink=#a0a0a0
+- "Answers recorded for you" 316 667 717 20 cut by the foot ink=#1a1c1fff
 - "4" 1041 671 7 12 bg=#e0e0e0 ink=#e0e0e0
 - "Backups" 316 707 637 20 bg=#e0e0e0 ink=#e0e0e0
 - "Last 2 Dec 14:00" 961 711 87 12 bg=#e0e0e0 ink=#e0e0e0
