@@ -64,12 +64,10 @@ fn refused(code: &'static str, reason: impl Into<String>) -> StoreError {
 /// Whether `url` is an http or https URL: the scheme, then a host, and no
 /// whitespace.
 fn web_url(url: &str) -> bool {
-    let lower = url.to_ascii_lowercase();
-    let rest = lower
-        .strip_prefix("https://")
-        .or_else(|| lower.strip_prefix("http://"));
-    rest.is_some_and(|rest| !rest.is_empty() && !rest.starts_with('/'))
-        && !url.chars().any(char::is_whitespace)
+    !url.chars().any(char::is_whitespace)
+        && url::Url::parse(url).is_ok_and(|parsed| {
+            matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()
+        })
 }
 
 /// One row of `shelf_items`.
@@ -286,34 +284,32 @@ impl Store {
                 (ShelfKind::Ticket, ticket.id.to_string(), ticket.title)
             }
             ShelfPut::Link { url, title } => {
-                if !web_url(url) {
-                    return Err(refused("ref", format!("{url} is not an http or https URL")));
-                }
                 if title.trim().is_empty() {
                     return Err(refused("title", "a link needs a title"));
+                }
+                if !web_url(url) {
+                    return Err(refused("ref", format!("{url} is not an http or https URL")));
                 }
                 (ShelfKind::Link, url.clone(), title.clone())
             }
         };
-        let there: Option<i64> = self
-            .conn
-            .query_row(
+        // One statement: the unique index decides a race, not a lookup.
+        let put = self.conn.execute(
+            "INSERT OR IGNORE INTO shelf_items (work, kind, ref, title, by, at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![work, kind.word(), reference, title, by, self.now().0],
+        )?;
+        if put == 0 {
+            let id: i64 = self.conn.query_row(
                 "SELECT id FROM shelf_items WHERE work IS ?1 AND ref = ?2",
                 params![work, reference],
                 |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(id) = there {
+            )?;
             return Err(refused(
                 "duplicate",
                 format!("{reference} is on that shelf already, as item {id}"),
             ));
         }
-        self.conn.execute(
-            "INSERT INTO shelf_items (work, kind, ref, title, by, at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![work, kind.word(), reference, title, by, self.now().0],
-        )?;
         self.shelf_item(self.conn.last_insert_rowid())
     }
 
@@ -321,22 +317,19 @@ impl Store {
     /// first `pinned_by` and `pinned_at`; unpinning an unpinned one changes
     /// nothing. `Shelf` `missing` for an id no shelf holds.
     pub fn pin_shelf_item(&self, id: i64, pinned: bool, by: &str) -> Result<ShelfItem, StoreError> {
-        let item = self.shelf_item(id)?;
-        match (pinned, item.pinned_at.is_some()) {
-            (true, false) => {
-                self.conn.execute(
-                    "UPDATE shelf_items SET pinned_by = ?2, pinned_at = ?3 WHERE id = ?1",
-                    params![id, by, self.now().0],
-                )?;
-            }
-            (false, true) => {
-                self.conn.execute(
-                    "UPDATE shelf_items SET pinned_by = NULL, pinned_at = NULL WHERE id = ?1",
-                    [id],
-                )?;
-            }
-            _ => return Ok(item),
-        }
+        // Guarded updates: a first pin is never overwritten by a racing one.
+        match pinned {
+            true => self.conn.execute(
+                "UPDATE shelf_items SET pinned_by = ?2, pinned_at = ?3
+                 WHERE id = ?1 AND pinned_at IS NULL",
+                params![id, by, self.now().0],
+            )?,
+            false => self.conn.execute(
+                "UPDATE shelf_items SET pinned_by = NULL, pinned_at = NULL
+                 WHERE id = ?1 AND pinned_at IS NOT NULL",
+                [id],
+            )?,
+        };
         self.shelf_item(id)
     }
 
@@ -344,9 +337,13 @@ impl Store {
     /// post. `Shelf` `missing` for an id no shelf holds.
     pub fn remove_shelf_item(&self, id: i64) -> Result<ShelfItem, StoreError> {
         let item = self.shelf_item(id)?;
-        self.conn
+        let gone = self
+            .conn
             .execute("DELETE FROM shelf_items WHERE id = ?1", [id])?;
-        Ok(item)
+        match gone {
+            0 => Err(refused("missing", format!("no shelf holds item {id}"))),
+            _ => Ok(item),
+        }
     }
 
     /// For tests until the shelf writes land (t-1041's second slice): an
