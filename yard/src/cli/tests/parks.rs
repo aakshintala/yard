@@ -2636,25 +2636,6 @@ fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
 }
 
-/// A role's unpark with no reason is refused with the contract's text and
-/// writes nothing; the owner's is not (console-api.md, "Notices live on the
-/// ticket").
-#[test]
-fn a_roles_bare_unpark_is_refused_and_writes_nothing() {
-    let world = parked_on_questions("unpark-role-bare");
-    let record = world.store.events(TicketId(1)).unwrap();
-    let error = world
-        .yard(&["unpark", "t-1", "--by", "flywheel"])
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("a role's unpark needs --ruling: the reason, in one line"),
-        "{error}"
-    );
-    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
-}
-
 /// A settle with a ruling records it as `ruling` on `findings.settled`, a
 /// blank one is refused with the contract's text, and `park move` records
 /// its reason as `ruling` too.

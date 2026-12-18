@@ -48,11 +48,6 @@ pub(super) fn unpark_command(
         (None, None) if doc.is_some() => {
             return Err(CliError::Usage("--doc needs --ruling".to_string()));
         }
-        (None, None) if why.is_none() && store.is_role(by) => {
-            return Err(CliError::Service(
-                "a role's unpark needs --ruling: the reason, in one line".to_string(),
-            ));
-        }
         (None, None) => {
             let row = store.unpark_why(*ticket, by, *recheck, why.as_deref(), guard)?;
             let text = event_line(&row);

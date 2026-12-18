@@ -377,15 +377,6 @@ impl Store {
         moved: Option<(JobKind, &str)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
-        // A role's unpark is audited: it gives a reason, `--ruling` or
-        // `--why` (console-api.md, "Notices live on the ticket"). A move to
-        // another model is its own reason.
-        if why.is_none() && moved.is_none() && self.is_role(by) {
-            return Err(StoreError::Refused {
-                ticket,
-                reason: "a role's unpark needs --ruling: the reason, in one line".to_string(),
-            });
-        }
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
@@ -1542,11 +1533,11 @@ mod tests {
         });
         assert_eq!(unparked["causes"], causes);
     }
-    /// A role's unpark with no reason is refused by the store, writing
-    /// nothing; with `why`, or from the owner, it goes through, and a ruling's
-    /// text is on the `unparked` event as `why`, which the activity draws.
+    /// A role's bare unpark still goes through (the role-only `--ruling`
+    /// refusal is t-1036, D-447-1); a ruling's text is on the `unparked`
+    /// event as `why`, which the activity draws.
     #[test]
-    fn a_role_unpark_needs_a_reason_and_a_ruling_text_rides_the_event() {
+    fn a_ruling_text_rides_the_unparked_event_as_why() {
         let (store, _) = crate::store::testing::store();
         let id = crate::store::testing::ticket(&store, "A", &[]).id;
         let park = |store: &Store| {
@@ -1560,15 +1551,8 @@ mod tests {
             store.append_event(id, &name, &payload).unwrap();
         };
         park(&store);
-        let before = store.events(id).unwrap().len();
-        let error = store.unpark(id, "flywheel", || Ok(())).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("a role's unpark needs --ruling: the reason, in one line"),
-            "{error}"
-        );
-        assert_eq!(store.events(id).unwrap().len(), before);
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        park(&store);
         store.unpark(id, crate::store::OWNER, || Ok(())).unwrap();
         park(&store);
         store
