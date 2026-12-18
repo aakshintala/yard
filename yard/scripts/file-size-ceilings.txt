@@ -2461,7 +2461,8 @@
 # t-1023: grew 2522 -> 2554 lines
 2554 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
-2075 yard/src/ports/git/fake.rs
+# t-1039: grew 2075 -> 2106 lines
+2106 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
 1712 yard/src/ports/git/live/port.rs
 # t-1024: grew 1655 -> 1663 lines: the BaseHolds call crosses the worker protocol
