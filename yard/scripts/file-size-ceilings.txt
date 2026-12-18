@@ -1688,6 +1688,9 @@
 # t-858: its conductor Config literal names ci_verdict
 2874 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
+2878 yard/tests/job_end.rs
+# t-796: Reports's drawn names and the Tickets names merged into the one list of names every kept drawing is checked against; the list stays with the shared test helpers
+1890 app/src/ui_tests.rs
 2875 yard/tests/job_end.rs
 # t-848: slot run's guard records its command's group beside the slot directory, so a survivor past the deadline has the directory set aside
 1790 yard/src/cli/slot_run.rs
@@ -2081,7 +2084,8 @@
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
 # t-949: grew 2025 -> 2100 lines
-2100 app/src/ui_tests.rs
+# t-796: grew 2100 -> 2128 lines
+2128 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
 1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
