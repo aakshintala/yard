@@ -330,7 +330,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `review.findings_closed` | integer | Findings not open, across rounds | findings |
 | `rounds` | integer | Fix rounds so far: one per `fix.done` (review-rounds.md, section 1e) | `position()`'s round count |
 | `findings[].id` | integer | Finding id, oldest first | findings.id |
-| `findings[].cause` | `implementation`, `regression`, `spec_gap`, `test_gap`, `environment`, `older`, `disputed` | Current cause; `implementation` for a finding recorded before causes | findings.cause |
+| `findings[].cause` | `implementation`, `regression`, `branch`, `spec_gap`, `test_gap`, `environment`, `older`, `disputed` | Current cause; `implementation` for a finding recorded before causes | findings.cause |
 | `findings[].state` | `open`, `closed` | | findings.state |
 | `findings[].text` | string | First line of the finding | findings.body |
 | `findings[].raised` | integer | Round it was raised in: 0 for a finding of a review before any fix, `n` for one the verify of round `n` added | the first `review.done` or `verify.done` that names it |

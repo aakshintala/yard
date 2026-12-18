@@ -441,6 +441,7 @@ fn a_ticket_shows_its_rounds_each_findings_cause_and_each_rounds_causes() {
         preexisting: &[],
         causes: &[],
         elsewhere: &[],
+        branch: &[],
     };
     let added = world
         .store
@@ -547,6 +548,7 @@ fn a_retried_verify_closes_the_regression_the_first_one_added() {
                 preexisting: &[],
                 causes: &[],
                 elsewhere: &[],
+                branch: &[],
             };
             world
                 .store
