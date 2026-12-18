@@ -820,6 +820,18 @@ fn the_pill_floats_at_the_top_of_the_channel_centred_and_lets_presses_through() 
     assert_eq!(channel(&mut rt, Channel::unseen).len(), before - 1, "entry {under} was opened");
 }
 
+/// The font weight the left column draws eval's name in: the longest text inside its row.
+fn left_name_weight(rt: &Runtime<State>) -> f32 {
+    let [x, y, w, h] = rect(rt, "channel-eval");
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[0] >= x && e.rect[1] >= y && e.rect[0] + e.rect[2] <= x + w + 0.5 && e.rect[1] + e.rect[3] <= y + h + 0.5)
+        .filter_map(|e| Some((e.text?, e.text_style?.weight)))
+        .max_by_key(|(t, _)| t.len())
+        .expect("the row draws its name")
+        .1
+}
+
 #[test]
 fn the_left_column_draws_no_count_for_the_channel_in_the_frame_of_the_press() {
     let fake = Arc::new(Fake::console());
@@ -831,10 +843,12 @@ fn the_left_column_draws_no_count_for_the_channel_in_the_frame_of_the_press() {
     set_left_count(&mut rt, 12);
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"12".to_owned()), "the count is drawn: {:?}", texts(&rt));
+    let bold = left_name_weight(&rt);
     fake.hold_writes();
     rt.click("mark-all-read");
     rt.frame(1.0 / 60.0);
     assert!(!texts(&rt).contains(&"12".to_owned()), "the count is still drawn: {:?}", texts(&rt));
+    assert!(left_name_weight(&rt) < bold, "the name is still bold");
     fake.release_writes();
 }
 
