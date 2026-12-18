@@ -2098,6 +2098,39 @@ mod tests {
     }
 
     #[test]
+    fn show_all_caps_an_input_the_thread_read_gave_whole_on_a_character() {
+        // 1,999 ASCII bytes then 3-byte characters: byte 2,000 falls inside one.
+        let mut body: Value = serde_json::from_str(SERVER_LONG).unwrap();
+        let input = format!("{}{}", "a".repeat(1999), "€".repeat(300));
+        let mut hit = 0;
+        fn walk(v: &mut Value, input: &str, hit: &mut u32) {
+            match v {
+                Value::Object(m) => {
+                    if m.contains_key("input_more") {
+                        m.insert("input".into(), input.into());
+                        m.insert("input_more".into(), false.into());
+                        *hit += 1;
+                    }
+                    m.values_mut().for_each(|x| walk(x, input, hit));
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| walk(x, input, hit)),
+                _ => {}
+            }
+        }
+        walk(&mut body, &input, &mut hit);
+        assert_eq!(hit, 1);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", &body.to_string());
+        let mut rt = opened(&fake, TALL, 1);
+        assert!(has(&rt, "show-all-1"), "a client-cut input offers Show all");
+        click(&mut rt, "show-all-1");
+        assert!(shows(&rt, "Show less"));
+        let shown = input_of(&rt, 1);
+        assert!(shown.len() <= 2000 && !shown.is_empty(), "{}", shown.len());
+        assert!(input.starts_with(&shown));
+    }
+
+    #[test]
     fn show_all_that_cannot_read_the_rest_says_so_and_can_be_pressed_again() {
         let fake = Arc::new(Fake::console());
         fake.serve("/api/topics/1", SERVER_LONG);
