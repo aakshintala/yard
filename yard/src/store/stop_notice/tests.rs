@@ -396,6 +396,11 @@ fn the_parks_no_job_wrote_get_the_cause_the_console_api_table_gives() {
             "3 passes in a row ended in an error; the last: disk full",
             "yard failed three times on this: disk full",
         ),
+        (
+            "too_big",
+            "the branch changes 2000 lines, over 1600 (twice split_lines)\npaths: a.rs (2000)",
+            "the change is 2000 lines: split it or rule it whole",
+        ),
     ];
     for (reason, seen, cause) in cases {
         let (store, _) = store();
@@ -424,6 +429,7 @@ fn the_next_lines_are_commands_the_cli_accepts() {
         "nothing_built",
         "finding_stuck",
         "spec_gap",
+        "too_big",
     ] {
         let next = next_line(reason, id);
         assert!(next.contains("--ruling <text>"), "{reason}: {next}");
@@ -521,6 +527,11 @@ fn a_parked_row_names_the_cause_its_notice_names_for_every_reason() {
             "host_lost",
             "lost box at 10:00: no word from it",
             "lost box at 10:00: no word from it",
+        ),
+        (
+            "too_big",
+            "the branch changes 2000 lines, over 1600 (twice split_lines)",
+            "the change is 2000 lines",
         ),
         ("spend.stopped", "", "reached its spending limit of $16.00"),
         ("stopped", "", "stopped by flywheel: not now"),

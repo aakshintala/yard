@@ -15,27 +15,28 @@ use std::collections::HashSet;
 use std::rc::Rc;
 
 use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
-use rune_kit::markdown::{Case, Dialect, Highlight, MissingImage};
+use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
-use rune_kit::{Button, ButtonVariant, Kit, Markdown, TextArea};
+use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 
 mod bar;
 mod finder;
 pub(super) mod keep;
 pub(super) mod mention;
+pub(super) mod menu;
 pub(crate) mod tick;
 pub(crate) mod rail;
 mod post_link;
 
-pub(super) use post_link::{fade, layer as menu};
+pub(super) use post_link::fade;
 pub use post_link::open_at;
 
 pub use finder::Find;
 pub(super) use finder::open as find_in;
 
 use super::attach::{self, Attached, Target};
-use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, rich};
+use super::{Device, Screen, State, cards, home, image, links, mac_box, mark, post_actions, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::{self as client, Post};
@@ -58,7 +59,7 @@ pub struct Thread {
     /// to a request of another one changes nothing.
     uid: u64,
     /// The title the row that opened it gave, until the read lands.
-    title: String,
+    pub(super) title: String,
     pub read: Read,
     /// The marks and pictures, from Home's nav when the thread opened.
     nav: Option<Nav>,
@@ -105,7 +106,7 @@ pub struct Thread {
     /// The find bar's words, while it is open.
     find: Option<Find>,
     /// The post the reply in the box quotes (Command-R): the reply carries it as `reply_to`.
-    quoting: Option<u64>,
+    pub(super) quoting: Option<u64>,
     /// The role list the Mac reply's `@` has open (`mention.rs`).
     mention: Option<mention::Mention>,
     /// The post a `#<n>` opened the thread at, until a read holding it lands, and the one
@@ -352,23 +353,60 @@ fn open_with(st: &mut State, origin: String, id: u64, title: String, find: Optio
 }
 
 /// Command-R (D-307-1, point 5): the reply box quotes the thread's last post, and takes focus.
-/// The root is no post to quote (console-api.md, The root), so a thread of one post is answered
+/// The root is no post to answer (console-api.md, The root), so a thread of one post is answered
 /// whole. A post selected by the owner is not offered yet: the app has no selection.
 pub(super) fn quote_last(st: &mut State, tx: &mut Tx) {
     let Screen::Thread(t) = st.top_mut() else {
         return;
     };
     if let Read::Ready(thread) = &t.read {
-        let root = thread.posts.first().map(|p| p.id);
         t.quoting = thread
             .posts
             .iter()
             .rev()
             .find(|p| p.kind != "event")
             .map(|p| p.id)
-            .filter(|id| Some(*id) != root);
+            .filter(|id| !thread.is_root(*id));
+    }
+    focus_reply(st, tx);
+}
+
+/// Puts the cursor in the open thread's reply box. On iPhone the box is a line standing for the
+/// field until it is the focused one, so the card is asked for first (`phone_box`).
+pub(super) fn focus_reply(st: &mut State, tx: &mut Tx) {
+    if let (true, Screen::Thread(t)) = (st.device.phone, st.top()) {
+        st.boxed = Some(Target::Reply(t.id));
     }
     tx.focus("reply", true);
+}
+
+/// Where thread `t` is, as its bar names it.
+pub(super) fn place_of(t: &Thread, thread: &client::Thread) -> String {
+    bar::place(t, thread).0
+}
+
+/// Reply in thread on post `post` of thread `id` (console-api.md, A post's actions): the reply
+/// answers it, and the box keeps what it holds. A root is offered no Reply (`At::root`), but
+/// Quote on text in it answers it.
+pub(super) fn answer(st: &mut State, id: u64, post: u64) {
+    if let Some(t) = find(st, id) {
+        t.quoting = Some(post);
+    }
+}
+
+/// Quote (console-api.md, Quoting a part of a post): `quote` goes after what the box holds,
+/// with an empty line between, the caret after it, and the reply answers `post`.
+pub(super) fn add_quote(st: &mut State, id: u64, post: u64, quote: &str) {
+    answer(st, id, post);
+    let edit = draft(st, id);
+    if !edit.text.is_empty() {
+        let tail = edit.text.len() - edit.text.trim_end_matches('\n').len();
+        edit.text.push_str(&"\n".repeat(2usize.saturating_sub(tail)));
+    }
+    edit.text.push_str(quote);
+    edit.anchor = edit.text.len();
+    edit.focus = edit.text.len();
+    keep_draft(st, id);
 }
 
 /// The line above the reply box that says whom the reply answers, with Clear.
@@ -1092,15 +1130,7 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         Some((s, mark)) => (s, Some(mark)),
         None => (shown, None),
     };
-    let mut markdown = Markdown::new(&shown)
-        .highlights(marks(t, p, &shown))
-        .scroll_wide(true)
-        .html_as_text(true)
-        .wrap_anywhere(true)
-        .missing_image(MissingImage::AltText)
-        .selectable(true)
-        .on_link_tx(links::press)
-        .link_pill(links::pill);
+    let mut markdown = links::drawn(&shown).highlights(marks(t, p, &shown));
     if let Some(mark) = ticked {
         markdown = tick::hook(markdown, t, p, k, mark);
     }
@@ -1109,7 +1139,13 @@ fn body(t: &Thread, p: &Post, k: &Kit) -> (El, bool) {
         .w_full()
         .min_w(0.0)
         .gap(4.0)
-        .child(el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(markdown));
+        .child(
+            el().key(format!("body-{}", p.id))
+                .w_full()
+                .min_w(0.0)
+                .on_selection_change(post_actions::selected(at(t, p)))
+                .child(markdown),
+        );
     if cut(&p.text).is_some() {
         out = out.child(
             row().child(
@@ -1215,7 +1251,25 @@ fn post(t: &Thread, p: &Post, grouped: bool, k: &Kit) -> El {
     if tick::carries(p) && !ticked {
         said = said.child(tick::own_line(t, p, k));
     }
-    post_link::dress(t, p.id, out.child(main.child(said.children(tick::saids(t, p, k)))), k)
+    let at = at(t, p);
+    if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
+        said = said.child(chips);
+    }
+    let said = said.children(tick::saids(t, p, k));
+    let label = format!("{}: {}", home::name(&p.sender), p.text.lines().next().unwrap_or_default());
+    let row = post_link::dress(t, p.id, out.child(main.child(said)), k);
+    post_actions::wrap(at, label, row, k)
+}
+
+/// Post `p` of thread `t`, for its actions.
+fn at(t: &Thread, p: &Post) -> post_actions::At {
+    post_actions::At {
+        thread: t.id,
+        post: p.id,
+        entry: false,
+        root: matches!(&t.read, Read::Ready(th) if th.is_root(p.id)),
+        direct: false,
+    }
 }
 
 /// The posts in the window, with a line for each day and runs of one writer grouped.

@@ -128,6 +128,8 @@ impl JobRunner for Kill<'_> {
                 questions: vec!["Refuse a fourth item or drop the oldest?".to_string()],
                 description: Description::Ok,
                 warning: None,
+                estimate: Some(100),
+                split: Vec::new(),
             };
         }
         Ok(result)

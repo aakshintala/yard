@@ -782,23 +782,17 @@ pub fn typed(edit: &mut TextEdit, before: &str, roles: &[String], at: Option<usi
     }
     let ls = edit.line_range(edit.line_of_byte(p)).start;
     let line = t[ls..p].to_owned();
-    if edit.active_block() == Block::Paragraph {
-        let block = match line.as_str() {
-            "- " | "* " => Some(Block::Bullet(0)),
-            "1. " => Some(Block::Numbered(0)),
-            "> " => Some(Block::Quote),
-            "```" => Some(Block::Code),
-            _ => None,
-        };
-        if let Some(block) = block {
-            edit.break_history_group();
-            edit.undo_group(|e| {
-                e.set_selection(ls, p);
-                e.insert("");
-                e.set_block(block);
-            });
-            return true;
-        }
+    if let Some(block) = super::lines::typed_mark(edit.active_block(), &line) {
+        edit.break_history_group();
+        edit.undo_group(|e| {
+            e.set_selection(ls, p);
+            e.insert("");
+            e.set_block(block);
+            // Inside the group, so the recorded after-state has no soft break and a redo
+            // keeps the item its own line.
+            super::lines::own_line(e);
+        });
+        return true;
     }
     if c == ' ' && pill(edit, ls, &line, roles, at) {
         return true;

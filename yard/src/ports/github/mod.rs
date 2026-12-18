@@ -195,6 +195,19 @@ pub struct CommitRun {
     pub conclusion: Option<String>,
 }
 
+/// One open PR against a base branch, as [`GitHub::open_prs`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPull {
+    pub number: PrNumber,
+    /// The PR's head commit.
+    pub head: CommitSha,
+    /// The head branch's name, in the repo it lives in.
+    pub branch: String,
+    /// The head branch lives in another repo (a fork), or in one GitHub no
+    /// longer shows.
+    pub fork: bool,
+}
+
 /// The files of one artifact, by name, as [`GitHub::run_artifact`] reads
 /// them: only the text files a verdict reads.
 pub type ArtifactFiles = std::collections::BTreeMap<String, String>;
@@ -389,6 +402,16 @@ pub enum Rerun {
     NotYet,
     /// The failed checks cannot be rerun, and why.
     Refused(String),
+}
+
+/// The failed Actions runs on a commit, read without asking for a rerun.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FailedRuns {
+    /// A run with a failed job has not completed: its failed jobs cannot
+    /// be rerun yet.
+    NotDone,
+    /// Each failed run, at the attempt it is on. Empty when none failed.
+    Done(Vec<RunAttempt>),
 }
 
 /// The reruns already made on a commit, read without asking for any.
@@ -658,6 +681,37 @@ pub trait GitHub {
     /// only a run past its first attempt is reported.
     fn past_reruns(&self, repo: &str, commit: &CommitSha) -> Result<Reruns, PortError>;
 
+    /// The failed Actions runs on `commit`, each at its latest attempt, for
+    /// a `fix_ci` flake rerun to record before it asks. Asks for nothing.
+    fn failed_runs(&self, _repo: &str, _commit: &CommitSha) -> Result<FailedRuns, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "failed_runs",
+        })
+    }
+
+    /// Rerun the failed jobs of each of `runs` on `commit` at whatever
+    /// attempt it is on: a `fix_ci` flake rerun, outside
+    /// [`GitHub::rerun_failed`]'s once per commit, so a run on attempt 2
+    /// goes to attempt 3. Not idempotent: the caller records each run's
+    /// attempt before asking, and a run past it was taken. A run GitHub
+    /// answers 422 for while it is in progress was taken already, and is
+    /// reported at its current attempt. Any other 403, 404 or 422 is
+    /// [`Rerun::Refused`], as `<status>: <message>`. The tests named are
+    /// those the runs' first attempts' failed jobs' logs name, as
+    /// [`GitHub::rerun_failed`]'s are.
+    fn rerun_failed_jobs(
+        &self,
+        _repo: &str,
+        _commit: &CommitSha,
+        _runs: &[RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "rerun_failed_jobs",
+        })
+    }
+
     /// The failed jobs of the failed Actions runs on `commit`, each run at
     /// its latest attempt, with their logs. Asks for nothing.
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError>;
@@ -921,6 +975,16 @@ pub trait GitHub {
         })
     }
 
+    /// Every open PR whose base is `base`, with its head and whether that
+    /// head is a fork's (ci-throughput.md section 1, "Which PRs get
+    /// `yard/ci`").
+    fn open_prs(&self, _repo: &str, _base: &str) -> Result<Vec<OpenPull>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "open_prs",
+        })
+    }
+
     /// The artifact named `name` that attempt `run` of a run uploaded, its
     /// `junit.xml` and `binaries.json` read; `None` when that attempt
     /// uploaded none of that name (an earlier attempt's upload is not it).
@@ -1100,6 +1164,19 @@ impl GitHub for ForTicket<'_> {
         self.scoped(|github| github.past_reruns(repo, commit))
     }
 
+    fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
+        self.scoped(|github| github.failed_runs(repo, commit))
+    }
+
+    fn rerun_failed_jobs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        self.scoped(|github| github.rerun_failed_jobs(repo, commit, runs))
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.scoped(|github| github.failed_logs(repo, commit))
     }
@@ -1231,6 +1308,10 @@ impl GitHub for ForTicket<'_> {
 
     fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
         self.scoped(|github| github.commit_runs(repo, commit))
+    }
+
+    fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<OpenPull>, PortError> {
+        self.scoped(|github| github.open_prs(repo, base))
     }
 
     fn run_artifact(

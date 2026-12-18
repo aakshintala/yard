@@ -1,0 +1,167 @@
+//! A CI failure only in the repo's `mac_checks` (repos.md section 2; t-940):
+//! the next fix job goes to a connected Mac host, by the mark and move a
+//! diagnosis that names a host makes (review-rounds.md, section 2c), and its
+//! brief names the macOS-only failure. With no Mac host to take it, the
+//! ticket parks naming the missing platform.
+//!
+//! Holds: `Conductor::to_mac`, `mac_only_checks`.
+//!
+//! Edit it for: Which CI failure goes to a Mac host, and what its fix job is
+//! told of it.
+
+use super::*;
+use crate::config::HostKind;
+
+/// `failed`, when every one of them is in `mac_checks`; `None` when
+/// another failed too, or none did.
+pub(super) fn mac_only_checks<'a>(
+    failed: &'a [String],
+    mac_checks: &[String],
+) -> Option<&'a [String]> {
+    let only = !failed.is_empty() && failed.iter().all(|check| mac_checks.contains(check));
+    only.then_some(failed)
+}
+
+impl Conductor<'_> {
+    /// Before a fix job for CI that failed in `failed`: when they are all
+    /// `mac_checks`, the ticket is marked for a connected Mac host and
+    /// moved there if this pass runs elsewhere, and the section its brief
+    /// adds is returned. `None` when the failure is not macOS-only. A
+    /// ticket marked for a host that is not a Mac, or with no Mac host that
+    /// may take it, parks `ci_failed` at `fix` naming the platform.
+    pub(super) fn to_mac(
+        &self,
+        ticket: &Ticket,
+        failed: &[String],
+    ) -> Result<Option<String>, Halt> {
+        let mac_checks = self.settings().mac_checks();
+        let Some(checks) = mac_only_checks(failed, &mac_checks) else {
+            return Ok(None);
+        };
+        let named = checks
+            .iter()
+            .map(|check| format!("`{check}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let park = |why: String| {
+            Err(Halt::Park(ParkReport {
+                step: Step::Fix,
+                reason: ParkReason::CiFailed,
+                seen: format!("CI fails only in {named}, which run on mac, and {why}"),
+                logs: Vec::new(),
+            }))
+        };
+        // The mark is read before the host facts, so a mark set while they
+        // are read is met only by the recheck under the claim.
+        let marked = self.store.ticket(ticket.id)?.host_mark;
+        let facts = self.host_facts();
+        let is_mac = |host: &str| facts.kinds.get(host).copied().flatten() == Some(HostKind::Mac);
+        let host = match marked.as_deref() {
+            Some(mark) if is_mac(mark) => mark.to_string(),
+            // A role's mark for another host is kept, as a diagnosis keeps
+            // it (D-823-1).
+            Some(mark) => {
+                return park(format!(
+                    "a role marked {} host:{mark}, which is not a connected mac host",
+                    ticket.id
+                ));
+            }
+            None => {
+                let takes =
+                    |host: &str| is_mac(host) && facts.marks.get(host).is_some_and(Option::is_none);
+                let host = match takes(&self.host) {
+                    true => Some(self.host.clone()),
+                    false => facts.marks.keys().find(|host| takes(host)).cloned(),
+                };
+                match host {
+                    Some(host) => host,
+                    None => {
+                        return park(format!(
+                            "no connected mac host can take {}: connect one, or mark the \
+                             ticket for one",
+                            ticket.id
+                        ));
+                    }
+                }
+            }
+        };
+        let moved = match marked.as_deref() != Some(host.as_str()) || self.host != host {
+            true => self.mark_for_mac(ticket, &host)?,
+            false => false,
+        };
+        // A move releases the claim: the pass on the Mac starts the job.
+        if moved || self.host != host {
+            return Err(Halt::Wait(Step::Fix, Wait::Marked(host)));
+        }
+        Ok(Some(format!(
+            "## CI fails only on mac\n\nCI failed only in {named}, which run on macOS; \
+             no other check failed, so a Linux host does not meet this failure. This job \
+             runs on {host}, a mac host: run the failing tests here, where they fail as \
+             in CI.\n"
+        )))
+    }
+
+    /// Mark the ticket `host:<host>` under the claim, and move its
+    /// placement there when it is placed on another host, which releases
+    /// the claim; true when it moved. A move refused (unsaved work) parks
+    /// with its reason.
+    fn mark_for_mac(&self, ticket: &Ticket, host: &str) -> Result<bool, Halt> {
+        let written = self.store.write_held(self.held(ticket.id), || {
+            // A role may have marked the ticket since `to_mac` read the mark:
+            // a hand mark for another host is kept (D-823-1).
+            let marked = self.store.ticket(ticket.id)?.host_mark;
+            if let Some(other) = marked.as_deref().filter(|other| *other != host) {
+                return Err(StoreError::Refused {
+                    ticket: ticket.id,
+                    reason: format!(
+                        "a role marked it host:{other}, which is not the mac host {host}"
+                    ),
+                });
+            }
+            let events = self.store.events(ticket.id)?;
+            match placed(&events).filter(|from| *from != host) {
+                Some(from) => {
+                    let from = from.to_string();
+                    self.store
+                        .move_placement(ticket.id, &from, host, crate::store::YARDD, false)
+                        .map(|_| true)
+                }
+                None => self
+                    .store
+                    .set_host_mark(ticket.id, Some(host), crate::store::YARDD)
+                    .map(|_| false),
+            }
+        });
+        match written {
+            Ok(moved) => Ok(moved),
+            Err(StoreError::Refused { reason, .. }) => Err(Halt::Park(ParkReport {
+                step: Step::Fix,
+                reason: ParkReason::CiFailed,
+                seen: format!(
+                    "CI fails only on mac, and the mark or move to host {host} was refused: {reason}"
+                ),
+                logs: Vec::new(),
+            })),
+            Err(error) => Err(Halt::Error(error.into())),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn names(names: &[&str]) -> Vec<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn a_failure_is_mac_only_when_every_failed_check_is_a_mac_check() {
+        let mac = names(&["check-macos"]);
+        assert!(mac_only_checks(&names(&["check-macos"]), &mac).is_some());
+        assert!(mac_only_checks(&names(&["check-macos", "check"]), &mac).is_none());
+        assert!(mac_only_checks(&names(&["check"]), &mac).is_none());
+        assert!(mac_only_checks(&[], &mac).is_none());
+        assert!(mac_only_checks(&names(&["check-macos"]), &[]).is_none());
+    }
+}

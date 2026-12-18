@@ -50,6 +50,11 @@ impl<'a> Settings<'a> {
         Settings { config, repo }
     }
 
+    /// The config these settings read.
+    pub fn config(&self) -> Arc<Config> {
+        self.config.clone()
+    }
+
     /// The repo's own table, `None` for a repo the config does not name.
     fn repo(&self) -> Option<&Repo> {
         self.config.repos.get(self.repo)
@@ -86,6 +91,14 @@ impl<'a> Settings<'a> {
     pub fn required_checks(&self) -> Vec<String> {
         self.repo()
             .map(|repo| repo.required_checks.clone())
+            .unwrap_or_default()
+    }
+
+    /// The repo's `mac_checks`: the CI checks that run only on macOS
+    /// (repos.md section 2). None: no check is.
+    pub fn mac_checks(&self) -> Vec<String> {
+        self.repo()
+            .map(|repo| repo.mac_checks.clone())
             .unwrap_or_default()
     }
 
@@ -154,6 +167,15 @@ impl<'a> Settings<'a> {
         self.repo()?.merge_check.clone()
     }
 
+    /// The repo's `host_checks`: checks that run on a named host before the
+    /// merge, for a head whose diff touches their paths (repos.md section
+    /// 2, t-917). Empty: none.
+    pub fn host_checks(&self) -> Vec<crate::config::HostCheck> {
+        self.repo()
+            .map(|repo| repo.host_checks.clone())
+            .unwrap_or_default()
+    }
+
     /// The repo's `merge_method`: how the merge step merges the PR.
     pub fn merge_method(&self) -> MergeMethod {
         self.repo()
@@ -174,6 +196,14 @@ impl<'a> Settings<'a> {
         self.repo()
             .map(|repo| repo.generated.clone())
             .unwrap_or_default()
+    }
+
+    /// The repo's `split_lines`: a questions job expecting more lines than
+    /// this splits the ticket, and a built branch over twice it parks
+    /// `too_big` (pipeline.md, "Splitting a big ticket").
+    pub fn split_lines(&self) -> u32 {
+        self.repo()
+            .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines)
     }
 
     /// The repo's `rerun_failed_checks`: `false`, a failed check parks
@@ -284,6 +314,11 @@ impl<'a> Settings<'a> {
     /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
     pub fn ci_verdict(&self) -> Option<CiVerdictGate> {
         self.repo()?.ci_verdict_gate()
+    }
+
+    /// The repo's `base_branch`, `None` for a repo the config does not name.
+    pub fn base_branch(&self) -> Option<&str> {
+        self.repo().map(|repo| repo.base_branch.as_str())
     }
 }
 

@@ -4,16 +4,18 @@
 //! note, is not drawn. A thread split out of it stays an entry with its fold, at its root's `at`
 //! (D-844-1).
 
-use rune::{El, col, el, row, text};
+use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
-use super::{find, hm, home, mark_of};
+use super::{find, hm, home, keep, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
 use crate::client::topics::{Page, Row};
 use crate::client::{Fetch, ReadError};
-use crate::ui::{Fit as _, State, links};
+use crate::ui::attach::Target;
+use crate::ui::post_actions::{self, At};
+use crate::ui::{Fit as _, Screen, State, links};
 
 /// What a read of the standing topic found: its posts after the root.
 pub(super) struct Standing {
@@ -37,26 +39,85 @@ fn laid(st: &mut State, id: u64, rect: [f32; 4]) {
 }
 
 /// Whether the conversation's newest message, as last laid out, has its foot within the list's
-/// viewport: then the owner can see it, and `yardd` is told so (console-api.md, Direct). A post
-/// off screen, or one that arrived while the owner read further up, stays unread. Checked when
-/// the message or the viewport is laid out, whichever comes second.
-pub(super) fn check(st: &mut State) {
+/// viewport while the window is on screen and the app in front: then the owner can see it, and
+/// `yardd` is told so (console-api.md, Direct; app.md, Direct). A post off screen, one that
+/// arrived while the owner read further up, or one drawn while the window was hidden or the app
+/// behind another, stays unread. Checked when the message or the viewport is laid out, whichever
+/// comes second, and when the window shows again or the app comes to the front.
+pub(crate) fn check(st: &mut State) {
+    if st.hidden || st.behind {
+        return;
+    }
     let Some(c) = find(st) else {
         return;
     };
-    let newest = c.messages.last().map(|p| p.id);
-    let (Some([_, top, _, vh]), Some((id, [_, y, _, h]))) = (c.view, c.foot)
-    else {
-        return;
-    };
-    let foot = y + h;
-    if newest == Some(id) && foot >= top && foot <= top + vh + 1.0 {
+    if at_foot(c) && c.messages.last().map(|p| p.id) == c.foot.map(|(id, _)| id) {
         mark(st);
     }
 }
 
+/// Whether the foot of the message last laid out is within the list's viewport.
+fn at_foot(c: &super::Channel) -> bool {
+    let (Some([_, top, _, vh]), Some((_, [_, y, _, h]))) = (c.view, c.foot) else {
+        return false;
+    };
+    let foot = y + h;
+    foot >= top && foot <= top + vh + 1.0
+}
+
+/// Holds the role's unread count in `nav`, a read of Home's lists that just landed, at what Home
+/// draws, while the conversation is open at its foot with the window on screen and a post of it
+/// is yet to be marked seen. The nav read starts with the page's own, so it can land first, with
+/// a post counted unread that the page is about to draw and mark: the count and the bold of the
+/// role's row would go up and down again (app.md, Direct). The count is read again once the tell
+/// answers, or at once when no tell is to come ([`settled`]).
+pub(crate) fn hold(st: &mut State, nav: &mut Nav) {
+    if st.hidden || st.behind {
+        return;
+    }
+    let Some(c) = find(st) else {
+        return;
+    };
+    let super::Place::Role(role) = c.place.clone() else {
+        return;
+    };
+    let owed = c.messages.last().is_some_and(|p| p.id > c.marked);
+    if !at_foot(c) || !(c.fresh.is_some() || owed) {
+        return;
+    }
+    let drawn = home::nav_now(st)
+        .and_then(|n| n.direct.iter().find(|d| d.role == role))
+        .map(|d| d.unread);
+    let (Some(drawn), Some(d)) = (drawn, nav.direct.iter_mut().find(|d| d.role == role)) else {
+        return;
+    };
+    if d.unread > drawn {
+        d.unread = drawn;
+        if let Some(c) = find(st) {
+            c.held = true;
+        }
+    }
+}
+
+/// The page's read of the conversation landed: a count held ([`hold`]) is let go, and Home's nav
+/// read again, unless a post at the foot is yet to be marked seen, whose answer does it.
+pub(super) fn settled(st: &mut State) {
+    let attended = !st.hidden && !st.behind;
+    let Some(c) = find(st).filter(|c| c.held) else {
+        return;
+    };
+    let owed = c.messages.last().is_some_and(|p| p.id > c.marked);
+    if attended && owed && at_foot(c) {
+        return;
+    }
+    c.held = false;
+    home::refresh(st);
+}
+
 /// Tells `yardd` the newest standing post is seen, when it has not been told. One tell is out at
-/// a time; a failed one is made again the next time the post is laid out.
+/// a time; a failed one is made again the next time the post is laid out. Once `yardd` has it,
+/// Home's nav is read again: the role's count in the sidebar and Home was read with the post
+/// still unread, and would otherwise stay up until Home's next read.
 fn mark(st: &mut State) {
     let Some(c) = find(st) else {
         return;
@@ -73,10 +134,20 @@ fn mark(st: &mut State) {
         st,
         move |fetch| thread::seen(fetch, &origin, id, post),
         move |st, answer, _| {
+            let ok = answer.is_ok();
             if let Some(c) = find(st).filter(|c| c.place == place) {
                 c.marking = false;
-                if answer.is_ok() {
+                if ok {
                     c.marked = c.marked.max(post);
+                }
+                // A post drawn at the foot while this tell was out is told next; the nav is read
+                // after that tell, not between, so it never counts that post unread.
+                if ok {
+                    check(st);
+                }
+                if let Some(c) = find(st).filter(|c| !c.marking && (ok || c.held)) {
+                    c.held = false;
+                    home::refresh(st);
                 }
             }
         },
@@ -116,8 +187,24 @@ pub(super) fn merged<'a>(rows: &'a [Row], messages: &'a [Post]) -> Vec<Item<'a>>
     out
 }
 
-/// One message: who wrote it, the time, its text and its files. It opens nothing.
-pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
+/// One message of standing topic `standing`: who wrote it, the time, its text, its files and its
+/// reactions. It opens nothing. It carries a post's actions (`post_actions::wrap`): a swipe right
+/// or Reply quotes it in the box, and a long press or a right click opens its menu.
+pub(super) fn message(
+    p: &Post,
+    standing: u64,
+    newest: bool,
+    origin: &str,
+    nav: Option<&Nav>,
+    k: &Kit,
+) -> El {
+    let at = At {
+        thread: standing,
+        post: p.id,
+        entry: false,
+        root: false,
+        direct: true,
+    };
     let head = row()
         .gap(8.0)
         .center_y()
@@ -133,9 +220,12 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
         .min_w(0.0)
         .gap(4.0)
         .child(head)
-        .child(markdown(p, nav, k));
+        .child(markdown(p, at, nav, k));
     if let Some(files) = crate::ui::image::on_post(origin, &p.files, k) {
         body = body.child(files);
+    }
+    if let Some(chips) = post_actions::chips(at, &p.reactions, k) {
+        body = body.child(chips);
     }
     let mut out = row()
         .key(format!("message-{}", p.id))
@@ -153,19 +243,46 @@ pub(super) fn message(p: &Post, newest: bool, origin: &str, nav: Option<&Nav>, k
             tx.live_only();
         });
     }
-    out
+    let label = format!("{}, {}", home::name(&p.sender), hm(p.at));
+    post_actions::wrap(at, label, out, k)
+}
+
+/// Reply or Quote on a message: `quote` goes after what the role's box holds, with an empty line
+/// between and the caret after it, and the box takes focus. The box replies in the standing topic
+/// and carries no `reply_to`.
+pub(in crate::ui) fn add_quote(st: &mut State, quote: &str, tx: &mut Tx) {
+    let Some(c) = find(st) else {
+        return;
+    };
+    let text = c.draft.text();
+    let tail = text.len() - text.trim_end_matches('\n').len();
+    if !text.is_empty() {
+        let gap = "\n".repeat(2usize.saturating_sub(tail));
+        c.draft.append(&gap);
+    }
+    c.draft.append(quote);
+    keep(st);
+    // On the iPhone the box is a line standing for the field until it is the focused one.
+    if st.device.phone && matches!(st.top(), Screen::Channel(_)) {
+        st.boxed = Some(Target::NewThread);
+    }
+    tx.focus("compose-text", true);
 }
 
 /// A post's text as the thread draws it: Markdown, with each reference a link to its thing.
-fn markdown(p: &Post, nav: Option<&Nav>, k: &Kit) -> El {
+fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
     let shown = links::link(&p.text, &links::Known::of(nav, None, p.repo.as_deref()));
-    el().key(format!("body-{}", p.id)).w_full().min_w(0.0).child(
+    el().key(format!("body-{}", p.id))
+        .w_full()
+        .min_w(0.0)
+        .on_selection_change(post_actions::selected(at))
+        .child(
         Markdown::new(&shown)
             .scroll_wide(true)
             .html_as_text(true)
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
-            .selectable(true)
+            .selectable(!post_actions::phone())
             .on_link_tx(links::press)
             .build(k),
     )

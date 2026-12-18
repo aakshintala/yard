@@ -6,11 +6,12 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::diff::header_path;
+use super::port::numstat_lines;
 use super::{GLOBAL_CONFIG, LiveGit, NOTHING_TO_COMMIT};
 use crate::ports::PortError;
 use crate::ports::git::{
-    Git, Located, MergeMain, Migrations, RENUMBER_MESSAGE, Remerged, Renumber, Resolution, Start,
-    Undone, VersionFormat, Worktree,
+    FileLines, Git, Located, MergeMain, Migrations, RENUMBER_MESSAGE, Remerged, Renumber,
+    Resolution, Start, Undone, VersionFormat, Worktree,
 };
 use crate::types::{CommitSha, TicketId};
 
@@ -211,6 +212,7 @@ fn a_git_call_waits_for_its_child_and_leaves_a_late_one_to_kill() {
     assert_eq!(slow.wait().unwrap().signal(), Some(9));
 }
 
+mod branch_lines;
 mod branches;
 mod clamp;
 mod credentials;
@@ -222,5 +224,6 @@ mod merge;
 mod renumber;
 mod reset_keep;
 mod saves;
+mod scratch;
 mod start;
 mod worktree;

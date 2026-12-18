@@ -368,12 +368,10 @@ fn a_topic_is_replied_to_read_listed_and_settled_through_the_cli() {
     assert_eq!(lines.len(), 5);
 
     let listed = yard(&["read", "--for", "owner", "--open-topics"]).unwrap();
+    // A question root lists as its title, the fitted headline (D-996-1).
     assert_eq!(
         listed.text,
-        format!(
-            "1\tquestion\t{t}\tsurveyor,flywheel\tunread\t{}",
-            question("Tier?")
-        )
+        format!("1\tquestion\t{t}\tsurveyor,flywheel\tunread\t{}", "Tier?")
     );
 
     // A thread never closes: the owner's answer settles it, and `read

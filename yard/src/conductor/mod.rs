@@ -10,6 +10,7 @@ mod drive;
 mod event;
 mod evidence;
 mod fix_quotes;
+mod hand_verdict;
 mod measure;
 mod path_filter;
 pub mod pipeline;
@@ -18,6 +19,7 @@ mod position;
 pub mod review_gate;
 pub(crate) mod rounds;
 pub mod settings;
+pub mod split;
 mod step;
 mod supersede;
 mod verdict;
@@ -28,14 +30,15 @@ pub(crate) mod settings_tests;
 
 pub use adopt::adopt;
 pub use drive::{
-    Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, Report, checks_queued,
-    ends_by_form, ends_only_through_tool, is_reviewer, run_outcome,
+    Conductor, ConductorError, EXISTING_WORK_BRIEF, FIX_CI_BRIEF, HostFacts, OtherHosts, Report,
+    checks_queued, ends_by_form, ends_only_through_tool, is_reviewer, run_outcome,
 };
 pub(crate) use drive::{ParkedJob, amendment_items, decision_amendment, parked_job};
 pub use event::{
     CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED, default_review_node,
     is_fix_first_note,
 };
+pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};

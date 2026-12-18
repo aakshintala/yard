@@ -48,6 +48,8 @@ pub struct FakeJobRunner {
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
     fail_wait: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run at each `stop`, before it answers.
+    on_stop: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// The error the next `wait_for` fails with, as a host whose job dir or
     /// `exit` is gone answers, and the handles of the jobs so lost: `find`
     /// no longer finds them.
@@ -137,6 +139,7 @@ impl FakeJobRunner {
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
+            on_stop: RefCell::new(None),
             lose_wait: RefCell::new(None),
             lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
@@ -383,6 +386,11 @@ impl FakeJobRunner {
         self.fail_stop.set(true);
     }
 
+    /// Run `hook` at each `stop`, so a test can see what came after it.
+    pub fn on_stop(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_stop.borrow_mut() = Some(Box::new(hook));
+    }
+
     /// Make the next `wait_for` run `ended`, then fail, as a host that lost
     /// the job does once yardd has ended it.
     pub fn fail_next_wait(&self, ended: impl FnOnce() + Send + 'static) {
@@ -594,6 +602,8 @@ fn default_output(kind: JobKind) -> JobOutput {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            estimate: None,
+            split: Vec::new(),
         },
         JobKind::Diagnose => JobOutput::Diagnosis(super::Diagnosis::Confirmed {
             file: "src/lib.rs".to_string(),
@@ -710,6 +720,9 @@ impl JobRunner for FakeJobRunner {
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
+        if let Some(hook) = self.on_stop.borrow().as_ref() {
+            hook();
+        }
         if self.fail_stop.replace(false) {
             return Err(PortError::Failed {
                 port: "job_runner",

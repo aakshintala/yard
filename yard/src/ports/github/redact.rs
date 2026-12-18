@@ -516,6 +516,23 @@ impl GitHub for Redacting<'_> {
         self.github.past_reruns(repo, commit)
     }
 
+    fn failed_runs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+    ) -> Result<crate::ports::github::FailedRuns, PortError> {
+        self.github.failed_runs(repo, commit)
+    }
+
+    fn rerun_failed_jobs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[crate::ports::github::RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        self.github.rerun_failed_jobs(repo, commit, runs)
+    }
+
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
         self.github.failed_logs(repo, commit)
     }
@@ -693,6 +710,14 @@ impl GitHub for Redacting<'_> {
         commit: &str,
     ) -> Result<Vec<crate::ports::github::CommitRun>, PortError> {
         self.github.commit_runs(repo, commit)
+    }
+
+    fn open_prs(
+        &self,
+        repo: &str,
+        base: &str,
+    ) -> Result<Vec<crate::ports::github::OpenPull>, PortError> {
+        self.github.open_prs(repo, base)
     }
 
     fn run_artifact(

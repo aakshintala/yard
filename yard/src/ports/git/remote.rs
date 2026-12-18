@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
-    ClosedWorkflows, DirFile, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
-    Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
+    Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -391,6 +391,10 @@ impl Git for RemoteGit {
         self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
     }
 
+    fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::BranchLines { worktree })
+    }
+
     fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::RestoreSaved { worktree })
     }
@@ -499,6 +503,16 @@ impl Git for RemoteGit {
     fn remove_worktree(&self, repo: &str, ticket: TicketId) -> Result<Worktree, PortError> {
         let repo = repo.to_string();
         self.call(ticket, GitCall::RemoveWorktree { repo })
+    }
+
+    fn scratch_checkout(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError> {
+        let (repo, commit) = (repo.to_string(), commit.clone());
+        self.call(ticket, GitCall::ScratchCheckout { repo, commit })
     }
 
     fn clear_build(

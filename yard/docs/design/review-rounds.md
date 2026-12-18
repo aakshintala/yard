@@ -353,6 +353,8 @@ On a `no_ci_job` park, `yard unpark` refuses to run unless exactly one of `--ci-
 
 The wait itself needs nothing new: the CI wait already blocks until every check on the pushed head completes, and a required job is one of them. The new rule only refuses to treat a green read without that job as proof.
 
+A CI failure only in a repo's `mac_checks` uses the same mark and move before its fix job, and parks `ci_failed` with no connected Mac host (repos.md section 2, `mac_checks`; t-940).
+
 ### 2d. The question pass for a `task` ticket
 
 The predictors from Evidence, and where each is answered:

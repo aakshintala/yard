@@ -65,7 +65,10 @@ use pass::FreshJobs;
 use pass::admit_caps;
 
 pub use crate::store::LOST_ON_REGISTER;
-pub use pass::{Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on, stop_jobs};
+pub use pass::{
+    HostPorts, Ports, reserve_at_start, reserve_unfinished, run_pass, run_pass_on,
+    run_pass_reaching, stop_jobs,
+};
 
 /// The name passes on `host` hold their claims under. `yard run` uses the
 /// same one, so a pass run by hand and one `yardd` runs share the claim and
@@ -552,6 +555,17 @@ pub trait Lanes: Send + Sync {
     /// The failed checks on the head of the repo's base branch, named in
     /// the alert of a red main. None where they cannot be read.
     fn main_failed(&self, _repo: &str) -> Result<Vec<Check>, ConductorError> {
+        Ok(Vec::new())
+    }
+
+    /// Post `yard/ci` on `repo`'s open PRs no ticket owns
+    /// (`crate::conductor::hand_verdicts`). Lanes with no GitHub post none.
+    fn hand_verdicts(
+        &self,
+        _store: &Store,
+        _settings: &crate::conductor::settings::Settings<'_>,
+        _repo: &str,
+    ) -> Result<Vec<crate::conductor::HandVerdict>, ConductorError> {
         Ok(Vec::new())
     }
 

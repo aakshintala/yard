@@ -34,9 +34,9 @@ use serde_json::{Value, json};
 use ureq::http::{Request, Response};
 
 use super::{
-    BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedTestPattern, GitHub, Issue,
-    IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr, PolledIssue,
-    PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, Squash,
+    BaseCi, Check, CheckState, CommentWrite, FailedLog, FailedRuns, FailedTestPattern, GitHub,
+    Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable, NewIssue, OpenPr,
+    PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt, Squash,
 };
 use crate::ports::PortError;
 use crate::ports::clock::Clock;

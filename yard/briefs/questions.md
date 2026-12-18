@@ -6,6 +6,8 @@ A question counts only when two builders could meet the ticket's "Done when" lis
 
 One more check, on every ticket: Does the ticket say, in words a reader who has not seen the code follows, what goes wrong today and what is different after? Read meaning, not headings: a problem under "What happens" or "Why" counts. If either is missing, or only restates the title or Done when, name which in your form's `description`. A missing part is never a question.
 
+Estimate lines added plus deleted, excluding generated files, lockfiles and `*.snap`. Over `split_lines`, end with a split of 2 or 3 slices, each leaving main green. A slice is never split.
+
 {{docs}}
 ## Ticket
 
@@ -19,6 +21,8 @@ End the job with `yard job end <outcome> --form - <<'EOF'`, then the form, a JSO
 
 - `questions`: a list of the questions, each with its options; `[]` when there are none.
 - `description`: `ok`, `problem`, `after` or `problem,after`: which of the two parts the ticket is missing. Default `ok`.
+- `estimate`: the lines you expect the change to add plus delete.
+- `split`, only with an `estimate` over `split_lines` and no `questions`: 2 or 3 slices, each with `title`, `body` (what it builds, with its Done when) and `leaves` (what works once it merges).
 
 `question`, only when this pass itself needs an answer no doc gives (one about the ticket goes in `questions`): `question`, `kind` (`design`, `process` or `tools`) and `checked` (what you read).
 
@@ -33,5 +37,5 @@ Add `summary`: one line of at most 80 bytes saying what stopped you, for a reade
 For example:
 
 ```json
-{"questions": ["Does a full widget refuse a fifth item or drop it? The spec says neither."], "description": "ok"}
+{"questions": ["Does a full widget refuse a fifth item or drop it? The spec says neither."], "description": "ok", "estimate": 120}
 ```

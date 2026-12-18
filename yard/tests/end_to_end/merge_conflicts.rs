@@ -637,6 +637,7 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -670,6 +671,7 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -749,6 +751,7 @@ impl FullHost {
             retry: Duration::from_secs(30),
             spend_factor: yard::config::Limits::DEFAULT.spend_factor,
             paused: &|| None,
+            host_check: None,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }
@@ -959,6 +962,7 @@ pub(super) fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1378,6 +1382,7 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
