@@ -192,7 +192,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     settled(&mut rt);
     out.push(("report", rt));
     let mut rt = home_ready(size);
-    open_sheet(&mut rt);
+    open_sheet(&mut rt, || {});
     out.push(("sheet", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::ticket::open(st, "t-38".into()));
@@ -494,17 +494,28 @@ fn the_mac_image_screen_keeps_its_close_control_clear_of_the_window_controls() {
 
 /// Opens the role sheet and returns once its read has landed and its frames have run: the
 /// read is on another thread and frames take no real time, so they alone would not wait (t-1029).
-fn open_sheet(rt: &mut Runtime<State>) {
+/// `waiting` is called each time the wait finds the sheet still loading, and only there.
+fn open_sheet(rt: &mut Runtime<State>, waiting: impl Fn()) {
     rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
-    until(rt, crate::ui::sheet::settled);
+    // What the sheet's tests used to settle on: these take no real time.
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+    until(rt, |st| {
+        let ready = crate::ui::sheet::settled(st);
+        if !ready {
+            waiting();
+        }
+        ready
+    });
     for _ in 0..30 {
         rt.frame(1.0 / 60.0);
     }
 }
 
-/// The sheet's read is held past more than the 30 settling frames: `open_sheet`, the one
-/// `every_screen` opens the sheet with, still returns with the sheet read, and only once the
-/// read is released. Without its wait it would return at once with the sheet loading.
+/// The sheet's read is held through the 30 frames the sheet used to settle on, and released only
+/// from inside `open_sheet`'s wait, so the test does not depend on timing. A helper without the
+/// wait returns with the sheet loading and the release never made, and fails.
 #[test]
 fn the_sheet_screen_waits_for_a_late_read() {
     let fake = Arc::new(Fake::console());
@@ -513,22 +524,14 @@ fn the_sheet_screen_waits_for_a_late_read() {
     rt.update(|st, _| crate::ui::home::refresh(st));
     until(&mut rt, crate::ui_tests::home_settled);
     fake.hold_reads("/api/roles/surveyor");
-    let late = fake.clone();
-    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = released.clone();
-    let release = std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(300));
-        flag.store(true, std::sync::atomic::Ordering::SeqCst);
-        late.release_reads();
+    let released = std::cell::Cell::new(false);
+    open_sheet(&mut rt, || {
+        released.set(true);
+        fake.release_reads();
     });
-    open_sheet(&mut rt);
-    // Read before joining: the read can only have landed after the release, so a helper that
-    // returned earlier, with the sheet loading, finds the flag still unset.
-    let was_released = released.load(std::sync::atomic::Ordering::SeqCst);
-    release.join().unwrap();
     assert!(
-        was_released,
-        "open_sheet returned before the held read was released"
+        released.get(),
+        "open_sheet returned without waiting for the held read"
     );
     assert!(crate::ui_tests::read(&mut rt, crate::ui::sheet::settled));
 }
