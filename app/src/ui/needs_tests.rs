@@ -576,9 +576,6 @@ fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
     assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
     click(&mut rt, "unread-50");
     until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
-    for _ in 0..90 {
-        rt.frame(1.0 / 60.0);
-    }
     until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/topics/50/seen")));
     // The console's next read no longer holds it.
     let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
@@ -592,9 +589,8 @@ fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
 }
 
 #[test]
-fn unread_lists_every_thread_the_inbox_read_gives_whatever_needs_you_holds() {
-    // The server leaves Needs you's threads out of `unread`; a thread it gives is listed even when
-    // an older (or failed) Needs you read still holds its id.
+fn a_thread_in_both_reads_is_listed_once_in_needs_you_and_not_counted_unread() {
+    // The two reads are separate; one may be the last kept. A thread in both stays in Needs you.
     let console = crate::ui_tests::Console::new(|url, body| {
         if url.ends_with("/api/inbox") {
             let mut more = body["unread"][0].clone();
@@ -603,8 +599,8 @@ fn unread_lists_every_thread_the_inbox_read_gives_whatever_needs_you_holds() {
         }
     });
     let mut rt = over_console(&console);
-    assert!(has(&rt, "owed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
-    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
 }
 
 #[test]

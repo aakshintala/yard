@@ -530,6 +530,16 @@ fn heading(words: &str, key: &str, k: &Kit) -> El {
         .pb(4.0)
 }
 
+/// The unread threads Unread lists: those of `GET /api/inbox` that are not among the Needs you
+/// rows drawn. The two reads are separate and either may be the last one kept, so a thread in
+/// both is listed once, in Needs you.
+fn others<'a>(owed: &[Owed], unread: &'a [Unread]) -> Vec<&'a Unread> {
+    unread
+        .iter()
+        .filter(|u| !owed.iter().any(|t| t.id == u.id))
+        .collect()
+}
+
 /// The root's text at the device's own size: cut at two lines, and whole at a larger one, so
 /// large text loses no words.
 fn two_lines(t: El, k: &Kit) -> El {
@@ -596,7 +606,7 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
     rows = rows.child(heading("Unread", "inbox-unread", k));
-    let Some(unread) = unread else {
+    let Some(unread) = unread.map(|u| others(owed, u)) else {
         // No read of it has landed: not "All read.", which would claim what is not known.
         return finish(rows.child(
             quiet("Unread could not be read.", k).key("unread-unknown"),
@@ -606,7 +616,7 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
     if unread.is_empty() {
         rows = rows.child(quiet("All read.", k).key("all-read"));
     }
-    finish(rows.children(unread.iter().map(|u| unread_entry(u, k))))
+    finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))))
 }
 
 fn finish(rows: El) -> El {
@@ -702,7 +712,7 @@ fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) 
     let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
     let need = if needs == 1 { "needs" } else { "need" };
     match unread {
-        Some(u) => format!("{needs} {need} you, {} unread", u.len()),
+        Some(u) => format!("{needs} {need} you, {} unread", others(&drawn(owed, &d.writes.held), u).len()),
         None => format!("{needs} {need} you"),
     }
 }
