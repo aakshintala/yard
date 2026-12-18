@@ -133,20 +133,22 @@ fn a_fix_running_when_yardd_and_its_worker_die_outlives_them() {
     both_die(Held::Fix, "fix-both");
 }
 
-/// yardd is killed as soon as the build is recorded, before or as the
-/// check starts: the new yardd goes on from the check, building nothing
-/// again and running the check once.
+/// yardd is killed once the build is recorded and the check is held at its
+/// gate, so the check has not finished: the new yardd goes on from the
+/// check, building nothing again and running the check once.
 #[test]
 fn a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was() {
-    let mut pass = Pass::new("between-steps", Held::Nothing, Model::default());
-    pass.open();
+    let mut pass = Pass::new("between-steps", Held::Check, Model::default());
     pass.start();
     let ticket = pass.ticket();
-    pass.wait("the build to be recorded", || {
-        pass.count(ticket, "build.done") == 1
-    });
+    pass.held(ticket, Held::Check.kind());
+    let before = pass.report(ticket);
+    assert_eq!(pass.count(ticket, "build.done"), 1, "{before}");
+    assert_eq!(pass.count(ticket, "check.done"), 0, "{before}");
+    assert_eq!(pass.standing(ticket), None, "{before}");
     pass.rig.yard.kill();
     pass.restart_yardd();
+    pass.open();
     assert_eq!(pass.settle(ticket), "merged", "{}", pass.report(ticket));
     let report = pass.report(ticket);
     assert_eq!(pass.count(ticket, "build.done"), 1, "{report}");
@@ -167,14 +169,15 @@ fn a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was() {
     assert!(pass.count(ticket, "check.started") <= 1, "{report}");
 }
 
-/// The trigger that fails every write of a park, as a yardd killed while
-/// it writes one leaves no row: the park is one transaction.
-const KILLED_PARKING: &str = "CREATE TRIGGER killed_parking BEFORE INSERT ON events \
+/// A trigger that stalls the write of a park for seconds inside its
+/// transaction, so the write lock is held while yardd is killed.
+const STALLED_PARKING: &str = "CREATE TRIGGER stalled_parking BEFORE INSERT ON events \
      WHEN NEW.name = 'parked' \
-     BEGIN SELECT RAISE(ABORT, 'yardd was killed writing the park'); END;";
+     BEGIN SELECT count(*) FROM (WITH RECURSIVE c(x) AS \
+     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000000) SELECT x FROM c); END;";
 
-/// yardd dies while it writes the question pass's park: it is written once,
-/// with its reason, after the restart.
+/// yardd dies inside the transaction that writes the question pass's park:
+/// the park is written once, with its reason, after the restart.
 #[test]
 fn a_park_yardd_dies_writing_is_written_once_after_the_restart() {
     let model = Model {
@@ -187,18 +190,28 @@ fn a_park_yardd_dies_writing_is_written_once_after_the_restart() {
     pass.held(ticket, Held::Questions.kind());
     let db = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
     db.busy_timeout(Duration::from_secs(30)).unwrap();
-    db.execute_batch(KILLED_PARKING).unwrap();
+    db.execute_batch(STALLED_PARKING).unwrap();
     pass.open();
-    pass.wait("yardd to fail writing the park", || {
-        pass.rig
-            .yard
-            .log()
-            .contains("yardd was killed writing the park")
+    // The write lock stays held for a while: yardd is inside the park's
+    // transaction, which the trigger keeps open.
+    let probe = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
+    probe.busy_timeout(Duration::ZERO).unwrap();
+    pass.wait("yardd to hold the write lock inside the park", || {
+        let mut held_for = 0;
+        while probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_err() {
+            held_for += 1;
+            if held_for == 15 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
     });
     pass.rig.yard.kill();
     assert!(pass.parks(ticket).is_empty(), "{}", pass.report(ticket));
-    db.execute_batch("DROP TRIGGER killed_parking").unwrap();
+    db.execute_batch("DROP TRIGGER stalled_parking").unwrap();
     drop(db);
+    drop(probe);
     pass.restart_yardd();
     assert_eq!(pass.settle(ticket), "parked", "{}", pass.report(ticket));
     let (parks, report) = (pass.parks(ticket), pass.report(ticket));
@@ -229,8 +242,14 @@ fn a_park_written_just_before_yardd_dies_holds_after_the_restart() {
     let jobs = pass.rig.jobs_of(ticket).len();
     pass.rig.yard.kill();
     pass.restart_yardd();
-    // A few of the new yardd's ticks, each of which would pass over it.
-    std::thread::sleep(Duration::from_secs(3));
+    // A second ticket is the barrier: the dispatcher takes tickets in id
+    // order, so once it has launched a job for the newer one it has already
+    // passed over the parked one in that tick.
+    let newer = pass.ticket();
+    pass.wait(
+        "the new yardd's dispatcher to start the newer ticket",
+        || !pass.rig.jobs_of(newer).is_empty(),
+    );
     assert_eq!(pass.settle(ticket), "parked", "{}", pass.report(ticket));
     assert_eq!(pass.parks(ticket).len(), 1, "{}", pass.report(ticket));
     assert_eq!(
