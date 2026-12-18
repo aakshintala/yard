@@ -211,6 +211,23 @@ fn in_topic(store: &Store, root: i64, post: i64) -> Result<bool, StoreError> {
     in_root(store.topic(post), root)
 }
 
+/// Refuses, with 409, a write that would change a whole Direct conversation (its title, its
+/// summary, the owner's subscription) when `id` names a message's thread inside it: those belong
+/// to the conversation, whose own id the write must name (console-api.md, Direct, D-998-1).
+fn whole_conversation(store: &Store, id: i64) -> Result<(), Refusal> {
+    match store.dm_thread(id) {
+        Ok(Some(_)) => Err(Refusal::new(
+            409,
+            format!(
+                "post {id} is in a thread of a Direct conversation, which has no title, summary \
+                 or subscription of its own: name the conversation"
+            ),
+        )),
+        Ok(None) | Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// [`in_topic`] for the answer of the lookup.
 pub(super) fn in_root(
     found: Result<crate::store::Topic, StoreError>,
@@ -613,6 +630,7 @@ pub fn run(
         Target::Summary(id) => {
             let Summarise {} = parse(body)?;
             let id = post_id(id)?;
+            whole_conversation(store, id)?;
             let pressed = store
                 .press_summary(id, limits)
                 .map_err(|error| match error {
@@ -647,7 +665,9 @@ pub fn run(
         Target::Title(id) => {
             let Title { title } = parse(body)?;
             check_title(&title).map_err(|reason| Refusal::coded(400, "title", &reason))?;
-            let event = store.rename_topic(post_id(id)?, OWNER, &title)?;
+            let id = post_id(id)?;
+            whole_conversation(store, id)?;
+            let event = store.rename_topic(id, OWNER, &title)?;
             Ok((json!({ "ok": true, "text": "Renamed" }), Some(event.id)))
         }
         Target::Hidden(slug) => hidden_write(store, slug, body),
@@ -667,7 +687,9 @@ pub fn run(
         }
         Target::Unsubscribe(id) => {
             let Nothing {} = parse(body)?;
-            store.unsubscribe_topic(post_id(id)?, OWNER)?;
+            let id = post_id(id)?;
+            whole_conversation(store, id)?;
+            store.unsubscribe_topic(id, OWNER)?;
             Ok((json!({ "ok": true, "text": "Unsubscribed" }), None))
         }
         Target::React(id) => {
@@ -682,10 +704,16 @@ pub fn run(
         }
         Target::Seen(id) => {
             let Seen { post } = parse(body)?;
-            let root = store.topic(post_id(id)?)?.root.id;
+            // A post's thread inside a Direct conversation has a mark of
+            // its own (D-998-1).
+            let topic = super::topics::dm::thread_of(store, post_id(id)?)?;
+            let root = topic.root.id;
             // The post must be in the thread; a lower id than the one held
             // is accepted and changes nothing.
-            if !in_topic(store, root, post)? {
+            let held = std::iter::once(&topic.root)
+                .chain(&topic.replies)
+                .any(|held| held.id == post);
+            if !held {
                 return Err(Refusal::new(
                     400,
                     format!("post {post} is not in topic {root}"),
@@ -1071,8 +1099,15 @@ fn reply_write(store: &Store, id: &str, body: &[u8]) -> Result<(Value, Option<i6
     let reply_to = match reply_to {
         None => id,
         Some(quoted) => {
-            let root = store.topic(id)?.root.id;
-            if !in_topic(store, root, quoted)? {
+            // In a Direct conversation a post names a thread: the one it is in, whose posts
+            // are the only ones to quote (D-998-1).
+            let scope = super::topics::dm::thread_of(store, id)?;
+            let root = scope.root.id;
+            let found = match super::topics::dm::standing_of(store, &scope)? {
+                Some(_) => root == quoted || scope.replies.iter().any(|post| post.id == quoted),
+                None => in_topic(store, root, quoted)?,
+            };
+            if !found {
                 return Err(Refusal::new(
                     400,
                     format!("post {quoted} is not in topic {root}"),

@@ -94,6 +94,12 @@ fn ready(st: &State, id: u64) -> Option<&client::Thread> {
     })
 }
 
+/// Whether thread `id` is a message's thread inside a Direct conversation. Its title, summary and
+/// subscription are the conversation's, so its menu offers none of them (D-998-1).
+fn in_conversation(st: &State, id: u64) -> bool {
+    ready(st, id).is_some_and(|th| th.direct_in.is_some())
+}
+
 /// What Summarise reads: "Hide summary" while the summary is shown.
 fn summary_label(st: &State, id: u64) -> &'static str {
     if st.acts.thread.summary.contains(&id) { "Hide summary" } else { "Summarise" }
@@ -153,25 +159,31 @@ pub(in crate::ui) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<
             if let Some(details) = super::rail::details_item(st, id) {
                 menu = menu.item(details);
             }
-            menu.item(MenuItem::new("Rename").key("thread-rename").on_select_tx(
-                move |st: &mut State, tx: &mut Tx| start_rename(st, tx, id, &title),
-            ))
-            .item(
+            let whole = !in_conversation(st, id);
+            if whole {
+                menu = menu.item(MenuItem::new("Rename").key("thread-rename").on_select_tx(
+                    move |st: &mut State, tx: &mut Tx| start_rename(st, tx, id, &title),
+                ));
+            }
+            menu = menu.item(
                 MenuItem::new("Move")
                     .key("thread-move")
                     .on_select(move |st: &mut State| start_move(st, id)),
-            )
-            .item(
-                MenuItem::new(summary_label(st, id))
-                    .key("thread-summarise")
-                    .on_select(move |st: &mut State| summarise(st, id)),
-            )
-            .item(
-                MenuItem::new("Unsubscribe")
-                    .key("thread-unsubscribe")
-                    .on_select(move |st: &mut State| unsubscribe(st, id)),
-            )
-            .build_overlay(k, layer);
+            );
+            if whole {
+                menu = menu
+                    .item(
+                        MenuItem::new(summary_label(st, id))
+                            .key("thread-summarise")
+                            .on_select(move |st: &mut State| summarise(st, id)),
+                    )
+                    .item(
+                        MenuItem::new("Unsubscribe")
+                            .key("thread-unsubscribe")
+                            .on_select(move |st: &mut State| unsubscribe(st, id)),
+                    );
+            }
+            menu.build_overlay(k, layer);
         }
     }
     if let Some(id) = m.renaming {
@@ -190,15 +202,22 @@ fn actions_sheet(st: &State, id: u64, title: String, k: &Kit, cx: &Cx<State>, la
             super::rail::open_details(st, id)
         }));
     }
-    rows = rows
-        .child(sheet_row("thread-rename", "Rename", k, move |st, tx| {
+    let whole = !in_conversation(st, id);
+    if whole {
+        rows = rows.child(sheet_row("thread-rename", "Rename", k, move |st, tx| {
             start_rename(st, tx, id, &title)
-        }))
-        .child(sheet_row("thread-move", "Move", k, move |st, _| start_move(st, id)))
-        .child(sheet_row("thread-summarise", summary_label(st, id), k, move |st, _| {
-            summarise(st, id)
-        }))
-        .child(sheet_row("thread-unsubscribe", "Unsubscribe", k, move |st, _| unsubscribe(st, id)));
+        }));
+    }
+    rows = rows.child(sheet_row("thread-move", "Move", k, move |st, _| start_move(st, id)));
+    if whole {
+        rows = rows
+            .child(sheet_row("thread-summarise", summary_label(st, id), k, move |st, _| {
+                summarise(st, id)
+            }))
+            .child(sheet_row("thread-unsubscribe", "Unsubscribe", k, move |st, _| {
+                unsubscribe(st, id)
+            }));
+    }
     Sheet::new("thread-actions-sheet", &st.acts.thread.sheet)
         .label("Thread actions")
         .bind(|st: &mut State| &mut st.acts.thread.sheet)
@@ -470,6 +489,33 @@ mod tests {
         assert_eq!(wrote(&mut rt, &fake, "summary"), json!({}));
         pick(&mut rt, "thread-unsubscribe");
         assert_eq!(wrote(&mut rt, &fake, "unsubscribe"), json!({}));
+    }
+
+    /// Thread 90 as a message's thread in a Direct conversation, the conversation's topic 80.
+    fn in_a_conversation(fake: &Fake) {
+        let mut body: Value =
+            serde_json::from_str(crate::fixtures::thread::serve("/api/topics/90").unwrap()).unwrap();
+        body["direct_in"] = json!(80);
+        fake.serve("/api/topics/90", body.to_string());
+    }
+
+    #[test]
+    fn a_message_thread_in_a_direct_conversation_offers_move_and_not_the_conversations_own_actions() {
+        for device in [WIDE, PHONE] {
+            let fake = Arc::new(Fake::console());
+            in_a_conversation(&fake);
+            let mut rt = opened(&fake, device, 90);
+            rt.click("thread-more");
+            rt.frame(1.0 / 60.0);
+            let shown = texts(&rt);
+            assert!(shown.iter().any(|t| t == "Move"), "no Move: {shown:?}");
+            for gone in ["Rename", "Summarise", "Unsubscribe"] {
+                assert!(!shown.iter().any(|t| t == gone), "{gone}: {shown:?}");
+            }
+            for key in ["thread-rename", "thread-summarise", "thread-unsubscribe"] {
+                assert!(!has(&rt, key), "{key}");
+            }
+        }
     }
 
     /// Thread 90 with a summary made up to post `upto` (its newest post is 91).

@@ -182,6 +182,8 @@ pub struct State {
     pub about: bool,
     /// A channel's More menu is open (`hide.rs`).
     channel_more: bool,
+    /// The thread whose Move menu is open (`thread/bar/moving.rs`).
+    thread_move: Option<u64>,
     /// A thread's rail, open as a panel or in its ⋯ sheet (`thread/rail.rs`).
     rail: thread::rail::Open,
     /// The works whose Hide or Show is out or being checked: one write at a time for each, so a
@@ -353,6 +355,7 @@ impl State {
             device,
             about: false,
             channel_more: false,
+            thread_move: None,
             rail: thread::rail::Open::default(),
             hiding: Vec::new(),
             attempt: 0,
@@ -869,6 +872,7 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     hide::layer(st, &k, &mut layer);
     post_actions::layer(st, &k, cx, &mut layer);
     thread::menu::layer(st, &k, cx, &mut layer);
+    thread::bar::moving::layer(st, &k, &mut layer);
     setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);

@@ -2044,6 +2044,8 @@
 2291 app/src/ui/channel.rs
 # t-1016: the merge of main brought the file to 2291 lines; the card's header and line stay: grew 2291 -> 2294 lines
 2294 app/src/ui/channel.rs
+# t-998: a Direct message with a thread is drawn as an entry with its fold, and its thread reads and moves like a split one: grew 2291 -> 2300 lines
+2300 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs
@@ -2282,6 +2284,12 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
+1946 yard/src/service/console/topics.rs
+# t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
+2270 app/src/ui/channel.rs
+# t-998: the topic read's thread and direct_in rows, the Direct read's threads[] rows and Direct's threading rules (D-998-1)
+2017 yard/docs/design/console-api.md
 # t-1001: the Mac box's placeholder tests (a list or quote mark, a pick, a paste, a file, a send, a Direct conversation with its paste, pick and send) and the pixel check the iPhone box's tests share
 # t-1001: grew 1750 -> 1819 lines
 1819 app/src/ui/mac_box.rs
@@ -2321,6 +2329,12 @@
 1621 yard/src/ports/github/mod.rs
 # t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
 1729 yard/src/store/mod.rs
+# t-998: a Direct message thread keeps its quotes, pick-ups and no conversation summary, and unread counts per thread root (D-998-1): grew 1946 -> 1971 lines
+1961 yard/src/service/console/topics.rs
+# t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
+2813 yard/src/service/console/tests/threads.rs
+# t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
+2020 yard/docs/design/console-api.md
 # t-994: the merge of main (open_prs, 1621) with t-994's failed_runs and rerun_failed_jobs leaves the port file at its merged size
 1675 yard/src/ports/github/mod.rs
 # t-994: the merge of main with the fake's refusal of one named run leaves the fake at its merged size

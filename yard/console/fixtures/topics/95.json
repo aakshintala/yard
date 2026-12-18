@@ -6,6 +6,7 @@
   "closed_by": "owner",
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "switchyard",
   "headline": "A. Pause on battery",
   "id": 95,
@@ -71,6 +72,7 @@
       "sender": "switchyard",
       "tags": [],
       "text": "Should lanes on the Mac pause while it runs on battery?",
+      "thread": null,
       "to": "owner"
     },
     {
@@ -95,6 +97,7 @@
       "sender": "owner",
       "tags": [],
       "text": "A. Pause on battery",
+      "thread": null,
       "to": null
     }
   ],

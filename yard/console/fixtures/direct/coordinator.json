@@ -76,5 +76,6 @@
   "unread": {
     "count": 1,
     "oldest": 90
-  }
+  },
+  "threads": []
 }
