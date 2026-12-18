@@ -687,12 +687,15 @@ fn a_dismissed_thread_shows_in_unread_after_a_failed_needs_you_refresh() {
     fake.answer_writes(200, OK);
     click(&mut rt, "swipe-215-action-dismiss");
     landed(&mut rt, &fake, 1);
-    rt.frame(1.1);
-    until(&mut rt, |st| !sending(st));
-    rt.frame(1.0 / 60.0);
     // The next Needs you read fails: the last one, which still holds 215, is kept.
     fake.serve("/api/needs-you", "not json");
     reread_home(&mut rt);
+    // While the Dismissed notice shows, the thread is already back in Unread.
+    assert!(has(&rt, "dismissed-215") && has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
+    rt.frame(1.1);
+    until(&mut rt, |st| !sending(st));
+    rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "owed-215") && !has(&rt, "dismissed-215"), "{:?}", texts(&rt));
     assert!(has(&rt, "unread-215"), "{:?}", texts(&rt));
     assert_eq!(count_line(&mut rt).split(", ").last(), Some("4 unread"));
