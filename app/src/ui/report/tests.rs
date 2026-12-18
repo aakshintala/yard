@@ -263,7 +263,7 @@ fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     rt.click("range-30d");
     until(&mut rt, report_read);
     assert!(
-        texts(&rt).iter().any(|t| t.contains(" in 30 days; ")),
+        texts(&rt).iter().any(|t| t.contains(" in the last 30 days; ")),
         "{:?}",
         texts(&rt)
     );
@@ -271,7 +271,7 @@ fn each_range_reads_its_own_days_and_the_choice_is_not_kept() {
     assert!(said(&rt, "chart-flow-box").starts_with("30 days: "));
     rt.click("range-90d");
     until(&mut rt, report_read);
-    assert!(texts(&rt).iter().any(|t| t.contains(" in 90 days; ")));
+    assert!(texts(&rt).iter().any(|t| t.contains(" in the last 90 days; ")));
     assert!(has(&rt, "flow-day-89"));
     // Back and in again: the week opens on this week.
     rt.click("back");
@@ -481,8 +481,10 @@ fn choosing_another_place_closes_the_open_report() {
             rt.frame(1.0 / 60.0);
         }
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))), "{size:?}");
-        assert!(read(&mut rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Report(_)))
-            || !matches!(st.top(), Screen::Report(_))));
+        assert!(
+            read(&mut rt, |st| !st.screens.iter().any(|(_, s)| matches!(s, Screen::Report(_)))),
+            "{size:?}: no report is left on the stack"
+        );
         assert!(!has(&rt, "rail"), "{size:?}");
     }
 }
@@ -645,5 +647,31 @@ fn the_latest_days_value_sits_over_its_bar_at_text_sizes_1_and_1_5() {
                 );
             }
         }
+    }
+}
+
+#[test]
+fn a_pane_wider_than_the_report_body_measures_the_body() {
+    let mut device = crate::ui::Device::this();
+    device.pane = [1400.0, 900.0];
+    let wide = super::week::row_width(&device);
+    device.pane = [760.0, 900.0];
+    assert_eq!(wide, super::week::row_width(&device));
+    assert_eq!(wide, 760.0 - 32.0);
+}
+
+#[test]
+fn this_weeks_values_sit_over_their_bars_in_a_pane_wider_than_the_body() {
+    let fake = Arc::new(Fake::console());
+    for scale in [1.0, 1.5] {
+        let mut rt = list(&fake, (1700.0, 900.0));
+        open(&mut rt, "reports-week");
+        rt.set_system_text_scale(scale);
+        for _ in 0..30 {
+            rt.frame(1.0 / 60.0);
+        }
+        let at = format!("at 1700 wide, text {scale}");
+        assert_over_own_bars(&rt, "flow", 7, 2, scale > 1.0, &at);
+        assert_over_own_bars(&rt, "parks", 7, 1, false, &at);
     }
 }

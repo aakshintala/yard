@@ -126,12 +126,12 @@ fn show(st: &mut State, chart: Chart, day: usize, on: bool) {
     }
 }
 
-/// "this week", "in 30 days", "in 90 days".
+/// "this week", "in the last 30 days", "in the last 90 days".
 fn over(range: Range) -> &'static str {
     match range {
         Range::Week => "this week",
-        Range::Days30 => "in 30 days",
-        Range::Days90 => "in 90 days",
+        Range::Days30 => "in the last 30 days",
+        Range::Days90 => "in the last 90 days",
     }
 }
 
@@ -474,9 +474,10 @@ fn slot(p: &Plot, i: usize, day: &Day, scale: Scale, shown: bool, k: &Kit, devic
 /// A labelled day: its index, and each labelled series' value as (series, text).
 type Line = (usize, Vec<(usize, String)>);
 
-/// The width of the row of days a chart draws: the pane it is in, less the row's padding.
-fn row_width(device: &Device) -> f32 {
-    (device.pane[0] - 2.0 * SIDE).max(1.0)
+/// The width of the row of days a chart draws: the pane it is in, held to the report's content
+/// width (`MOST`), less the row's padding.
+pub(super) fn row_width(device: &Device) -> f32 {
+    (device.pane[0].min(super::MOST) - 2.0 * SIDE).max(1.0)
 }
 
 /// A text's width, about, as drawn small at the current text size: `per` points a character.
