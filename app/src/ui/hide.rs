@@ -8,7 +8,7 @@ use rune_kit::{Button, ButtonVariant, Kit, Menu, MenuItem};
 use serde_json::json;
 
 use super::channel::{Channel, Place};
-use super::{Screen, State, home};
+use super::{Device, Screen, State, home};
 use crate::client::nav::{self, Nav};
 use crate::client::picture::{self, WriteError};
 use crate::client::topics;
@@ -31,8 +31,8 @@ fn work(c: &Channel) -> Option<(&str, bool)> {
 
 /// The header: Back, the title, then More with Hide, or "Show in sidebar", and the line a refused
 /// write leaves.
-pub(super) fn head(c: &Channel, back: bool, k: &Kit) -> El {
-    let mut bar = super::channel::head(c, back, k);
+pub(super) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
+    let mut bar = super::channel::head(c, back, k, device);
     let Some((slug, hidden)) = work(c) else {
         return bar;
     };

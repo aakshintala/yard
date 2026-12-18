@@ -43,9 +43,9 @@ side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
 - "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
 main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 36 892 756 bg=#202020 ink=#e0e0e0
-- "System" 316 50 50 21 bg=#202020 ink=#e0e0e0
-- "running" 374 50 47 20 bg=#202020 ink=#a0a0a0
-system-list "" 300 84 892 708 bg=#202020 ink=#e0e0e0
+- "System" 316 52 61 21 bg=#202020 ink=#e0e0e0
+- "running" 385 52 47 20 bg=#202020 ink=#a0a0a0
+system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
 - "Yard is running, with 6 things to watch." 354 -37 806 21 empty
 - "✓" 334 1 10 12 cut by the top
 - "yardd up 6 h 20 min" 351 1 104 12 cut by the top
@@ -57,7 +57,7 @@ system-list "" 300 84 892 708 bg=#202020 ink=#e0e0e0
 - "2 machines connected" 699 1 118 12 cut by the top
 - "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 30 828 12 cut by the top
 - "!" 349 67 3 12 cut by the top
-- "mac is past its disk guard" 368 66 780 20 bg=#202020 ink=#202020
+- "mac is past its disk guard" 368 66 780 20 cut by the top
 - "No new lane starts there until it is back under." 368 88 780 12 bg=#202020 ink=#a0a0a0
 - "t-49 is running longer than it should" 368 116 780 20 bg=#202020 ink=#e0e0e0
 - "It holds its lane until it ends." 368 138 780 12 bg=#202020 ink=#a0a0a0

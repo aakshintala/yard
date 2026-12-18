@@ -42,47 +42,47 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#e0e0e0 label="Reports"
 side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
-back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "t-49" 368 54 708 12 bg=#e0e0e0 ink=#606060
-- "Renamed panes" 324 84 504 21 bg=#e0e0e0 ink=#202020
-ticket-block "" 324 117 504 126 bg=#e0e0e0 ink=#202020
-- "●" 336 129 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked for Surveyor: waiting on answers to its questions." 358 129 458 20 bg=#e0e0e0 ink=#202020
-- "Waiting on answers to its questions" 358 151 458 12 bg=#e0e0e0 ink=#606060
-- "Since 2 Dec 10:40." 358 165 458 12 bg=#e0e0e0 ink=#606060
-- "Unpark" 348 189 45 20 bg=#e0e0e0 ink=#202020
-- "Answer" 423 189 47 20 bg=#e0e0e0 ink=#202020
-- "Activity" 324 271 51 21 bg=#e0e0e0 ink=#202020
-- "4 steps, 0 failures" 383 276 445 12 bg=#e0e0e0 ink=#606060
-- "Expand all" 336 302 64 20 bg=#e0e0e0 ink=#202020
-- "✓" 324 336 12 20 bg=#e0e0e0 ink=#606060 label="done"
-- "Filed" 344 336 30 20 bg=#e0e0e0 ink=#202020
-- "Filed" 381 340 284 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40 – 2 Dec 10:40" 673 340 138 12 bg=#e0e0e0 ink=#808080
-- "▸" 819 336 9 20 bg=#e0e0e0 ink=#808080
-- "●" 324 372 12 20 bg=#e0e0e0 ink=#806000 label="parked"
-- "Build" 344 372 31 20 bg=#e0e0e0 ink=#202020
-- "Parked: waiting on answers to its questions" 383 376 358 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 749 376 62 12 bg=#e0e0e0 ink=#808080
-- "▾" 819 372 9 20 bg=#e0e0e0 ink=#808080
-- "2 Dec 10:40" 348 404 62 20 bg=#e0e0e0 ink=#808080
-- "Claimed on box" 418 404 410 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 348 428 62 20 bg=#e0e0e0 ink=#808080
-- "Questions: 1 found" 418 428 410 20 bg=#e0e0e0 ink=#606060
-- "2 Dec 10:40" 348 452 62 20 bg=#e0e0e0 ink=#808080
-- "Parked: waiting on answers to its questions" 418 452 410 20 bg=#e0e0e0 ink=#202020
-- "Sessions" 324 500 60 21 bg=#e0e0e0 ink=#202020
-- "2" 392 505 436 12 bg=#e0e0e0 ink=#606060
-- "Review review" 324 535 88 20 bg=#e0e0e0 ink=#202020
-- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 420 539 380 12 bg=#e0e0e0 ink=#606060
-- "Build" 324 575 30 20 bg=#e0e0e0 ink=#202020
-- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 362 579 438 12 bg=#e0e0e0 ink=#606060
-ticket-rail "" 852 84 240 628 bg=#e0e0e0 ink=#202020
-- "State" 868 92 208 12 bg=#e0e0e0 ink=#606060
-- "●" 868 106 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
-- "Parked" 886 106 43 20 bg=#e0e0e0 ink=#202020
-- "Threads" 868 138 208 12 bg=#e0e0e0 ink=#606060
-- "t-49 stopped in questions: The builder has questions before it can go on" 868 152 208 60 bg=#e0e0e0 ink=#202020 label="t-49 stopped in questions: The builder has questions before it can go on"
-- "Filed" 868 224 208 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 868 238 208 20 bg=#e0e0e0 ink=#202020
-- "Issue #5290" 868 270 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"
+back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "t-49" 368 52 708 21 bg=#e0e0e0 ink=#202020
+- "Renamed panes" 324 89 504 21 bg=#e0e0e0 ink=#202020
+ticket-block "" 324 122 504 126 bg=#e0e0e0 ink=#202020
+- "●" 336 134 12 48 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked for Surveyor: waiting on answers to its questions." 358 134 458 20 bg=#e0e0e0 ink=#202020
+- "Waiting on answers to its questions" 358 156 458 12 bg=#e0e0e0 ink=#606060
+- "Since 2 Dec 10:40." 358 170 458 12 bg=#e0e0e0 ink=#606060
+- "Unpark" 348 194 45 20 bg=#e0e0e0 ink=#202020
+- "Answer" 423 194 47 20 bg=#e0e0e0 ink=#202020
+- "Activity" 324 276 51 21 bg=#e0e0e0 ink=#202020
+- "4 steps, 0 failures" 383 281 445 12 bg=#e0e0e0 ink=#606060
+- "Expand all" 336 307 64 20 bg=#e0e0e0 ink=#202020
+- "✓" 324 341 12 20 bg=#e0e0e0 ink=#606060 label="done"
+- "Filed" 344 341 30 20 bg=#e0e0e0 ink=#202020
+- "Filed" 381 345 284 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40 – 2 Dec 10:40" 673 345 138 12 bg=#e0e0e0 ink=#808080
+- "▸" 819 341 9 20 bg=#e0e0e0 ink=#808080
+- "●" 324 377 12 20 bg=#e0e0e0 ink=#806000 label="parked"
+- "Build" 344 377 31 20 bg=#e0e0e0 ink=#202020
+- "Parked: waiting on answers to its questions" 383 381 358 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 749 381 62 12 bg=#e0e0e0 ink=#808080
+- "▾" 819 377 9 20 bg=#e0e0e0 ink=#808080
+- "2 Dec 10:40" 348 409 62 20 bg=#e0e0e0 ink=#808080
+- "Claimed on box" 418 409 410 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 348 433 62 20 bg=#e0e0e0 ink=#808080
+- "Questions: 1 found" 418 433 410 20 bg=#e0e0e0 ink=#606060
+- "2 Dec 10:40" 348 457 62 20 bg=#e0e0e0 ink=#808080
+- "Parked: waiting on answers to its questions" 418 457 410 20 bg=#e0e0e0 ink=#202020
+- "Sessions" 324 505 60 21 bg=#e0e0e0 ink=#202020
+- "2" 392 510 436 12 bg=#e0e0e0 ink=#606060
+- "Review review" 324 540 88 20 bg=#e0e0e0 ink=#202020
+- "codex/gpt-6-luna · 10 Dec 15:30 · running · 3 events" 420 544 380 12 bg=#e0e0e0 ink=#606060
+- "Build" 324 580 30 20 bg=#e0e0e0 ink=#202020
+- "claude-opus-5-5 · 10 Dec 15:20 · ended 10 Dec 15:29 · 6 events" 362 584 438 12 bg=#e0e0e0 ink=#606060
+ticket-rail "" 852 89 240 623 bg=#e0e0e0 ink=#202020
+- "State" 868 97 208 12 bg=#e0e0e0 ink=#606060
+- "●" 868 111 12 20 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Parked" 886 111 43 20 bg=#e0e0e0 ink=#202020
+- "Threads" 868 143 208 12 bg=#e0e0e0 ink=#606060
+- "t-49 stopped in questions: The builder has questions before it can go on" 868 157 208 60 bg=#e0e0e0 ink=#202020 label="t-49 stopped in questions: The builder has questions before it can go on"
+- "Filed" 868 229 208 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 868 243 208 20 bg=#e0e0e0 ink=#202020
+- "Issue #5290" 868 275 76 20 bg=#e0e0e0 ink=#202020 label="Issue #5290"

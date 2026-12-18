@@ -3,7 +3,7 @@
 //!
 //! The place opens what the thread is in.
 
-use rune::{El, col, el, row, text};
+use rune::{El, col, el, text};
 use rune_kit::{Kit};
 
 use super::Thread;
@@ -11,7 +11,7 @@ use crate::client::thread as client;
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
 use crate::ui::channel::{self, Place};
-use crate::ui::{State, home};
+use crate::ui::{Device, State, card, home};
 
 /// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
 /// that opens it (console-api.md, The thread's bar, The place).
@@ -51,14 +51,10 @@ pub(super) fn bar(
     back: bool,
     wide: bool,
     k: &Kit,
+    device: &Device,
 ) -> El {
-    let mut bar = row()
+    let mut bar = card::bar(device)
         .key("thread-bar")
-        .w_full()
-        .min_h(48.0)
-        .px(16.0)
-        .gap(8.0)
-        .center_y()
         // At a large text size the rail's control takes a line of its own, not the side.
         .flex_wrap();
     if back {
@@ -67,10 +63,7 @@ pub(super) fn bar(
         );
     }
     bar = bar.child(
-        text("Thread")
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .key("thread-heading"),
+        card::title("Thread", device, k).key("thread-heading"),
     );
     if let Some(thread) = thread {
         let (shown, to) = place(t, thread);
@@ -99,11 +92,16 @@ pub(super) fn bar(
     let bar = bar
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
         .child(super::menu::trigger(t.id, t.title.clone(), k));
-    // The summary, while "Summarise" has it shown, goes under the bar.
-    match thread.and_then(|th| super::menu::summary_block(t.id, th, k)) {
-        Some(summary) => col().w_full().child(bar).child(summary),
-        None => bar,
+    // The summary, while "Summarise" has it shown, goes under the bar, then a card's line.
+    let summary = thread.and_then(|th| super::menu::summary_block(t.id, th, k));
+    if summary.is_none() && !card::on(device) {
+        return bar;
     }
+    col()
+        .w_full()
+        .child(bar)
+        .children(summary)
+        .children(card::on(device).then(|| card::rule(device, k)))
 }
 
 #[cfg(test)]
@@ -138,7 +136,9 @@ mod tests {
         let fake = Arc::new(Fake::console());
         for size in [WIDE, PHONE] {
             let rt = opened(&fake, size, 10);
-            assert_eq!(rect(&rt, "thread-bar")[3], 48.0);
+            // A card's header row is 52 tall; the phone's bar keeps its 48.
+            let head = if size == WIDE { 52.0 } else { 48.0 };
+            assert_eq!(rect(&rt, "thread-bar")[3], head);
             let bar = bar_texts(&rt);
             assert!(bar.contains(&"Thread".to_owned()), "{bar:?}");
             assert!(bar.contains(&"#identities".to_owned()), "{bar:?}");

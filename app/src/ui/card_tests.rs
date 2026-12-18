@@ -1,0 +1,402 @@
+//! The card a content pane is drawn as from 900 points (console-api.md, The Mac's shell, "A
+//! card" and "Two cards"), and the panes that stay as they were below it (t-1016).
+
+use std::sync::Arc;
+
+use rune::Runtime;
+
+use crate::fixtures::Fake;
+use crate::fixtures::system::SYSTEM;
+use crate::ui::{Screen, State, card::HEAD};
+use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect, until};
+
+/// A pane under test: the screen open, its card's key and its header line's.
+struct Pane {
+    name: &'static str,
+    rt: Runtime<State>,
+    card: &'static str,
+    rule: &'static str,
+}
+
+/// The window the scroll tests use: short, so each pane's content runs past its foot.
+const SHORT: (f32, f32) = (1200.0, 420.0);
+
+fn frames(rt: &mut Runtime<State>, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+fn channel(size: (f32, f32)) -> Pane {
+    let fake = Arc::new(Fake::console());
+    let rt = crate::ui::channel::tests::opened(&fake, size, "channel-identities");
+    Pane {
+        name: "channel",
+        rt,
+        card: "main-card",
+        rule: "main-rule",
+    }
+}
+
+/// The channel with its thread open on top, measured once the channel has narrowed.
+fn thread(size: (f32, f32)) -> Pane {
+    let mut pane = channel(size);
+    pane.rt.click("entry-75");
+    until(
+        &mut pane.rt,
+        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, crate::ui::thread::Read::Ready(_))),
+    );
+    frames(&mut pane.rt, 60);
+    Pane {
+        name: "thread",
+        card: "side-card",
+        rule: "side-rule",
+        ..pane
+    }
+}
+
+fn tickets(size: (f32, f32)) -> Pane {
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::tickets::open(st));
+    until(&mut rt, crate::ui::tickets::settled);
+    Pane {
+        name: "tickets",
+        rt,
+        card: "main-card",
+        rule: "main-rule",
+    }
+}
+
+fn system(size: (f32, f32)) -> Pane {
+    let (_, rt) = crate::ui::system_tests::system(SYSTEM, size);
+    Pane {
+        name: "system",
+        rt,
+        card: "main-card",
+        rule: "main-rule",
+    }
+}
+
+fn settings(size: (f32, f32)) -> Pane {
+    let mut rt = home_ready(size);
+    rt.update(|st, _| crate::ui::settings::open(st));
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
+    );
+    Pane {
+        name: "settings",
+        rt,
+        card: "main-card",
+        rule: "main-rule",
+    }
+}
+
+/// Every pane, opened in a window of `size`.
+fn panes(size: (f32, f32)) -> Vec<Pane> {
+    vec![
+        channel(size),
+        thread(size),
+        tickets(size),
+        system(size),
+        settings(size),
+    ]
+}
+
+/// Every pane, opened at 1200 by 800 and then drawn in a window of `size`.
+fn panes_resized(size: (f32, f32)) -> Vec<Pane> {
+    let mut all = panes(WIDE);
+    for pane in &mut all {
+        pane.rt.set_viewport(size, 2.0);
+        frames(&mut pane.rt, 30);
+    }
+    all
+}
+
+/// The element keyed `key`, as the tools see it.
+fn info(rt: &Runtime<State>, key: &str) -> rune::ElementInfo {
+    rt.elements()
+        .into_iter()
+        .find(|e| e.key.as_deref() == Some(key) && !e.exiting)
+        .unwrap_or_else(|| panic!("no {key}"))
+}
+
+/// The texts drawn at `size` whose top lies in `[from, to)`.
+fn titled(rt: &Runtime<State>, size: f32, from: f32, to: f32) -> Vec<String> {
+    rt.elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[1] >= from && e.rect[1] < to)
+        .filter(|e| e.text_style.as_ref().is_some_and(|s| s.size == size))
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+/// The render of the whole screen, and how many device pixels make a point.
+fn pixels(rt: &mut Runtime<State>) -> (u32, Vec<u8>, f32) {
+    let screen = rect(rt, "kit-root");
+    let (w, _, rgba) = rt
+        .capture_subtree_pixels("kit-root")
+        .expect("the screen renders with no window")
+        .to_rgba()
+        .expect("the render has pixels");
+    (w, rgba, w as f32 / screen[2])
+}
+
+type Rgb = [u8; 3];
+
+fn at(px: &(u32, Vec<u8>, f32), x: f32, y: f32) -> Rgb {
+    let (w, rgba, scale) = px;
+    let i = (((y * scale) as u32 * w + (x * scale) as u32) * 4) as usize;
+    [rgba[i], rgba[i + 1], rgba[i + 2]]
+}
+
+fn differs(a: Rgb, b: Rgb) -> bool {
+    a.iter()
+        .zip(b)
+        .map(|(a, b)| (*a as i32 - b as i32).abs())
+        .sum::<i32>()
+        > 12
+}
+
+/// How far along the diagonal from the card's corner `(x, y)`, leaning by `(dx, dy)` into the
+/// card, the first pixel that is not the window's base is: 0 at a square corner, r(1 - 1/√2)
+/// for a corner of radius r.
+fn corner(px: &(u32, Vec<u8>, f32), x: f32, y: f32, dx: f32, dy: f32) -> f32 {
+    let outside = at(px, x - 3.0 * dx, y - 3.0 * dy);
+    let mut t = 0.0;
+    while t < 12.0 {
+        if differs(at(px, x + t * dx, y + t * dy), outside) {
+            return t;
+        }
+        t += 0.125;
+    }
+    t
+}
+
+/// Asserts the card is drawn as a card: 14-point corners, a 1-point border, a header 52 tall
+/// and a title at 17.
+fn is_a_card(pane: &mut Pane, dark: bool) {
+    let what = format!("{} in {}", pane.name, if dark { "dark" } else { "light" });
+    let card = info(&pane.rt, pane.card);
+    assert_eq!(card.radius, 14.0, "{what}: the card's corners");
+    assert!(
+        card.border_color.is_some(),
+        "{what}: the card has no border"
+    );
+    let rule = info(&pane.rt, pane.rule);
+    assert_eq!(
+        rule.rect[1] - card.rect[1],
+        HEAD,
+        "{what}: the header's height ({:?} in {:?})",
+        rule.rect,
+        card.rect
+    );
+    let titles = titled(&pane.rt, 17.0, card.rect[1], rule.rect[1]);
+    assert!(!titles.is_empty(), "{what}: no title at 17 in the header");
+
+    let px = pixels(&mut pane.rt);
+    let [x, y, w, h] = card.rect;
+    // The border is a point thick: the run of border pixels below the top edge's middle.
+    let outside = at(&px, x + w / 2.0, y - 3.0);
+    let scale = px.2;
+    let mut run = 0;
+    while differs(at(&px, x + w / 2.0, y + run as f32 / scale), outside) && run < 8 {
+        run += 1;
+    }
+    assert!(
+        (run as f32 - scale).abs() <= 1.0,
+        "{what}: the border is {run} device pixels thick at {scale} to a point"
+    );
+    // Each corner is rounded at 14: the diagonal meets the arc 4.1 points in, not at the corner
+    // itself (square) nor 2.3 in (8).
+    for (name, cx, cy, dx, dy) in [
+        ("top left", x, y, 1.0, 1.0),
+        ("top right", x + w - 1.0, y, -1.0, 1.0),
+        ("bottom left", x, y + h - 1.0, 1.0, -1.0),
+        ("bottom right", x + w - 1.0, y + h - 1.0, -1.0, -1.0),
+    ] {
+        let t = corner(&px, cx, cy, dx, dy);
+        assert!(
+            (3.0..=5.0).contains(&t),
+            "{what}: the {name} corner meets the diagonal {t} points in, not 4.1 (radius 14)"
+        );
+    }
+}
+
+/// console-api.md, "A card": from 900 points each content pane is a card with a hairline
+/// border, corners of 14 and a header 52 tall holding the title at 17, in light and dark.
+#[test]
+fn each_content_pane_is_a_card_with_its_header_light_and_dark() {
+    for mut pane in panes(WIDE) {
+        for dark in [false, true] {
+            pane.rt.set_system_dark(dark);
+            frames(&mut pane.rt, 3);
+            is_a_card(&mut pane, dark);
+        }
+    }
+}
+
+/// The channel's quiet line follows its title, and its controls end at the card's right.
+#[test]
+fn the_channels_header_holds_a_quiet_line_and_the_controls_at_the_right() {
+    let mut pane = channel(WIDE);
+    let card = info(&pane.rt, pane.card);
+    let rule = info(&pane.rt, pane.rule);
+    let counts = info(&pane.rt, "channel-counts");
+    let title = titled(&pane.rt, 17.0, card.rect[1], rule.rect[1]);
+    assert_eq!(title.len(), 1, "one title: {title:?}");
+    assert!(
+        counts.rect[1] >= card.rect[1] && counts.rect[1] < rule.rect[1],
+        "the line is in the header"
+    );
+    assert!(
+        counts.text_style.as_ref().is_some_and(|s| s.size < 17.0),
+        "the line is quieter than the title"
+    );
+    let more = info(&pane.rt, "channel-more");
+    let end = card.rect[0] + card.rect[2];
+    assert!(
+        more.rect[1] >= card.rect[1]
+            && more.rect[1] < rule.rect[1]
+            && end - (more.rect[0] + more.rect[2]) <= 20.0,
+        "the controls at the right of the header: {:?} in {:?}",
+        more.rect,
+        card.rect
+    );
+    let _ = &mut pane;
+}
+
+/// The thread's bar: its quiet line, the place, and its controls at the right.
+#[test]
+fn the_threads_header_holds_the_place_and_its_controls_at_the_right() {
+    let pane = thread(WIDE);
+    let card = info(&pane.rt, pane.card);
+    let rule = info(&pane.rt, pane.rule);
+    let place = info(&pane.rt, "thread-place");
+    assert!(place.rect[1] >= card.rect[1] && place.rect[1] < rule.rect[1]);
+    let bar = rect(&pane.rt, "thread-bar");
+    assert_eq!(bar[3], HEAD);
+    let end = card.rect[0] + card.rect[2];
+    let last = pane
+        .rt
+        .elements()
+        .into_iter()
+        .filter(|e| {
+            !e.exiting
+                && e.rect[1] >= bar[1]
+                && e.rect[1] + e.rect[3] <= bar[1] + bar[3]
+                && e.rect[2] > 0.0
+        })
+        .map(|e| e.rect[0] + e.rect[2])
+        .fold(0.0f32, f32::max);
+    assert!(
+        end - last <= 20.0,
+        "the controls reach the right of the header: {last} of {end}"
+    );
+}
+
+fn opacity(rt: &Runtime<State>, key: &str) -> f32 {
+    info(rt, key).opacity
+}
+
+/// Wheels the pane's card by `dy` (positive shows what is above) and lets the line follow.
+fn scroll(pane: &mut Pane, dy: f32) {
+    let [x, y, w, h] = info(&pane.rt, pane.card).rect;
+    pane.rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+    frames(&mut pane.rt, 20);
+}
+
+/// console-api.md, "A card": the line under the header shows only while the content is
+/// scrolled.
+#[test]
+fn the_headers_line_shows_only_while_the_content_is_scrolled() {
+    for mut pane in panes_resized(SHORT) {
+        scroll(&mut pane, 5000.0);
+        assert_eq!(
+            opacity(&pane.rt, pane.rule),
+            0.0,
+            "{}: no line at the top",
+            pane.name
+        );
+        scroll(&mut pane, -60.0);
+        assert_eq!(
+            opacity(&pane.rt, pane.rule),
+            1.0,
+            "{}: the line while scrolled",
+            pane.name
+        );
+        scroll(&mut pane, 5000.0);
+        assert_eq!(
+            opacity(&pane.rt, pane.rule),
+            0.0,
+            "{}: no line back at the top",
+            pane.name
+        );
+    }
+}
+
+/// console-api.md, "Two cards": the second card is 560 wide at first, and at least 460.
+#[test]
+fn the_second_card_is_560_wide_at_first_and_no_narrower_than_460() {
+    let mut pane = thread(WIDE);
+    let main = rect(&pane.rt, "main-card");
+    let side = rect(&pane.rt, "side-card");
+    assert_eq!(side[2], 560.0);
+    assert!(
+        main[0] + main[2] < side[0],
+        "the channel's card ends before the thread's"
+    );
+    // Dragged to the narrowest.
+    let [x, y, w, h] = rect(&pane.rt, "thread-handle");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    pane.rt.pointer_down(x, y);
+    pane.rt.frame(1.0 / 60.0);
+    pane.rt.pointer_move(x + 300.0, y);
+    pane.rt.frame(1.0 / 60.0);
+    pane.rt.pointer_move(x + 600.0, y);
+    pane.rt.frame(1.0 / 60.0);
+    pane.rt.pointer_up(x + 600.0, y);
+    frames(&mut pane.rt, 60);
+    assert_eq!(rect(&pane.rt, "side-card")[2], 460.0);
+}
+
+/// From 900 points a thread that cannot sit beside its channel (left 300 + 320 + 460 + the
+/// cards' gaps is 1096) covers it as one card and the left column stays.
+#[test]
+fn between_900_and_the_beside_width_the_thread_card_covers_the_channel() {
+    let mut pane = thread((1000.0, 800.0));
+    let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
+    assert_eq!(
+        main[0], side[0],
+        "one card over the other: {main:?} {side:?}"
+    );
+    assert!(
+        !has(&pane.rt, "thread-handle"),
+        "no handle to size a card that covers"
+    );
+    assert!(has(&pane.rt, "home"), "the left column stays");
+    is_a_card(&mut pane, false);
+}
+
+/// Under 900 points and on the iPhone nothing changes: no pane is a card, no header is 52 and
+/// no title is 17, and the header's line is always drawn.
+#[test]
+fn under_900_points_and_on_the_phone_no_pane_is_a_card() {
+    for size in [(899.0, 800.0), PHONE] {
+        for pane in panes(size) {
+            for key in ["main-card", "side-card", "main-rule", "side-rule"] {
+                assert!(!has(&pane.rt, key), "{} at {size:?} has {key}", pane.name);
+            }
+            let top = titled(&pane.rt, 17.0, 0.0, 60.0);
+            assert!(
+                top.is_empty(),
+                "{} at {size:?}: a title at 17: {top:?}",
+                pane.name
+            );
+        }
+        let mut pane = thread(size);
+        let bar = rect(&pane.rt, "thread-bar");
+        assert_eq!(bar[3], 48.0, "the thread's bar at {size:?}");
+        let _ = &mut pane;
+    }
+}

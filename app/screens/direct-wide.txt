@@ -43,9 +43,9 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "Coordinator" 316 44 860 21 bg=#e0e0e0 ink=#202020
-channel-counts "1 thread" 316 65 860 12 bg=#e0e0e0 ink=#808080
-channel-list "" 300 85 892 566 bg=#e0e0e0 ink=#202020
+- "Coordinator" 316 52 96 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread" 420 56 41 12 bg=#e0e0e0 ink=#808080
+channel-list "" 300 89 892 562 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 359 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 401 29 12 bg=#e0e0e0 ink=#c02060
 - "Coordinator" 370 383 74 20 bg=#e0e0e0 ink=#202020
@@ -69,9 +69,9 @@ mark-owner "" 332 508 28 28 bg=#e0e0e0 ink=#202020
 - "Coordinator" 370 588 74 20 bg=#e0e0e0 ink=#202020
 - "12:26" 452 592 28 12 bg=#e0e0e0 ink=#808080
 - "It started." 370 612 790 22 bg=#e0e0e0 ink=#202020
-new-replies "" 622 97 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 634 99 111 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 777 99 81 20 bg=#e0e0e0 ink=#202020
+new-replies "" 622 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 634 103 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 777 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 328 655 836 126 bg=#e0e0e0 ink=#202020
 compose-text "" 332 701 828 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1116 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

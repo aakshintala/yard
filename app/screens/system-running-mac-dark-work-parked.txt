@@ -43,9 +43,9 @@ side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
 - "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
 main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 36 892 756 bg=#202020 ink=#e0e0e0
-- "System" 316 50 50 21 bg=#202020 ink=#e0e0e0
-- "running" 374 50 47 20 bg=#202020 ink=#a0a0a0
-system-list "" 300 84 892 708 bg=#202020 ink=#e0e0e0
+- "System" 316 52 61 21 bg=#202020 ink=#e0e0e0
+- "running" 385 52 47 20 bg=#202020 ink=#a0a0a0
+system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
 - "Yard is running, with 6 things to watch." 354 7 806 21 cut by the top
 - "✓" 334 45 10 12 cut by the top
 - "yardd up 6 h 20 min" 351 45 104 12 cut by the top
@@ -55,7 +55,7 @@ system-list "" 300 84 892 708 bg=#202020 ink=#e0e0e0
 - "backup 0 min ago" 575 45 93 12 cut by the top
 - "✓" 683 45 10 12 cut by the top
 - "2 machines connected" 699 45 118 12 cut by the top
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 74 828 12 bg=#202020 ink=#808080
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 74 828 12 cut by the top
 - "!" 349 111 3 12 bg=#e08080 ink=#202020
 - "mac is past its disk guard" 368 110 780 20 bg=#202020 ink=#e0e0e0
 - "No new lane starts there until it is back under." 368 132 780 12 bg=#202020 ink=#a0a0a0

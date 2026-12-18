@@ -48,15 +48,15 @@ needs-recorded "" 300 84 692 36 bg=#e0e0e0 ink=#202020 label="An answer a role r
 swipe-215-content "" 300 220 692 50 bg=#e0e0e0 ink=#202020
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 36 692 756 bg=#e0e0e0 ink=#202020
-thread-bar "" 300 36 692 48 bg=#e0e0e0 ink=#202020
-back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-thread-heading "Thread" 368 50 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#eval" 424 50 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
-thread-rail "" 885 38 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 931 54 5 12 bg=#e0e0e0 ink=#806000
-thread-more "" 943 48 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 955 50 9 20 bg=#e0e0e0 ink=#202020
-thread-posts "" 300 84 692 544 bg=#e0e0e0 ink=#202020
+thread-bar "" 300 36 692 52 bg=#e0e0e0 ink=#202020
+back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 368 52 58 21 bg=#e0e0e0 ink=#202020
+thread-place "#eval" 434 52 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+thread-rail "" 885 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 931 56 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 943 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 955 52 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 300 89 692 539 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -244 660 16 empty
 - "Wed 2 Dec 2026" 602 -216 88 12 empty
 - "Reply" 301 203 29 12 bg=#e0e0e0 ink=#e0e0e0

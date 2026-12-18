@@ -34,9 +34,7 @@ pub struct Settings {
 pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
     let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
     if back {
-        bar = bar.child(
-            super::icons::back(k),
-        );
+        bar = bar.child(super::icons::back(k));
     }
     bar.child(
         text(title.to_owned())
@@ -46,6 +44,15 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
             .min_w(0.0)
             .fit(k),
     )
+}
+
+/// [`head`] for a pane drawn as a card or not, by `device`.
+fn head_in(title: &str, back: bool, k: &Kit, device: &Device) -> El {
+    let mut bar = super::card::bar(device);
+    if back {
+        bar = bar.child(super::icons::back(k));
+    }
+    bar.child(super::card::title(title, device, k).grow(1.0).min_w(0.0).fit(k))
 }
 
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
@@ -473,8 +480,9 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         .key("settings")
         .w_full()
         .h_full()
-        .child(head("Settings", back, k))
-        .child(
+        .child(head_in("Settings", back, k, device))
+        .children(super::card::on(device).then(|| super::card::rule(device, k)))
+        .child(super::card::follow(
             col()
                 .key("settings-list")
                 .w_full()
@@ -482,7 +490,8 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
                 .min_h(0.0)
                 .scroll(ScrollSpec::default())
                 .child(list),
-        )
+            device,
+        ))
         .child(foot(system, device, k))
 }
 

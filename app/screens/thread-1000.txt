@@ -43,24 +43,24 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 692 756 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 1 needs you" 316 65 660 12 bg=#e0e0e0 ink=#202020
-channel-list "" 300 85 692 566 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#202020
+channel-list "" 300 89 692 562 bg=#e0e0e0 ink=#202020
 mark-owner "" 316 571 28 28 bg=#e0e0e0 ink=#e0e0e0
-new-replies "" 522 97 135 24 bg=#e0e0e0 ink=#e0e0e0 label="↑ 1 unread thread"
+new-replies "" 522 101 135 24 bg=#e0e0e0 ink=#e0e0e0 label="↑ 1 unread thread"
 compose "" 312 655 668 126 bg=#e0e0e0 ink=#202020
 compose-text "" 316 701 660 34 bg=#e0e0e0 ink=#808080
 compose-send "" 932 734 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 36 692 756 bg=#e0e0e0 ink=#202020
-thread-bar "" 300 36 692 48 bg=#e0e0e0 ink=#202020
-back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-thread-heading "Thread" 368 50 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#identities" 424 50 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-rail "" 885 38 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
-- "1" 931 54 5 12 bg=#e0e0e0 ink=#806000
-thread-more "" 943 48 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
-- "⋯" 955 50 9 20 bg=#e0e0e0 ink=#202020
-thread-posts "" 300 84 692 544 bg=#e0e0e0 ink=#202020
+thread-bar "" 300 36 692 52 bg=#e0e0e0 ink=#202020
+back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 368 52 58 21 bg=#e0e0e0 ink=#202020
+thread-place "#identities" 434 52 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
+thread-rail "" 885 40 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 931 56 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 943 50 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 955 52 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 300 89 692 539 bg=#e0e0e0 ink=#202020
 thread-top "" 316 -1637 660 16 empty
 - "Wed 2 Dec 2026" 602 -1609 88 12 empty
 - "Reply" 301 -1570 29 12 empty
@@ -119,7 +119,7 @@ tick-13 "" 571 -476 8 8 empty label="Picked up by Design, 11:21\nPicked up by Sw
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 354 10 622 22 bg=#e0e0e0 ink=#e0e0e0
 - "Reply" 339 56 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 354 44 56 20 bg=#e0e0e0 ink=#202020
-- "11:52" 416 48 25 12 bg=#e0e0e0 ink=#606060
+- "11:52" 416 48 25 12 bg=#e0e0e0 ink=#202020
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 354 66 622 22 bg=#e0e0e0 ink=#202020
 - "Reply" 339 123 29 12 bg=#e0e0e0 ink=#202020
 - "Switchyard" 354 101 69 20 bg=#e0e0e0 ink=#202020

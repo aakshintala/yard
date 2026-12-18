@@ -7,6 +7,7 @@ use rune_kit::Kit;
 use super::{Channel, Place, Read};
 use crate::client::topics;
 use crate::ui::Fit as _;
+use crate::ui::{Device, card};
 
 /// The header's quiet line: "<n> threads, <m> need you", with no count of none that need the
 /// owner and "1 needs you" for one. `n` and `m` are `None` where only a part of the place is
@@ -53,26 +54,30 @@ fn counts(c: &Channel) -> String {
 }
 
 /// Back when a screen is under it, then the place's name over the quiet line of counts once
-/// the threads are read.
-pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+/// the threads are read; in a card the counts follow the name on its line.
+pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> El {
+    let mut bar = card::bar(device);
     if back {
         bar = bar.child(crate::ui::icons::back(k));
     }
-    let mut words = col().grow(1.0).min_w(0.0).child(
-        text(c.place.title())
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .fit(k),
-    );
-    if matches!(c.read, Read::Ready) {
-        words = words.child(
-            text(counts(c))
-                .font(k.ty.small)
-                .color(k.c.text_faint)
-                .fit(k)
-                .key("channel-counts"),
-        );
+    let name = card::title(c.place.title(), device, k).fit(k);
+    let counts = matches!(c.read, Read::Ready).then(|| {
+        text(counts(c))
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .fit(k)
+            .key("channel-counts")
+    });
+    if card::on(device) {
+        let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(name);
+        if let Some(counts) = counts {
+            words = words.child(counts);
+        }
+        return bar.child(words);
+    }
+    let mut words = col().grow(1.0).min_w(0.0).child(name);
+    if let Some(counts) = counts {
+        words = words.child(counts);
     }
     bar.child(words)
 }

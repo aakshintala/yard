@@ -77,6 +77,7 @@ screens! {
 pub mod answers;
 pub mod attach;
 pub mod bar;
+pub mod card;
 pub mod cards;
 pub mod compose;
 mod emoji;
@@ -142,6 +143,9 @@ pub struct Device {
     pub text_size: u32,
     /// The Mac box's formatting row is shown (`mac_box`). Set from the state when drawn.
     pub formatting: bool,
+    /// The pane is drawn as a card, with the line under its header (`card`). `None` under 900
+    /// points and on the iPhone, and on a screen drawn outside the Mac's shell. Set by `wide`.
+    pub card: Option<card::Card>,
 }
 
 impl Device {
@@ -160,6 +164,7 @@ impl Device {
             boxed: phone_box::Focus::default(),
             text_size: text_size::first(cfg!(target_os = "ios")),
             formatting: true,
+            card: None,
         }
     }
 }
@@ -248,6 +253,9 @@ pub struct State {
     width: Cell<f32>,
     /// The left column's and the thread's widths kept on the device (`split`).
     widths: split::Widths,
+    /// The line under the header of the main card and of the side card, kept here so each holds
+    /// across the views drawn between two frames (`card`).
+    cards: [card::Card; 2],
     /// What the menu's commands could run on when it was last set (`mac::sync`).
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
@@ -335,6 +343,7 @@ impl State {
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            cards: [card::Card::new("main-rule"), card::Card::new("side-rule")],
             text_size: text_size::kept(&prefs, device.text_size),
             prefs,
             handle,
@@ -462,9 +471,10 @@ const CARD: f32 = 560.0;
 const LIST_MIN: f32 = 320.0;
 const CARD_MIN: f32 = 240.0;
 
-/// The second card's width when the left column leaves `room` points for the list and the card.
+/// The second card's width when the left column leaves `room` points for the list's card, the
+/// second card and the room around both (`CARD_GAP` twice).
 fn card_width(room: f32) -> f32 {
-    CARD.min(room - LIST_MIN).max(CARD_MIN)
+    CARD.min(room - LIST_MIN - 2.0 * CARD_GAP).max(CARD_MIN)
 }
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.
@@ -922,26 +932,41 @@ fn wide(
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
-    let drawn_width = side.map_or(width - left, |s| {
+    // The side pane is its card and the room right of it (`CARD_GAP`); the widths are the cards'.
+    let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
-            width - left - card_width(width - left)
-        } else if !st.widths.beside(width) {
-            width - left
+            card_width(width - left)
+        } else if st.widths.beside(width) {
+            st.widths.thread(width)
         } else {
-            width - left - st.widths.thread(width)
+            0.0
         }
     });
+    let drawn_width = if side_card > 0.0 {
+        width - left - side_card - 2.0 * CARD_GAP
+    } else {
+        width - left - CARD_GAP
+    };
+    // Each pane draws its own header and the line under it from its card (`card`).
+    let main_device = Device {
+        card: Some(st.cards[0].clone()),
+        ..device.clone()
+    };
+    let side_device = Device {
+        card: Some(st.cards[1].clone()),
+        ..device.clone()
+    };
     // A place opened over another, as Your picture over Settings, goes back to it.
     let main = match (place, at) {
         (Some(s @ Screen::Tickets(_)), Some(i)) => {
-            // The list folds by the column it is drawn in, not the window.
+            // The list folds by the card it is drawn in, not the window.
             let own = Device {
                 pane: [drawn_width, device.pane[1]],
-                ..device.clone()
+                ..main_device
             };
             draw(s, k, i > 0, &own)
         }
-        (Some(s), Some(i)) => draw(s, k, i > 0, device),
+        (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
         _ => needs::view_home(home, k),
     };
     let system = matches!(place, Some(Screen::System(_)));
@@ -966,21 +991,14 @@ fn wide(
     let mut beside = None;
     if let (Some(t), false) = (side, system) {
         let is_card = ticket_card(t);
-        let w = if is_card {
-            card_width(width - left)
-        } else if !st.widths.beside(width) {
-            0.0
-        } else {
-            st.widths.thread(width)
-        };
         let inner = if is_card {
             let own = Device {
-                pane: [w, device.pane[1]],
-                ..device.clone()
+                pane: [side_card, device.pane[1]],
+                ..side_device
             };
             draw(t, k, false, &own)
         } else {
-            draw(t, k, true, device)
+            draw(t, k, true, &side_device)
         };
         let drawn = el()
             .key(if is_card { "card" } else { "rail" })
@@ -988,8 +1006,9 @@ fn wide(
             .min_h(0.0)
             .fill(k.c.bg_base)
             .child(framed(k, "side-card", inner));
-        if w > 0.0 {
-            beside = Some((drawn.w(w), width - w));
+        if side_card > 0.0 {
+            let w = side_card + CARD_GAP;
+            beside = Some((drawn.w(w), width - w - CARD_GAP / 2.0));
         } else {
             middle = middle.child(drawn.pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)));
         }

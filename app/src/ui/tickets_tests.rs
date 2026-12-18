@@ -275,10 +275,12 @@ fn the_card_sits_beside_the_list_at_every_width_from_900() {
 
 #[test]
 fn the_folds_follow_the_width_the_list_is_drawn_in() {
-    // A window of 1100 with the left column at 300 draws the list 800 wide: the menus fold.
+    // A window of 1100 with the left column at 300 draws the list, a card with 8 points of room
+    // at its right, 792 wide: the menus fold.
     let mut rt = listed(MAC);
     assert!(has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"));
-    // Narrowed to 180 the list is 920 wide: the four menus show.
+    // At 1108 and the left column narrowed to 180 the list is 920 wide: the four menus show.
+    rt.set_viewport((1108.0, 800.0), 2.0);
     rt.update(|st, _| st.widths.left = 180.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
@@ -288,8 +290,8 @@ fn the_folds_follow_the_width_the_list_is_drawn_in() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "tickets-filters") && has(&rt, "tickets-tab-open"));
-    // A card beside the list takes its share: at 1280 the list is 1280-300-560 = 420 wide, so
-    // the tabs fold into one menu, while with no card it is 980 wide and nothing folds.
+    // A card beside the list takes its share: at 1280 the list is 1280-300-560-16 = 404 wide, so
+    // the tabs fold into one menu, while with no card it is 972 wide and nothing folds.
     let mut rt = listed(WIDEST);
     assert!(has(&rt, "tickets-labels") && has(&rt, "tickets-tab-open"));
     click(&mut rt, "tickets-row-t-55");

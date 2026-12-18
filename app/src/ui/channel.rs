@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 use super::attach::{self, Attached, Target};
 use super::compose::{self, Draft, Named, Names, Saved};
-use super::{Device, Screen, State, home, mac_box, mark, rich};
+use super::{Device, Screen, State, card, home, mac_box, mark, rich};
 use crate::client::nav::Nav;
 use crate::client::picture::WriteError;
 use crate::client::thread::Post;
@@ -841,7 +841,7 @@ fn left(
     }
 }
 
-fn list(c: &Channel, k: &Kit) -> El {
+fn list(c: &Channel, k: &Kit, device: &Device) -> El {
     let nav = c.nav.as_ref();
     // Chat is at most 860 points wide, centred in the column (console-api.md, "The Mac's shell, from 900px").
     let mut rows = col().w_full().max_w(CHAT).grow(1.0).justify_end().pb(8.0).child(
@@ -924,6 +924,7 @@ fn list(c: &Channel, k: &Kit) -> El {
         }
     }
     let reach = Rc::clone(&c.reach);
+    card::follow(
     col()
         .key("channel-list")
         .w_full()
@@ -940,7 +941,9 @@ fn list(c: &Channel, k: &Kit) -> El {
             }
             direct::check(st);
         })
-        .child(rows)
+        .child(rows),
+        device,
+    )
 }
 
 /// The foot: why a send failed, the open panel, the files attached, and the box. A drop on it
@@ -1013,15 +1016,15 @@ pub fn view(c: &Channel, k: &Kit, back: bool, device: &Device) -> El {
         .key("channel")
         .w_full()
         .h_full()
-        .child(super::hide::head(c, back, k))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
+        .child(super::hide::head(c, back, k, device))
+        .child(card::rule(device, k))
         .child(
             // The pill floats over the top of the list.
             col()
                 .w_full()
                 .grow(1.0)
                 .min_h(0.0)
-                .child(list(c, k))
+                .child(list(c, k, device))
                 .children(unread::pill(c, k)),
         )
         .child(

@@ -579,13 +579,14 @@ fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
 }
 
 /// The header: the title and the tabs, then the menus and the sort.
-fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
+/// The header row: Back, the title, and the tabs and search (or its glyph) at the right.
+fn above(t: &Tickets, back: bool, card: f32, k: &Kit, device: &Device) -> El {
     let uid = t.uid;
-    let mut top = row().w_full().min_h(48.0).px(16.0).gap(10.0).center_y().flex_wrap();
+    let mut top = super::card::bar(device).gap(10.0).flex_wrap();
     if back {
         top = top.child(super::icons::back(k));
     }
-    top = top.child(text("Tickets").font(k.ty.body_medium).color(k.c.text_base).key("tickets-title"));
+    top = top.child(super::card::title("Tickets", device, k).key("tickets-title"));
     if card < 760.0 {
         top = top.child(pill(t, Pick::Tab, k)).child(el().grow(1.0));
         top = top.child(
@@ -628,6 +629,11 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
         let width = if card < 1080.0 { 120.0 } else { 180.0 };
         top = top.child(tabs).child(el().grow(1.0)).child(field(t, Some(width), k));
     }
+    top
+}
+
+/// The pickers under the header: state, labels and the rest, and the sort at the right.
+fn menus(t: &Tickets, card: f32, k: &Kit) -> El {
     let mut menus = row().w_full().px(16.0).pb(10.0).gap(8.0).center_y().flex_wrap();
     menus = menus.child(pill(t, Pick::State, k));
     if card < 920.0 {
@@ -638,7 +644,7 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit) -> El {
         }
     }
     menus = menus.child(el().grow(1.0)).child(pill(t, Pick::Sort, k));
-    let mut out = col().w_full().child(top);
+    let mut out = col().w_full();
     if card < 760.0 && t.finding {
         out = out.child(row().w_full().px(16.0).pb(8.0).child(field(t, None, k)));
     }
@@ -834,7 +840,7 @@ fn note(words: &str, key: &str, k: &Kit) -> El {
     text(words.to_owned()).font(k.ty.ui).color(k.c.text_muted).wrap().px(16.0).py(12.0).key(key)
 }
 
-fn body(t: &Tickets, card: f32, now: i64, k: &Kit) -> El {
+fn body(t: &Tickets, card: f32, now: i64, k: &Kit, device: &Device) -> El {
     let uid = t.uid;
     let narrow = card < 600.0;
     let inner = match &t.read {
@@ -866,13 +872,21 @@ fn body(t: &Tickets, card: f32, now: i64, k: &Kit) -> El {
             }
         }
     };
-    col()
-        .key("tickets-list")
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .scroll(ScrollSpec::default())
-        .child(row().w_full().justify_center().child(col().w_full().max_w(COLUMN).pb(16.0).child(inner)))
+    super::card::follow(
+        col()
+            .key("tickets-list")
+            .w_full()
+            .grow(1.0)
+            .min_h(0.0)
+            .scroll(ScrollSpec::default())
+            .child(row().w_full().justify_center().child(col().w_full().max_w(COLUMN).pb(16.0).child(inner))),
+        device,
+    )
+}
+
+/// `row` in the list's column, centred in the pane.
+fn centred(row_: El) -> El {
+    row().w_full().justify_center().child(col().w_full().max_w(COLUMN).child(row_))
 }
 
 pub fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
@@ -882,9 +896,12 @@ pub fn view(t: &Tickets, k: &Kit, back: bool, device: &Device) -> El {
         .key("tickets")
         .w_full()
         .h_full()
-        .child(row().w_full().justify_center().child(col().w_full().max_w(COLUMN).child(above(t, back, card, k))))
-        .child(el().w_full().h(1.0).fill(k.c.border_muted).a11y_hidden())
-        .child(body(t, card, (device.now)(), k))
+        .child(centred(above(t, back, card, k, device)))
+        // In a card the line is the header's; under 900 points it stays under the pickers.
+        .children(super::card::on(device).then(|| super::card::rule(device, k)))
+        .child(centred(menus(t, card, k)))
+        .children((!super::card::on(device)).then(|| super::card::rule(device, k)))
+        .child(body(t, card, (device.now)(), k, device))
 }
 
 /// The open menu: under its pill from 900 points, else a sheet.

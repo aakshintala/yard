@@ -43,82 +43,82 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "System" 316 50 50 21 bg=#e0e0e0 ink=#202020
-- "down" 374 50 34 20 bg=#e0e0e0 ink=#606060
-system-list "" 300 84 892 708 bg=#e0e0e0 ink=#202020
-- "!" 337 89 3 12 bg=#a04040 ink=#e0e0e0
-- "yardd is not answering since 2 Dec 12:00. Nothing is running." 354 84 806 21 bg=#e0e0e0 ink=#202020
-- "Last known at 2 Dec 12:00" 332 121 137 14 bg=#e0e0e0 ink=#808080
-- "✓" 483 122 10 12 bg=#e0e0e0 ink=#808080
-- "main green" 500 122 58 12 bg=#e0e0e0 ink=#808080
-- "✓" 572 122 10 12 bg=#e0e0e0 ink=#808080
-- "backup at 2 Dec 14:00" 589 122 117 12 bg=#e0e0e0 ink=#808080
-- "✓" 720 122 10 12 bg=#e0e0e0 ink=#808080
-- "2 machines connected" 737 122 118 12 bg=#e0e0e0 ink=#808080
-- "Start it on yard.example.ts.net with `systemctl --user start yardd`. The 4 running jobs pick up where they left off." 332 151 828 12 bg=#e0e0e0 ink=#202020
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 179 828 12 bg=#e0e0e0 ink=#808080
-- "Machines" 332 207 65 21 bg=#e0e0e0 ink=#808080
-- "2 connected, as of 2 Dec 12:00" 405 212 755 12 bg=#e0e0e0 ink=#a0a0a0
-- "Machine" 332 236 80 12 bg=#e0e0e0 ink=#c0c0c0
-- "Lanes" 420 236 110 12 bg=#e0e0e0 ink=#c0c0c0
-- "Builds" 538 236 80 12 bg=#e0e0e0 ink=#c0c0c0
-- "Jobs" 626 236 90 12 bg=#e0e0e0 ink=#c0c0c0
-- "Disk" 724 236 100 12 bg=#e0e0e0 ink=#c0c0c0
-- "Memory" 832 236 100 12 bg=#e0e0e0 ink=#c0c0c0
-- "Worker" 940 236 150 12 bg=#e0e0e0 ink=#c0c0c0
-- "box" 332 254 80 20 bg=#e0e0e0 ink=#808080
-- "+2 waiting" 464 258 54 12 bg=#e0e0e0 ink=#c0a080
-- "not known" 724 258 54 12 bg=#e0e0e0 ink=#c0c0c0
-- "not known" 832 258 54 12 bg=#e0e0e0 ink=#c0c0c0
-- "0.1.0, 4 threads" 940 258 79 12 bg=#e0e0e0 ink=#a0a0a0
-- "mac" 332 284 80 20 bg=#e0e0e0 ink=#808080
-- "!" 729 288 3 12 bg=#c0a0a0 ink=#e0e0e0
-- "12 GB free" 743 288 54 12 bg=#e0e0e0 ink=#808080
-- "✓" 834 288 10 12 bg=#80c080 ink=#e0e0e0
-- "6 GB free" 851 288 49 12 bg=#e0e0e0 ink=#808080
-- "0.1.0, 2 threads" 940 280 139 12 bg=#e0e0e0 ink=#a0a0a0
-- "token expires in 3 days" 959 295 120 12 bg=#e0e0e0 ink=#808080
-- "Work" 332 326 35 21 bg=#e0e0e0 ink=#808080
-- "4 running, 2 parked, 3 waiting, as of 2 Dec 12:00" 375 330 524 12 bg=#e0e0e0 ink=#a0a0a0
-- "Running 4" 920 326 63 20 bg=#e0e0e0 ink=#808080
-- "Parked 2" 1009 326 55 20 bg=#e0e0e0 ink=#808080
-- "Waiting 3" 1090 326 58 20 bg=#e0e0e0 ink=#808080
-- "t-41" 332 364 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Console 45: System: what is running" 386 360 655 20 bg=#e0e0e0 ink=#808080
-- "building" 1051 364 41 12 bg=#e0e0e0 ink=#a0a0a0
-- "box" 1102 364 19 12 bg=#e0e0e0 ink=#a0a0a0
-- "0 min" 1131 364 29 12 bg=#e0e0e0 ink=#a0a0a0
-- "t-49" 332 394 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Console 46: System: the page" 386 390 650 20 bg=#e0e0e0 ink=#808080
-- "in review" 1046 394 46 12 bg=#e0e0e0 ink=#a0a0a0
-- "box" 1102 394 19 12 bg=#e0e0e0 ink=#a0a0a0
-- "0 min" 1131 394 29 12 bg=#e0e0e0 ink=#a0a0a0
-- "t-39" 332 424 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Retry the flaky upload test" 386 420 628 20 bg=#e0e0e0 ink=#808080
-- "waiting on CI" 1024 424 68 12 bg=#e0e0e0 ink=#a0a0a0
-- "box" 1102 424 19 12 bg=#e0e0e0 ink=#a0a0a0
-- "0 min" 1131 424 29 12 bg=#e0e0e0 ink=#a0a0a0
-- "t-44" 332 454 44 12 bg=#e0e0e0 ink=#a0a0a0
-- "Lane cap per host" 386 450 573 20 bg=#e0e0e0 ink=#808080
-- "fixing 2 review findings" 969 454 121 12 bg=#e0e0e0 ink=#a0a0a0
-- "mac" 1099 454 22 12 bg=#e0e0e0 ink=#a0a0a0
-- "0 min" 1131 454 29 12 bg=#e0e0e0 ink=#a0a0a0
-- "Fuel" 332 490 28 21 bg=#e0e0e0 ink=#808080
-- "0 of 4 run out before their reset, as of 2 Dec 12:00" 368 495 792 12 bg=#e0e0e0 ink=#a0a0a0
-- "Claude" 332 520 90 20 bg=#e0e0e0 ink=#808080
-- "58% left" 432 524 64 12 bg=#e0e0e0 ink=#808080
-- "now" 506 529 134 12 bg=#e0e0e0 ink=#c0c0c0
-- "reset" 640 529 26 12 bg=#e0e0e0 ink=#c0c0c0
-- "lasts, 17% to spare" 676 524 97 12 bg=#e0e0e0 ink=#a0a0a0
-- "resets Mon 09:00" 783 524 92 12 bg=#e0e0e0 ink=#a0a0a0
-- "Codex" 332 549 90 20 bg=#e0e0e0 ink=#808080
-- "31% left" 432 553 64 12 bg=#e0e0e0 ink=#808080
-- "lasts, 19% to spare" 676 553 98 12 bg=#e0e0e0 ink=#a0a0a0
-- "resets Fri 00:00" 784 553 82 12 bg=#e0e0e0 ink=#a0a0a0
-- "OpenCode" 332 577 90 20 bg=#e0e0e0 ink=#808080
-- "74% left" 432 581 64 12 bg=#e0e0e0 ink=#808080
-- "lasts, 70% to spare" 676 581 99 12 bg=#e0e0e0 ink=#a0a0a0
-- "resets in 3 h" 785 581 64 12 bg=#e0e0e0 ink=#a0a0a0
-- "Muse" 332 605 90 20 bg=#e0e0e0 ink=#808080
-- "88% left" 432 609 64 12 bg=#e0e0e0 ink=#808080
-- "resets Dec 14" 506 609 70 12 bg=#e0e0e0 ink=#a0a0a0
+- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
+- "down" 385 52 34 20 bg=#e0e0e0 ink=#606060
+system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
+- "!" 337 94 3 12 bg=#a04040 ink=#e0e0e0
+- "yardd is not answering since 2 Dec 12:00. Nothing is running." 354 89 806 21 bg=#e0e0e0 ink=#202020
+- "Last known at 2 Dec 12:00" 332 126 137 14 bg=#e0e0e0 ink=#808080
+- "✓" 483 127 10 12 bg=#e0e0e0 ink=#808080
+- "main green" 500 127 58 12 bg=#e0e0e0 ink=#808080
+- "✓" 572 127 10 12 bg=#e0e0e0 ink=#808080
+- "backup at 2 Dec 14:00" 589 127 117 12 bg=#e0e0e0 ink=#808080
+- "✓" 720 127 10 12 bg=#e0e0e0 ink=#808080
+- "2 machines connected" 737 127 118 12 bg=#e0e0e0 ink=#808080
+- "Start it on yard.example.ts.net with `systemctl --user start yardd`. The 4 running jobs pick up where they left off." 332 156 828 12 bg=#e0e0e0 ink=#202020
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 184 828 12 bg=#e0e0e0 ink=#808080
+- "Machines" 332 212 65 21 bg=#e0e0e0 ink=#808080
+- "2 connected, as of 2 Dec 12:00" 405 217 755 12 bg=#e0e0e0 ink=#a0a0a0
+- "Machine" 332 241 80 12 bg=#e0e0e0 ink=#c0c0c0
+- "Lanes" 420 241 110 12 bg=#e0e0e0 ink=#c0c0c0
+- "Builds" 538 241 80 12 bg=#e0e0e0 ink=#c0c0c0
+- "Jobs" 626 241 90 12 bg=#e0e0e0 ink=#c0c0c0
+- "Disk" 724 241 100 12 bg=#e0e0e0 ink=#c0c0c0
+- "Memory" 832 241 100 12 bg=#e0e0e0 ink=#c0c0c0
+- "Worker" 940 241 150 12 bg=#e0e0e0 ink=#c0c0c0
+- "box" 332 259 80 20 bg=#e0e0e0 ink=#808080
+- "+2 waiting" 464 263 54 12 bg=#e0e0e0 ink=#c0a080
+- "not known" 724 263 54 12 bg=#e0e0e0 ink=#c0c0c0
+- "not known" 832 263 54 12 bg=#e0e0e0 ink=#c0c0c0
+- "0.1.0, 4 threads" 940 263 79 12 bg=#e0e0e0 ink=#a0a0a0
+- "mac" 332 289 80 20 bg=#e0e0e0 ink=#808080
+- "!" 729 293 3 12 bg=#c0a0a0 ink=#e0e0e0
+- "12 GB free" 743 293 54 12 bg=#e0e0e0 ink=#808080
+- "✓" 834 293 10 12 bg=#80c080 ink=#e0e0e0
+- "6 GB free" 851 293 49 12 bg=#e0e0e0 ink=#808080
+- "0.1.0, 2 threads" 940 285 139 12 bg=#e0e0e0 ink=#a0a0a0
+- "token expires in 3 days" 959 300 120 12 bg=#e0e0e0 ink=#808080
+- "Work" 332 331 35 21 bg=#e0e0e0 ink=#808080
+- "4 running, 2 parked, 3 waiting, as of 2 Dec 12:00" 375 335 524 12 bg=#e0e0e0 ink=#a0a0a0
+- "Running 4" 920 331 63 20 bg=#e0e0e0 ink=#808080
+- "Parked 2" 1009 331 55 20 bg=#e0e0e0 ink=#808080
+- "Waiting 3" 1090 331 58 20 bg=#e0e0e0 ink=#808080
+- "t-41" 332 369 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Console 45: System: what is running" 386 365 655 20 bg=#e0e0e0 ink=#808080
+- "building" 1051 369 41 12 bg=#e0e0e0 ink=#a0a0a0
+- "box" 1102 369 19 12 bg=#e0e0e0 ink=#a0a0a0
+- "0 min" 1131 369 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "t-49" 332 399 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Console 46: System: the page" 386 395 650 20 bg=#e0e0e0 ink=#808080
+- "in review" 1046 399 46 12 bg=#e0e0e0 ink=#a0a0a0
+- "box" 1102 399 19 12 bg=#e0e0e0 ink=#a0a0a0
+- "0 min" 1131 399 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "t-39" 332 429 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Retry the flaky upload test" 386 425 628 20 bg=#e0e0e0 ink=#808080
+- "waiting on CI" 1024 429 68 12 bg=#e0e0e0 ink=#a0a0a0
+- "box" 1102 429 19 12 bg=#e0e0e0 ink=#a0a0a0
+- "0 min" 1131 429 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "t-44" 332 459 44 12 bg=#e0e0e0 ink=#a0a0a0
+- "Lane cap per host" 386 455 573 20 bg=#e0e0e0 ink=#808080
+- "fixing 2 review findings" 969 459 121 12 bg=#e0e0e0 ink=#a0a0a0
+- "mac" 1099 459 22 12 bg=#e0e0e0 ink=#a0a0a0
+- "0 min" 1131 459 29 12 bg=#e0e0e0 ink=#a0a0a0
+- "Fuel" 332 495 28 21 bg=#e0e0e0 ink=#808080
+- "0 of 4 run out before their reset, as of 2 Dec 12:00" 368 500 792 12 bg=#e0e0e0 ink=#a0a0a0
+- "Claude" 332 525 90 20 bg=#e0e0e0 ink=#808080
+- "58% left" 432 529 64 12 bg=#e0e0e0 ink=#808080
+- "now" 506 534 134 12 bg=#e0e0e0 ink=#c0c0c0
+- "reset" 640 534 26 12 bg=#e0e0e0 ink=#c0c0c0
+- "lasts, 17% to spare" 676 529 97 12 bg=#e0e0e0 ink=#a0a0a0
+- "resets Mon 09:00" 783 529 92 12 bg=#e0e0e0 ink=#a0a0a0
+- "Codex" 332 554 90 20 bg=#e0e0e0 ink=#808080
+- "31% left" 432 558 64 12 bg=#e0e0e0 ink=#808080
+- "lasts, 19% to spare" 676 558 98 12 bg=#e0e0e0 ink=#a0a0a0
+- "resets Fri 00:00" 784 558 82 12 bg=#e0e0e0 ink=#a0a0a0
+- "OpenCode" 332 582 90 20 bg=#e0e0e0 ink=#808080
+- "74% left" 432 586 64 12 bg=#e0e0e0 ink=#808080
+- "lasts, 70% to spare" 676 586 99 12 bg=#e0e0e0 ink=#a0a0a0
+- "resets in 3 h" 785 586 64 12 bg=#e0e0e0 ink=#a0a0a0
+- "Muse" 332 610 90 20 bg=#e0e0e0 ink=#808080
+- "88% left" 432 614 64 12 bg=#e0e0e0 ink=#808080
+- "resets Dec 14" 506 614 70 12 bg=#e0e0e0 ink=#a0a0a0

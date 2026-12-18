@@ -43,10 +43,10 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "Identities" 316 44 796 21 bg=#e0e0e0 ink=#202020
-channel-counts "4 threads, 1 needs you" 316 65 796 12 bg=#e0e0e0 ink=#808080
-- "More" 1132 50 32 20 bg=#e0e0e0 ink=#202020
-channel-list "" 300 85 892 566 bg=#e0e0e0 ink=#202020
+- "Identities" 316 52 75 21 bg=#e0e0e0 ink=#202020
+channel-counts "4 threads, 1 needs you" 399 56 117 12 bg=#e0e0e0 ink=#808080
+- "More" 1132 52 32 20 bg=#e0e0e0 ink=#202020
+channel-list "" 300 89 892 562 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 75 30 12 bg=#e0e0e0 ink=#e0e0e0
 - "Reply" 339 125 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 332 99 28 28 bg=#e0e0e0 ink=#202020
@@ -82,9 +82,9 @@ mark-owner "" 332 395 28 28 bg=#e0e0e0 ink=#202020
 - "12:40" 402 399 28 12 bg=#e0e0e0 ink=#808080
 - "The page on localhost still talks about passkeys that can't work there.\n\nOn localhost the browser will not make a passkey for the real address, so the owner reads three paragraphs about a key that cannot exist on this page. What I want instead: one line saying this address cannot sign in, and a link to the address that can. Keep the rest of the page as it is.\n\nAlso check the enrol page: it repeats the same paragraph, and it shows the button even when the button cannot work. Hide the button there, and say why in the same one line, so nobody presses it and waits for a prompt that never comes.\n\nW" 370 419 790 200 bg=#e0e0e0 ink=#202020
 - "Show more" 370 623 790 12 bg=#e0e0e0 ink=#606060
-new-replies "" 622 97 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 634 99 111 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 777 99 81 20 bg=#e0e0e0 ink=#202020
+new-replies "" 622 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 634 103 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 777 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 328 655 836 126 bg=#e0e0e0 ink=#202020
 compose-text "" 332 701 828 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1116 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

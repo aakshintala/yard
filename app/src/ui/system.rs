@@ -194,14 +194,14 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
 }
 
 /// The head: Back, "System" and the state in one word, and the ⋯ menu that holds "Pause Yard…".
-fn head(s: &System, k: &Kit, back: bool) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y().flex_wrap();
+fn head(s: &System, k: &Kit, back: bool, device: &Device) -> El {
+    let mut bar = super::card::bar(device).flex_wrap();
     if back {
         bar = bar.child(
             super::icons::back(k),
         );
     }
-    bar = bar.child(text("System").font(k.ty.body_medium).color(k.c.text_base));
+    bar = bar.child(super::card::title("System", device, k));
     if let Read::Ready(sys) = &s.read {
         let word = system_page::word(sys, s.failed_at.is_some());
         bar = bar.child(text(word).font(k.ty.ui).color(k.c.text_muted).key("system-word"));
@@ -232,15 +232,22 @@ pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
             body = body.children(system_page::page(s, sys, &s.origin, device, k));
         }
     }
-    col().key("system").w_full().h_full().child(head(s, k, back)).child(
-        col()
-            .key("system-list")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(row().w_full().child(rune::el().grow(1.0)).child(body).child(rune::el().grow(1.0))),
-    )
+    col()
+        .key("system")
+        .w_full()
+        .h_full()
+        .child(head(s, k, back, device))
+        .children(super::card::on(device).then(|| super::card::rule(device, k)))
+        .child(super::card::follow(
+            col()
+                .key("system-list")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(row().w_full().child(rune::el().grow(1.0)).child(body).child(rune::el().grow(1.0))),
+            device,
+        ))
 }
 
 #[cfg(test)]

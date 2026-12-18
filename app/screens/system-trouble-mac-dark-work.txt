@@ -43,85 +43,85 @@ side-settings "" 0 764 300 36 bg=#202020 ink=#e0e0e0 label="Settings"
 - "Settings" 16 772 50 20 bg=#202020 ink=#e0e0e0
 main "" 300 28 900 772 bg=#202020 ink=#e0e0e0
 system "" 300 36 892 756 bg=#202020 ink=#e0e0e0
-- "System" 316 50 50 21 bg=#202020 ink=#e0e0e0
-- "running" 374 50 47 20 bg=#202020 ink=#a0a0a0
-system-list "" 300 84 892 708 bg=#202020 ink=#e0e0e0
-- "Yard is running, with 7 things to watch." 354 84 806 21 bg=#202020 ink=#e0e0e0
-- "✓" 334 122 10 12 bg=#60c080 ink=#202020
-- "yardd up 6 h 20 min" 351 122 104 12 bg=#202020 ink=#e0e0e0
-- "!" 473 122 3 12 bg=#e08080 ink=#202020
-- "main red in yard" 486 122 84 12 bg=#202020 ink=#e0e0e0
-- "!" 587 122 3 12 bg=#e08080 ink=#202020
-- "backup 38 h ago" 601 122 87 12 bg=#202020 ink=#e0e0e0
-- "!" 706 122 3 12 bg=#e08080 ink=#202020
-- "1 of 2 machines connected" 719 122 139 12 bg=#202020 ink=#e0e0e0
-- "Surveyor silent 1 h 20 min" 890 122 133 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 151 828 12 bg=#202020 ink=#808080
-- "!" 349 188 3 12 bg=#e08080 ink=#202020
-- "main is red in yard" 368 187 780 20 bg=#202020 ink=#e0e0e0
-- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 368 209 780 12 bg=#202020 ink=#a0a0a0
-- "!" 349 238 3 12 bg=#e08080 ink=#202020
-- "box is past its disk and memory guards" 368 237 780 20 bg=#202020 ink=#e0e0e0
-- "No new lane starts there until it is back under. Switchyard has it." 368 259 780 12 bg=#202020 ink=#a0a0a0
-- "!" 349 288 3 12 bg=#e08080 ink=#202020
-- "mac is not connected since 2 Dec 13:15" 368 287 780 20 bg=#202020 ink=#e0e0e0
-- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 368 309 780 12 bg=#202020 ink=#a0a0a0
-- "!" 349 338 3 12 bg=#e08080 ink=#202020
-- "Last night's backup failed" 368 337 780 20 bg=#202020 ink=#e0e0e0
-- "The last good one to second disk is 38 h old." 368 359 780 12 bg=#202020 ink=#a0a0a0
-- "t-49 is running longer than it should" 368 387 780 20 bg=#202020 ink=#e0e0e0
-- "It holds its lane until it ends." 368 409 780 12 bg=#202020 ink=#a0a0a0
-- "Design has no daily budget" 368 437 780 20 bg=#202020 ink=#e0e0e0
-- "3 posts to it since 2 Dec 09:50 started nothing." 368 459 780 12 bg=#202020 ink=#a0a0a0
-- "A topic waits for Surveyor to triage it" 368 487 780 20 bg=#202020 ink=#e0e0e0
-- "Since 2 Dec 10:06." 368 509 780 12 bg=#202020 ink=#a0a0a0
-- "Machines" 332 545 65 21 bg=#202020 ink=#e0e0e0
-- "1 of 2 connected" 405 550 755 12 bg=#202020 ink=#a0a0a0
-- "Machine" 332 574 80 12 bg=#202020 ink=#808080
-- "Lanes" 420 574 110 12 bg=#202020 ink=#808080
-- "Builds" 538 574 80 12 bg=#202020 ink=#808080
-- "Jobs" 626 574 90 12 bg=#202020 ink=#808080
-- "Disk" 724 574 100 12 bg=#202020 ink=#808080
-- "Memory" 832 574 100 12 bg=#202020 ink=#808080
-- "Worker" 940 574 150 12 bg=#202020 ink=#808080
-- "box" 332 592 80 20 bg=#202020 ink=#e0e0e0
-- "!" 729 596 3 12 bg=#e08080 ink=#202020
-- "9 GB free" 743 596 49 12 bg=#202020 ink=#e0e0e0
-- "!" 837 596 3 12 bg=#e08080 ink=#202020
-- "3 GB free" 851 596 49 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, 4 threads" 940 596 79 12 bg=#202020 ink=#a0a0a0
-- "!" 337 622 3 12 bg=#e08080 ink=#202020
-- "mac" 354 618 26 20 bg=#202020 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 388 622 168 12 bg=#202020 ink=#e08080
-- "Work" 332 656 35 21 bg=#202020 ink=#e0e0e0
-- "3 running, 0 parked, 0 waiting" 375 660 524 12 bg=#202020 ink=#a0a0a0
-- "Running 3" 920 656 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 1008 656 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 1090 656 58 20 bg=#202020 ink=#e0e0e0
-- "t-49" 332 694 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 386 690 650 20 bg=#202020 ink=#e0e0e0
-- "in review" 1046 694 46 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 694 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 694 29 12 bg=#202020 ink=#a0a0a0
-- "t-41" 332 724 44 12 bg=#202020 ink=#a0a0a0
-- "Console 45: System: what is running" 386 720 655 20 bg=#202020 ink=#e0e0e0
-- "building" 1051 724 41 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 724 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 724 29 12 bg=#202020 ink=#a0a0a0
-- "t-39" 332 754 44 12 bg=#202020 ink=#a0a0a0
-- "Retry the flaky upload test" 386 750 628 20 bg=#202020 ink=#e0e0e0
-- "waiting on CI" 1024 754 68 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 754 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 754 29 12 bg=#202020 ink=#a0a0a0
-- "Fuel" 332 790 28 21 bg=#202020 ink=#202020
-- "0 of 2 run out before their reset" 368 795 792 12 bg=#202020 ink=#202020
-- "Claude" 332 820 90 20 empty
-- "58% left" 432 824 64 12 empty
-- "now" 506 829 134 12 empty
-- "reset" 640 829 26 12 empty
-- "lasts, 17% to spare" 676 824 97 12 empty
-- "resets Mon 09:00" 783 824 92 12 empty
-- "Codex" 332 849 90 20 empty
-- "44% left" 432 853 64 12 empty
-- "lasts, 32% to spare" 676 853 100 12 empty
-- "resets Fri 00:00" 786 853 82 12 empty
+- "System" 316 52 61 21 bg=#202020 ink=#e0e0e0
+- "running" 385 52 47 20 bg=#202020 ink=#a0a0a0
+system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
+- "Yard is running, with 7 things to watch." 354 89 806 21 bg=#202020 ink=#e0e0e0
+- "✓" 334 127 10 12 bg=#60c080 ink=#202020
+- "yardd up 6 h 20 min" 351 127 104 12 bg=#202020 ink=#e0e0e0
+- "!" 473 127 3 12 bg=#e08080 ink=#202020
+- "main red in yard" 486 127 84 12 bg=#202020 ink=#e0e0e0
+- "!" 587 127 3 12 bg=#e08080 ink=#202020
+- "backup 38 h ago" 601 127 87 12 bg=#202020 ink=#e0e0e0
+- "!" 706 127 3 12 bg=#e08080 ink=#202020
+- "1 of 2 machines connected" 719 127 139 12 bg=#202020 ink=#e0e0e0
+- "Surveyor silent 1 h 20 min" 890 127 133 12 bg=#202020 ink=#e0e0e0
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 332 156 828 12 bg=#202020 ink=#808080
+- "!" 349 193 3 12 bg=#e08080 ink=#202020
+- "main is red in yard" 368 192 780 20 bg=#202020 ink=#e0e0e0
+- "Merges there are held until it is green. Flywheel has it; t-39 wait on it." 368 214 780 12 bg=#202020 ink=#a0a0a0
+- "!" 349 243 3 12 bg=#e08080 ink=#202020
+- "box is past its disk and memory guards" 368 242 780 20 bg=#202020 ink=#e0e0e0
+- "No new lane starts there until it is back under. Switchyard has it." 368 264 780 12 bg=#202020 ink=#a0a0a0
+- "!" 349 293 3 12 bg=#e08080 ink=#202020
+- "mac is not connected since 2 Dec 13:15" 368 292 780 20 bg=#202020 ink=#e0e0e0
+- "Its 2 lanes are idle; their tickets wait. Switchyard has it; t-44 wait on it." 368 314 780 12 bg=#202020 ink=#a0a0a0
+- "!" 349 343 3 12 bg=#e08080 ink=#202020
+- "Last night's backup failed" 368 342 780 20 bg=#202020 ink=#e0e0e0
+- "The last good one to second disk is 38 h old." 368 364 780 12 bg=#202020 ink=#a0a0a0
+- "t-49 is running longer than it should" 368 392 780 20 bg=#202020 ink=#e0e0e0
+- "It holds its lane until it ends." 368 414 780 12 bg=#202020 ink=#a0a0a0
+- "Design has no daily budget" 368 442 780 20 bg=#202020 ink=#e0e0e0
+- "3 posts to it since 2 Dec 09:50 started nothing." 368 464 780 12 bg=#202020 ink=#a0a0a0
+- "A topic waits for Surveyor to triage it" 368 492 780 20 bg=#202020 ink=#e0e0e0
+- "Since 2 Dec 10:06." 368 514 780 12 bg=#202020 ink=#a0a0a0
+- "Machines" 332 550 65 21 bg=#202020 ink=#e0e0e0
+- "1 of 2 connected" 405 555 755 12 bg=#202020 ink=#a0a0a0
+- "Machine" 332 579 80 12 bg=#202020 ink=#808080
+- "Lanes" 420 579 110 12 bg=#202020 ink=#808080
+- "Builds" 538 579 80 12 bg=#202020 ink=#808080
+- "Jobs" 626 579 90 12 bg=#202020 ink=#808080
+- "Disk" 724 579 100 12 bg=#202020 ink=#808080
+- "Memory" 832 579 100 12 bg=#202020 ink=#808080
+- "Worker" 940 579 150 12 bg=#202020 ink=#808080
+- "box" 332 597 80 20 bg=#202020 ink=#e0e0e0
+- "!" 729 601 3 12 bg=#e08080 ink=#202020
+- "9 GB free" 743 601 49 12 bg=#202020 ink=#e0e0e0
+- "!" 837 601 3 12 bg=#e08080 ink=#202020
+- "3 GB free" 851 601 49 12 bg=#202020 ink=#e0e0e0
+- "0.1.0, 4 threads" 940 601 79 12 bg=#202020 ink=#a0a0a0
+- "!" 337 627 3 12 bg=#e08080 ink=#202020
+- "mac" 354 623 26 20 bg=#202020 ink=#e0e0e0
+- "not connected since 2 Dec 13:15" 388 627 168 12 bg=#202020 ink=#e08080
+- "Work" 332 661 35 21 bg=#202020 ink=#e0e0e0
+- "3 running, 0 parked, 0 waiting" 375 665 524 12 bg=#202020 ink=#a0a0a0
+- "Running 3" 920 661 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 0" 1008 661 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 0" 1090 661 58 20 bg=#202020 ink=#e0e0e0
+- "t-49" 332 699 44 12 bg=#202020 ink=#a0a0a0
+- "Console 46: System: the page" 386 695 650 20 bg=#202020 ink=#e0e0e0
+- "in review" 1046 699 46 12 bg=#202020 ink=#a0a0a0
+- "box" 1102 699 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1131 699 29 12 bg=#202020 ink=#a0a0a0
+- "t-41" 332 729 44 12 bg=#202020 ink=#a0a0a0
+- "Console 45: System: what is running" 386 725 655 20 bg=#202020 ink=#e0e0e0
+- "building" 1051 729 41 12 bg=#202020 ink=#a0a0a0
+- "box" 1102 729 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1131 729 29 12 bg=#202020 ink=#a0a0a0
+- "t-39" 332 759 44 12 bg=#202020 ink=#a0a0a0
+- "Retry the flaky upload test" 386 755 628 20 bg=#202020 ink=#e0e0e0
+- "waiting on CI" 1024 759 68 12 bg=#202020 ink=#a0a0a0
+- "box" 1102 759 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 1131 759 29 12 bg=#202020 ink=#a0a0a0
+- "Fuel" 332 795 28 21 cut by the foot ink=#eff0f2ff
+- "0 of 2 run out before their reset" 368 800 792 12 cut by the foot ink=#a2a5aaff
+- "Claude" 332 825 90 20 empty
+- "58% left" 432 829 64 12 empty
+- "now" 506 834 134 12 empty
+- "reset" 640 834 26 12 empty
+- "lasts, 17% to spare" 676 829 97 12 empty
+- "resets Mon 09:00" 783 829 92 12 empty
+- "Codex" 332 854 90 20 empty
+- "44% left" 432 858 64 12 empty
+- "lasts, 32% to spare" 676 858 100 12 empty
+- "resets Fri 00:00" 786 858 82 12 empty

@@ -56,6 +56,7 @@ pub(crate) fn device(size: (f32, f32), profile: Profile) -> Device {
         // Drawn at the device's own size: the Mac's 115% is drawn by `text_size`'s tests and by
         // the access check (`access_tests::check`).
         text_size: 100,
+        card: None,
     }
 }
 
@@ -1405,7 +1406,7 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
     assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
-    assert_eq!(rect(&rt, "rail")[2], 440.0);
+    assert_eq!(rect(&rt, "side-card")[2], 560.0);
     compare(&mut rt, "home-1200-rail");
 
     // Another place picked on the left keeps the thread in the rail.
@@ -2096,83 +2097,5 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
             "no Reports at {size:?}: {t:?}"
         );
         assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
-    }
-}
-
-/// console-api.md, "A card": from 900 points a content pane is a card on the window's base,
-/// with a hairline border and corners of 14. The pane's top-left corner square is one flat
-/// colour when nothing is drawn there, so it is not a card (t-1016).
-#[test]
-fn a_content_pane_is_drawn_as_a_card_with_rounded_corners() {
-    let mut rt = home_ready(WIDE);
-    rt.click("channel-general");
-    rt.frame(1.0 / 60.0);
-    for dark in [false, true] {
-        rt.set_system_dark(dark);
-        rt.frame(1.0 / 60.0);
-        let screen = rect(&rt, "kit-root");
-        let (w, h, rgba) = rt
-            .capture_subtree_pixels("kit-root")
-            .expect("the screen renders with no window")
-            .to_rgba()
-            .expect("the render has pixels");
-        let scale = w as f32 / screen[2];
-        let [x, y, _, _] = rect(&rt, "main");
-        // The 14-point corner square, as the card's border and rounding would draw it.
-        let mut seen = std::collections::BTreeSet::new();
-        for py in (y * scale) as u32..((y + 14.0) * scale) as u32 {
-            for px in (x * scale) as u32..((x + 14.0) * scale) as u32 {
-                let i = ((py * w + px) * 4) as usize;
-                seen.insert([rgba[i], rgba[i + 1], rgba[i + 2]]);
-            }
-        }
-        let _ = h;
-        assert!(
-            seen.len() > 1,
-            "dark {dark}: the main pane's top-left 14-point square is one flat colour {seen:?}: no border, no rounded corner"
-        );
-    }
-}
-
-/// console-api.md, "Two cards": a channel beside its thread is two cards, each inside its own
-/// pane with room around it, the thread's to the right of the channel's. Under 900 points no
-/// pane is a card (t-1016).
-#[test]
-fn a_channel_beside_its_thread_is_two_cards_and_under_900_there_are_none() {
-    let fake = Arc::new(Fake::console());
-    let mut rt = crate::ui::channel::tests::opened(&fake, WIDE, "channel-identities");
-    rt.click("entry-75");
-    until(
-        &mut rt,
-        |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
-    );
-    // The channel narrows as the thread opens; the cards are measured once it has.
-    for _ in 0..60 {
-        rt.frame(1.0 / 60.0);
-    }
-    let (main, first) = (rect(&rt, "main"), rect(&rt, "main-card"));
-    let (rail, second) = (rect(&rt, "rail"), rect(&rt, "side-card"));
-    // Each card lies inside its pane, clear of the window's top, foot and right edge.
-    for (pane, card) in [(main, first), (rail, second)] {
-        assert!(
-            card[1] > pane[1] && card[1] + card[3] < pane[1] + pane[3],
-            "{card:?} in {pane:?}"
-        );
-        assert!(
-            card[0] >= pane[0] && card[0] + card[2] < pane[0] + pane[2],
-            "{card:?} in {pane:?}"
-        );
-    }
-    assert!(
-        first[0] + first[2] < second[0],
-        "a gap between the two cards: {main:?} {first:?} {second:?}"
-    );
-
-    for size in [(899.0, 800.0), PHONE] {
-        let rt = home_ready(size);
-        assert!(
-            !has(&rt, "main-card") && !has(&rt, "side-card"),
-            "a card at {size:?}"
-        );
     }
 }

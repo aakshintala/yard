@@ -43,9 +43,9 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 channel "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "General" 316 44 860 21 bg=#e0e0e0 ink=#202020
-channel-counts "2 threads, 1 needs you" 316 65 860 12 bg=#e0e0e0 ink=#808080
-channel-list "" 300 85 892 566 bg=#e0e0e0 ink=#202020
+- "General" 316 52 63 21 bg=#e0e0e0 ink=#202020
+channel-counts "2 threads, 1 needs you" 387 56 117 12 bg=#e0e0e0 ink=#808080
+channel-list "" 300 89 892 562 bg=#e0e0e0 ink=#202020
 - "2 Dec" 731 467 30 12 bg=#e0e0e0 ink=#808080
 - "Reply" 339 517 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Y" 342 499 8 12 bg=#e0e0e0 ink=#202020
@@ -63,9 +63,9 @@ mark-owner "" 332 571 28 28 bg=#e0e0e0 ink=#202020
 - "Nothing has merged since noon. What's stuck?" 370 595 790 20 bg=#e0e0e0 ink=#202020
 - "1 reply" 382 621 34 12 bg=#e0e0e0 ink=#202020
 - "Last reply 12:48" 444 621 83 12 bg=#e0e0e0 ink=#808080
-new-replies "" 622 97 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
-- "↑ 1 unread thread" 634 99 111 20 bg=#e0e0e0 ink=#202020
-- "Mark all read" 777 99 81 20 bg=#e0e0e0 ink=#202020
+new-replies "" 622 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 634 103 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 777 103 81 20 bg=#e0e0e0 ink=#202020
 compose "" 328 655 836 126 bg=#e0e0e0 ink=#202020
 compose-text "" 332 701 828 34 bg=#e0e0e0 ink=#808080
 compose-send "" 1116 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
