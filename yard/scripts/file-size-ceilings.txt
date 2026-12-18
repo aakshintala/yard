@@ -1987,8 +1987,13 @@
 2993 app/src/ui/thread.rs
 # t-938: the new-thread box is the Mac's rich box, its edit and paste hook reach the channel's field (D-938-2)
 # t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2238 -> 2261 lines
+# t-997: Mark all read clears at the press, and a read landing before its answer keeps it clear (newest page, older page, nav): grew 2261 -> 2275 lines
+2275 app/src/ui/channel.rs
 # t-999: the Direct count is held while the open conversation is at its foot: a `held` field and a call after a page lands: grew 2261 -> 2268 lines
 2268 app/src/ui/channel.rs
+# t-1007: a Direct message's actions need the standing topic and the box's quote; the role-page drawing waits for the messages: grew 2268 -> 2277 lines
+# t-997: grew 2277 -> 2291 lines
+2291 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs
@@ -2078,7 +2083,7 @@
 # t-949: grew 2025 -> 2100 lines
 2100 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
-1623 app/src/ui/rich.rs
+1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
 2323 yard/src/cli/tests/tickets.rs
 # t-914 adopt from another clone
@@ -2141,7 +2146,8 @@
 # t-233: the Stats command, its dispatch and its read-only arm (yard stats pipeline), on top of main's growth
 2210 yard/src/cli.rs
 # t-233: the pipeline_stats module line (yard stats pipeline), on top of main's growth
-1728 yard/src/store/mod.rs
+# t-1010: grew 1728 -> 1730 lines
+1730 yard/src/store/mod.rs
 # t-233: a refused job-end form is recorded as a job.form_refused event (pipeline.md section 6 counts them)
 1797 yard/src/store/handoffs.rs
 # t-971: fix_ci.rerun_asked records the runs it saw, grew 1714 -> 1717 lines
@@ -2165,7 +2171,7 @@
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
-3060 app/src/ui/thread.rs
+3052 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
@@ -2204,3 +2210,15 @@
 1956 yard/src/worker/runner.rs
 # t-917: the fake git can run a hook at a scratch checkout
 2035 yard/src/ports/git/fake.rs
+# t-1000: the reply box tests for ending a list or quote with the new-line key and Backspace (the rules are in lines.rs); the iPhone keys (phone_key) join it
+1561 app/src/ui/mac_box.rs
+# t-1003: a failed copy of a job's files asks the worker for its list again
+1571 yard/src/ports/job_runner/remote.rs
+# t-1003: the ask again takes only a list that dropped files, and keeps what finished said
+1580 yard/src/ports/job_runner/remote.rs
+# t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
+1804 yard/src/ports/github/fake.rs
+# t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
+1621 yard/src/ports/github/mod.rs
+# t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
+1729 yard/src/store/mod.rs

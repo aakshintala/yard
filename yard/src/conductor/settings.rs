@@ -299,6 +299,11 @@ impl<'a> Settings<'a> {
     pub fn ci_verdict(&self) -> Option<CiVerdictGate> {
         self.repo()?.ci_verdict_gate()
     }
+
+    /// The repo's `base_branch`, `None` for a repo the config does not name.
+    pub fn base_branch(&self) -> Option<&str> {
+        self.repo().map(|repo| repo.base_branch.as_str())
+    }
 }
 
 /// The default settings the conductor's tests start from; a test changes

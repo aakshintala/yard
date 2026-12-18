@@ -2,11 +2,14 @@
 //! that opens where the thing lives, outside code spans, code blocks and a link's own text and
 //! target. `#<n>` opens the thread holding post `<n>`; `PR #<n>`, `issue #<n>` and
 //! `<owner>/<repo>#<n>` open GitHub; `t-<n>` and `D-<t>-<n>` open the ticket's page; `#<slug>`
-//! and `@<role>` open a channel or Direct the app knows of, and are text otherwise.
+//! and `@<role>` open a channel or Direct the app knows of, and are text otherwise. [`drawn`]
+//! is the Markdown a post's text draws in, which the ticket page's text shares.
 
 use std::collections::HashSet;
 
 use rune::Tx;
+use rune_kit::Markdown;
+use rune_kit::markdown::MissingImage;
 
 use super::State;
 use super::channel::{self, Place};
@@ -81,6 +84,19 @@ impl Target<'_> {
         }
         url.strip_prefix(ROLE).map(Target::Role)
     }
+}
+
+/// Text written in Markdown, already [`link`]ed, as a post draws it: the same dialect, code
+/// highlight and links, a press on a link going to [`press`].
+pub fn drawn(shown: &str) -> Markdown {
+    Markdown::new(shown)
+        .scroll_wide(true)
+        .html_as_text(true)
+        .wrap_anywhere(true)
+        .missing_image(MissingImage::AltText)
+        .selectable(true)
+        .on_link_tx(press)
+        .link_pill(pill)
 }
 
 /// A role's link in a post draws as the pill the reply box shows for it (D-938-3), and stays a

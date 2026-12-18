@@ -117,6 +117,16 @@ impl Lanes for LiveLanes {
         Ok(live.github.workflow_runs(repo, workflow, branch)?)
     }
 
+    fn hand_verdicts(
+        &self,
+        store: &crate::store::Store,
+        settings: &crate::conductor::settings::Settings<'_>,
+        repo: &str,
+    ) -> Result<Vec<crate::conductor::HandVerdict>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        crate::conductor::hand_verdicts(store, &live.github, settings, repo)
+    }
+
     fn run_jobs(
         &self,
         repo: &str,

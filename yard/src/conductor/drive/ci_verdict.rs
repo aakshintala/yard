@@ -5,8 +5,9 @@
 //!
 //! Holds: `with_verdict` and `post_verdict`: for a repo with `ci_verdict`, the
 //! verdict on a PR's head decided on each read, laid over its checks, and
-//! posted as `yard/ci` under the claim; main's failing tests from its decided
-//! head; `verdict.masked` found.
+//! posted as `yard/ci` under the claim; `Decider`, which decides a head's
+//! verdict for a ticket's PR or one no ticket owns (`hand_verdict.rs`); main's
+//! failing tests from its decided head; `verdict.masked` found.
 //!
 //! Edit it for: Where the verdict's inputs are read and how the conductor reads
 //! it.
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use super::*;
 use crate::conductor::verdict::{self as ci, CI_CONTEXT, Failures, RunRead, TestId};
 use crate::config::{CiVerdict, CiVerdictGate};
-use crate::ports::github::{CommitRun, ForTicket, RunAttempt};
+use crate::ports::github::{CommitRun, RunAttempt};
 use crate::store::VERDICT_POSTED;
 
 /// main's decided head, its runs and the tests failing there.
@@ -31,7 +32,7 @@ const MAIN_DEPTH: usize = 30;
 /// so a later pass on the same head and runs reads no artifact again.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-pub(super) struct Posted {
+pub(crate) struct Posted {
     pub head: String,
     pub state: String,
     pub description: String,
@@ -56,6 +57,15 @@ pub(super) struct Posted {
     /// What each run on the head cost the runners, `[run, attempt,
     /// seconds]`: the sum of its jobs' durations (section 7, measure 2).
     pub runner_seconds: Vec<(i64, u32, u64)>,
+}
+
+/// What a head's verdict is decided with: the store, GitHub as the calls are
+/// made (for a ticket, or for none), the repo and its flake policy.
+pub(crate) struct Decider<'a> {
+    pub store: &'a Store,
+    pub github: &'a dyn GitHub,
+    pub repo: &'a str,
+    pub flake: FlakePolicy,
 }
 
 /// A verdict to post once the claim is held: `None` when the last one on the
@@ -84,7 +94,15 @@ impl Conductor<'_> {
         // The status GitHub shows is yardd's own, perhaps of an older read.
         snapshot.checks.retain(|check| check.name != CI_CONTEXT);
         let last = self.last_verdict(ticket.id, &snapshot.head)?;
-        let (decided, running) = self.decide(ticket, &gate, &snapshot.head, last.as_ref())?;
+        let github = self.github.for_ticket(ticket.id);
+        let decider = Decider {
+            store: self.store,
+            github: &github,
+            repo: &ticket.repo,
+            flake: self.settings().flake(),
+        };
+        let fixes = ticket.fixes_main.then_some(ticket.id);
+        let (decided, running) = decider.decide(fixes, &gate, &snapshot.head, last.as_ref())?;
         lay_over(&mut snapshot, &decided, running);
         let to_post = match &last {
             Some(last)
@@ -193,17 +211,22 @@ impl Conductor<'_> {
             .filter_map(|event| serde_json::from_value::<Posted>(event.payload.clone()).ok())
             .find(|posted| posted.head == head.0))
     }
+}
 
+impl Decider<'_> {
     /// The verdict on `head`, and whether a run on it is still going. A read
     /// that fails is no verdict, naming why: the verdict fails closed.
-    fn decide(
+    /// `fixes`: the ticket, marked `fixes_main`, whose PR this is; the tests
+    /// its fix targets are not forgiven.
+    pub(crate) fn decide(
         &self,
-        ticket: &Ticket,
+        fixes: Option<TicketId>,
         gate: &CiVerdictGate,
         head: &CommitSha,
         last: Option<&Posted>,
     ) -> Result<(Posted, bool), ConductorError> {
-        let github = self.github.for_ticket(ticket.id);
+        let github = self.github;
+        let repo = self.repo;
         let mut posted = Posted {
             head: head.0.clone(),
             ..Posted::default()
@@ -214,7 +237,7 @@ impl Conductor<'_> {
             posted.description = verdict.description(None);
             (posted, running)
         };
-        let runs = match github.commit_runs(&ticket.repo, &head.0) {
+        let runs = match github.commit_runs(repo, &head.0) {
             Ok(runs) => runs,
             Err(error) => {
                 return Ok(pending(posted, format!("the head's runs: {error}"), false));
@@ -235,7 +258,7 @@ impl Conductor<'_> {
                 last.failures.clone()
             }
             None => {
-                let read = read_runs(&github, &ticket.repo, &runs, gate).and_then(|reads| {
+                let read = read_runs(github, repo, &runs, gate).and_then(|reads| {
                     posted.runner_seconds = reads
                         .iter()
                         .zip(&runs)
@@ -254,13 +277,13 @@ impl Conductor<'_> {
             }
         };
         let tests_failed = !failures.tests.is_empty()
-            || (self.settings().flake() == FlakePolicy::Fail && !failures.flaky.is_empty());
+            || (self.flake == FlakePolicy::Fail && !failures.flaky.is_empty());
         let mut main = BTreeSet::new();
         // main's list is read for any failed head: a test failure needs it
         // to be forgiven, and a build or lint failure is measured against it
         // (section 7, measure 1).
         if (tests_failed || !failures.other.is_empty()) && gate.mode == CiVerdict::KnownFailing {
-            match self.main_list(ticket, gate, last) {
+            match self.main_list(gate, last) {
                 Ok((commit, runs, red, list)) => {
                     posted.main_red = Some(red);
                     posted.main_commit = Some(commit);
@@ -279,23 +302,17 @@ impl Conductor<'_> {
                 Err(_) => {}
             }
         }
-        let targets = match ticket.fixes_main {
-            true => self
+        let targets = match fixes {
+            Some(ticket) => self
                 .store
-                .main_fixes(&ticket.repo)?
+                .main_fixes(repo)?
                 .into_iter()
-                .find(|fix| fix.ticket == ticket.id)
+                .find(|fix| fix.ticket == ticket)
                 .map(|fix| fix.tests)
                 .unwrap_or_default(),
-            false => Vec::new(),
+            None => Vec::new(),
         };
-        let verdict = ci::judge(
-            &failures,
-            &main,
-            &targets,
-            gate.mode,
-            self.settings().flake(),
-        );
+        let verdict = ci::judge(&failures, &main, &targets, gate.mode, self.flake);
         posted.state = verdict.state().to_string();
         posted.description = verdict.description(posted.main_commit.as_deref());
         let (new, forgiven) = match &verdict {
@@ -313,19 +330,14 @@ impl Conductor<'_> {
     /// main's failing tests now: its newest decided head among the newest
     /// commits, the head whose push runs all finished (order.md section 4).
     /// The last verdict's list stands while main's decided head is the same.
-    fn main_list(
-        &self,
-        ticket: &Ticket,
-        gate: &CiVerdictGate,
-        last: Option<&Posted>,
-    ) -> Result<MainList, String> {
-        let github = self.github.for_ticket(ticket.id);
+    fn main_list(&self, gate: &CiVerdictGate, last: Option<&Posted>) -> Result<MainList, String> {
+        let (github, repo) = (self.github, self.repo);
         let commits = github
-            .base_commits(&ticket.repo, MAIN_DEPTH)
+            .base_commits(repo, MAIN_DEPTH)
             .map_err(|error| format!("main's commits: {error}"))?;
         for (index, commit) in commits.iter().enumerate() {
             let runs: Vec<CommitRun> = github
-                .commit_runs(&ticket.repo, &commit.0)
+                .commit_runs(repo, &commit.0)
                 .map_err(|error| format!("main's runs at {commit}: {error}"))?
                 .into_iter()
                 .filter(|run| run.event == "push")
@@ -358,10 +370,10 @@ impl Conductor<'_> {
                     last.main_failing.iter().cloned().collect(),
                 ));
             }
-            let reads = read_runs(&github, &ticket.repo, &runs, gate)?;
+            let reads = read_runs(github, repo, &runs, gate)?;
             let failing = ci::main_failing(&reads, &gate.test_jobs)?;
-            if let Err(error) = self.note_masked(&ticket.repo, &commits[index..], &failing) {
-                eprintln!("yardd: checking {}'s masked failures: {error}", ticket.repo);
+            if let Err(error) = self.note_masked(repo, &commits[index..], &failing) {
+                eprintln!("yardd: checking {repo}'s masked failures: {error}");
             }
             return Ok((commit.0.clone(), keys, red, failing));
         }
@@ -419,7 +431,7 @@ impl Conductor<'_> {
 
 /// Each run's jobs, with the artifact of every test job that ran.
 fn read_runs(
-    github: &ForTicket<'_>,
+    github: &dyn GitHub,
     repo: &str,
     runs: &[CommitRun],
     gate: &CiVerdictGate,
