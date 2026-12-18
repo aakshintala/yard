@@ -12,23 +12,32 @@
 //! SIGKILL and started again, up to the point where the restarted yardd has the
 //! job's state settled (t-980, D-980-2).
 //!
-//! The cases that need a pass are in-process, in `src/worker/tests/restarts.rs`,
-//! because a real pass needs GitHub, and this harness has none (a fake one is
-//! its own ticket). They are `src/worker/tests/restarts.rs` and the files
-//! under `src/worker/tests/restarts/`: the real worker code with real
-//! supervisors on a worker host with a fake repository and fake model,
-//! yardd's side in process and a fake GitHub. There: a build, question pass, check or fix
-//! when yardd, the worker or both die (`model_jobs.rs`); a job that ends
-//! `done`, `stopped` or `lost`, with or without files, while yardd or the
-//! worker is down (`ends.rs`); and a ticket between pass steps or a park
-//! being written when yardd dies (`mid_pass.rs`).
+//! The cases that need a pass run real processes too (t-988): `pass.rs`
+//! starts the fake GitHub server of `github.rs` (and `github/`) on a free
+//! port, writes throwaway App keys and a repo config pointing yardd at it,
+//! and a stand-in model ends each job with `yard job end`. One ticket runs
+//! from pick to merge; a question pass, check or fix held while yardd, the
+//! worker or both die, a ticket between pass steps and a park being written
+//! when yardd dies (`passes.rs`); and a build that ends `done`, `stopped` or
+//! `lost`, with or without files, while yardd or the worker is down
+//! (`pass_ends.rs`). Each must merge or park with its reason, with no job
+//! left running, lost without a rerun, or run twice. The in-process restart
+//! cases left in `src/worker/tests/restarts.rs` test what needs no pass.
 //!
 //! Edit it for: a case for a state a restart must survive.
 
+#[path = "restarts/github.rs"]
+mod github;
 #[path = "restarts/harness.rs"]
 mod harness;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "restarts/pass.rs"]
+mod pass;
+#[path = "restarts/pass_ends.rs"]
+mod pass_ends;
+#[path = "restarts/passes.rs"]
+mod passes;
 #[path = "restarts/worker.rs"]
 mod worker;
 #[path = "restarts/worker_cases.rs"]
