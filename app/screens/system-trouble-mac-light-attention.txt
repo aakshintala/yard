@@ -98,7 +98,7 @@ system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
 - "Parked 0" 1008 753 55 20 bg=#e0e0e0 ink=#202020
 - "Waiting 0" 1090 753 58 20 bg=#e0e0e0 ink=#202020
 - "t-49" 332 791 44 12 bg=#e0e0e0 ink=#e0e0e0
-- "Console 46: System: the page" 386 787 650 20 bg=#e0e0e0 ink=#808080
+- "Console 46: System: the page" 386 787 650 20 bg=#e0e0e0 ink=#202020
 - "in review" 1046 791 46 12 bg=#e0e0e0 ink=#e0e0e0
 - "box" 1102 791 19 12 bg=#e0e0e0 ink=#e0e0e0
 - "0 min" 1131 791 29 12 bg=#e0e0e0 ink=#e0e0e0

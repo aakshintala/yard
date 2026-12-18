@@ -42,30 +42,30 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-session "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-back "" 316 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Session 12" 368 42 816 21 bg=#e0e0e0 ink=#202020
-session-events "" 390 76 720 724 bg=#e0e0e0 ink=#202020
-session-facts "" 406 76 688 24 bg=#e0e0e0 ink=#202020
-session-ticket "t-49" 406 80 27 20 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
-- "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 1 secret removed" 439 80 655 20 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:20" 406 112 66 20 bg=#e0e0e0 ink=#808080
-- "Told" 480 112 27 20 bg=#e0e0e0 ink=#202020
-- "# Build t-49\n\nMake the change the ticket asks for, with tests." 406 136 688 60 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 406 208 66 20 bg=#e0e0e0 ink=#808080
-- "Said" 480 208 27 20 bg=#e0e0e0 ink=#202020
-- "I will read the parser first, then add the narrow fix." 406 232 688 20 bg=#e0e0e0 ink=#202020
-- "10 Dec 15:20" 406 264 66 20 bg=#e0e0e0 ink=#808080
-- "Bash" 480 264 31 20 bg=#e0e0e0 ink=#202020
-- "failed" 519 264 34 20 bg=#e0e0e0 ink=#a04040
-- "{\"command\":\"cargo test parser\"}" 406 288 688 18 bg=#e0e0e0 ink=#202020
-- "running 3 tests\ntest parser::empty ... FAILED" 406 310 688 36 bg=#e0e0e0 ink=#606060
-- "412 bytes left out" 406 350 688 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:23" 406 374 66 20 bg=#e0e0e0 ink=#808080
-- "Context compacted" 480 374 122 20 bg=#e0e0e0 ink=#202020
-- "180000 tokens before, 42000 after" 406 398 688 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:25" 406 422 66 12 bg=#e0e0e0 ink=#808080
-- "Tokens: 1200 input · 800 output · 95000 cache read · 3000 cache write" 480 422 614 12 bg=#e0e0e0 ink=#606060
-- "10 Dec 15:29" 406 446 66 20 bg=#e0e0e0 ink=#808080
-- "Ended" 480 446 39 20 bg=#e0e0e0 ink=#202020
-- "DONE" 527 446 37 20 bg=#e0e0e0 ink=#606060
+session "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Session 12" 368 50 808 21 bg=#e0e0e0 ink=#202020
+session-events "" 386 84 720 708 bg=#e0e0e0 ink=#202020
+session-facts "" 402 84 688 24 bg=#e0e0e0 ink=#202020
+session-ticket "t-49" 402 88 27 20 bg=#e0e0e0 ink=#202020 label="Ticket t-49"
+- "build · claude-opus-5-5 on claude · started 10 Dec 15:20 · ended 10 Dec 15:29 · 1 secret removed" 435 88 655 20 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:20" 402 120 66 20 bg=#e0e0e0 ink=#808080
+- "Told" 476 120 27 20 bg=#e0e0e0 ink=#202020
+- "# Build t-49\n\nMake the change the ticket asks for, with tests." 402 144 688 60 bg=#e0e0e0 ink=#202020
+- "10 Dec 15:20" 402 216 66 20 bg=#e0e0e0 ink=#808080
+- "Said" 476 216 27 20 bg=#e0e0e0 ink=#202020
+- "I will read the parser first, then add the narrow fix." 402 240 688 20 bg=#e0e0e0 ink=#202020
+- "10 Dec 15:20" 402 272 66 20 bg=#e0e0e0 ink=#808080
+- "Bash" 476 272 31 20 bg=#e0e0e0 ink=#202020
+- "failed" 515 272 34 20 bg=#e0e0e0 ink=#a04040
+- "{\"command\":\"cargo test parser\"}" 402 296 688 18 bg=#e0e0e0 ink=#202020
+- "running 3 tests\ntest parser::empty ... FAILED" 402 318 688 36 bg=#e0e0e0 ink=#606060
+- "412 bytes left out" 402 358 688 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:23" 402 382 66 20 bg=#e0e0e0 ink=#808080
+- "Context compacted" 476 382 122 20 bg=#e0e0e0 ink=#202020
+- "180000 tokens before, 42000 after" 402 406 688 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:25" 402 430 66 12 bg=#e0e0e0 ink=#808080
+- "Tokens: 1200 input · 800 output · 95000 cache read · 3000 cache write" 476 430 614 12 bg=#e0e0e0 ink=#606060
+- "10 Dec 15:29" 402 454 66 20 bg=#e0e0e0 ink=#808080
+- "Ended" 476 454 39 20 bg=#e0e0e0 ink=#202020
+- "DONE" 523 454 37 20 bg=#e0e0e0 ink=#606060
