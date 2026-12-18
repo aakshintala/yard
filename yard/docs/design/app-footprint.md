@@ -1,6 +1,6 @@
 # The Mac app's memory, CPU and energy
 
-Status: first measurement, 2026-12-13. The memory and idle-CPU budget it sets is in `app.md`, Budget. Items marked UNVERIFIED are claims nobody has checked; OPEN marks a measurement not yet taken.
+Status: first measurement, 2026-12-13; step 4 on the owner's Mac, 2026-12-18. The memory and idle-CPU budget it sets is in `app.md`, Budget. Items marked UNVERIFIED are claims nobody has checked; OPEN marks a measurement not yet taken.
 
 ## How to measure
 
@@ -132,9 +132,28 @@ The surfaces are Rune's. Rune makes the window's `CAMetalLayer` and sets its `ma
 
 Rune has an option, `App::release_gpu_when_closed`, that drops the surface, the renderer and the GPU device when the window closes or hides. A trial build with it set reached 25 MB hidden, with no IOSurface. It is not taken. It does nothing on a minimise, it rebuilds the window and the device on every reopen, and no person has checked whether that return flickers. The fix that meets the target for both states is Rune's (below).
 
+## Step 4 on the owner's Mac
+
+Taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1684), with the installed app, build 1033 (main at `a091fe22e`), signed in to its console. Window 3600 × 2260 pixels, maximised, scale 2. Each state ran as a scratch copy (`--data-dir` seeded with `prefs.json` and `pictures/`) beside the owner's copy. Footprint read every 15 seconds for 1 minute, starting 60 seconds after the `measuring` line; CPU and power are the means of 30 `top` samples of 2 seconds.
+
+| State | Footprint | IOSurface | `MALLOC_SMALL` | `heap` footprint / peak | CPU, power |
+|---|---|---|---|---|---|
+| Hidden, a window hide (`--measure-state hidden`) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 202.2 MB | 0.16%, 0.16 |
+| Minimised (`--measure-state minimised`) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 234.8 MB | 0.08%, 0.08 |
+| Scrolling (`--measure-state scrolling`) | 262 MB, flat over the minute; 156 MB when `heap` ran about a minute later | 95 MB in 4 regions | 42 MB | 156.1 MB / 293.3 MB | 0.60%, 0.60 |
+
+Against `app.md`, Budget:
+
+- Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739. Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one. t-1011 finds and fixes the cause. CPU, 0.16%, is within 0.5%.
+- Minimised is within its lines: 98 MB against 120 MB, CPU 0.08% against 0.5%. It matches t-739 (99 MB).
+- The 40 MB target for both states (Causes and targets, t-924): not yet met.
+- Scrolling is recorded only; `app.md` has no line for it yet. CPU stayed near idle across the `top` minute, so the copy scrolled once and then sat still: these are the footprint after a scroll, not during a sustained one. UNVERIFIED: what the 106 MB dropped between the series and the `heap` run was.
+
+`vmmap --summary` lists regions by type only, so the drawables show as IOSurface there, not by their `CAMetalLayer Display Drawable` name.
+
 ## Not yet measured
 
-- OPEN: scrolling: footprint, CPU and energy; t-826 records it on the Mac. A window hide and a minimise are measured (Hidden and minimised, above). Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
+- OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: sizes by owner after use. At launch every part is measured (t-753); after 3 h only the totals are. Which callers own the 128 KB+ heap nodes, and how many image pages the GPU holds, needs the same launch-time trace and malloc history taken after channels with pictures are opened.
 - OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
 
