@@ -43,7 +43,8 @@ side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 back "" 316 40 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "t-38" 368 52 708 21 bg=#e0e0e0 ink=#202020
+- "t-38" 368 52 35 21 bg=#e0e0e0 ink=#202020
+- "Ready list skips tickets whose claim lease expired" 411 56 258 12 bg=#e0e0e0 ink=#808080
 - "Ready list skips tickets whose claim lease expired" 324 89 504 42 bg=#e0e0e0 ink=#202020
 ticket-block "" 324 143 504 126 bg=#e0e0e0 ink=#202020
 - "●" 336 155 12 48 bg=#e0e0e0 ink=#806000 label="Parked"

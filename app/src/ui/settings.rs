@@ -47,12 +47,16 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
 }
 
 /// [`head`] for a pane drawn as a card or not, by `device`.
-fn head_in(title: &str, back: bool, k: &Kit, device: &Device) -> El {
+fn head_in(title: &str, quiet: &str, back: bool, k: &Kit, device: &Device) -> El {
     let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(super::icons::back(k));
     }
-    bar.child(super::card::title(title, device, k).grow(1.0).min_w(0.0).fit(k))
+    let title = super::card::title(title, device, k).min_w(0.0).fit(k);
+    if super::card::on(device) {
+        return bar.child(super::card::words(title, super::card::quiet(quiet, device, k)));
+    }
+    bar.child(title.grow(1.0))
 }
 
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
@@ -480,7 +484,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
         .key("settings")
         .w_full()
         .h_full()
-        .child(head_in("Settings", back, k, device))
+        .child(head_in("Settings", "This device and the console", back, k, device))
         .children(super::card::on(device).then(|| super::card::rule(device, k)))
         .child(super::card::follow(
             col()

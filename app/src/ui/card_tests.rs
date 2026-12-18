@@ -8,7 +8,7 @@ use rune::Runtime;
 use crate::fixtures::Fake;
 use crate::fixtures::system::SYSTEM;
 use crate::ui::{Screen, State, card::HEAD};
-use crate::ui_tests::{PHONE, WIDE, compare, has, home_ready, rect, until};
+use crate::ui_tests::{PHONE, WIDE, compare, has, home_ready, read, rect, until};
 
 /// A pane under test: the screen open, its card's key and its header line's.
 struct Pane {
@@ -67,6 +67,23 @@ fn tickets(size: (f32, f32)) -> Pane {
     }
 }
 
+/// Tickets with a ticket opened from its list, read: a second card beside the list.
+fn ticket(size: (f32, f32)) -> Pane {
+    let mut pane = tickets(size);
+    pane.rt.click("tickets-row-t-55");
+    until(&mut pane.rt, |st| {
+        matches!(st.top(), Screen::Ticket(t)
+            if t.id == "t-55" && !matches!(t.read, crate::ui::ticket::Read::Loading))
+    });
+    frames(&mut pane.rt, 60);
+    Pane {
+        name: "ticket",
+        card: "side-card",
+        rule: "side-rule",
+        ..pane
+    }
+}
+
 fn system(size: (f32, f32)) -> Pane {
     let (_, rt) = crate::ui::system_tests::system(SYSTEM, size);
     Pane {
@@ -103,9 +120,17 @@ fn panes(size: (f32, f32)) -> Vec<Pane> {
     ]
 }
 
-/// Every pane, opened at 1200 by 800 and then drawn in a window of `size`.
+/// Every pane that is a card from 900 points: [`panes`] and a ticket beside the Tickets list.
+/// (Under 900 a ticket is a page, drawn as `pane-899-tickets` and not as a pane of its own.)
+fn cards(size: (f32, f32)) -> Vec<Pane> {
+    let mut all = panes(size);
+    all.push(ticket(size));
+    all
+}
+
+/// Every card, opened at 1200 by 800 and then drawn in a window of `size`.
 fn panes_resized(size: (f32, f32)) -> Vec<Pane> {
-    let mut all = panes(WIDE);
+    let mut all = cards(WIDE);
     for pane in &mut all {
         pane.rt.set_viewport(size, 2.0);
         frames(&mut pane.rt, 30);
@@ -227,7 +252,7 @@ fn is_a_card(pane: &mut Pane, dark: bool) {
 /// border, corners of 14 and a header 52 tall holding the title at 17, in light and dark.
 #[test]
 fn each_content_pane_is_a_card_with_its_header_light_and_dark() {
-    for mut pane in panes(WIDE) {
+    for mut pane in cards(WIDE) {
         for dark in [false, true] {
             pane.rt.set_system_dark(dark);
             frames(&mut pane.rt, 3);
@@ -295,6 +320,101 @@ fn the_threads_header_holds_the_place_and_its_controls_at_the_right() {
     );
 }
 
+/// The texts drawn at less than 17 whose top lies in the header of `pane`'s card.
+fn quiet_in_header(pane: &Pane) -> Vec<String> {
+    let card = info(&pane.rt, pane.card);
+    let rule = info(&pane.rt, pane.rule);
+    pane.rt
+        .elements()
+        .into_iter()
+        .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
+        .filter(|e| {
+            e.text_style
+                .as_ref()
+                .is_some_and(|s| s.size < 17.0 && s.size > 10.0)
+        })
+        .filter(|e| e.rect[0] >= card.rect[0] && e.rect[0] < card.rect[0] + card.rect[2])
+        .filter_map(|e| e.text)
+        .collect()
+}
+
+/// console-api.md, "A card": each header holds the title at 17 and one quiet line after it,
+/// the line quieter than the title and in the header, at the title's right.
+#[test]
+fn each_header_holds_its_title_and_one_quiet_line_after_it() {
+    for pane in cards(WIDE) {
+        let card = info(&pane.rt, pane.card);
+        let rule = info(&pane.rt, pane.rule);
+        let titles: Vec<_> = pane
+            .rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
+            .filter(|e| e.text_style.as_ref().is_some_and(|s| s.size == 17.0))
+            .collect();
+        assert!(!titles.is_empty(), "{}: a title at 17", pane.name);
+        if pane.name == "system" {
+            continue; // System keeps its own head, with no line.
+        }
+        let quiet: Vec<_> = pane
+            .rt
+            .elements()
+            .into_iter()
+            .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
+            .filter(|e| {
+                e.text_style
+                    .as_ref()
+                    .is_some_and(|s| s.size < 17.0 && s.size >= 11.0)
+                    && e.text.as_ref().is_some_and(|t| t.chars().count() > 3)
+                    && e.rect[0] >= titles[0].rect[0] + titles[0].rect[2] - 0.5
+                    && e.rect[0] > titles[0].rect[0]
+            })
+            .collect();
+        assert!(
+            !quiet.is_empty(),
+            "{}: no quiet line after the title in {:?}",
+            pane.name,
+            quiet_in_header(&pane)
+        );
+    }
+}
+
+/// A ticket's quiet line is its title; Tickets' and Settings' are their own words.
+#[test]
+fn the_ticket_tickets_and_settings_headers_say_what_they_hold() {
+    let mut pane = ticket(WIDE);
+    let words = quiet_in_header(&pane);
+    let title = read(&mut pane.rt, |st| match st.top() {
+        Screen::Ticket(t) => match &t.read {
+            crate::ui::ticket::Read::Ready(d) => d.title.clone(),
+            _ => panic!("the ticket is not read"),
+        },
+        _ => panic!("no ticket on top"),
+    });
+    assert!(
+        words
+            .iter()
+            .any(|w| title.starts_with(w.trim_end_matches('…'))),
+        "the ticket's header holds its title {title:?}: {words:?}"
+    );
+    let pane = tickets(WIDE);
+    assert!(
+        quiet_in_header(&pane)
+            .iter()
+            .any(|w| w.ends_with(" tickets")),
+        "Tickets' line: {:?}",
+        quiet_in_header(&pane)
+    );
+    let pane = settings(WIDE);
+    assert!(
+        quiet_in_header(&pane)
+            .iter()
+            .any(|w| w == "This device and the console"),
+        "Settings' line: {:?}",
+        quiet_in_header(&pane)
+    );
+}
+
 fn opacity(rt: &Runtime<State>, key: &str) -> f32 {
     info(rt, key).opacity
 }
@@ -358,6 +478,101 @@ fn the_second_card_is_560_wide_at_first_and_no_narrower_than_460() {
     pane.rt.pointer_up(x + 600.0, y);
     frames(&mut pane.rt, 60);
     assert_eq!(rect(&pane.rt, "side-card")[2], 460.0);
+}
+
+/// Tickets beside a ticket: the ticket's card is 560 wide at first.
+#[test]
+fn a_ticket_is_a_second_card_560_wide_at_first() {
+    let pane = ticket(WIDE);
+    let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
+    assert_eq!(side[2], 560.0, "{side:?}");
+    assert!(
+        main[0] + main[2] <= side[0] + 0.5,
+        "the list's card ends before the ticket's: {main:?} {side:?}"
+    );
+    assert!(main[2] >= 320.0, "the list keeps its 320: {main:?}");
+}
+
+/// The ticket's card is at least 460 wide beside the list, which keeps 320: the narrowest
+/// window that holds both (left 300 + 320 + 460 + 16 of gaps) draws exactly that.
+#[test]
+fn a_ticket_card_is_no_narrower_than_460_and_the_list_no_narrower_than_320() {
+    let pane = ticket((1096.0, 800.0));
+    let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
+    assert_eq!(side[2], 460.0, "{side:?}");
+    assert!(main[2] >= 320.0, "the list: {main:?}");
+    assert!(main[0] + main[2] <= side[0] + 0.5, "{main:?} {side:?}");
+    // Every width up to there, from 900: never a second card under 460 beside a list under 320.
+    for width in [900.0, 1000.0, 1095.0, 1096.0, 1150.0, 1400.0] {
+        let pane = ticket((width, 800.0));
+        let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
+        assert!(side[2] >= 460.0, "{width}: the ticket's card {side:?}");
+        if main[0] + main[2] <= side[0] + 0.5 {
+            assert!(
+                main[2] >= 320.0,
+                "{width}: the list {main:?} beside the card {side:?}"
+            );
+        } else {
+            assert_eq!(main[0], side[0], "{width}: one card over the other");
+        }
+    }
+}
+
+/// A ticket that cannot sit beside the list covers it as one card, as a thread covers its
+/// channel, and the card is a card like any other.
+#[test]
+fn between_900_and_the_beside_width_a_ticket_card_covers_the_list() {
+    let mut pane = ticket((1000.0, 800.0));
+    let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
+    assert_eq!(main, side, "one card over the other");
+    assert!(has(&pane.rt, "home"), "the left column stays");
+    is_a_card(&mut pane, false);
+}
+
+/// A ticket's page with its facts in a rail beside the text: the rail scrolls apart from the
+/// text, and the header's line follows both.
+#[test]
+fn the_facts_rail_scrolling_shows_the_headers_line() {
+    let mut pane = ticket((1400.0, 800.0));
+    pane.rt.click("ticket-page");
+    pane.rt.set_viewport((1400.0, 200.0), 2.0);
+    frames(&mut pane.rt, 60);
+    let pane = &mut Pane {
+        card: "main-card",
+        rule: "main-rule",
+        ..pane
+    };
+    assert!(
+        has(&pane.rt, "ticket-rail"),
+        "the page is wide enough for its rail"
+    );
+    let wheel = |pane: &mut Pane, key: &str, dy: f32| {
+        let [x, y, w, h] = info(&pane.rt, key).rect;
+        pane.rt.wheel(x + w / 2.0, y + h / 2.0, dy);
+        frames(&mut pane.rt, 20);
+    };
+    wheel(pane, "ticket-rail", 5000.0);
+    assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
+    wheel(pane, "ticket-rail", -60.0);
+    assert_eq!(
+        opacity(&pane.rt, pane.rule),
+        1.0,
+        "the line while the rail is scrolled"
+    );
+    // The text scrolled and back to its top does not hide the line while the rail is down.
+    wheel(pane, "ticket-main", -60.0);
+    wheel(pane, "ticket-main", 5000.0);
+    assert_eq!(
+        opacity(&pane.rt, pane.rule),
+        1.0,
+        "the rail is still scrolled"
+    );
+    wheel(pane, "ticket-rail", 5000.0);
+    assert_eq!(
+        opacity(&pane.rt, pane.rule),
+        0.0,
+        "no line with both at the top"
+    );
 }
 
 /// From 900 points a thread that cannot sit beside its channel (left 300 + 320 + 460 + the

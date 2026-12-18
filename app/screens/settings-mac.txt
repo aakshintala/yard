@@ -43,7 +43,8 @@ side-settings "" 0 684 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 692 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 800 692 bg=#e0e0e0 ink=#202020
 settings "" 300 36 792 676 bg=#e0e0e0 ink=#202020
-- "Settings" 316 52 760 21 bg=#e0e0e0 ink=#202020
+- "Settings" 316 52 67 21 bg=#e0e0e0 ink=#202020
+- "This device and the console" 391 56 146 12 bg=#e0e0e0 ink=#808080
 settings-list "" 300 89 792 582 bg=#e0e0e0 ink=#202020
 - "This device and your others" 300 89 792 32 bg=#e0e0e0 ink=#808080
 - "laptop" 316 131 664 20 bg=#e0e0e0 ink=#202020

@@ -368,7 +368,17 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
     } else {
         text(t.id.clone()).font(k.ty.small).color(k.c.text_muted)
     };
-    bar = bar.child(id.grow(1.0).min_w(0.0).key("ticket-id"));
+    let id = id.min_w(0.0).key("ticket-id");
+    if super::card::on(device) {
+        // The ticket's own title is the quiet line after its id.
+        let quiet = match &t.read {
+            Read::Ready(d) => super::card::quiet(d.title.clone(), device, k),
+            _ => None,
+        };
+        bar = bar.child(super::card::words(id, quiet));
+    } else {
+        bar = bar.child(id.grow(1.0));
+    }
     if t.card && !back {
         let at = t.at;
         bar = bar
@@ -421,6 +431,7 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
             .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
             .scroll(ScrollSpec::default())
             .children(facts(t, d, false, k));
+        let rail = super::card::follow_beside(rail, device);
         let scroller = super::card::follow(
             col()
                 .key("ticket-main")

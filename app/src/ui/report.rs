@@ -5,7 +5,7 @@
 mod standing;
 mod week;
 
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, ScrollSpec, col};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::settings::note;
@@ -121,7 +121,7 @@ pub fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
         Kind::Week(_) => "The week".to_owned(),
         Kind::Standing(s) => s.title().to_owned(),
     };
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -131,27 +131,34 @@ pub fn view(r: &Report, k: &Kit, back: bool, device: &Device) -> El {
                 .key("back"),
         );
     }
-    bar = bar.child(
-        text(title)
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .grow(1.0)
-            .min_w(0.0)
-            .fit(k),
-    );
+    let quiet = match &r.kind {
+        Kind::Week(_) => "Weekly report".to_owned(),
+        Kind::Standing(s) => format!("Standing report, {}", s.repo),
+    };
+    bar = bar.child(super::card::words(
+        super::card::title(title, device, k).fit(k),
+        super::card::quiet(quiet, device, k),
+    ));
     let body = match &r.kind {
         Kind::Week(w) => week::view(w, k, device),
         Kind::Standing(s) => standing::view(s, k, device),
     };
-    col().key("report").w_full().h_full().child(bar).child(
-        col()
-            .key("report-body")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(col().w_full().max_w(MOST).pb(16.0).child(body)),
-    )
+    col()
+        .key("report")
+        .w_full()
+        .h_full()
+        .child(bar)
+        .children(super::card::on(device).then(|| super::card::rule(device, k)))
+        .child(super::card::follow(
+            col()
+                .key("report-body")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(col().w_full().max_w(MOST).pb(16.0).child(body)),
+            device,
+        ))
 }
 
 /// What a read that failed leaves.

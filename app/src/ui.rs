@@ -468,16 +468,18 @@ fn rail_covers(st: &State) -> bool {
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
 const CARD: f32 = 560.0;
-/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`:
-/// from 900 points the card is always beside the list, so in a window too narrow for 560 it
-/// takes what the list leaves (app.md, Tickets in the app).
+/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`
+/// (console-api.md, "Two cards"). In a window too narrow for both, with the cards' two gaps
+/// taken, the card covers the list as a thread covers its channel (app.md, Tickets in the app).
 const LIST_MIN: f32 = 320.0;
-const CARD_MIN: f32 = 240.0;
+const CARD_MIN: f32 = 460.0;
 
 /// The second card's width when the left column leaves `room` points for the list's card, the
-/// second card and the room around both (`CARD_GAP` twice).
+/// second card and the room around both (`CARD_GAP` twice); 0 when the card does not fit
+/// beside the list at `CARD_MIN` and covers it instead.
 fn card_width(room: f32) -> f32 {
-    CARD.min(room - LIST_MIN - 2.0 * CARD_GAP).max(CARD_MIN)
+    let w = CARD.min(room - LIST_MIN - 2.0 * CARD_GAP);
+    if w >= CARD_MIN { w } else { 0.0 }
 }
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.
@@ -1006,7 +1008,14 @@ fn wide(
         let is_card = ticket_card(t);
         let inner = if is_card {
             let own = Device {
-                pane: [side_card, device.pane[1]],
+                pane: [
+                    if side_card > 0.0 {
+                        side_card
+                    } else {
+                        drawn_width
+                    },
+                    device.pane[1],
+                ],
                 ..side_device
             };
             draw(t, k, false, &own)

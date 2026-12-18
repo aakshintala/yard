@@ -5,10 +5,14 @@
 //! on the iPhone) the same parts give the header the screen always had, 48 tall and its line
 //! always drawn.
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+
 use rune::{El, Live, ScrollPos, TextStyle, el, text};
 use rune_kit::Kit;
 
 use super::Device;
+use super::Fit as _;
 
 /// The header row's height in a card.
 pub const HEAD: f32 = 52.0;
@@ -22,6 +26,9 @@ pub struct Card {
     /// The line's key: the two cards beside each other need two.
     pub key: &'static str,
     pub line: Live<f32>,
+    /// Which of the pane's scrolling areas are scrolled, one bit each ([`follow`] and
+    /// [`follow_beside`]): the line shows while any is.
+    scrolled: Arc<AtomicU8>,
 }
 
 impl Card {
@@ -29,6 +36,7 @@ impl Card {
         Card {
             key,
             line: Live::new(0.0),
+            scrolled: Arc::default(),
         }
     }
 }
@@ -71,14 +79,54 @@ pub fn rule(device: &Device, k: &Kit) -> El {
     }
 }
 
+/// The pane's quiet line after its title: in a card only; with none the screen has no such line.
+pub fn quiet(words: impl Into<String>, device: &Device, k: &Kit) -> Option<El> {
+    on(device).then(|| {
+        text(words.into())
+            .font(k.ty.small)
+            .color(k.c.text_faint)
+            .fit(k)
+    })
+}
+
+/// The title and, after it on the same line, the quiet line, taking the room the controls leave.
+pub fn words(title: El, quiet: Option<El>) -> El {
+    // No line (not a card, or nothing to say yet): the title alone takes the room, as before.
+    let Some(quiet) = quiet else {
+        return title.grow(1.0).min_w(0.0);
+    };
+    rune::row()
+        .grow(1.0)
+        .min_w(0.0)
+        .gap(8.0)
+        .center_y()
+        .child(title)
+        .child(quiet)
+}
+
 /// `scroll`, a pane's scrolling content, shows the line under the header while it is scrolled.
 /// It adds to the observers the pane already has.
 pub fn follow(scroll: El, device: &Device) -> El {
+    track(scroll, device, 1)
+}
+
+/// [`follow`] for a second area that scrolls beside the first, as a ticket's facts do.
+pub fn follow_beside(scroll: El, device: &Device) -> El {
+    track(scroll, device, 2)
+}
+
+fn track(scroll: El, device: &Device, bit: u8) -> El {
     match &device.card {
         Some(card) => {
             let line = card.line.clone();
+            let held = card.scrolled.clone();
             scroll.chain_scroll_offset(move |at: ScrollPos| {
-                line.set(if at.offset[1] > 0.0 { 1.0 } else { 0.0 });
+                let now = if at.offset[1] > 0.0 {
+                    held.fetch_or(bit, Ordering::Relaxed) | bit
+                } else {
+                    held.fetch_and(!bit, Ordering::Relaxed) & !bit
+                };
+                line.set(if now != 0 { 1.0 } else { 0.0 });
             })
         }
         None => scroll,
