@@ -18,6 +18,7 @@ pub mod reactions;
 pub mod reports;
 pub mod roles;
 pub mod search;
+pub mod sessions;
 pub mod settings;
 pub mod signed;
 pub mod system;

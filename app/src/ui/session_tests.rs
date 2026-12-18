@@ -1,0 +1,234 @@
+use std::sync::Arc;
+
+use rune::{Key, Runtime};
+
+use serde_json::json;
+
+use super::*;
+use crate::fixtures::Fake;
+use crate::ui::search::{QUIET, settled as search_settled};
+use crate::ui_tests::{KEPT, PHONE, WIDE, compare, has, home_settled, kept, press, read, runtime, texts, until};
+
+fn home(fake: &Arc<Fake>, size: (f32, f32), token: bool) -> Runtime<State> {
+    if token {
+        fake.set_token(KEPT, Some("tok".into()));
+    }
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+fn page(st: &State) -> Option<&Session> {
+    match st.top() {
+        Screen::Session(s) => Some(s),
+        _ => None,
+    }
+}
+
+fn settled(st: &State) -> bool {
+    page(st).is_some_and(|s| !matches!(s.read, Read::Loading))
+}
+
+/// Home with run `run`'s page opened over it and read.
+fn opened(fake: &Arc<Fake>, size: (f32, f32), run: i64, token: bool) -> Runtime<State> {
+    let mut rt = home(fake, size, token);
+    rt.update(move |st, _| open(st, run, None));
+    until(&mut rt, settled);
+    rt
+}
+
+fn shows(rt: &Runtime<State>, words: &str) -> bool {
+    texts(rt).iter().any(|t| t == words)
+}
+
+fn numbers(rt: &mut Runtime<State>) -> Vec<i64> {
+    read(rt, |st| match page(st).map(|s| &s.read) {
+        Some(Read::Ready(log)) => log.events.iter().map(|e| e.n).collect(),
+        _ => Vec::new(),
+    })
+}
+
+fn asked(fake: &Fake, tail: &str) -> usize {
+    fake.asked().iter().filter(|u| u.ends_with(tail)).count()
+}
+
+/// Reads the page again as the schedule does, and waits until `done` holds.
+fn ticked(rt: &mut Runtime<State>, done: impl Fn(&Session) -> bool) {
+    rt.update(|st, _| {
+        tick(st);
+    });
+    until(rt, |st| page(st).is_some_and(&done));
+}
+
+fn last(s: &Session) -> i64 {
+    match &s.read {
+        Read::Ready(log) => log.events.last().map_or(-1, |e| e.n),
+        _ => -1,
+    }
+}
+
+#[test]
+fn an_ended_run_draws_on_the_phone() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 12, true);
+    for words in ["Session 12", "t-49", "claude-opus-5-5 on claude", "1 secret removed", "Context compacted"] {
+        assert!(texts(&rt).iter().any(|t| t.contains(words)), "{words}: {:?}", texts(&rt));
+    }
+    assert!(has(&rt, "session-ticket"));
+    assert_eq!(numbers(&mut rt), [0, 1, 2, 3, 4, 5]);
+    compare(&mut rt, "session-390");
+}
+
+#[test]
+fn an_ended_run_draws_wide() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, WIDE, 12, true);
+    compare(&mut rt, "session-1200");
+}
+
+#[test]
+fn a_role_run_names_its_role_in_place_of_a_ticket() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, PHONE, 9, true);
+    assert!(!has(&rt, "session-ticket"));
+    assert!(texts(&rt).iter().any(|t| t == "Surveyor"), "{:?}", texts(&rt));
+}
+
+#[test]
+fn the_ticket_link_opens_the_ticket() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 12, true);
+    rt.click("session-ticket");
+    rt.frame(1.0 / 60.0);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-49")));
+}
+
+#[test]
+fn with_no_token_the_page_offers_sign_in() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, PHONE, 12, false);
+    assert!(shows(&rt, "Sign in to read this session"), "{:?}", texts(&rt));
+    assert!(has(&rt, "session-sign-in"));
+    assert!(!shows(&rt, "Could not reach yardd"));
+}
+
+#[test]
+fn a_run_yardd_does_not_hold_says_so() {
+    let fake = Arc::new(Fake::console());
+    let rt = opened(&fake, PHONE, 77, true);
+    assert!(shows(&rt, "No session 77"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "session-sign-in"));
+}
+
+#[test]
+fn a_running_run_reads_the_events_after_its_last_and_appends_them() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = opened(&fake, PHONE, 14, true);
+    assert_eq!(numbers(&mut rt), [0, 1, 2]);
+    assert!(texts(&rt).iter().any(|t| t.ends_with("· running")), "{:?}", texts(&rt));
+
+    let run = serde_json::from_str::<Value>(crate::fixtures::sessions::RUNS[2].1).unwrap()["run"].clone();
+    let more = |ended: Option<i64>| {
+        let mut run = run.clone();
+        run["ended_at"] = ended.map_or(Value::Null, Value::from);
+        let event = json!({"run": 14, "n": 3, "at": 1765380630000_i64, "kind": "said", "text": "One more look.", "meta": {}});
+        json!({"run": run, "events": [event]}).to_string()
+    };
+    fake.serve("/api/sessions/14/events?after=2", more(None));
+    ticked(&mut rt, |s| last(s) == 3);
+    assert_eq!(asked(&fake, "/api/sessions/14/events?after=2"), 1);
+    assert_eq!(numbers(&mut rt), [0, 1, 2, 3]);
+    assert!(shows(&rt, "One more look."));
+
+    // A read that fails keeps the events and says so above them; the next good one clears it.
+    fake.fall_silent();
+    ticked(&mut rt, |s| s.notice.is_some());
+    assert!(has(&rt, "session-notice"));
+    assert_eq!(numbers(&mut rt), [0, 1, 2, 3]);
+    fake.come_back();
+    fake.serve("/api/sessions/14/events?after=3", more(Some(1765380700000)));
+    ticked(&mut rt, |s| s.notice.is_none());
+    assert!(!has(&rt, "session-notice"));
+    assert_eq!(numbers(&mut rt), [0, 1, 2, 3], "an event already held is not added twice");
+    assert!(!texts(&rt).iter().any(|t| t.ends_with("· running")), "{:?}", texts(&rt));
+
+    // Ended: nothing more is asked.
+    let before = fake.asked().len();
+    rt.update(|st, _| {
+        assert!(!tick(st));
+    });
+    rt.frame(1.0 / 60.0);
+    assert_eq!(fake.asked().len(), before);
+}
+
+fn searched(fake: &Arc<Fake>, size: (f32, f32), token: bool, kind: Option<&str>, words: &str) -> Runtime<State> {
+    let mut rt = home(fake, size, token);
+    let from = if size == PHONE { "bar-search" } else { "side-search" };
+    rt.click(from);
+    rt.frame(1.0 / 60.0);
+    if let Some(kind) = kind {
+        rt.click("chip-kind");
+        rt.frame(1.0 / 60.0);
+        rt.click(kind);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.click("search-field");
+    for c in words.chars() {
+        press(&mut rt, Key::Text(c.to_string()));
+    }
+    rt.frame(QUIET);
+    until(&mut rt, search_settled);
+    rt
+}
+
+#[test]
+fn the_sessions_chip_searches_only_sessions_and_a_hit_opens_its_run_at_the_event() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = searched(&fake, PHONE, true, Some("pick-kind-3"), "parser");
+    assert!(shows(&rt, "Kind: Sessions"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "chip-in") && !has(&rt, "chip-from"), "In and From describe posts");
+    assert!(fake.asked().iter().any(|u| u.ends_with("/api/sessions/search?q=parser")));
+    assert!(!fake.asked().iter().any(|u| u.contains("/api/search?")));
+    for key in ["result-s14-1", "result-s12-2", "result-s9-40"] {
+        assert!(has(&rt, key), "no {key}");
+    }
+    assert!(shows(&rt, "Surveyor"), "{:?}", texts(&rt));
+
+    rt.click("result-s12-2");
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, settled);
+    let (run, mark) = read(&mut rt, |st| page(st).map(|s| (s.run, s.mark)).unwrap());
+    assert_eq!((run, mark), (12, Some(2)));
+    assert!(has(&rt, "event-2"));
+}
+
+#[test]
+fn a_sessions_search_with_no_token_offers_sign_in() {
+    let fake = Arc::new(Fake::console());
+    let rt = searched(&fake, PHONE, false, Some("pick-kind-3"), "parser");
+    assert!(has(&rt, "search-sign-in"), "{:?}", texts(&rt));
+    assert!(has(&rt, "search-sign-in-button"));
+}
+
+#[test]
+fn any_kind_lists_session_hits_after_threads_and_tickets() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = searched(&fake, PHONE, true, None, "parser");
+    let keys = read(&mut rt, |st| match st.top() {
+        Screen::Search(s) => s.results.iter().map(|f| matches!(f, Found::Session(_))).collect(),
+        _ => Vec::new(),
+    });
+    let first = keys.iter().position(|s| *s).expect("session rows");
+    assert!(first > 0, "threads and tickets first: {keys:?}");
+    assert!(keys[first..].iter().all(|s| *s), "{keys:?}");
+    assert_eq!(keys[first..].len(), 3);
+}
+
+#[test]
+fn any_kind_with_no_token_still_lists_threads_and_tickets() {
+    let fake = Arc::new(Fake::console());
+    let rt = searched(&fake, PHONE, false, None, "parser");
+    assert!(!has(&rt, "search-sign-in"));
+    assert!(!has(&rt, "result-s14-1"));
+}

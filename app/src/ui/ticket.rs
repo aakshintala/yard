@@ -16,7 +16,6 @@ use rune_kit::{Button, ButtonVariant, Kit, MarkdownStyle};
 
 use super::channel::{self, Place};
 use super::settings::note;
-use super::stub::Stub;
 use super::ticket_sheet::{self, Which};
 use super::{Device, Screen, State, home, links, thread, tickets};
 use crate::client::nav::Nav;
@@ -941,16 +940,13 @@ fn step(e: &Entry, nav: Option<&Nav>, key: String, k: &Kit) -> El {
         Some(Stand::Failure) => {
             let mut r = line(e.at, e.line(), true, k);
             if let Some(run) = e.run {
-                let stub = format!("Session {run}");
                 r = r.child(
                     text("Log")
                         .font(k.ty.ui)
                         .color(k.c.text_base)
                         .role("link")
                         .label(format!("Log of session {run}"))
-                        .on_press(move |st: &mut State| {
-                            super::push(st, Screen::Stub(Stub::new(stub.clone())))
-                        })
+                        .on_press(move |st: &mut State| super::session::open(st, run, None))
                         .key(format!("step-log-{key}")),
                 );
             }
@@ -1007,7 +1003,7 @@ fn step(e: &Entry, nav: Option<&Nav>, key: String, k: &Kit) -> El {
 }
 
 /// The Sessions card (console-api.md, Sessions; D-327-1 (4)): a row per run, each opening the
-/// "Not built yet" stub until the run page is built.
+/// run's page.
 fn sessions(t: &Ticket, k: &Kit) -> El {
     let runs = t.runs.as_deref().unwrap_or_default();
     let mut s = section("ticket-sessions", "Sessions", Some(runs.len().to_string()), k);
@@ -1034,7 +1030,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
             None => "running".into(),
         });
         detail.push(format!("{} events", r.events));
-        let stub = format!("Session {}", r.id);
+        let run = r.id;
         s = s.child(
             row()
                 .key(format!("session-{}", r.id))
@@ -1044,7 +1040,7 @@ fn sessions(t: &Ticket, k: &Kit) -> El {
                 .center_y()
                 .role("button")
                 .label(name.clone())
-                .on_press(move |st: &mut State| super::push(st, Screen::Stub(Stub::new(stub.clone()))))
+                .on_press(move |st: &mut State| super::session::open(st, run, None))
                 .child(text(name).font(k.ty.ui).color(k.c.text_base))
                 .child(
                     text(detail.join(" · "))

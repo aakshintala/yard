@@ -42,6 +42,7 @@ reads! {
     reports,
     roles,
     search,
+    sessions,
     settings,
     system,
     thread,
@@ -383,11 +384,12 @@ fn path(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether a read wants a signed-in session: a ticket's sessions (console-api.md,
-/// `GET /api/tickets/{id}/sessions`).
+/// Whether a read wants a signed-in session: a ticket's sessions, a run's events and the search
+/// of them (console-api.md, Sessions).
 fn owner_only(url: &str) -> bool {
     let path = path(url);
-    path.starts_with("/api/tickets/") && path.ends_with("/sessions")
+    (path.starts_with("/api/tickets/") && path.ends_with("/sessions"))
+        || path.starts_with("/api/sessions/")
 }
 
 impl Fake {

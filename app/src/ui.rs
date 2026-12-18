@@ -64,6 +64,7 @@ screens! {
     Reports: reports,
     Search: search,
     Section: section,
+    Session: session,
     Setting: setting,
     Settings: settings,
     Sheet: sheet,
@@ -610,6 +611,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= system::tick(st);
             changed |= answers::tick(st);
             changed |= ticket::tick(st);
+            changed |= session::tick(st);
             changed |= reports::tick(st);
             changed |= tickets::tick(st);
         }
