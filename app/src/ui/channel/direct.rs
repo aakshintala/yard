@@ -282,7 +282,7 @@ fn markdown(p: &Post, at: At, nav: Option<&Nav>, k: &Kit) -> El {
             .html_as_text(true)
             .wrap_anywhere(true)
             .missing_image(MissingImage::AltText)
-            .selectable(true)
+            .selectable(!post_actions::phone())
             .on_link_tx(links::press)
             .build(k),
     )

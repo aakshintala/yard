@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use rune::{Cx, El, Share, TextEdit, Tx, col, el, row, text};
 use rune_kit::{
-    Button, ButtonVariant, Dialog, Kit, Menu, MenuItem, Sheet, SheetDetent, SheetState,
+    Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, Sheet, SheetDetent, SheetState,
     SwipeAction, SwipeRow, SwipeState, TextField,
 };
 
@@ -60,6 +60,8 @@ pub struct Acts {
     writing: HashMap<(u64, String), Option<bool>>,
     /// The iPhone's sheet for the one menu: open while the swipe's context menu is ([`sync`]).
     sheet: SheetState,
+    /// The Direct message on the iPhone whose text is shown to select (Select text in the sheet).
+    selecting: Option<At>,
     /// The post the emoji picker is open for, and its search.
     picking: Option<At>,
     search: TextEdit,
@@ -85,6 +87,7 @@ impl Acts {
             selected: None,
             writing: HashMap::new(),
             sheet: SheetState::default(),
+            selecting: None,
             picking: None,
             search: TextEdit::default(),
             forwarding: None,
@@ -128,6 +131,11 @@ pub(super) fn show(st: &State) {
     });
 }
 
+/// True on the iPhone, where a Direct message's text is not selectable until Select text.
+pub(super) fn phone() -> bool {
+    SHOWN.with(|s| s.borrow().phone)
+}
+
 /// Watches the selection in post `at`'s text: Quote is offered while some of it is selected.
 pub(super) fn selected(at: At) -> impl Fn(&mut State, &rune::SelectionChange, &mut Tx) + 'static {
     move |st, change, _| match change.selection().map(|s| s.text()) {
@@ -149,6 +157,9 @@ const QUOTE_GAP: f32 = 4.0;
 /// Quote, floating beside the selection (`Cx::selection_rects`, in window points): just below its
 /// last line on the iPhone, above its first on the Mac. A press leaves the selection as it is.
 fn quote_float(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    if st.acts.selecting.is_some() {
+        return;
+    }
     let Some((at, _)) = &st.acts.selected else {
         return;
     };
@@ -499,6 +510,7 @@ pub(super) fn reply(st: &mut State, at: At, tx: &mut Tx) {
 /// post.
 pub(super) fn quote_selected(st: &mut State, tx: &mut Tx) {
     close(st);
+    st.acts.selecting = None;
     let Some((at, words)) = st.acts.selected.take() else {
         return;
     };
@@ -607,6 +619,9 @@ fn open_picker(st: &mut State, at: At) {
 
 /// The menu, the emoji picker and the Forward picker, over the window.
 pub(super) fn layer(st: &State, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
+    if let Some(at) = st.acts.selecting {
+        select_view(st, at, k, layer);
+    }
     quote_float(st, k, cx, layer);
     if let Some(open) = st.acts.swipe.context_menu() {
         match st.device.phone {
@@ -723,7 +738,14 @@ fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         }))
         .child(sheet_row("menu-copy", "Copy text", k, move |st, tx| {
             copy_text(st, at, tx)
-        }))
+        }));
+    if at.direct {
+        rows = rows.child(sheet_row("menu-select", "Select text", k, move |st, _| {
+            close(st);
+            st.acts.selecting = Some(at);
+        }));
+    }
+    rows = rows
         .child(sheet_row("menu-link", "Copy link", k, move |st, tx| {
             copy_link(st, at, tx)
         }))
@@ -736,6 +758,61 @@ fn sheet(st: &State, at: At, k: &Kit, cx: &Cx<State>, layer: &mut Vec<El>) {
         .on_close(close)
         .child(rows)
         .build(k, cx, layer);
+}
+
+/// Select text, on the iPhone's Direct message: the message's Markdown as selectable text, with
+/// the system's handles and Quote under it in the dialog. Done or a tap outside returns to the
+/// conversation.
+fn select_view(st: &State, at: At, k: &Kit, layer: &mut Vec<El>) {
+    let Some(s) = said(st, at) else { return };
+    let mut body = col()
+        .w_full()
+        .gap(12.0)
+        .child(
+            Button::new("Done")
+                .on_press(done_selecting)
+                .build(k)
+                .key("select-done"),
+        )
+        .child(
+            el().key(format!("select-body-{}", at.post))
+                .w_full()
+                .min_w(0.0)
+                .on_selection_change(selected(at))
+                .child(
+                    Markdown::new(&s.words)
+                        .html_as_text(true)
+                        .wrap_anywhere(true)
+                        .selectable(true)
+                        .build(k),
+                ),
+        );
+    // Quote sits in the dialog, under the text: the dialog is modal, so the floating Quote
+    // would not take a press.
+    if st.acts.selected.as_ref().is_some_and(|(on, _)| *on == at) {
+        body = body.child(
+            Button::new("Quote")
+                .variant(ButtonVariant::Outline)
+                .help("Quote the selection in the reply")
+                .on_press(|st: &mut State, tx: &mut Tx| quote_selected(st, tx))
+                .build(k)
+                .key(format!("quote-{}", at.post))
+                .keeps_text_selection(),
+        );
+    }
+    Dialog::new("select-text", "Select text")
+        .open(true)
+        .width(360.0)
+        .fit()
+        .child(body)
+        .on_close(done_selecting)
+        .build(k, layer);
+}
+
+/// Leaves Select text: the selection goes and the conversation shows again.
+fn done_selecting(st: &mut State) {
+    st.acts.selecting = None;
+    st.acts.selected = None;
 }
 
 /// Add reaction: every emoji, found by its name.

@@ -738,3 +738,68 @@ fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_box() {
         "> About two hours. The ticket is ready and ninth in line.\n\n"
     );
 }
+
+/// Long press on message 91 until the sheet is open.
+fn long_press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(rt, 2);
+}
+
+/// t-1007 (D-1007-1): on the iPhone a message's text is not selectable in the conversation, so
+/// selecting it cannot take the press from the row.
+#[test]
+fn on_the_iphone_a_direct_messages_text_is_not_selectable_until_select_text() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    rt.update(|_, tx| tx.select_all_text("body-91"));
+    frames(&mut rt, 2);
+    assert!(!has(&rt, "quote-91"), "the body took a selection");
+}
+
+/// t-1007 (D-1007-1): the sheet's Select text shows the text selectable with Quote below the
+/// selection; Quote goes into the box and returns to the conversation.
+#[test]
+fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conversation() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    long_press(&mut rt, "body-91");
+    assert!(has(&rt, "menu-copy") && has(&rt, "menu-select"), "no Copy text and Select text rows");
+    rt.click("menu-select");
+    frames(&mut rt, 3);
+    assert!(has(&rt, "select-body-91"), "no selectable text shown");
+    assert!(!has(&rt, "post-menu-reactions"), "the sheet stays open");
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    assert!(has(&rt, "quote-91"), "no Quote below the selection");
+    rt.click("quote-91");
+    frames(&mut rt, 3);
+    assert_eq!(
+        box_text(&mut rt),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+    assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
+}
+
+/// t-1007 (D-1007-1): Done leaves Select text, with no quote written.
+#[test]
+fn on_the_iphone_done_leaves_select_text() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    long_press(&mut rt, "body-91");
+    rt.click("menu-select");
+    frames(&mut rt, 3);
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    rt.click("select-done");
+    frames(&mut rt, 3);
+    assert!(!has(&rt, "select-body-91") && !has(&rt, "quote-91"));
+    assert!(has(&rt, "body-91"), "the conversation is not back");
+    assert_eq!(box_text(&mut rt), "");
+}
