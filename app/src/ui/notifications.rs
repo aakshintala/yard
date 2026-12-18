@@ -6,7 +6,7 @@
 //! switches, label field and device list are t-306's.
 
 use rune::{El, col, row};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune_kit::{ButtonVariant, Kit};
 
 use super::Device;
 use super::notify::{self, Status};
@@ -32,12 +32,10 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
     let s = &n.status;
     let press = |words: &str, key: &str, go: fn(&mut super::State)| {
         row().px(16.0).pt(12.0).child(
-            Button::new(words)
-                .variant(ButtonVariant::Contrast)
-                .disabled(s.asking)
-                .on_press(go)
-                .build(k)
-                .key(key.to_owned()),
+            super::wrapping(words.to_owned(), k, |b| {
+                b.variant(ButtonVariant::Contrast).disabled(s.asking).on_press(go)
+            })
+            .key(key.to_owned()),
         )
     };
     out = match s.allowed {
