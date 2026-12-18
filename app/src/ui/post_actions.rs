@@ -270,8 +270,7 @@ pub(super) const SWIPE_FLICK_MIN: f32 = 16.0;
 /// showing Reply under it. The drag counts only while horizontal, travel at least twice as wide
 /// as tall. `Drag::data` holds 1 while past the commit point, so the haptic fires once there.
 fn swipe_to_reply(at: At, child: El) -> El {
-    el().key(format!("{}-swipe", at.key()))
-        .w_full()
+    el().w_full()
         .min_w(0.0)
         .child(child)
         .touch_drag_axis(true)
