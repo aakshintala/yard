@@ -11,12 +11,13 @@ use serde_json::{Value, json};
 use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
-    OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store, StoreError,
-    TicketState, Topic, Work, WorkKind,
+    DmMarks, OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store,
+    StoreError, TicketState, Topic, Work, WorkKind,
 };
 use crate::types::{TicketId, Timestamp};
 
 pub mod channel;
+pub mod dm;
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
@@ -35,17 +36,13 @@ fn question(topic: &Topic) -> Option<QuestionBody> {
         QuestionBody::parse(&root.body).unwrap_or_else(|_| QuestionBody {
             topic: String::new(),
             keep_list: false,
-            title: first_line(&root.body).to_string(),
+            title: root.headline(),
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
             diffs: Vec::new(),
         }),
     )
-}
-
-fn first_line(text: &str) -> &str {
-    text.lines().next().unwrap_or("")
 }
 
 /// The owner's topics as needs-you shows them: each without its `event`
@@ -86,7 +83,7 @@ fn summary(store: &Store, topic: &Topic) -> Result<Value, StoreError> {
     };
     let title = topic.title();
     let last = match topic.replies.last() {
-        Some(post) => first_line(&post.body).to_string(),
+        Some(post) => post.headline(),
         None => title.clone(),
     };
     let closing = closing(topic);
@@ -213,7 +210,9 @@ fn activity_entries(store: &Store, topic: &Topic) -> Result<Vec<(u8, i64, String
     if topic.open
         && let Some(asked) = asked
     {
-        let pickups = store.pickups_in(topic.root.id)?;
+        // A thread inside a Direct conversation keeps its pick-ups with the conversation.
+        let held_in = dm::standing_of(store, topic)?.unwrap_or(topic.root.id);
+        let pickups = store.pickups_in(held_in)?;
         for pickup in pickups.get(&asked.id).into_iter().flatten() {
             let posted = posts
                 .iter()
@@ -316,7 +315,7 @@ fn alert_posts(store: &Store) -> Result<Vec<Value>, StoreError> {
                 "at": post.at.0,
                 "kind": "alert",
                 "state": "open",
-                "text": first_line(&post.body),
+                "text": post.headline(),
                 "ticket": post.ticket.map(|ticket| ticket.to_string()),
                 "topic": null,
             })
@@ -476,12 +475,15 @@ struct Thread {
     /// opened the thread since: it stays in Needs you until opened
     /// (console-api.md, Amendment 2026-12-05 (8)).
     expired_unseen: bool,
+    /// The owner's seen marks of a standing topic's threads (D-998-1).
+    dm: Option<DmMarks>,
 }
 
 impl Thread {
     fn read(store: &Store, topic: Topic) -> Result<Thread, StoreError> {
         let root = topic.root.id;
-        let read = store.read_of(root)?;
+        let read = dm::read_of(store, &topic)?;
+        let dm = store.dm_marks(root, &topic.replies)?;
         let topic = without_events(topic);
         let expired = !topic.open
             && topic.root.kind == PostKind::Permission
@@ -498,6 +500,7 @@ impl Thread {
             reacted: store.reacted_to_owner_at(root)?,
             triage_note: store.is_triage_note(root)?,
             topic,
+            dm,
         })
     }
 
@@ -571,7 +574,19 @@ impl Thread {
     /// holding only the owner's own post is read (D-214-4). It is unread
     /// too when anyone but the owner reacted to the owner's post after the
     /// owner's last look, or ever when there is no `reads` row (D-448-1).
+    /// In a standing topic, a thread's post counts against its thread's
+    /// mark (D-998-1).
     fn unread(&self) -> bool {
+        !self.unread_roots().is_empty()
+    }
+
+    /// The roots of what is unread in it, by [`Thread::unread`]'s rule: its own root, or for a
+    /// standing topic each thread inside it with an unread post, by its top-level message, and
+    /// the conversation itself (its root) when a message outside any thread is unread (D-998-1).
+    fn unread_roots(&self) -> Vec<i64> {
+        if !self.subscribed(OWNER) {
+            return Vec::new();
+        }
         let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
         // Nothing before a settling counts: only what came after it.
         let (after, settled_at) = self
@@ -579,13 +594,25 @@ impl Thread {
             .settled_by
             .as_ref()
             .map_or((0, 0), |event| (event.id, event.at.0));
-        let new_post = std::iter::once(&self.topic.root)
-            .chain(&self.topic.replies)
-            .any(|post| post.sender != OWNER && post.id > read && post.id > after);
+        let mut roots = std::collections::BTreeSet::new();
+        for post in std::iter::once(&self.topic.root).chain(&self.topic.replies) {
+            if post.sender != OWNER && post.id > self.seen(post.id, read) && post.id > after {
+                let thread = self.dm.as_ref().and_then(|dm| dm.tops.get(&post.id));
+                roots.insert(thread.copied().unwrap_or(self.topic.root.id));
+            }
+        }
         let new_reaction = self
             .reacted
             .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at);
-        self.subscribed(OWNER) && (new_post || new_reaction)
+        if new_reaction {
+            roots.insert(self.topic.root.id);
+        }
+        roots.into_iter().collect()
+    }
+
+    /// The owner's seen mark where post `id` is, `read` the thread's own.
+    fn seen(&self, id: i64, read: i64) -> i64 {
+        self.dm.as_ref().map_or(read, |dm| dm.seen_for(id, read))
     }
 }
 
@@ -634,7 +661,7 @@ fn question_of(post: &Post) -> Option<QuestionBody> {
         QuestionBody::parse(&post.body).unwrap_or_else(|_| QuestionBody {
             topic: String::new(),
             keep_list: false,
-            title: first_line(&post.body).to_string(),
+            title: post.headline(),
             context: Vec::new(),
             options: Vec::new(),
             recommendation: String::new(),
@@ -729,7 +756,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
         "last_at": last.at.0,
         "owes": owes,
         "replies": topic.replies.len(),
-        "last": first_line(&text_of(last)),
+        "last": last.headline(),
         "closed_at": closing.map(|post| post.at.0),
         "closed_by": closing.map(|post| post.sender.clone()),
         "work": thread.work.as_ref().map(|work| work.slug.clone()),
@@ -868,16 +895,10 @@ fn quote_json(post: &Post, topic: &Topic, quotes: &HashMap<i64, i64>) -> Value {
     }) else {
         return Value::Null;
     };
-    let text = text_of(quoted);
-    let headline = quoted.headline();
-    let line = match headline.is_empty() {
-        true => first_line(&text),
-        false => headline.as_str(),
-    };
     json!({
         "id": quoted.id,
         "sender": quoted.sender,
-        "line": cut(line, QUOTE_LINE_MAX).0,
+        "line": cut(&quoted.headline(), QUOTE_LINE_MAX).0,
     })
 }
 
@@ -984,16 +1005,22 @@ fn permission_json(store: &Store, request: &PermissionRequest) -> Result<Value, 
 /// `GET /api/topics/{id}`; `None` for a post in no topic. Any topic is
 /// readable, the owner a member or not.
 pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, StoreError> {
-    let topic = match store.topic(id) {
+    let topic = match dm::thread_of(store, id) {
         Ok(topic) => topic,
         Err(StoreError::NoPost(_) | StoreError::NotInTopic(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
     let thread = Thread::read(store, topic.clone())?;
     let mut value = thread_summary(store, roles, &thread)?;
+    // In a standing topic, each post's thread (D-998-1).
+    let tops = thread.dm.as_ref().map(|dm| &dm.tops);
     let answers = answers(&topic);
-    let pickups = store.pickups_in(topic.root.id)?;
-    let quotes = store.quotes_in(topic.root.id)?;
+    // A thread inside a Direct conversation has the posts of the conversation's topic, so its
+    // pick-ups and quotes are read there, and each post of the thread finds its own.
+    let direct_in = dm::standing_of(store, &topic)?;
+    let held_in = direct_in.unwrap_or(topic.root.id);
+    let pickups = store.pickups_in(held_in)?;
+    let quotes = store.quotes_in(held_in)?;
     let ids: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| post.id)
@@ -1019,6 +1046,7 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
                 value["permission"] = permission_json(store, request)?;
             }
             value["reactions"] = json!(reactions.get(&post.id).map_or(&[][..], Vec::as_slice));
+            value["thread"] = json!(tops.and_then(|tops| tops.get(&post.id)));
             Ok(value)
         })
         .collect::<Result<_, StoreError>>()?;
@@ -1035,9 +1063,15 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let fields = json!({
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        "summary": summary_json(&store.topic_summary(topic.root.id)?),
+        // The summary is the conversation's, not a message thread's: a thread has none.
+        "summary": match direct_in {
+            Some(_) => summary_json(&crate::store::SummaryView::none()),
+            None => summary_json(&store.topic_summary(topic.root.id)?),
+        },
         "continues": continues,
         "continued_in": continued_in,
+        // The standing topic a thread inside a Direct conversation is in.
+        "direct_in": direct_in,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "refs": super::refs::of(store, &topic)?,
@@ -1149,6 +1183,8 @@ pub fn direct(
         "role": role,
         // The role's standing topic with the owner (roles.md section 10).
         "standing": standing,
+        // Each of its top-level messages that has a thread (D-998-1).
+        "threads": dm::standing_threads(store, standing)?,
         "topics": topics,
         "next_before": next_before,
         "activity": activity,

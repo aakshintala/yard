@@ -37,6 +37,19 @@ pub struct SummaryView {
     pub error: Option<String>,
 }
 
+impl SummaryView {
+    /// The view of a thread with no summary and no job.
+    pub fn none() -> SummaryView {
+        SummaryView {
+            text: None,
+            upto: None,
+            at: None,
+            pending: None,
+            error: None,
+        }
+    }
+}
+
 /// What a press came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Pressed {

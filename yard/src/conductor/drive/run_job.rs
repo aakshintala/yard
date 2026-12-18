@@ -294,6 +294,8 @@ impl Conductor<'_> {
                 warning: Some(
                     "this runner's jobs cannot run `yard job end`: no questions read".to_string(),
                 ),
+                estimate: None,
+                split: Vec::new(),
             };
         }
         // An author's job whose turn the harness ended well, with no result
@@ -703,6 +705,11 @@ impl Conductor<'_> {
                             description: Description::parse(handoff.text("description"))
                                 .unwrap_or_default(),
                             warning: None,
+                            estimate: handoff.form["estimate"]
+                                .as_u64()
+                                .and_then(|n| u32::try_from(n).ok()),
+                            split: serde_json::from_value(handoff.form["split"].clone())
+                                .unwrap_or_default(),
                         }
                     }
                     _ => result.output = JobOutput::None,

@@ -599,6 +599,240 @@ fn a_reply_in_the_standing_topic_adds_a_message_and_opens_no_thread() {
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
 }
 
+/// Message 91's thread inside standing topic 90 (D-998-1), with `replies` (id, minutes after the
+/// root, sender, text) after the message.
+fn dm_thread(replies: &[(u64, i64, &str, &str)]) -> String {
+    let mut t: Value = serde_json::from_str(&standing(&[(91, 1, "coordinator", THREE[0].3)])).unwrap();
+    let all = t["posts"].as_array_mut().unwrap();
+    all.remove(0);
+    let template = all[0].clone();
+    for (id, after, sender, text) in replies {
+        let mut p = template.clone();
+        p["id"] = (*id).into();
+        p["at"] = (T0 + after * MINUTE).into();
+        p["sender"] = (*sender).into();
+        p["text"] = (*text).into();
+        p["reply_to"] = 91.into();
+        all.push(p);
+    }
+    t["id"] = 91.into();
+    t["title"] = THREE[0].3.into();
+    t["replies"] = replies.len().into();
+    t["direct_in"] = 90.into();
+    t.to_string()
+}
+
+/// The conversation once message 91 has a thread of `replies`: the standing read names each
+/// reply's thread, and the Direct read gives the thread's counts.
+fn threaded(fake: &Fake, replies: &[(u64, i64, &str, &str)]) {
+    let mut posts = THREE.to_vec();
+    posts.extend_from_slice(replies);
+    let mut t: Value = serde_json::from_str(&standing(&posts)).unwrap();
+    for p in t["posts"].as_array_mut().unwrap() {
+        if replies.iter().any(|r| p["id"] == r.0) {
+            p["thread"] = 91.into();
+        }
+    }
+    fake.serve("/api/topics/90", t.to_string());
+    use crate::client::Fetch as _;
+    let mut page: Value = serde_json::from_str(&fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body).unwrap();
+    let last = replies.last().unwrap();
+    page["threads"] = json!([{
+        "root": 91,
+        "replies": replies.len(),
+        "last_at": T0 + last.1 * MINUTE,
+        "repliers": ["coordinator"],
+        "unread": 0,
+    }]);
+    fake.serve("/api/direct/coordinator", page.to_string());
+    fake.serve("/api/topics/91", dm_thread(replies));
+}
+
+fn thread_on_top(rt: &mut Runtime<State>, id: u64) {
+    until(rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, crate::ui::thread::Read::Ready(_))));
+    rt.frame(1.0 / 60.0);
+}
+
+/// Reply under message `id` from its post menu: a long press on the iPhone, a right click on the
+/// Mac.
+fn reply_under(rt: &mut Runtime<State>, id: u64, phone: bool) {
+    let key = format!("body-{id}");
+    if phone {
+        let [x, y, w, h] = rect(rt, &key);
+        let (x, y) = (x + w / 2.0, y + h / 2.0);
+        rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+        frames(rt, 45);
+        rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+        frames(rt, 2);
+    } else {
+        right_click(rt, &format!("acts-{id}"));
+    }
+    assert!(has(rt, "menu-reply"), "no Reply in the menu of message {id}");
+    rt.click("menu-reply");
+}
+
+/// D-998-1 on the Mac and the iPhone: Reply under a message opens its thread, a reply there makes
+/// the message an entry with its fold at its own place in time, and the fold opens the thread.
+#[test]
+fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        fake.serve("/api/topics/91", dm_thread(&[]));
+        let mut rt = opened(&fake, size);
+        reply_under(&mut rt, 91, size == PHONE);
+        rt.frame(1.0 / 60.0);
+        thread_on_top(&mut rt, 91);
+        // The reply in the thread's box goes to the message's thread.
+        let replies = [(94, 7, "owner", "Which ticket?")];
+        fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&replies));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "Which ticket?");
+        press(&mut rt, Key::Enter);
+        until(&mut rt, |_| {
+            fake.written().iter().any(|(_, url, _)| url == &format!("{KEPT}/api/topics/91/reply"))
+        });
+        threaded(&fake, &replies);
+        rt.update(|st, _| crate::ui::back(st));
+        until(&mut rt, |st| matches!(st.top(), Screen::Channel(_)));
+        rt.update(|st, _| {
+            tick(st);
+        });
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| {
+                matches!(s, Screen::Channel(c) if c.threads.iter().any(|t| t.root == 91))
+            })
+        });
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "entry-91") && has(&rt, "replies-91"), "{size:?}: the fold");
+        assert!(!has(&rt, "message-91"), "{size:?}: drawn once, as its entry");
+        assert!(!has(&rt, "message-94"), "{size:?}: the reply is in the thread, not the conversation");
+        // Still in time order: the message keeps its place, though its reply is newer than 92.
+        assert!(top(&rt, "entry-91") < top(&rt, "message-92"), "{size:?}");
+        assert!(top(&rt, "message-92") < top(&rt, "entry-95"), "{size:?}");
+        assert!(top(&rt, "entry-95") < top(&rt, "message-93"), "{size:?}");
+        rt.click("replies-91");
+        rt.frame(1.0 / 60.0);
+        thread_on_top(&mut rt, 91);
+        assert!(has(&rt, "thread-move"), "{size:?}: a Direct thread can be moved");
+        // A later reply, through the fold, goes to the same thread and shows in it.
+        let both = [(94, 7, "owner", "Which ticket?"), (98, 9, "owner", "The second one.")];
+        fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&both));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "The second one.");
+        press(&mut rt, Key::Enter);
+        let url = format!("{KEPT}/api/topics/91/reply");
+        until(&mut rt, |_| fake.written().iter().filter(|(_, u, _)| u == &url).count() == 2);
+        let sent: Vec<Value> = fake
+            .written()
+            .iter()
+            .filter(|(_, u, _)| u == &url)
+            .map(|(_, _, body)| serde_json::from_slice(body).unwrap())
+            .collect();
+        assert_eq!(sent[1]["text"], "The second one.", "{size:?}: {sent:?}");
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t) if matches!(&t.read,
+                crate::ui::thread::Read::Ready(th) if th.posts.iter().any(|p| p.id == 98)))
+        });
+    }
+}
+
+/// A message that has a thread keeps its Markdown and links, as it had them alone (D-998-1).
+#[test]
+fn a_direct_message_with_a_thread_keeps_its_markdown_and_its_links() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+        use crate::client::Fetch as _;
+        let mut t: Value =
+            serde_json::from_str(&fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body).unwrap();
+        for p in t["posts"].as_array_mut().unwrap() {
+            if p["id"] == 91 {
+                p["text"] = "**urgent**: see t-844".into();
+            }
+        }
+        fake.serve("/api/topics/90", t.to_string());
+        let mut rt = opened(&fake, size);
+        assert!(has(&rt, "entry-91") && has(&rt, "replies-91"), "{size:?}: the fold");
+        let texts = crate::ui_tests::texts(&rt);
+        assert!(texts.iter().all(|t| !t.contains("**urgent**")), "{size:?}: {texts:?}");
+        let start = std::time::Instant::now();
+        while rt.accessibility_action_by_role("link", "t-844", Action::Click, None) != Ok(true) {
+            assert!(start.elapsed().as_secs() < 10, "{size:?}: no link t-844");
+            rt.frame(1.0 / 60.0);
+        }
+        until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+    }
+}
+
+/// Unread in a Direct conversation is per message thread: the pill counts the threads, its step
+/// goes to the oldest root without asking for older pages, and reading one takes one off.
+#[test]
+fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+    use crate::client::Fetch as _;
+    let mut page: Value =
+        serde_json::from_str(&fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body).unwrap();
+    let thread = |root: i64, last: i64| {
+        json!({"root": root, "replies": 1, "last_at": T0 + last * MINUTE,
+            "repliers": ["coordinator"], "unread": 1})
+    };
+    // The split thread of the fixture is read: only the two message threads are unread.
+    for t in page["topics"].as_array_mut().unwrap() {
+        t["unread"] = false.into();
+    }
+    page["threads"] = json!([thread(91, 8), thread(93, 9)]);
+    page["unread"] = json!({"count": 2, "oldest": 91});
+    // An older page exists, as it does for a long conversation.
+    page["next_before"] = 1.into();
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let mut rt = opened(&fake, WIDE);
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![91, 93]);
+    assert!(
+        crate::ui_tests::texts(&rt).iter().any(|t| t == "↑ 2 unread threads"),
+        "{:?}",
+        crate::ui_tests::texts(&rt)
+    );
+    rt.click("new-replies");
+    rt.frame(1.0 / 60.0);
+    let seek = channel(&mut rt, |c| c.seek);
+    assert_eq!(seek, None, "the oldest unread thread is loaded: no older page is asked for");
+    // Reading the first takes it from the list and the count.
+    rt.update(|st, _| super::super::unread::read_one(st, 91));
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![93]);
+    assert_eq!(channel(&mut rt, |c| c.unread()), 1);
+}
+
+/// Move in a Direct thread's bar places it, as `yard topic place` does.
+#[test]
+fn move_in_a_direct_threads_bar_places_it_in_general() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[(94, 7, "owner", "Which ticket?")]));
+    let mut rt = opened(&fake, WIDE);
+    reply_under(&mut rt, 91, false);
+    rt.frame(1.0 / 60.0);
+    thread_on_top(&mut rt, 91);
+    rt.click("thread-move");
+    rt.frame(1.0 / 60.0);
+    assert!(has(&rt, "thread-move-0"), "General is offered");
+    rt.click("thread-move-0");
+    let url = format!("{KEPT}/api/topics/91/place");
+    until(&mut rt, |_| fake.written().iter().any(|(_, u, _)| u == &url));
+    let sent: Vec<Value> = fake
+        .written()
+        .into_iter()
+        .filter(|(_, u, _)| u == &url)
+        .map(|(_, _, body)| serde_json::from_slice(&body).unwrap())
+        .collect();
+    assert_eq!(sent, [json!({"general": true})]);
+}
+
 /// t-1007: the owner long-pressed a message in a Direct conversation on the iPhone and got
 /// Rune's text-selection menu, not the post menu: `direct::message` draws selectable Markdown
 /// with no `post_actions::wrap` around it, so no row owns the press, and a swipe does nothing.
@@ -663,12 +897,13 @@ fn right_click(rt: &mut Runtime<State>, key: &str) {
     frames(rt, 2);
 }
 
-/// t-1007: a swipe right across a message's text replies, as on a post in a channel: the role's
-/// box, which carries no `reply_to`, quotes the message and takes focus.
+/// t-1007, D-998-1: a swipe right across a message's text replies, as on a post in a channel: it
+/// opens the thread rooted at the message, and the role's box is left as it was.
 #[test]
-fn on_the_iphone_a_swipe_right_on_a_direct_message_quotes_it_in_the_box() {
+fn on_the_iphone_a_swipe_right_on_a_direct_message_opens_its_thread() {
     let fake = Arc::new(Fake::console());
     serve(&fake, THREE);
+    fake.serve("/api/topics/91", dm_thread(&[]));
     let mut rt = opened(&fake, PHONE);
     let [x, y, _, h] = rect(&rt, "body-91");
     let (x, y) = (x + 10.0, y + (h / 2.0).min(20.0));
@@ -679,11 +914,8 @@ fn on_the_iphone_a_swipe_right_on_a_direct_message_quotes_it_in_the_box() {
     }
     rt.touch(1, rune::TouchPhase::Ended, x + 300.0, y, 0.3);
     frames(&mut rt, 30);
-    assert_eq!(
-        box_text(&mut rt),
-        "> About two hours. The ticket is ready and ninth in line.\n\n"
-    );
-    assert!(read(&mut rt, |st| st.boxed == Some(crate::ui::attach::Target::NewThread)));
+    thread_on_top(&mut rt, 91);
+    assert_eq!(box_text(&mut rt), "");
 }
 
 /// t-1007: the sheet's reaction row reacts to a message, and its chip draws under it.

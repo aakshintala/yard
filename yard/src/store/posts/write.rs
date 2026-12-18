@@ -166,6 +166,13 @@ impl Store {
         files: &[i64],
     ) -> Result<Post, StoreError> {
         check_sender(&new.sender)?;
+        // The owner's leading blank lines carry nothing: dropped, so the
+        // first non-blank line is the headline (D-996-1, 2).
+        let owners = (new.sender == OWNER).then(|| NewPost {
+            body: without_leading_blank_lines(&new.body).to_string(),
+            ..new.clone()
+        });
+        let new = owners.as_ref().unwrap_or(new);
         // A removed role's name is no addressee (roles.md, Amendment
         // 2026-12-09); checked before the standing rewrite clears it.
         if let Some(addressee) = &new.addressee
@@ -209,9 +216,13 @@ impl Store {
             return Err(StoreError::BlankPost);
         }
         // The first line is the headline (console-api.md, Headlines);
-        // `yardd`'s templates fit theirs, so only another writer's is held
-        // to it. A post of files alone has none.
-        if new.sender != super::super::commitments::YARDD && !new.body.trim().is_empty() {
+        // `yardd`'s templates fit theirs, and the owner's is fitted on read
+        // (D-996-1), so only a role's or a lane's is held to it. A post of
+        // files alone has none.
+        if new.sender != super::super::commitments::YARDD
+            && new.sender != OWNER
+            && !new.body.trim().is_empty()
+        {
             check_headline(new.kind, &new.body).map_err(StoreError::Board)?;
         }
         self.check_lane_note(new, tags)?;
@@ -304,7 +315,7 @@ impl Store {
                 }
                 // Before the reopening event: a refusal rolls it back, and
                 // its id must not be offered as the retry's `--seen`.
-                self.check_seen(&new.sender, Some(root.id), seen)?;
+                self.check_seen(&new.sender, Some(root.id), seen, None)?;
                 self.reopen_for_verdict(root, &new.sender, said.0)?;
                 verdict = Some(said.0);
                 ("all".to_string(), Some(root.id))
@@ -355,7 +366,7 @@ impl Store {
                 .flatten();
             self.guard_decision(&new.sender, new.ticket, repo)?;
         }
-        self.check_seen(&new.sender, topic, seen)?;
+        self.check_seen(&new.sender, topic, seen, new.reply_to)?;
 
         let at = match new.kind {
             PostKind::Decision => self.decision_at()?,
@@ -610,5 +621,21 @@ impl Store {
                 "{name} is not a configured role or owner"
             ))),
         }
+    }
+}
+
+/// `body` from its first line that is not blank; the whole of it when every
+/// line is blank.
+fn without_leading_blank_lines(body: &str) -> &str {
+    let mut rest = body;
+    while let Some((line, after)) = rest.split_once('\n') {
+        if !line.trim().is_empty() {
+            break;
+        }
+        rest = after;
+    }
+    match rest.trim().is_empty() {
+        true => body,
+        false => rest,
     }
 }

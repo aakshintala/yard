@@ -159,6 +159,15 @@ pub struct Repo {
         deserialize_with = "at_least_one_line"
     )]
     pub merge_full_review_lines: u32,
+    /// The most lines a ticket's change may be expected to hold before its
+    /// questions step splits it into slices; a built branch over twice it
+    /// parks `too_big` (pipeline.md, "Splitting a big ticket"). At least 1.
+    /// Default 800.
+    #[serde(
+        default = "default_split_lines",
+        deserialize_with = "at_least_one_split_line"
+    )]
+    pub split_lines: u32,
     /// Files whose lines a resolution's counts leave out: lockfiles,
     /// snapshots, formatter output.
     #[serde(default)]
@@ -939,6 +948,24 @@ pub const DEFAULT_MERGE_FULL_REVIEW_LINES: u32 = 30;
 
 fn default_merge_full_review_lines() -> u32 {
     DEFAULT_MERGE_FULL_REVIEW_LINES
+}
+
+/// The default `split_lines`.
+pub const DEFAULT_SPLIT_LINES: u32 = 800;
+
+fn default_split_lines() -> u32 {
+    DEFAULT_SPLIT_LINES
+}
+
+/// A limit of zero would split every ticket.
+fn at_least_one_split_line<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<u32, D::Error> {
+    use serde::de::Error;
+    match u32::deserialize(deserializer)? {
+        0 => Err(D::Error::custom("split_lines must be at least 1")),
+        lines => Ok(lines),
+    }
 }
 
 /// A limit of zero would reset the reviews on every resolution.

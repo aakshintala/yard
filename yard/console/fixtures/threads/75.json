@@ -41,6 +41,7 @@
       "card_answer": null,
       "headline": "If I answer in two places, which counts?",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -65,6 +66,7 @@
       "card_answer": null,
       "headline": "Merged. Your latest answer holds, wherever you gave it.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -89,6 +91,7 @@
       "card_answer": null,
       "headline": "Good.",
       "tags": [],
+      "thread": null,
       "reply_to": 75,
       "repo": null,
       "quote": {
@@ -126,5 +129,6 @@
   ],
   "unread": false,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

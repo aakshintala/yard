@@ -41,6 +41,7 @@
       "card_answer": null,
       "headline": "Fixed by pinning the time zone. Watching for a week.",
       "tags": [],
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "quote": null,
@@ -72,5 +73,6 @@
   "repliers": [],
   "unread": false,
   "reactions": [],
-  "activity": []
+  "activity": [],
+  "direct_in": null
 }

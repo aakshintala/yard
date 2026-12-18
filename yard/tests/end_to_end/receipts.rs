@@ -1261,6 +1261,8 @@ fn a_question_pass_with_questions_parks_and_the_answers_reach_the_build() {
         questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
         description: Default::default(),
         warning: None,
+        estimate: None,
+        split: Vec::new(),
     };
     world
         .jobs

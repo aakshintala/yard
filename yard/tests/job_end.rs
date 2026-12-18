@@ -101,7 +101,7 @@ impl World {
 
     /// The next question pass finds no question.
     fn no_questions(&self, ticket: TicketId) {
-        let form = json!({"questions": []}).to_string();
+        let form = json!({"questions": [], "estimate": 100}).to_string();
         self.ends_with(JobKind::Questions, ticket, "done", form);
     }
 
@@ -2091,7 +2091,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
     std::fs::write(&claude, FAKE_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let line = |value: serde_json::Value| format!("{value}\n");
-    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let text = "```yard-questions\n{\"questions\": [], \"estimate\": 100}\n```\n\nSTATUS: DONE";
     std::fs::write(
         bin.join("questions.jsonl"),
         line(

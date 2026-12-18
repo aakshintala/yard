@@ -621,6 +621,8 @@ fn default_output(kind: JobKind) -> JobOutput {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            estimate: None,
+            split: Vec::new(),
         },
         JobKind::Diagnose => JobOutput::Diagnosis(super::Diagnosis::Confirmed {
             file: "src/lib.rs".to_string(),

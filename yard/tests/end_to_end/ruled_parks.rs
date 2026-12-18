@@ -5,6 +5,10 @@
 
 use super::*;
 
+// The other ruled park, `too_big`, and the split that avoids it.
+#[path = "split.rs"]
+mod split;
+
 /// The check fails, the build repairs it, and the check fails again: the
 /// ticket parks `job_failed` at the check with no failure recorded.
 fn parked_after_its_repair_failed(world: &World) -> TicketId {
