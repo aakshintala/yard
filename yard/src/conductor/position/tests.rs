@@ -277,6 +277,8 @@ fn ruled(findings: &[i64]) -> Event {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     }
 }
 
@@ -299,6 +301,8 @@ fn unparked(ruling: Option<&str>) -> Event {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     }
 }
 

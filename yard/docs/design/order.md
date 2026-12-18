@@ -94,7 +94,7 @@ A parked ticket gives up its lane and keeps its pull request open, so the lane c
 - Pause still holds it.
 - Two marked tickets of a repo merge in the order they were marked: while an earlier-marked ticket is open, the later one's merge is held with the rest.
 
-Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under the mark appends `main.hold_passed` {`ticket`, `step`} and sends the owner a `report`: "<ticket> merged while main is red, as its fix (marked by <role>: <why>)". One report is sent per mark, never a second for the same mark. A start under the mark sends no report. The red-main thread is not written by anything yet (console-api.md); when it is, this line belongs in it.
+Each use appends `ticket.fixes_main` {`by`, `set`, `why`}. A merge made under the mark appends `main.hold_passed` {`ticket`, `step`, `cause`, `by`, `why`}, which the ticket's Activity shows as "<ticket> merged while main is red, as its fix (marked by <role>: <why>)"; no post is sent (console-api.md, What `yardd` posts; t-697). One is recorded per mark, never a second for the same mark. The red-main thread is not written by anything yet (console-api.md); when it is, this line belongs in it.
 
 ### Which run decides main
 
@@ -221,7 +221,7 @@ When both causes are on, both must clear before an unmarked ticket merges.
 - A ticket held at its merge waits with reason `merge` and cause `release_red`, and holds the condition `release:<repo>`.
 - The condition alerts flywheel as `main:<repo>` does (parks.md): at once when the hold starts, with the run, linked, and the names of its failed jobs. Its headline is "The nightly release is red on <repo>, so merges are held". It closes itself with "A release run passed on <repo>. Merges go on."
 - `yard status` prints, under the repo, `release: red since <time>, run <id>, <n> merges held`. `GET /api/system` `mains[].note` reads "The release run is red, so merges are held", or names both causes when main is red too.
-- A merge made under the mark during this hold appends `main.hold_passed` with `cause: "release"` and sends the report above with "while the release run is red".
+- A merge made under the mark during this hold appends `main.hold_passed` with `cause: "release"`, which Activity shows as above with "while the release run is red".
 
 ### Waits at merge
 
@@ -295,7 +295,7 @@ Two larger designs were weighed and left until the data asks for them:
 | contracts.md Store | Waiting cause `release_red` on reason `merge`; condition `release:<repo>` |
 | contracts.md Service | A red main holds merges and no start, unless the repo's `red_main_holds_merges` is `false`; it does not hold the merge of a ticket marked `fixes_main` in that repo. A head whose failed checks all fail on main waits `main_red` and gets no fix round; a fix job may end `BLOCKED main_red`. A `fixes_main` ticket may start over a host's lane cap, under the worker's `capacity` |
 | contracts.md Service | A red release run holds a repo's merges until a later counting run passes; a `fixes_main` ticket merges through it; the read and its limits |
-| `src/conductor/event.rs` | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`}; `cause` is `main` or `release` |
+| `src/conductor/event.rs` | New `ticket.priority` {`level`, `by`, `why`}, `ticket.fixes_main` {`by`, `set`, `why`}, `main.hold_passed` {`ticket`, `step`, `cause`, `by`, `why`}; `cause` is `main` or `release` |
 | contracts.md CLI | `yard ticket new --priority`, `--why`, `--fixes-main`; `yard ticket priority`; `yard ticket fixes-main`; `yard ticket ready` prints effective priority |
 | contracts.md Configuration | `[repos."<owner>/<name>"] milestones` (read once, to seed the `milestones` table); `[repos."<owner>/<name>"] red_main_holds_merges`; `[repos."<owner>/<name>".import] low_labels`, `fixes_main_labels`; `[repos."<owner>/<name>".release_hold]` `workflow`, `events`, `jobs` |
 | identities.md section 1 | `ticket priority` and `ticket fixes-main` are in every role's shared set; a lane token is refused |

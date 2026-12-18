@@ -630,6 +630,28 @@ impl Store {
                 YARDD,
             )?;
         }
+        // A park moved to a role: its notice is no thread's post, so the
+        // move wakes the new taker, on the stop it now holds.
+        if event.name == super::parks::PARK_MOVED
+            && let Some(taker) = event.payload["to"].as_str()
+            && self.activating(taker).is_some()
+        {
+            let stop: Option<i64> = self.conn.query_row(
+                "SELECT MAX(seq) FROM events
+                 WHERE ticket_id = ?1 AND name IN ('parked', 'spend.stopped')",
+                [event.ticket.0],
+                |row| row.get(0),
+            )?;
+            if let Some(seq) = stop {
+                self.queue_activation(
+                    taker,
+                    Subject::of(SubjectKind::Park, Some(seq)),
+                    Some(event.ticket),
+                    false,
+                    YARDD,
+                )?;
+            }
+        }
         for (role, activating) in &self.routing.activating {
             let woken = activating.wake_on.iter().any(|written| {
                 WakeOn::parse(written).is_ok_and(|wake| wake.matches(role, Some(event), None))
@@ -681,7 +703,9 @@ impl Store {
     }
 
     /// The park topic of the park `event` belongs to: the first `park` post
-    /// on its ticket at or after the run of stops with its reason began.
+    /// on its ticket at or after the run of stops with its reason began,
+    /// when that post opened a thread. A park writes its notice in no thread
+    /// (console-api.md, "A stop's notice"), so only a park of old has one.
     /// The same reason again keeps the topic it opened (parks.md), so the
     /// topic may be older than `event`.
     pub fn park_topic(&self, event: &EventRow) -> Result<Option<i64>, StoreError> {
@@ -692,7 +716,7 @@ impl Store {
             }
             None => event.at,
         };
-        Ok(self
+        let first: Option<i64> = self
             .conn
             .query_row(
                 "SELECT id FROM posts WHERE kind = 'park' AND ticket = ?1 AND at >= ?2
@@ -700,7 +724,18 @@ impl Store {
                 params![event.ticket.0, since.0],
                 |row| row.get(0),
             )
-            .optional()?)
+            .optional()?;
+        Ok(match first {
+            Some(id) => self
+                .conn
+                .query_row(
+                    "SELECT root FROM topic_roots WHERE root = ?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .optional()?,
+            None => None,
+        })
     }
 
     /// The ticket and text of the record a `wake_on` trigger matched.
@@ -1463,9 +1498,13 @@ impl Store {
                 }
                 !topic.open
             }
+            // A post nobody can reply to (no topic, not a root: a notice)
+            // settles on the clean exit; any other, on the role's reply.
             SubjectKind::Post => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM posts WHERE sender = ?1 AND id > ?2
-                                AND (reply_to = ?2 OR topic = ?2))",
+                                AND (reply_to = ?2 OR topic = ?2))
+                     OR EXISTS (SELECT 1 FROM posts p WHERE p.id = ?2 AND p.topic IS NULL
+                                AND p.id NOT IN (SELECT root FROM topic_roots))",
                 params![row.role, id],
                 |row| row.get(0),
             )?,
