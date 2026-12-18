@@ -2434,6 +2434,8 @@
 2466 app/src/ui/cards.rs
 # t-788: the 320-point post column test for Show all
 2486 app/src/ui/cards.rs
+# t-1023: Show all is judged at the command's laid-out width, with a wide and a narrow column test
+2522 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
 2075 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation

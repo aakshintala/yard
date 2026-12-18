@@ -31,17 +31,18 @@ const SHOWN: usize = 4;
 
 /// The narrowest a permission card's command is laid out in, in points (D-788-10): the smallest
 /// supported iPhone screen (320) less the thread's padding (2 x 16), a post's side column and gap
-/// (28 + 10), the card's padding (2 x 12) and the command box's (2 x 8). Whether a command passes [`SHOWN`] lines is judged at this width, so a
-/// command that might wrap past them always offers "Show all"; a wider column may offer it for a
-/// command that would have fit (measuring the real layout is t-1019).
+/// (28 + 10), the card's padding (2 x 12) and the command box's (2 x 8). A command is judged at
+/// this width only until the card is first laid out, so before then a command that might wrap
+/// past [`SHOWN`] lines offers "Show all".
 const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - (28.0 + 10.0) - 2.0 * 12.0 - 2.0 * 8.0;
 
-/// Whether `input` takes more than [`SHOWN`] lines at [`NARROWEST`] in `k`'s monospace face,
-/// as the text system lays it out: its own glyph widths, so full-width and fallback glyphs count
-/// as wide as they are drawn.
-fn over_shown(input: &str, k: &Kit) -> bool {
+/// Whether `input` takes more than [`SHOWN`] lines at `width`, the command's laid-out width, in
+/// `k`'s monospace face, as the text system lays it out: its measured height against [`SHOWN`]
+/// line heights, from its own glyph widths, so full-width and fallback glyphs count as wide as
+/// they are drawn.
+fn over_shown(input: &str, k: &Kit, width: f32) -> bool {
     let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
-    let (_, all) = rune::text::measure(input, &[], k.ty.mono, Some(NARROWEST));
+    let (_, all) = rune::text::measure(input, &[], k.ty.mono, Some(width));
     one > 0.0 && (all / one).round() as usize > SHOWN
 }
 
@@ -58,6 +59,8 @@ pub struct Cards {
     deny: HashMap<u64, TextEdit>,
     /// Permission inputs opened with "Show all".
     all: HashSet<u64>,
+    /// Each permission command's laid-out width, by post, read from the layout (D-788-1).
+    widths: HashMap<u64, f32>,
     /// The whole input of a permission whose thread read cut it (`input_more`), by post.
     whole: HashMap<u64, Whole>,
     /// An answer of a card is out.
@@ -1210,7 +1213,20 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .font(k.ty.mono)
                     .color(k.c.text_base)
                     .w_full()
-                    .key(format!("input-{post}"));
+                    .key(format!("input-{post}"))
+                    .on_layout_tx(move |st: &mut State, [_, _, w, _]: [f32; 4], tx| {
+                        // Only a new width runs the view again, not a scroll that moves it.
+                        match cards(st, id) {
+                            Some(c)
+                                if c.widths
+                                    .get(&post)
+                                    .is_none_or(|&was| (was - w).abs() >= 0.5) =>
+                            {
+                                c.widths.insert(post, w);
+                            }
+                            _ => tx.live_only(),
+                        }
+                    });
                 if open {
                     shown.wrap()
                 } else {
@@ -1221,9 +1237,10 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     // Closed, the command shows its first lines (D-788-1). The thread read cuts a long input and
     // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
     // pressed on a command the owner could not read.
-    if perm.input_more || cut.is_some() || over_shown(&perm.input, k) {
+    let width = t.cards.widths.get(&post).copied().unwrap_or(NARROWEST);
+    if perm.input_more || cut.is_some() || over_shown(&perm.input, k, width) {
         let (perm_id, more) = (perm.key(), perm.input_more);
-        out = out.child(row().child(ghost(
+        out = out.child(row().key(format!("show-all-row-{post}")).child(ghost(
             if open { "Show less" } else { "Show all" },
             format!("show-all-{post}"),
             k,
@@ -1848,40 +1865,59 @@ mod tests {
     }
 
     #[test]
-    fn a_command_just_over_four_lines_at_the_narrowest_width_offers_show_all() {
+    fn a_command_just_over_four_lines_at_the_cards_width_offers_show_all() {
+        const SMALL: (f32, f32) = (320.0, 2400.0);
+        let open_with = |input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let mut rt = opened(&fake, SMALL, 10);
+            still(&mut rt);
+            rt
+        };
+        let width = rect(&open_with("cargo test"), "input-19")[2];
         let k = Kit::neutral(false);
-        let fits = |n: usize| !over_shown(&"i ".repeat(n), &k);
+        let fits = |n: usize| !over_shown(&"i ".repeat(n), &k, width);
         let n = (1..2000).find(|&n| !fits(n)).expect("a long line wraps");
         assert!(n > 4 && fits(n - 1), "{n}");
         // One line never does, and the card draws the control for the first command past it.
         assert!(fits(10));
-        let shows_all = |input: String| {
-            let fake = Arc::new(Fake::console());
-            permission_with(&fake, "waiting", &input);
-            has(&opened(&fake, TALL, 10), "show-all-19")
-        };
-        assert!(shows_all("i ".repeat(n)));
-        assert!(!shows_all("i ".repeat(10)));
+        assert!(has(&open_with(&"i ".repeat(n)), "show-all-19"));
+        assert!(!has(&open_with(&"i ".repeat(n - 1)), "show-all-19"));
+        assert!(!has(&open_with(&"i ".repeat(10)), "show-all-19"));
     }
 
     #[test]
-    fn a_command_wrapping_past_four_lines_in_the_320_point_post_column_offers_show_all() {
-        // The command's real width on the smallest phone is no narrower than what is judged.
-        let fake = Arc::new(Fake::console());
-        permission_with(&fake, "waiting", "cargo test");
-        let rt = opened(&fake, (320.0, 2400.0), 10);
-        let width = rect(&rt, "input-19")[2];
-        assert!(width >= NARROWEST - 0.5, "{width} against {NARROWEST}");
-        // Every command that wraps past four lines at that real width offers Show all.
+    fn a_command_that_fits_four_lines_on_a_wide_column_offers_show_all_only_on_a_narrow_one() {
+        let (narrow, wide) = ((320.0, 2400.0), (900.0, 2400.0));
+        let width = |size| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", "cargo test");
+            rect(&opened(&fake, size, 10), "input-19")[2]
+        };
+        let (thin, broad) = (width(narrow), width(wide));
+        // The smallest phone's column is the narrowest the card is judged at before layout.
+        assert!(thin >= NARROWEST - 0.5, "{thin} against {NARROWEST}");
+        assert!(broad > thin + 100.0, "{broad} against {thin}");
+        // The first command that wraps past four lines in the narrow column fits in the wide one.
         let k = Kit::neutral(false);
-        for n in 1..120 {
-            let input = "ab ".repeat(n);
-            let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
-            let (_, all) = rune::text::measure(&input, &[], k.ty.mono, Some(width));
-            if (all / one).round() as usize > SHOWN {
-                assert!(over_shown(&input, &k), "{n} words");
-            }
-        }
+        let n = (1..400)
+            .find(|&n| over_shown(&"ab ".repeat(n), &k, thin))
+            .expect("a long line wraps");
+        let input = "ab ".repeat(n);
+        assert!(!over_shown(&input, &k, broad), "{n} words");
+        let shows_all = |size| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", &input);
+            let mut rt = opened(&fake, size, 10);
+            still(&mut rt);
+            assert!(has(&rt, "input-19"));
+            has(&rt, "show-all-19")
+        };
+        assert!(!shows_all(wide), "fits in four lines on the wide column");
+        assert!(
+            shows_all(narrow),
+            "wraps past four lines on the narrow column"
+        );
     }
 
     #[test]
