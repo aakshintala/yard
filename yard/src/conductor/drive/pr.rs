@@ -156,7 +156,9 @@ impl Conductor<'_> {
         if facts
             .approvals
             .iter()
-            .any(|(role, approved)| *role == gate.role && approved == head)
+            .any(|(role, approved)| {
+                (*role == gate.role || role == crate::store::ADMIN) && approved == head
+            })
         {
             return Ok(false);
         }

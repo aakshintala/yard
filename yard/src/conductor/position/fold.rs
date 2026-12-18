@@ -21,7 +21,9 @@ impl Facts {
                 && !self
                     .approvals
                     .iter()
-                    .any(|(role, head)| *role == due.role && *head == due.head)
+                    .any(|(role, head)| {
+                        (*role == due.role || role == crate::store::ADMIN) && *head == due.head
+                    })
         })
     }
 
