@@ -169,12 +169,32 @@ fn a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was() {
     assert!(pass.count(ticket, "check.started") <= 1, "{report}");
 }
 
-/// A trigger that stalls the write of a park for seconds inside its
-/// transaction, so the write lock is held while yardd is killed.
+/// A table only the trigger below writes.
+const SCRATCH: &str = "CREATE TABLE scratch (blob BLOB);";
+
+/// A trigger that, inside the transaction that writes a park, writes far
+/// more than SQLite's page cache holds, so the pages spill to the database's
+/// files before any commit, and then stalls for seconds, so yardd is killed
+/// with the transaction open. Nothing else yardd writes is this large.
 const STALLED_PARKING: &str = "CREATE TRIGGER stalled_parking BEFORE INSERT ON events \
      WHEN NEW.name = 'parked' \
-     BEGIN SELECT count(*) FROM (WITH RECURSIVE c(x) AS \
-     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000000) SELECT x FROM c); END;";
+     BEGIN \
+     INSERT INTO scratch SELECT randomblob(1000) FROM (WITH RECURSIVE c(x) AS \
+     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 60000) SELECT x FROM c); \
+     SELECT count(*) FROM (WITH RECURSIVE c(x) AS \
+     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000000) SELECT x FROM c); \
+     END;";
+
+/// The bytes of the database's own files: the database, its log, its journal.
+fn database_bytes(database: &std::path::Path) -> u64 {
+    let name = database.file_name().unwrap().to_string_lossy().into_owned();
+    std::fs::read_dir(database.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .filter(|file| file.file_name().to_string_lossy().starts_with(&name))
+        .map(|file| file.metadata().map_or(0, |meta| meta.len()))
+        .sum()
+}
 
 /// yardd dies inside the transaction that writes the question pass's park:
 /// the park is written once, with its reason, after the restart.
@@ -190,27 +210,21 @@ fn a_park_yardd_dies_writing_is_written_once_after_the_restart() {
     pass.held(ticket, Held::Questions.kind());
     let db = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
     db.busy_timeout(Duration::from_secs(30)).unwrap();
+    db.execute_batch(SCRATCH).unwrap();
     db.execute_batch(STALLED_PARKING).unwrap();
+    let database = pass.rig.yard.config.database.clone();
+    let before = database_bytes(&database);
     pass.open();
-    // Only the stalled trigger holds the write lock for two seconds on end:
-    // every other write of yardd's takes milliseconds. So a lock held at
-    // every poll for that long means yardd is inside the park's transaction.
-    let probe = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
-    probe.busy_timeout(Duration::ZERO).unwrap();
-    pass.wait("yardd to sit inside the park's transaction", || {
-        for _ in 0..100 {
-            if probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_ok() {
-                return false;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        true
+    // The trigger's 60 MB of rows overflow the page cache, so the database's
+    // files grow by megabytes before the transaction commits: only a yardd
+    // inside the park's trigger does that, and it stays there, stalled.
+    pass.wait("yardd to spill the park transaction's pages", || {
+        database_bytes(&database) > before + 8_000_000
     });
     pass.rig.yard.kill();
     assert!(pass.parks(ticket).is_empty(), "{}", pass.report(ticket));
     db.execute_batch("DROP TRIGGER stalled_parking").unwrap();
     drop(db);
-    drop(probe);
     pass.restart_yardd();
     assert_eq!(pass.settle(ticket), "parked", "{}", pass.report(ticket));
     let (parks, report) = (pass.parks(ticket), pass.report(ticket));
