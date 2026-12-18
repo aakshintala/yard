@@ -435,7 +435,8 @@ fn opener(o: Opens) -> impl Fn(&mut State) + 'static {
         Opens::Ticket(id) => super::ticket::open(st, id.clone()),
         Opens::Thread(id, title) => {
             if let Some(origin) = st.kept() {
-                super::thread::open(st, origin, *id, title.clone());
+                let (id, title) = (*id, title.clone());
+                super::places::route(st, id, |st| super::thread::open(st, origin, id, title));
             }
         }
     }

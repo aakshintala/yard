@@ -265,10 +265,17 @@ pub fn open(st: &mut State) {
     if let Some(s) = find(st) {
         s.edit.focused = true;
     } else {
-        let place = here(st);
-        st.opened += 1;
-        let uid = st.opened;
-        let screen = Screen::Search(Search::new(origin, uid, place));
+        let screen = match super::places::last_search(st) {
+            Some(Screen::Search(mut s)) => {
+                s.edit.focused = true;
+                Screen::Search(s)
+            }
+            _ => {
+                let place = here(st);
+                st.opened += 1;
+                Screen::Search(Search::new(origin, st.opened, place))
+            }
+        };
         // Narrow, Search opens over the place it was opened from, so Back returns to it. Wide,
         // it takes the main column, as the other places do.
         if st.width.get() < WIDE {
@@ -668,7 +675,9 @@ fn open_result(st: &mut State, f: &Found, typed: &str) {
         return;
     };
     match f {
-        Found::Topic(t) => thread::open_found(st, origin, t.id, t.title.clone(), typed),
+        Found::Topic(t) => super::places::route(st, t.id, |st| {
+            thread::open_found(st, origin, t.id, t.title.clone(), typed);
+        }),
         Found::Ticket(t) => super::ticket::open(st, t.id.clone()),
     }
 }
@@ -1415,17 +1424,20 @@ mod tests {
     }
 
     #[test]
-    fn on_the_mac_a_thread_opens_in_the_rail_beside_search() {
+    fn on_the_mac_a_thread_opens_in_the_rail_beside_its_home() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
         rt.click("result-30");
         until(&mut rt, thread_ready);
+        // A picked result goes to its thread's home, the thread beside it (D-1004-1).
+        until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(_))));
+        rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
-            has(&rt, "rail") && has(&rt, "search"),
-            "search stays in the main column"
+            has(&rt, "rail") && !has(&rt, "search"),
+            "the thread's home takes the main column"
         );
     }
 
