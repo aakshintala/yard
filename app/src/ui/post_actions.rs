@@ -1,16 +1,20 @@
 //! A post's actions (console-api.md, Screens, "A post's actions", "Reactions" and "Quoting a
 //! part of a post"), on a post in a thread, on a channel entry's root and on a message of a
 //! Direct conversation: the hover bar on the
-//! Mac, Rune's `SwipeRow` for the swipe to reply and for the one menu a long press, a right
-//! click and the menu key open, the reaction chips, Quote, Share and Forward.
+//! Mac, the swipe to reply over Rune's `SwipeRow` (the gesture is the app's: it commits at
+//! `SWIPE_COMMIT` points or on a flick), the row's one menu a long press, a right click and the
+//! menu key open, the reaction chips, Quote, Share and Forward.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use rune::{Cx, El, Share, TextEdit, Tx, col, el, row, text};
+use rune::{
+    Cx, Direction, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col,
+    el, row, text,
+};
 use rune_kit::{
     Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, Sheet, SheetDetent, SheetState,
-    SwipeAction, SwipeRow, SwipeState, TextField,
+    SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState, TextField,
 };
 
 use super::channel::Place;
@@ -197,16 +201,22 @@ const QUICK: [(&str, &str); 3] = [("+1", "+1"), ("👍", "thumbs up"), ("👀", 
 pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
     SHOWN.with(|s| {
         let s = s.borrow();
+        let child = match at.root {
+            false => swipe_to_reply(at, child),
+            true => child,
+        };
         let mut swipe = SwipeRow::new(at.key(), at, &s.swipe, child);
         // Rune's row opens its menu only when it has an action. A root with no Reply keeps a
         // disabled one a hair wide: nothing to reveal, commit or announce, and the menu stays.
+        // A post's own Reply is the swipe's tray, its accessibility action and the menu's
+        // anchor; the swipe itself is `swipe_to_reply`'s, which claims the drag first.
         swipe = match at.root {
             false => swipe
                 .leading(
                     SwipeAction::new("reply", "Reply")
                         .on_trigger_tx(move |st: &mut State, tx: &mut Tx| reply(st, at, tx)),
                 )
-                .leading_full_swipe(true),
+                .leading_full_swipe(false),
             true => swipe
                 .leading(SwipeAction::new("reply", "Reply").disabled(true))
                 .leading_full_swipe(false)
@@ -243,6 +253,81 @@ pub(super) fn wrap(at: At, label: String, child: El, k: &Kit) -> El {
         }
         out
     })
+}
+
+/// Points a finger travels right for the swipe to reply: the haptic fires there, and a release
+/// past it replies (app.md, Thread and post controls; D-1017-1).
+pub(super) const SWIPE_COMMIT: f32 = 64.0;
+/// A release moving right at this many points a second replies whatever the distance (a flick)…
+pub(super) const SWIPE_FLICK_SPEED: f32 = 600.0;
+/// …once the finger has travelled this far right.
+pub(super) const SWIPE_FLICK_MIN: f32 = 16.0;
+
+/// The swipe right to reply on the iPhone, in place of Rune's full swipe, which commits only past
+/// a share of the row's width and never on a flick. It claims a finger's horizontal drag before
+/// Rune's row does, with the same settings, so a mouse and a mostly vertical drag (the list's
+/// scroll) are left as they were. While the finger moves right the row slides open by as much,
+/// showing Reply under it. The drag counts only while horizontal, travel at least twice as wide
+/// as tall. `Drag::data` holds 1 while past the commit point, so the haptic fires once there.
+fn swipe_to_reply(at: At, child: El) -> El {
+    el().key(format!("{}-swipe", at.key()))
+        .w_full()
+        .min_w(0.0)
+        .child(child)
+        .touch_drag_axis(true)
+        .claims_drag_axis(true)
+        .drag_threshold(f32::INFINITY)
+        // A held finger is a secondary press on the element that owns the touch, now this one:
+        // it opens the row's menu as Rune's row would.
+        .on_secondary_press(move |st: &mut State, p: PointerPress, _: &mut Tx| {
+            drop(st.acts.swipe.open_context_menu(at, [p.x, p.y]));
+        })
+        .on_drag(move |st: &mut State, d: &mut Drag, tx: &mut Tx| {
+            if !d.touch() {
+                return;
+            }
+            let rtl = d.direction() == Direction::Rtl;
+            let dx = if rtl { -d.dx } else { d.dx };
+            let level = dx.abs() >= 2.0 * d.dy.abs();
+            match d.phase {
+                Phase::Down => d.data = 0.0,
+                Phase::Move => {
+                    let open = if level {
+                        dx.clamp(0.0, d.w.max(0.0))
+                    } else {
+                        0.0
+                    };
+                    drop(match open > 0.0 {
+                        true => st.acts.swipe.step(SwipeEvent::Open {
+                            id: at,
+                            side: SwipeSide::Leading,
+                            width: open,
+                        }),
+                        false => st.acts.swipe.close_row(at),
+                    });
+                    let past = level && dx >= SWIPE_COMMIT;
+                    if past && d.data == 0.0 {
+                        tx.haptic(Haptic::Impact(ImpactStrength::Medium));
+                    }
+                    d.data = if past { 1.0 } else { 0.0 };
+                }
+                Phase::Up => {
+                    drop(st.acts.swipe.close_row(at));
+                    let v = d.velocity()[0];
+                    let flick = if rtl { -v } else { v };
+                    let commit = !d.cancelled()
+                        && level
+                        && (dx >= SWIPE_COMMIT
+                            || (dx >= SWIPE_FLICK_MIN && flick >= SWIPE_FLICK_SPEED));
+                    if commit {
+                        if d.data == 0.0 {
+                            tx.haptic(Haptic::Impact(ImpactStrength::Medium));
+                        }
+                        reply(st, at, tx);
+                    }
+                }
+            }
+        })
 }
 
 /// The hover bar: the three quick reactions, Add reaction, Reply in thread, Forward and More.
