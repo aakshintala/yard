@@ -113,6 +113,8 @@ mod settings;
 pub use sessions::{Compaction, Correction, RoleSession, Write, WriteKind};
 pub use settings::{ADMIN, SettingEvent, SettingRow, holds as holds_settings};
 mod slots;
+mod split;
+pub use split::{TICKET_SPLIT, TICKET_WHOLE, split_faults};
 mod stale_parks;
 mod standing;
 mod standup;
@@ -579,6 +581,9 @@ pub struct Store {
     /// The `[forms.<name>]` of config: what a job node's configured form
     /// checks a `yard job end` against.
     forms: std::collections::BTreeMap<String, crate::conductor::pipeline_load::FormSpec>,
+    /// Each repo's `split_lines`: what a questions job's `estimate` is held
+    /// against at `yard job end` (pipeline.md, "Splitting a big ticket").
+    split_lines: std::collections::BTreeMap<String, u32>,
     /// The redactor every board post's body and headline go through on
     /// write (descriptions.md, section 4): from config in `yardd` and the
     /// CLI; a store opened without it redacts nothing.
@@ -760,6 +765,7 @@ impl Store {
             routing: ParkRouting::default(),
             hints: Default::default(),
             forms: Default::default(),
+            split_lines: Default::default(),
             redactor: None,
             held: None,
             only_marked: Default::default(),

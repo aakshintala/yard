@@ -294,6 +294,8 @@ impl Conductor<'_> {
                 warning: Some(
                     "this runner's jobs cannot run `yard job end`: no questions read".to_string(),
                 ),
+                estimate: None,
+                split: Vec::new(),
             };
         }
         // An author's job whose turn the harness ended well, with no result
@@ -340,8 +342,16 @@ impl Conductor<'_> {
             && !matches!(result.output, JobOutput::Blocked(_))
             && spec.conflict.is_none()
             && matches!(kind, JobKind::Build | JobKind::Fix);
+        // A host check runs in a scratch checkout, not the ticket's
+        // worktree: saving the ticket's own would replace its saved work
+        // with whatever the host holds (t-917).
+        let own_tree = self
+            .worktree_of(spec.ticket)?
+            .is_none_or(|own| own.path == spec.worktree);
         if is_reviewer(kind) {
             self.reset_strays(spec.ticket, job, on)?;
+        } else if !own_tree {
+            self.carry_wip(spec.ticket, job)?;
         } else if !commits_after {
             self.save_wip(spec.ticket, job)?;
         }
@@ -695,6 +705,11 @@ impl Conductor<'_> {
                             description: Description::parse(handoff.text("description"))
                                 .unwrap_or_default(),
                             warning: None,
+                            estimate: handoff.form["estimate"]
+                                .as_u64()
+                                .and_then(|n| u32::try_from(n).ok()),
+                            split: serde_json::from_value(handoff.form["split"].clone())
+                                .unwrap_or_default(),
                         }
                     }
                     _ => result.output = JobOutput::None,

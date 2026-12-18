@@ -450,19 +450,22 @@ pub enum Event {
     },
     /// Yard is about to ask GitHub to rerun the failed jobs on `commit` for
     /// a suspected flake (`declined` false), or GitHub answered it did not
-    /// take the request (`declined` true). Written before the request, with
-    /// `runs` the runs past their first attempt then, so a stop between
-    /// GitHub taking it and `wait_ci.rerun` landing is seen on replay: only
-    /// a newer attempt is the rerun, and the request is not sent twice. `None`
-    /// is a record written before `runs` existed: its baseline is unknown, so
-    /// replay takes no attempt as the rerun and parks.
+    /// take the request (`declined` true). Written before the request, so a
+    /// stop between GitHub taking it and `wait_ci.rerun` landing is seen on
+    /// replay and the request is not sent twice. `requested` are the failed
+    /// Actions runs asked of, each `{run, attempt}` at the attempt it was on
+    /// before the request (t-994): on replay a run past that attempt took
+    /// it, and one still on it did not. An ask recorded without them,
+    /// including one an earlier version wrote with a `runs` list (the runs
+    /// past their first attempt, not the runs asked of), is read as no
+    /// baseline and parks.
     #[serde(rename = "fix_ci.rerun_asked")]
     FlakeRerunAsked {
         commit: CommitSha,
         #[serde(default)]
         declined: bool,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        runs: Option<Vec<RunAttempt>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        requested: Vec<RunAttempt>,
     },
     /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
     /// `flake`): the ticket parks for its taker, and the round counts.
@@ -913,6 +916,22 @@ pub enum Event {
     /// blockers.
     #[serde(rename = "close.requested")]
     CloseRequested { reason: String, by: String },
+    /// A questions job ended with a split (pipeline.md, "Splitting a big
+    /// ticket"): `slices` were filed in order, each blocked by the one
+    /// before, and `parent` closes. Recorded on the parent and on each
+    /// slice; a ticket listed in `slices` is a slice, which no questions
+    /// job splits again. `estimate` is the job's estimate of the lines.
+    #[serde(rename = "ticket.split")]
+    TicketSplit {
+        parent: TicketId,
+        slices: Vec<TicketId>,
+        estimate: u32,
+    },
+    /// The triage role ruled at a `too_big` park that the ticket stays
+    /// whole, saying why in `ruling`: the size backstop passes it from here
+    /// on. Appended with the `unparked` that releases the park.
+    #[serde(rename = "ticket.whole")]
+    TicketWhole { by: String, ruling: String },
     /// After a close request, first sub-step: the PR `pr` is closed, by this
     /// pass with a comment naming the reason, or found closed without a merge
     /// (no comment). A PR merged by hand makes the ticket merged, so this is

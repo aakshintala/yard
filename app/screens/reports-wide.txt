@@ -1,0 +1,100 @@
+home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
+side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
+- "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
+main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
+reports "" 300 36 324 756 bg=#e0e0e0 ink=#202020
+- "Reports" 316 50 292 21 bg=#e0e0e0 ink=#202020
+reports-list "" 300 84 324 708 bg=#e0e0e0 ink=#202020
+- "Standing" 300 84 324 32 bg=#e0e0e0 ink=#808080
+reports-example-yard "" 300 116 324 50 bg=#e0e0e0 ink=#202020 label="Where yard stands, 20 minutes ago"
+- "Where yard stands" 340 124 178 20 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 340 146 178 12 bg=#e0e0e0 ink=#606060
+- "20 minutes ago" 528 135 80 12 bg=#e0e0e0 ink=#606060
+reports-example-fiber "" 300 166 324 50 bg=#e0e0e0 ink=#202020 label="Fiber's health, 3 days ago"
+- "Fiber's health" 340 174 201 20 bg=#e0e0e0 ink=#202020
+- "The parser milestone is on its dates." 340 196 201 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 551 185 57 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 300 216 324 32 bg=#e0e0e0 ink=#808080
+reports-week "" 300 248 324 36 bg=#e0e0e0 ink=#202020 label="The week"
+- "The week" 316 256 292 20 bg=#e0e0e0 ink=#202020
+rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
+report "" 632 36 560 756 bg=#e0e0e0 ink=#202020
+back "" 648 48 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 660 50 31 20 bg=#e0e0e0 ink=#202020
+- "Where yard stands" 711 50 465 21 bg=#e0e0e0 ink=#202020
+report-body "" 632 84 560 708 bg=#e0e0e0 ink=#202020
+report-byline "Written by Flywheel, 2 Dec 11:40" 632 84 560 20 bg=#e0e0e0 ink=#606060
+report-verdict "" 632 104 560 67 bg=#e0e0e0 ink=#202020
+- "At risk" 672 116 504 21 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 672 139 504 20 bg=#e0e0e0 ink=#202020
+- "Path" 632 171 560 32 bg=#e0e0e0 ink=#808080
+- "Runs its own tickets: done in November" 668 207 508 20 bg=#e0e0e0 ink=#606060
+- "Runs Fiber's tickets: two repos, one queue" 668 233 474 20 bg=#e0e0e0 ink=#202020
+- "Now" 1152 237 24 12 bg=#e0e0e0 ink=#2080e0
+- "Runs unattended for a week: no owner answer needed" 668 259 508 20 bg=#e0e0e0 ink=#606060
+- "Findings" 632 283 560 32 bg=#e0e0e0 ink=#808080
+finding-0 "" 648 323 528 20 bg=#e0e0e0 ink=#202020 label="One flaky test sends done tickets back for another round."
+- "!" 653 327 3 12 bg=#a04040 ink=#e0e0e0
+- "One flaky test sends done tickets back for another round." 672 323 415 20 bg=#e0e0e0 ink=#202020
+- "26 checks" 1097 327 54 12 bg=#e0e0e0 ink=#202020
+finding-0-doing "" 648 347 528 22 bg=#e0e0e0 ink=#202020
+- "Doing: Quarantining it in \u{2066}t-479\u{2069}." 672 347 504 22 bg=#e0e0e0 ink=#202020
+finding-1 "" 648 385 528 20 bg=#e0e0e0 ink=#202020 label="Parks per merge rose to 1.9."
+- "Parks per merge rose to 1.9." 672 385 380 20 bg=#e0e0e0 ink=#202020
+- "1.9 parks a merge" 1062 389 93 12 bg=#e0e0e0 ink=#202020
+- "Nothing to change." 648 409 528 12 bg=#e0e0e0 ink=#606060
+finding-2 "" 648 437 528 20 bg=#e0e0e0 ink=#202020 label="Review findings land on the implementation, not the spec."
+- "✓" 650 441 10 12 bg=#008020 ink=#e0e0e0
+- "Review findings land on the implementation, not the spec." 672 437 469 20 bg=#e0e0e0 ink=#202020
+- "80%" 1151 441 25 12 bg=#e0e0e0 ink=#202020
+- "Nothing to change." 648 461 528 12 bg=#e0e0e0 ink=#606060
+- "Detail" 632 481 560 32 bg=#e0e0e0 ink=#808080
+report-detail-0 "" 632 513 560 50 bg=#e0e0e0 ink=#202020 label="Parks by cause"
+- "▸" 648 532 7 12 bg=#e0e0e0 ink=#606060
+- "Parks by cause" 665 521 511 20 bg=#e0e0e0 ink=#202020
+- "Builder questions lead, then failed jobs." 665 543 511 12 bg=#e0e0e0 ink=#606060
+report-detail-1 "" 632 563 560 50 bg=#e0e0e0 ink=#202020 label="Tickets in flight"
+- "▸" 648 582 7 12 bg=#e0e0e0 ink=#606060
+- "Tickets in flight" 665 571 511 20 bg=#e0e0e0 ink=#202020
+- "Two tickets carry the quarantine." 665 593 511 12 bg=#e0e0e0 ink=#606060
+- "t-479" 835 347 36 23 bg=#e0e0e0 ink=#2080e0 label="t-479"

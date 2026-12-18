@@ -307,6 +307,11 @@ impl ParkRouting {
                         .filter(|triage| self.is_role(triage))
                 })
                 .unwrap_or("surveyor"),
+            // pipeline.md, "Splitting a big ticket": the triage role splits
+            // the ticket or rules it stays whole.
+            "too_big" => Some(repo.map_or(self.triage.as_str(), |repo| self.repo_triage(repo)))
+                .filter(|triage| self.is_role(triage))
+                .unwrap_or("surveyor"),
             "surveyor" | "no_ci_job" | "cause_not_found" | "pr_closed" | "nothing_built" => {
                 "surveyor"
             }
@@ -461,9 +466,14 @@ impl Store {
         self
     }
 
-    /// The store with the `[forms.<name>]` of `config`.
+    /// The store with the `[forms.<name>]` and each repo's `split_lines` of `config`.
     pub fn with_forms(mut self, config: &crate::config::Config) -> Store {
         self.forms = config.pipelines.forms.clone();
+        self.split_lines = config
+            .repos
+            .iter()
+            .map(|(name, repo)| (name.clone(), repo.split_lines))
+            .collect();
         self
     }
 
@@ -496,7 +506,7 @@ impl Store {
                 return Ok(role.to_string());
             }
         }
-        let repo = if reason == "spec_gap" {
+        let repo = if matches!(reason, "spec_gap" | "too_big") {
             self.ticket_repo(ticket)?
         } else {
             None
@@ -1515,6 +1525,7 @@ pub fn park_headline(reason: &str) -> &'static str {
         "imported" => "Imported: say what this ticket waits on, or unpark it",
         "pipeline_changed" => "Its pipeline changed under it: place it at a node",
         "evicted" => "Its lane went to the fix of a red main; yardd gives it back",
+        "too_big" => "The change is too big: split it, or rule that it stays whole",
         _ => "Work stopped and needs a decision",
     }
 }

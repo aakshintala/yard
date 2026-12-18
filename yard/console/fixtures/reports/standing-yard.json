@@ -1,0 +1,21 @@
+{
+ "repo": "example/yard",
+ "title": "Where yard stands",
+ "by": "flywheel",
+ "at": 1796211600000,
+ "verdict": {"state": "watch", "line": "Merges keep pace with filing, but parks per merge rose for a second week."},
+ "path": [
+  {"name": "Runs its own tickets", "note": "done in November", "here": false},
+  {"name": "Runs Fiber's tickets", "note": "two repos, one queue", "here": true},
+  {"name": "Runs unattended for a week", "note": "no owner answer needed", "here": false}
+ ],
+ "findings": [
+  {"state": "bad", "claim": "One flaky test sends done tickets back for another round.", "doing": "Quarantining it in t-479.", "figure": {"value": 26, "unit": "checks", "series": [4, 9, 12, 26]}, "body": "One test failed 26 local checks across 10 tickets this week.\n\nThe judgement moves to watch once t-479 merges and a week passes with no repeat."},
+  {"state": "watch", "claim": "Parks per merge rose to 1.9.", "doing": null, "figure": {"value": 1.9, "unit": "parks a merge", "series": [1.2, 1.5, 1.9]}, "body": "Builder questions are the largest cause. This turns good below one park a merge."},
+  {"state": "good", "claim": "Review findings land on the implementation, not the spec.", "doing": null, "figure": {"value": 80, "unit": "%"}, "body": "Four in five findings name the implementation."}
+ ],
+ "detail": [
+  {"name": "Parks by cause", "summary": "Builder questions lead, then failed jobs.", "body": "| Cause | Parks |\n|---|---|\n| Builder questions | 159 |\n| Failed jobs | 124 |"},
+  {"name": "Tickets in flight", "summary": "Two tickets carry the quarantine.", "body": "- t-479: quarantine the flaky test\n- t-353: the worker rotates its token"}
+ ]
+}

@@ -773,7 +773,7 @@ The board's threads are a chat between peers. Anyone posts in any thread, a subs
 
 ### Headlines
 
-A post's first line is its headline: at most 140 bytes, and a post whose first line is longer is refused, writing nothing. The console shows the headline and keeps the rest behind "Show the detail".
+A post's first line is its headline: at most 140 bytes, and a role's or a lane's post whose first line is longer, or blank, is refused, writing nothing; a question's title is held to the same. The owner's posts are fitted, not refused (D-996-1): the owner's text is stored as written, with its leading blank lines dropped so the first non-blank line is the headline, and every reader of a headline (`Post::headline`: the thread list, `topics[].headline`, `posts[].headline`, quotes, notifications, search) fits it to 140 bytes the way `yardd`'s templates are, below. A long question title of the owner's is fitted the same way. The console shows the headline and keeps the rest behind "Show the detail".
 
 `yardd` cannot check that a headline is plain. The activation preamble, `briefs/activation.md`, states the rule, with one good and one bad example: a verb, and what the reader should now know or do; and in a thread the owner is subscribed to, no ticket or post ids and no names of yard's parts. Between roles an id is often the plainest word. The preamble's lines on posting also say, in one sentence, that a body is Markdown and that a diagram, a table aligned by spaces or a command goes inside a ``` fence; `yard post --help` says the same, and `yard post` warns on a body laid out as plain text (contracts.md, Board). The self-improvement run reads the owner's "Summarise" presses per role as a signal that headlines did not do their job.
 
@@ -1092,6 +1092,7 @@ Parks no job wrote:
 | `stopped` | `stopped by <actor>: <first line of --why>` | `Next: unpark when it should run again (yard unpark <id>).` |
 | `pass_failed` | `yard failed three times on this: <last error, first line>` | `Next: fix yard, then unpark (yard unpark <id>).` |
 | `host_lost` | `lost <host> at <clock time>: <the worker's last error or "no word from it">` | `Next: unpark once <host> reconnects, or it runs on another host when one fits (yard unpark <id>).` |
+| `too_big` | `the change is <n> lines: split it or rule it whole` | `Next: split it into tickets and close it, or rule that it stays whole (yard unpark <id> --ruling <text>).` |
 | `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the Headlines table | `Next: read the detail, then unpark or close (yard unpark <id>).` |
 
 A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
@@ -1832,7 +1833,7 @@ The page is a list at the left and the open report beside it. The list has two g
 |---|---|
 | Range | This week, 30 days, 90 days |
 | The sentences | Up to four, as System opens: merged against filed and what that did to the open list; the median and one-in-ten time from filed to merged; parks, parks per merge and the two largest causes; spend in dollars, saying how many jobs have no cost recorded when any lack one |
-| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, a value on each bar's total, and a hover with the day's numbers |
+| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, This week: a value on each bar's total, always. With 30 and 90 days: a value on the highest bar and on the latest day only, and every day's numbers in the hover (on iPhone, press and hold), and as one VoiceOver element per day (app.md, Reports in the app) |
 | Findings | Review findings by cause over the range, as one line of counts |
 | Spend | Dollars from jobs' recorded cost, which are absolute. Quota is not here; it is fuel, in System |
 | The read | `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone |
@@ -1849,7 +1850,7 @@ Yard can count; it cannot say which count matters this week or what is being don
 | Folded detail | Named sections, each a row with its name and a one-line summary, that open to Markdown: tables of every number the findings rest on |
 | An old report | A standing report written more than 24 hours ago carries the watch mark in the list and "written <n> days ago" in its byline |
 | The write | `yard report write --repo <owner>/<name> --file <json> --from <role>`, from that repo's report owner or admin; anyone else is refused, "only <role> writes <title>'s report". The file is `{verdict: {state, line}, path: [{name, note, here}], findings: [{state, claim, doing, figure: {value, unit, series}, body}], detail: [{name, summary, body}]}` with `state` one of `good`, `watch`, `bad`; `path`, `figure` and `detail` are optional, and a file that breaks the shape is refused naming the field. Each write is kept in `reports` (`repo`, `by`, `at`, `body`), and the page shows the latest |
-| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole |
+| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole, `{repo, title, by, at, verdict, path, findings, detail}`, in the write's shape |
 | Not here | What a report measures and when its owner writes it. Those are the owning role's, by its charter |
 
 ## Sessions

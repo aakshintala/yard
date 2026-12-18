@@ -88,6 +88,48 @@ impl Git for LiveGit {
         self.worktree(repo, ticket).map(Some)
     }
 
+    fn scratch_checkout(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let located = self.scratch_located(&relative, ticket);
+        let path = &located.path;
+        let _clone = self.lock_clone(&relative)?;
+        // An entry a crash left blocks `add`.
+        self.git(&clone, &["worktree", "prune"])?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        let spec = format!("{}^{{commit}}", commit.0);
+        if !self.run(&clone, &["cat-file", "-e", &spec])?.success {
+            return Ok(None);
+        }
+        if path.exists() && self.registered(&clone, path)? {
+            // Ours alone: put at the commit, whatever an earlier check left.
+            self.git(
+                path,
+                &["checkout", "--quiet", "--force", "--detach", &commit.0],
+            )?;
+            self.git(path, &["clean", "--quiet", "-f", "-f", "-d"])?;
+        } else {
+            let add: [&OsStr; 6] = [
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "--quiet".as_ref(),
+                "--detach".as_ref(),
+                path.as_os_str(),
+                commit.0.as_ref(),
+            ];
+            let added = self.run(&clone, &add)?;
+            if !added.success {
+                return Err(added.failure(&add));
+            }
+        }
+        Ok(Some(located))
+    }
+
     fn locate(
         &self,
         repo: &str,
@@ -1025,6 +1067,25 @@ impl Git for LiveGit {
         })
     }
 
+    fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
+        let main = format!("refs/remotes/{REMOTE}/{}...HEAD", self.main);
+        // `-M`: git's rename detection at its default threshold, whatever
+        // `diff.renames` says. `-z`: paths as stored.
+        let args = [
+            "diff",
+            "--numstat",
+            "-z",
+            "-M",
+            "--no-ext-diff",
+            main.as_str(),
+        ];
+        let output = self.run(&worktree.path, &args)?;
+        if !output.success {
+            return Err(output.failure(&args));
+        }
+        Ok(numstat_lines(&output.stdout))
+    }
+
     fn worktree_diff(&self, worktree: &Worktree) -> Result<String, PortError> {
         // Intent-to-add puts each untracked file in an index with no
         // content, so the diff shows it as a new file; ignored files stay
@@ -1380,6 +1441,27 @@ impl Git for LiveGit {
         }
         self.git(&clone, &["worktree", "prune"])?;
         forget_sessions(path, &|name| std::env::var(name).ok())?;
+        // The ticket's scratch checkout goes with its worktree.
+        let scratch = self.scratch_located(&relative, ticket).path;
+        if scratch.exists() {
+            let args = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                scratch.as_os_str(),
+            ];
+            let removed = self.run(&clone, &args)?;
+            if !removed.success && scratch.exists() {
+                if self.registered(&clone, &scratch)? || !self.inside_root(&scratch)? {
+                    return Err(removed.failure(&args));
+                }
+                fs::remove_dir_all(&scratch).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", scratch.display()))
+                })?;
+            }
+            self.git(&clone, &["worktree", "prune"])?;
+        }
         Ok(worktree)
     }
 
@@ -1584,4 +1666,36 @@ impl Git for LiveGit {
         self.git(&clone, &["push", "--quiet", REMOTE, &refspec])?;
         Ok(true)
     }
+}
+
+/// `git diff --numstat -z -M`'s records: `added<TAB>deleted<TAB>path<NUL>`,
+/// or for a rename `added<TAB>deleted<TAB><NUL>from<NUL>to<NUL>`, read under
+/// the path it has now. A binary file shows `-` for both counts: none.
+pub(crate) fn numstat_lines(stdout: &str) -> Vec<FileLines> {
+    let mut fields = stdout.split('\0');
+    let mut files = Vec::new();
+    while let Some(record) = fields.next() {
+        let mut counts = record.splitn(3, '\t');
+        let (Some(added), Some(deleted), Some(path)) =
+            (counts.next(), counts.next(), counts.next())
+        else {
+            continue;
+        };
+        let path = match path.is_empty() {
+            true => {
+                let _from = fields.next();
+                match fields.next() {
+                    Some(to) => to.to_string(),
+                    None => continue,
+                }
+            }
+            false => path.to_string(),
+        };
+        files.push(FileLines {
+            path,
+            added: added.parse().unwrap_or(0),
+            deleted: deleted.parse().unwrap_or(0),
+        });
+    }
+    files
 }

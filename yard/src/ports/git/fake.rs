@@ -9,9 +9,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use super::{
-    ClosedWorkflows, DirFile, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Remerged,
-    Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles, Worktree,
-    WorktreeState,
+    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
+    Remerged, Renumber, Renumbered, Resolution, Start, Undone, WorkflowFile, WorkflowFiles,
+    Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, TicketId};
@@ -82,6 +82,8 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// What `branch_lines` returns.
+    branch_lines: RefCell<Vec<FileLines>>,
     /// `pushed_paths` for one commit, over the list above.
     pushed_paths_of: RefCell<HashMap<String, Vec<String>>>,
     workflows: RefCell<Vec<String>>,
@@ -145,6 +147,12 @@ pub struct FakeGit {
     by_hand: RefCell<Vec<CommitSha>>,
     /// Remote branches `worktree_on` does not find.
     missing: RefCell<Vec<String>>,
+    /// Each commit `scratch_checkout` was asked for, oldest first.
+    scratched: RefCell<Vec<CommitSha>>,
+    /// Whether `scratch_checkout` finds no commit on the remote.
+    scratch_gone: Cell<bool>,
+    /// Run at each `scratch_checkout`, before it answers.
+    on_scratch: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// Remote branches that `worktree_on` finds once, then not.
     vanishing: RefCell<Vec<String>>,
     /// The remote branch each `worktree_on` started from, oldest first.
@@ -286,6 +294,7 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            branch_lines: RefCell::new(Vec::new()),
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
             workflow_files: RefCell::new(Vec::new()),
@@ -314,6 +323,9 @@ impl FakeGit {
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
             missing: RefCell::new(Vec::new()),
+            scratched: RefCell::new(Vec::new()),
+            scratch_gone: Cell::new(false),
+            on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
             tracking: RefCell::new(HashMap::new()),
@@ -490,6 +502,21 @@ impl FakeGit {
         self.vanishing.borrow_mut().push(branch.to_string());
     }
 
+    /// Every commit a `scratch_checkout` was made of, oldest first.
+    pub fn scratched(&self) -> Vec<CommitSha> {
+        self.scratched.borrow().clone()
+    }
+
+    /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
+    pub fn on_scratch(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_scratch.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// From now on `scratch_checkout` finds no commit on the remote.
+    pub fn lose_scratch(&self) {
+        self.scratch_gone.set(true);
+    }
+
     /// The remote branch each `worktree_on` started a worktree from.
     pub fn started_on(&self) -> Vec<String> {
         self.started_on.borrow().clone()
@@ -627,6 +654,18 @@ impl FakeGit {
         *self.absent_on_main.borrow_mut() = quotes
             .iter()
             .map(|quote| quote.trim().to_string())
+            .collect();
+    }
+
+    /// What `branch_lines` returns from now on: `(path, added, deleted)`.
+    pub fn set_branch_lines(&self, files: &[(&str, u32, u32)]) {
+        *self.branch_lines.borrow_mut() = files
+            .iter()
+            .map(|(path, added, deleted)| FileLines {
+                path: path.to_string(),
+                added: *added,
+                deleted: *deleted,
+            })
             .collect();
     }
 
@@ -1108,6 +1147,25 @@ impl Git for FakeGit {
         Ok(Some(worktree))
     }
 
+    fn scratch_checkout(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError> {
+        if let Some(hook) = self.on_scratch.borrow().as_ref() {
+            hook();
+        }
+        if self.scratch_gone.get() {
+            return Ok(None);
+        }
+        self.scratched.borrow_mut().push(commit.clone());
+        let mut worktree = located(ticket);
+        worktree.path = PathBuf::from(format!("{}-check", worktree.path.display()));
+        worktree.branch = format!("{}-check", worktree.branch);
+        Ok(Some(worktree))
+    }
+
     /// Clean, with no tree: a fake has none.
     fn merge_tree(
         &self,
@@ -1217,6 +1275,10 @@ impl Git for FakeGit {
             return git.worktree_diff(real);
         }
         Ok(self.worktree_diff.borrow().clone())
+    }
+
+    fn branch_lines(&self, _worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
+        Ok(self.branch_lines.borrow().clone())
     }
 
     fn changed_paths(&self, _worktree: &Worktree) -> Result<Vec<String>, PortError> {
