@@ -9,7 +9,7 @@ use crate::store::{OWNER, Store, StoreError};
 
 /// The page a read or `POST /api/seen?in=` names.
 pub enum Channel {
-    /// A piece of work or a stream, by its slug.
+    /// A channel, by its slug.
     Work(String),
     /// General: no channel and not Direct.
     General,

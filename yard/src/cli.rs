@@ -34,7 +34,7 @@ use crate::service::server::{self, Request};
 use crate::store::{
     Commitment, CommitmentState, Effective, EventRow, Hold, Moved, NewPost, NewReach, NewTicket,
     NewWork, OWNER, OwnerSaid, Post, PostFilter, PostKind, QuestionBody, ReachKind, Spent, Store,
-    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, WorkKind, format_at,
+    StoreError, Ticket, TicketEdit, TicketKind, Topic, UNKNOWN_FILER, format_at,
 };
 use crate::types::{
     BadTicketId, FindingId, IssueNumber, JobId, Priority, TicketId, Tier, Timestamp,
@@ -301,7 +301,7 @@ pub enum Command {
     /// the reactions of 5 seconds. Reacting twice with one emoji does
     /// nothing.
     React(ReactArgs),
-    /// Open and list pieces of work and streams.
+    /// Open, list, hide and show channels.
     Work {
         #[command(subcommand)]
         command: WorkCommand,
@@ -1786,18 +1786,10 @@ pub fn execute_store_on(
                     name,
                     slug,
                     scope,
-                    stream,
                     keeper,
                     by,
                 },
         } => {
-            // The socket skips clap's `requires`, so check the pair here.
-            if *stream != keeper.is_some() {
-                return Err(CliError::Usage(format!(
-                    "stream is {stream} but keeper is {}: a stream needs a keeper, and a keeper a stream",
-                    if keeper.is_some() { "set" } else { "unset" }
-                )));
-            }
             let work = store.open_work(&NewWork {
                 slug: slug.clone(),
                 name: name.clone(),
@@ -1850,12 +1842,8 @@ pub fn execute_store_on(
                 .iter()
                 .map(|work| {
                     format!(
-                        "{}\t{}\t{}\t{}\t{}\t{}",
+                        "{}\t{}\t{}\t{}\t{}",
                         work.slug,
-                        match work.kind {
-                            WorkKind::Work => "work",
-                            WorkKind::Stream => "stream",
-                        },
                         if work.current { "current" } else { "finished" },
                         work.open,
                         work.keeper.as_deref().unwrap_or("-"),

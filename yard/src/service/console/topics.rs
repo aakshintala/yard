@@ -12,7 +12,7 @@ use super::tickets::repo_name;
 use crate::conductor::{Event, Facts, STOP_AT, Shape, place};
 use crate::store::{
     DmMarks, OWNER, PermissionRequest, Pickup, Post, PostFilter, PostKind, QuestionBody, Store,
-    StoreError, TicketState, Topic, Work, WorkKind,
+    StoreError, TicketState, Topic, Work,
 };
 use crate::types::{TicketId, Timestamp};
 
@@ -429,8 +429,7 @@ pub struct Query {
     /// `None` when given and not a ticket id: the list is empty.
     pub ticket: Option<Option<TicketId>>,
     pub before: Option<i64>,
-    /// Every thread in that piece of work or stream, the owner subscribed
-    /// or not.
+    /// Every thread in that channel, the owner subscribed or not.
     pub work: Option<String>,
     /// Threads with no piece of work that are not Direct.
     pub general: bool,
@@ -494,8 +493,8 @@ impl Query {
     }
 }
 
-/// A topic as the thread reads see it: where it is placed and its key in a
-/// stream. Its `topic` leaves out the
+/// A topic as the thread reads see it: where it is placed and its key in
+/// its channel. Its `topic` leaves out the
 /// `event` posts, so no summary counts one; `one` and `direct` read the
 /// whole topic for the posts they show.
 struct Thread {
@@ -572,16 +571,9 @@ impl Thread {
         self.topic.needs(OWNER).is_some() || self.expired_unseen
     }
 
-    fn in_stream(&self) -> bool {
-        self.work
-            .as_ref()
-            .is_some_and(|work| work.kind == WorkKind::Stream)
-    }
-
-    /// The owner's default lists: a topic the owner is subscribed to, and
-    /// a stream's thread only while it is in Needs you.
+    /// The owner's default lists: a topic the owner is subscribed to.
     fn mine(&self) -> bool {
-        self.subscribed(OWNER) && (!self.in_stream() || self.owed())
+        self.subscribed(OWNER)
     }
 
     /// Direct with `role`: no piece of work, and its subscribers are the
@@ -775,7 +767,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
     // A sighting is the root or a reply from a configured role, in the last
     // 7 days. A reply carries no key; the owner's posts and yardd's events
     // are not sightings, the root's included.
-    let sightings = (thread.in_stream() && thread.key.is_some()).then(|| {
+    let sightings = thread.key.is_some().then(|| {
         std::iter::once(&topic.root)
             .chain(&topic.replies)
             .filter(|post| roles.contains(&post.sender.as_str()) && post.at.0 >= since)
@@ -826,13 +818,10 @@ pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, Store
     }
     let keep = |thread: &Thread| {
         let topic = &thread.topic;
-        // `work` and `all` combine: `all` widens which topics of the owner's
-        // may show, and a stream's threads show in full under its own slug.
+        // A channel lists every thread placed in it, the owner subscribed
+        // or not (console-api.md, The board, "Channels").
         let listed = match &query.work {
-            Some(slug) => thread.work.as_ref().is_some_and(|work| {
-                work.slug == *slug
-                    && (query.all || work.kind == WorkKind::Stream || thread.subscribed(OWNER))
-            }),
+            Some(slug) => thread.work.as_ref().is_some_and(|work| work.slug == *slug),
             None => query.all || thread.mine(),
         };
         let state = match query.state {
@@ -1234,7 +1223,7 @@ pub fn direct(
     })))
 }
 
-/// Whether `works` holds the piece of work or stream of `thread`.
+/// Whether `work` is the channel of `thread`.
 fn in_work(thread: &Thread, work: &Work) -> bool {
     thread.work.as_ref().is_some_and(|its| its.id == work.id)
 }
@@ -1286,7 +1275,9 @@ pub fn nav(store: &Store, roles: &[&str], paused: bool) -> Result<Value, StoreEr
             json!({
                 "slug": work.slug,
                 "name": work.name,
-                "kind": match work.kind { WorkKind::Work => "work", WorkKind::Stream => "stream" },
+                // Not in the contract: the app still sorts its channels by it
+                // until t-786. A channel with a keeper reads `stream`.
+                "kind": if work.keeper.is_some() { "stream" } else { "work" },
                 "scope": work.scope,
                 "keeper": work.keeper,
                 "open": held.len(),

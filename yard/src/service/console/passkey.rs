@@ -323,8 +323,8 @@ impl Console {
     /// Whether a write to `path` is one-use: an answer to a question whose
     /// `keep_list` is set, and every write that is not a reply, a close, a
     /// note or an answer (the buttons, pause and resume). An answer that
-    /// names no question is left to the write to refuse. Opening a stream
-    /// is one-use; opening a piece of work, a thread, placing, muting and
+    /// names no question is left to the write to refuse. Opening a channel
+    /// with a keeper is one-use; opening one without, a thread, placing, muting and
     /// renaming are not.
     fn signed_tier(store: &Store, path: &str, body: &[u8]) -> Result<bool, StoreError> {
         // Notifications (Amendment (9)) change what reaches the owner's
@@ -370,7 +370,7 @@ impl Console {
             // A body that does not parse is left to the write to refuse.
             Some(Target::Works) => {
                 return Ok(serde_json::from_slice::<serde_json::Value>(body)
-                    .is_ok_and(|works| works["stream"] == serde_json::Value::Bool(true)));
+                    .is_ok_and(|works| works["keeper"].is_string()));
             }
             // Confirming a pending record approves a keep-list item: the
             // tier of an answer to a keep-list question.

@@ -544,12 +544,12 @@ fn every_row_of_the_table_for_every_column() {
     assert!(!always_applied(&command(&["export", "--topic", "1"])));
     row(&["wait", "--for", "x", "--after", "0"], &facts, "yyyyyy---");
     row(&["resolve", "1", "--by", "x"], &facts, "yyyyy----");
-    // Pieces of work and streams: a role or the owner, never a lane.
+    // Channels: a role or the owner, never a lane.
     row(&["work", "list"], &facts, "yyyyyyyy-");
     let open = ["work", "open", "--name", "N", "--slug", "n", "--scope", "S"];
     row(&open, &facts, "yyyyy----");
-    let stream = [&open[..], &["--stream", "--keeper", "flywheel"]].concat();
-    row(&stream, &facts, "yyyyy----");
+    let kept = [&open[..], &["--keeper", "flywheel"]].concat();
+    row(&kept, &facts, "yyyyy----");
     row(&["topic", "place", "1", "--work", "n"], &facts, "yyyyy----");
     row(&["topic", "place", "1", "--general"], &facts, "yyyyy----");
     row(
