@@ -2513,7 +2513,8 @@
 2496 app/src/ui/cards.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
 # t-1036: grew 2215 -> 2219 lines
-2219 yard/src/cli.rs
+# t-1036: grew 2219 -> 2221 lines
+2221 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
 2006 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
