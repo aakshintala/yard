@@ -3,11 +3,13 @@
 //! its thread. The system calls are `platform::notify`'s; the badge is `mac::badge`'s, from the
 //! Needs you count.
 //!
-//! At launch the app reads the permission. Allowed, it asks for its address and sends it each
-//! time one comes (the console keeps one device per address). Off, it sends none and takes back
-//! the one it kept, so a device turned off in system settings stops getting them. The system
-//! shows its prompt once, from "Turn on notifications"; after a refusal only "Open settings"
-//! turns them on.
+//! Once the saved session is back (`signin::restore`, at launch and when the address changes) the
+//! app reads the permission. Allowed, it asks for its address and sends it each time one comes
+//! (the console keeps one device per address); the address is kept for the run, so an address
+//! entered later is sent too. Off, it sends none and takes back the device it kept, until the
+//! console says it is gone, so a device turned off in system settings stops getting them. The
+//! system shows its prompt once, from "Turn on notifications"; after a refusal only "Open
+//! settings" turns them on. The Mac waits on Rune for its address (`platform::notify::WAITS`).
 
 use rune::{AppHandle, Tx};
 use serde::{Deserialize, Serialize};
@@ -30,8 +32,10 @@ pub struct Status {
     pub allowed: Option<Allowed>,
     /// The system's prompt is up.
     pub asking: bool,
-    /// Why the Mac can not get its push address: Rune's delegate can not take the two methods.
-    pub broken: Option<String>,
+    /// The Mac, which waits on Rune for its push address.
+    pub waits: bool,
+    /// The push address the system gave, in hex.
+    pub token: Option<String>,
     /// [`ON`], or why the address was not sent.
     pub line: Option<String>,
 }
@@ -43,12 +47,9 @@ struct Kept {
     id: u64,
 }
 
-/// At launch: checks the Mac's delegate and reads the permission.
+/// Reads the permission. Called once the saved session is back, so what it sends is signed in.
 pub(super) fn start(st: &mut State) {
-    if let Err(why) = system::check() {
-        eprintln!("yard-app: notifications: {why}");
-        st.notify.broken = Some(why);
-    }
+    st.notify.waits = system::push_waits();
     let handle = st.handle.clone();
     system::permission(move |a| land(handle, a));
 }
@@ -86,40 +87,33 @@ fn allowed(st: &mut State, a: Allowed, tx: &mut Tx) {
     sync(st);
 }
 
-/// Asks the system for the push address: through Rune on the iPhone, through the methods added to
-/// Rune's delegate on the Mac. Either way it comes to [`token`].
+/// Asks the system for the push address through Rune's hook, which comes to [`token`], and sends
+/// the one it already has. Rune's hooks do nothing on the Mac yet.
 fn register(st: &mut State, tx: &mut Tx) {
     tx.register_remote_notifications();
-    if !cfg!(target_os = "macos") || st.notify.broken.is_some() {
-        return;
-    }
-    let handle = st.handle.clone();
-    let got = move |t: Result<Vec<u8>, String>| {
-        if let Some(handle) = &handle {
-            handle.update(move |st, _| token(st, t));
-        }
-    };
-    if let Err(why) = system::register_mac(got) {
-        eprintln!("yard-app: notifications: {why}");
-        st.notify.broken = Some(why);
-    }
+    send(st);
 }
 
-/// The push address, or why the system gave none: sent to the console under this device's label.
+/// The push address, or why the system gave none: kept, and sent to the console under this
+/// device's label once the permission is allowed and the console is known.
 pub(super) fn token(st: &mut State, got: Result<Vec<u8>, String>) {
-    let token = match got {
-        Ok(t) if !t.is_empty() => system::hex(&t),
+    match got {
+        Ok(t) if !t.is_empty() => st.notify.token = Some(system::hex(&t)),
         Ok(_) => return,
         Err(why) => {
             st.notify.line = Some(format!("Not sent: {why}"));
             sync(st);
             return;
         }
-    };
+    }
+    send(st);
+}
+
+fn send(st: &mut State) {
     if st.notify.allowed != Some(Allowed::Yes) {
         return;
     }
-    let Some(origin) = st.kept() else {
+    let (Some(token), Some(origin)) = (st.notify.token.clone(), st.kept()) else {
         return;
     };
     let label = system::label();
@@ -133,19 +127,18 @@ pub(super) fn token(st: &mut State, got: Result<Vec<u8>, String>) {
 
 fn sent(st: &mut State, origin: String, got: Result<Option<u64>, WriteError>) {
     st.notify.line = Some(match got {
-        Ok(id) => {
-            if let Some(id) = id {
-                let _ = st.prefs.set(KEPT, &Kept { origin, id });
-            }
-            ON.into()
-        }
+        Ok(id) => match id.map(|id| st.prefs.set(KEPT, &Kept { origin, id })) {
+            Some(Err(e)) => format!("{ON}, but this device could not be remembered: {e}"),
+            _ => ON.into(),
+        },
         Err(e) => e.line(),
     });
     sync(st);
 }
 
 /// Off in system settings: the device the console keeps for this one is taken back. Kept for the
-/// next launch while the console can not be reached or wants a sign-in.
+/// next launch until the console says it is gone: while it can not be reached, wants a sign-in or
+/// refuses.
 fn forget(st: &mut State) {
     let Some(kept) = st.prefs.get::<Kept>(KEPT) else {
         return;
@@ -154,7 +147,7 @@ fn forget(st: &mut State) {
         st,
         move |fetch| push::remove(fetch, &kept.origin, kept.id),
         |st, got, _| {
-            if !matches!(got, Err(WriteError::NoAnswer | WriteError::SignIn)) {
+            if got.is_ok() {
                 let _ = st.prefs.remove(KEPT);
             }
         },
@@ -185,13 +178,14 @@ mod tests {
     use std::sync::Arc;
 
     use rune::Runtime;
+    use rune::prefs::Prefs;
 
     use super::*;
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::platform::notify::{answer, set_permission, settings_opened};
     use crate::ui::settings::tests::{click, reach, settings};
-    use crate::ui_tests::{KEPT as ORIGIN, compare, has, read, texts, until};
+    use crate::ui_tests::{KEPT as ORIGIN, PHONE, compare, has, read, runtime, texts, until};
 
     fn push_on(fake: &Fake) {
         fake.serve(
@@ -290,6 +284,89 @@ mod tests {
         assert_eq!(written.len(), 1, "{written:?}");
         assert_eq!(written[0].0, Method::Delete);
         assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions/7"));
+    }
+
+    #[test]
+    fn an_address_that_comes_before_the_console_is_known_is_sent_once_the_session_is_back() {
+        set_permission(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        fake.require_session("session-token");
+        fake.answer_writes(200, r#"{"ok":true,"id":9,"text":"on"}"#);
+        let mut rt = runtime(&fake, Prefs::memory(), PHONE);
+        // The launch with no address kept reads the permission at once.
+        rt.update(|st, _| super::super::signin::restore(st));
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0xab])));
+        rt.frame(1.0 / 60.0);
+        assert!(fake.written().is_empty(), "no console yet");
+        // The owner enters the address; the Keychain holds that console's session.
+        rt.update(|st, _| {
+            st.prefs.set(super::super::ORIGIN, ORIGIN).unwrap();
+            let held = super::super::signin::service(ORIGIN);
+            st.keychain.write(&held, ORIGIN, b"session-token").unwrap();
+            super::super::signin::restore(st);
+        });
+        until(&mut rt, |st| st.notify.line.is_some());
+        let written = fake.written();
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions"));
+        let line = read(&mut rt, |st| st.notify.line.clone());
+        assert_eq!(line.as_deref(), Some(ON), "sent with the restored session");
+    }
+
+    #[test]
+    fn a_console_that_refuses_the_removal_keeps_the_device_and_one_that_lost_it_clears_it() {
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        let keep = |rt: &mut Runtime<State>| {
+            set_permission(Allowed::Off);
+            rt.update(|st, _| {
+                let _ = st.prefs.set(
+                    KEPT,
+                    &Kept {
+                        origin: ORIGIN.into(),
+                        id: 7,
+                    },
+                );
+                start(st);
+            });
+        };
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        keep(&mut rt);
+        until(&mut rt, |_| !fake.written().is_empty());
+        for _ in 0..50 {
+            rt.frame(1.0 / 60.0);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let kept = read(&mut rt, |st| st.prefs.get::<Kept>(KEPT).map(|k| k.id));
+        assert_eq!(
+            kept,
+            Some(7),
+            "a refused removal is tried again next launch"
+        );
+        fake.answer_writes(404, r#"{"error":"not_found"}"#);
+        keep(&mut rt);
+        until(&mut rt, |st| st.prefs.get::<Kept>(KEPT).is_none());
+    }
+
+    #[test]
+    fn the_mac_says_push_waits_on_rune_and_offers_no_press() {
+        set_permission(Allowed::NotAsked);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = sheet(&fake);
+        rt.update(|st, _| {
+            st.notify.waits = true;
+            sync(st);
+        });
+        rt.frame(1.0 / 60.0);
+        let shown = texts(&rt);
+        assert!(shown.contains(&system::WAITS.to_owned()), "{shown:?}");
+        assert!(
+            !shown.contains(&"Turn on notifications".to_owned()),
+            "{shown:?}"
+        );
     }
 
     #[test]

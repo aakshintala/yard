@@ -36,10 +36,15 @@ pub fn subscribe(
     read_reply(answer).map(|_| id)
 }
 
-/// Takes the device kept under `id` away.
+/// Takes the device kept under `id` away. A console that has no such device (404 `not_found`)
+/// has what was asked, so that is `Ok`; any other refusal is not.
 pub fn remove(fetch: &dyn Fetch, origin: &str, id: u64) -> Result<(), WriteError> {
     let url = format!("{origin}/api/push/subscriptions/{id}");
-    write(fetch, Method::Delete, &url, &[]).map(|_| ())
+    match write(fetch, Method::Delete, &url, &[]) {
+        Ok(_) => Ok(()),
+        Err(WriteError::Refused(why)) if why == "not_found" => Ok(()),
+        Err(e) => Err(e),
+    }
 }
 
 /// `GET <origin>/api/push`.
@@ -105,6 +110,18 @@ mod tests {
         );
         assert!(matches!(written[1].0, Method::Delete));
         assert_eq!(written[1].1, "http://yard/api/push/subscriptions/7");
+    }
+
+    #[test]
+    fn a_device_the_console_does_not_have_is_removed_and_any_other_refusal_is_not() {
+        let fake = Fake::console();
+        fake.answer_writes(404, r#"{"error":"not_found"}"#);
+        assert_eq!(remove(&fake, "http://yard", 7), Ok(()));
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        assert_eq!(
+            remove(&fake, "http://yard", 7),
+            Err(WriteError::Refused("store".into()))
+        );
     }
 
     #[test]

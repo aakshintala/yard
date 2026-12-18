@@ -239,7 +239,7 @@ pub struct State {
     attached: Option<PathBuf>,
     /// A line over the window, and the clock when it goes.
     notice: Option<(String, f64)>,
-    /// This device's notifications: the permission, the address sent, and the Mac's delegate.
+    /// This device's notifications: the permission and the address sent.
     notify: notify::Status,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
     boxed: Option<attach::Target>,
@@ -1100,7 +1100,7 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
         .on_key_capture(keys)
         .on_visibility(shown)
         .on_focus(front)
-        // The iPhone's push address (app.md, Notifications); the Mac's comes to the delegate.
+        // The iPhone's push address (app.md, Notifications); Rune's hook does nothing on the Mac yet.
         .on_remote_notification_token(|st, got, _| notify::token(st, got));
     if cfg!(target_os = "macos") {
         for item in mac::items(mac::Enabled::default()) {
@@ -1126,7 +1126,6 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     crate::platform::notify::on_press(move |thread| {
         pressed.update(move |st, _| notify::pressed(st, thread));
     });
-    let start_check = flags.start_check;
     app.init(move || {
         let mut st = State::new(fetch, prefs, device, Some(handle.clone()));
         st.keep_session = flags.data_dir.is_none();
@@ -1135,23 +1134,9 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
     })
     // A kept origin goes straight to Home, which reads once the first frame is up.
     .on_ready(move |_| {
-        if start_check {
-            // `--start-check` (app.md, The toolkit): can Rune's delegate still take the methods?
-            match crate::platform::notify::check() {
-                Ok(()) => {
-                    eprintln!("yard-app: start check: Rune's delegate can take the push address");
-                    std::process::exit(0);
-                }
-                Err(why) => {
-                    eprintln!("yard-app: start check: {why}");
-                    std::process::exit(1);
-                }
-            }
-        }
         ready.update(|st, _| {
             signin::restore(st);
             home::refresh(st);
-            notify::start(st);
         });
         keep_clock_fresh(clock.clone());
         if cfg!(target_os = "macos") {

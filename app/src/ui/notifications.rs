@@ -2,8 +2,9 @@
 //! line `yardd` sends in `app_off`, as sent. While it is on: this device's notifications, from
 //! `notify::Status`: "Turn on notifications", which shows the system's prompt once; "Notifications
 //! are off in system settings" with "Open settings" once refused or turned off there; the line the
-//! console answered once the address is sent; and on the Mac, why it can not get one. The sheet's
-//! switches, label field and device list are t-306's.
+//! console answered once the address is sent. On the Mac, which waits on Rune for its push address,
+//! it says "Push to this Mac waits on a Rune update" in their place. The sheet's switches, label
+//! field and device list are t-306's.
 
 use rune::{El, col, row};
 use rune_kit::{ButtonVariant, Kit};
@@ -30,6 +31,9 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
         return out.child(note(off.clone(), k).key("notifications-off"));
     }
     let s = &n.status;
+    if s.waits {
+        return out.child(note(crate::platform::notify::WAITS, k).key("notifications-line"));
+    }
     let press = |words: &str, key: &str, go: fn(&mut super::State)| {
         row().px(16.0).pt(12.0).child(
             super::wrapping(words.to_owned(), k, |b| {
@@ -51,8 +55,5 @@ pub fn view(n: &Notifications, k: &Kit, back: bool, _device: &Device) -> El {
         ),
         None | Some(Allowed::NotAsked) => out.child(press("Turn on notifications", "notifications-turn-on", notify::ask)),
     };
-    if let Some(why) = &s.broken {
-        out = out.child(note(format!("This Mac can not get notifications: {why}"), k).key("notifications-broken"));
-    }
     out
 }

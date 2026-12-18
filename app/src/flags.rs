@@ -1,8 +1,6 @@
 //! The app's own command-line flags (`app.md`, The toolkit): `--data-dir <dir>` keeps every file
 //! the app writes under `<dir>`, and `--measure-state <state>` puts the app's own window in a
-//! state to measure (`app-footprint.md`, How to measure), and `--start-check` starts the app only
-//! to check that Rune's delegate on the Mac can still take the push address's two methods (`app.md`,
-//! The toolkit), exiting 0 when it can and 1 when it cannot. Every other argument is Rune's.
+//! state to measure (`app-footprint.md`, How to measure). Every other argument is Rune's.
 //!
 //! They are read as OS strings; an empty `--data-dir` is an error.
 
@@ -38,8 +36,6 @@ pub struct Flags {
     /// the app writes no credential: a copy run this way leaves the owner's copy alone.
     pub data_dir: Option<PathBuf>,
     pub measure: Option<Measure>,
-    /// Start, check Rune's delegate on the Mac, say what was found and exit.
-    pub start_check: bool,
 }
 
 /// A flag's value: the next argument, unless that is another flag. `--data-dir --measure-state
@@ -88,7 +84,6 @@ impl Flags {
                         }
                     });
                 }
-                Some("--start-check") => flags.start_check = true,
                 _ => {}
             }
         }
@@ -131,15 +126,6 @@ mod tests {
         .unwrap();
         assert_eq!(flags.data_dir, Some(PathBuf::from("/tmp/yard-measure")));
         assert_eq!(flags.measure, Some(Measure::Scrolling));
-    }
-
-    #[test]
-    fn start_check_parses_alone_or_with_the_others() {
-        assert!(parse(&["--start-check"]).unwrap().start_check);
-        let flags = parse(&["--data-dir", "/tmp/x", "--start-check"]).unwrap();
-        assert!(flags.start_check);
-        assert_eq!(flags.data_dir, Some(PathBuf::from("/tmp/x")));
-        assert!(!parse(&["--data-dir", "/tmp/x"]).unwrap().start_check);
     }
 
     #[test]
