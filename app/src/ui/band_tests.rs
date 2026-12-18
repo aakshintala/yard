@@ -514,11 +514,21 @@ fn the_sheet_screen_waits_for_a_late_read() {
     until(&mut rt, crate::ui_tests::home_settled);
     fake.hold_reads("/api/roles/surveyor");
     let late = fake.clone();
+    let released = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = released.clone();
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(300));
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
         late.release_reads();
     });
     open_sheet(&mut rt);
+    // Read before joining: the read can only have landed after the release, so a helper that
+    // returned earlier, with the sheet loading, finds the flag still unset.
+    let was_released = released.load(std::sync::atomic::Ordering::SeqCst);
     release.join().unwrap();
+    assert!(
+        was_released,
+        "open_sheet returned before the held read was released"
+    );
     assert!(crate::ui_tests::read(&mut rt, crate::ui::sheet::settled));
 }
