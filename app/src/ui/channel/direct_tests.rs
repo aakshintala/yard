@@ -929,8 +929,13 @@ fn on_the_iphone_a_swipe_right_on_a_direct_message_opens_its_thread() {
 
 /// A finger on message 91: from its text's left, `moves` steps of (`dx`, `dy`) points, each
 /// `dt` seconds apart, then lifted where the last step left it, with a frame after each. The
-/// haptics heard on the way, and whether thread 91 opened.
-fn swipe(rt: &mut Runtime<State>, moves: usize, step: (f32, f32), dt: f64) -> (usize, bool) {
+/// haptics heard before the finger lifted, those heard in all, and whether thread 91 opened.
+fn swipe(
+    rt: &mut Runtime<State>,
+    moves: usize,
+    step: (f32, f32),
+    dt: f64,
+) -> (usize, usize, bool) {
     let [x, y, _, h] = rect(rt, "body-91");
     let (x, y) = (x + 10.0, y + (h / 2.0).min(20.0));
     drop(rt.take_haptics());
@@ -942,11 +947,12 @@ fn swipe(rt: &mut Runtime<State>, moves: usize, step: (f32, f32), dt: f64) -> (u
         rt.touch(1, rune::TouchPhase::Moved, at.0, at.1, dt * i as f64);
         rt.frame(1.0 / 60.0);
     }
+    let held = rt.take_haptics().len();
     rt.touch(1, rune::TouchPhase::Ended, at.0, at.1, dt * moves as f64);
     frames(rt, 20);
-    let haptics = rt.take_haptics().len();
+    let haptics = held + rt.take_haptics().len();
     let opened = read(rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 91));
-    (haptics, opened)
+    (held, haptics, opened)
 }
 
 /// t-1017 (D-1017-1): a slow swipe right replies from 64 points of travel, with the haptic at
@@ -961,10 +967,10 @@ fn on_the_iphone_a_slow_swipe_replies_from_64_points() {
     assert_eq!(SWIPE_COMMIT, 64.0);
     // 4 points short of it, in 12 steps over a second and a fifth: about 50 points a second.
     let short = (SWIPE_COMMIT - 4.0) / 12.0;
-    assert_eq!(swipe(&mut rt, 12, (short, 0.0), 0.1), (0, false), "replied short of the point");
+    assert_eq!(swipe(&mut rt, 12, (short, 0.0), 0.1), (0, 0, false), "replied short of the point");
     // 1 point past it, as slowly: one haptic and the thread.
     let past = (SWIPE_COMMIT + 1.0) / 13.0;
-    assert_eq!(swipe(&mut rt, 13, (past, 0.0), 0.1), (1, true), "no reply past the point");
+    assert_eq!(swipe(&mut rt, 13, (past, 0.0), 0.1), (1, 1, true), "no reply past the point");
 }
 
 /// t-1017 (D-1017-1): a quick flick of 20 points replies; a flick under 16 points, a swipe left
@@ -976,13 +982,13 @@ fn on_the_iphone_a_short_quick_flick_replies() {
     fake.serve("/api/topics/91", dm_thread(&[]));
     let mut rt = opened(&fake, PHONE);
     // 12 points in 10 milliseconds: quick, but too short.
-    assert_eq!(swipe(&mut rt, 2, (6.0, 0.0), 0.005), (0, false), "a 12-point flick replied");
+    assert_eq!(swipe(&mut rt, 2, (6.0, 0.0), 0.005), (0, 0, false), "a 12-point flick replied");
     // Left, quick and long.
-    assert_eq!(swipe(&mut rt, 4, (-20.0, 0.0), 0.01), (0, false), "a swipe left replied");
+    assert_eq!(swipe(&mut rt, 4, (-20.0, 0.0), 0.01), (0, 0, false), "a swipe left replied");
     // Down and a little right: a scroll, never a reply.
-    assert_eq!(swipe(&mut rt, 4, (10.0, 30.0), 0.01), (0, false), "a vertical drag replied");
+    assert_eq!(swipe(&mut rt, 4, (10.0, 30.0), 0.01), (0, 0, false), "a vertical drag replied");
     // 20 points in 20 milliseconds: 1,000 points a second.
-    assert_eq!(swipe(&mut rt, 2, (10.0, 0.0), 0.01), (1, true), "a 20-point flick did not reply");
+    assert_eq!(swipe(&mut rt, 2, (10.0, 0.0), 0.01), (0, 1, true), "a 20-point flick did not reply");
 }
 
 /// t-1007: the sheet's reaction row reacts to a message, and its chip draws under it.

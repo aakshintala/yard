@@ -9,8 +9,8 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use rune::{
-    Cx, Direction, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col,
-    el, row, text,
+    Cx, Drag, El, Haptic, ImpactStrength, Phase, PointerPress, Share, TextEdit, Tx, col, el, row,
+    text,
 };
 use rune_kit::{
     Button, ButtonVariant, Dialog, Kit, Markdown, Menu, MenuItem, Sheet, SheetDetent, SheetState,
@@ -285,8 +285,9 @@ fn swipe_to_reply(at: At, child: El) -> El {
             if !d.touch() {
                 return;
             }
-            let rtl = d.direction() == Direction::Rtl;
-            let dx = if rtl { -d.dx } else { d.dx };
+            // Physical, not logical: a swipe to reply is a finger moving right in any layout
+            // direction (D-1017-1).
+            let dx = d.dx;
             let level = dx.abs() >= 2.0 * d.dy.abs();
             match d.phase {
                 Phase::Down => d.data = 0.0,
@@ -313,7 +314,7 @@ fn swipe_to_reply(at: At, child: El) -> El {
                 Phase::Up => {
                     drop(st.acts.swipe.close_row(at));
                     let v = d.velocity()[0];
-                    let flick = if rtl { -v } else { v };
+                    let flick = v;
                     let commit = !d.cancelled()
                         && level
                         && (dx >= SWIPE_COMMIT
