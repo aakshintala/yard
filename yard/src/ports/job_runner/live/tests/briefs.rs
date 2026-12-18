@@ -292,7 +292,7 @@ fn a_review_of_a_branch_behind_main_does_not_see_mains_later_key_as_removed() {
 /// check again, and under 220 for a `bug` or `sweep`. The description check
 /// (`docs/design/descriptions.md`, section 3) is about 90 of them. The
 /// `## How to end` section, the form every author brief ends with, is counted
-/// on its own: under 280 words.
+/// on its own: under 325 words, about 45 of them the `estimate` and `split` fields.
 #[test]
 fn the_question_brief_is_short() {
     for (kind, limit) in [
@@ -310,7 +310,7 @@ fn the_question_brief_is_short() {
         let words = body.split_whitespace().count();
         assert!(words < limit, "{kind:?}: {words} words");
         let words = end.split_whitespace().count();
-        assert!(words < 280, "{kind:?}: how to end: {words} words");
+        assert!(words < 325, "{kind:?}: how to end: {words} words");
     }
 }
 
