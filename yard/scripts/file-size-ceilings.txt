@@ -71,6 +71,7 @@
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
 # t-685: the launch count check, the one-task double-write check and the probe on the shared Chrome
 # t-993: grew 2120 -> 2123 lines
+2120 yard/console/browser.test.js
 2123 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3629 yard/console/app.js
@@ -1639,7 +1640,8 @@
 # t-858: declares the verdicts module and re-exports its records
 1723 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
-2878 yard/tests/job_end.rs
+# t-917: grew 2878 -> 2879 lines
+2879 yard/tests/job_end.rs
 # t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks and, after main's flake fields, two lines more
 2878 yard/tests/job_end.rs
 # t-823: the Diagnosed literals carry host_refused
@@ -1687,6 +1689,9 @@
 # t-858: its conductor Config literal names ci_verdict
 2874 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
+2878 yard/tests/job_end.rs
+# t-796: Reports's drawn names and the Tickets names merged into the one list of names every kept drawing is checked against; the list stays with the shared test helpers
+1890 app/src/ui_tests.rs
 2875 yard/tests/job_end.rs
 # t-848: slot run's guard records its command's group beside the slot directory, so a survivor past the deadline has the directory set aside
 1790 yard/src/cli/slot_run.rs
@@ -2124,7 +2129,8 @@
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
 # t-949: grew 2025 -> 2100 lines
-2100 app/src/ui_tests.rs
+# t-796: grew 2100 -> 2128 lines
+2128 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
 1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
@@ -2243,6 +2249,26 @@
 1992 yard/tests/position_fold.rs
 # t-697: a held close's hand push records its sha on the unpark
 1507 yard/src/store/decisions.rs
+# t-917: merge of main; the Gated literal of the console write tests names the host_check field
+2452 yard/src/service/console/tests/writes.rs
+# t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
+1226 yard/tests/end_to_end.rs
+# t-917: merge of main; each Conductor literal names the others field
+1595 yard/tests/end_to_end/adoption_and_notes.rs
+# t-917: the host check's scratch checkout is a Git port call, so the fake records it
+2024 yard/src/ports/git/fake.rs
+# t-917: the scratch checkout's path and branch beside the ticket's
+1597 yard/src/ports/git/live/plumbing.rs
+# t-917: the live scratch checkout, and its removal with the ticket's worktree
+1650 yard/src/ports/git/live/port.rs
+# t-917: the ScratchCheckout call of the worker wire
+1650 yard/src/worker/protocol.rs
+# t-917: the worker's handler of the ScratchCheckout call
+1948 yard/src/worker/runner.rs
+# t-917: a validated scratch check launches past a removal tombstone
+1956 yard/src/worker/runner.rs
+# t-917: the fake git can run a hook at a scratch checkout
+2035 yard/src/ports/git/fake.rs
 # t-1000: the reply box tests for ending a list or quote with the new-line key and Backspace (the rules are in lines.rs); the iPhone keys (phone_key) join it
 1561 app/src/ui/mac_box.rs
 # t-1003: a failed copy of a job's files asks the worker for its list again

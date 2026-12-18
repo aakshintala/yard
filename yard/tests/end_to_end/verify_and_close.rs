@@ -170,6 +170,7 @@ pub(super) fn outlasted(
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -279,6 +280,7 @@ fn a_pass_that_dies_with_a_job_running_does_not_start_that_job_twice() {
         let conductor = Conductor {
             fresh: None,
             hosts: None,
+            others: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };
@@ -542,6 +544,7 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -588,6 +591,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
         let conductor = Conductor {
             fresh: None,
             hosts: None,
+            others: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -635,6 +639,7 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
         let conductor = Conductor {
             fresh: None,
             hosts: None,
+            others: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -692,6 +697,7 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         github: &github,
         ..world.conductor("lane-a")
     };

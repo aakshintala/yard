@@ -37,6 +37,8 @@ mod flake_policy;
 mod hand_verdicts;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/host_checks.rs"]
+mod host_checks;
 #[path = "end_to_end/job_retries.rs"]
 mod job_retries;
 #[path = "end_to_end/merge_conflicts.rs"]
