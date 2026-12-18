@@ -2482,3 +2482,5 @@
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
 2015 yard/src/worker/runner.rs
+# t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
+2604 app/src/ui/cards.rs

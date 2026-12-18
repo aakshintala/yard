@@ -3,7 +3,9 @@
 //! permission card (Amendment 8). Each answers from its own controls; a card the app cannot
 //! draw shows its text form, and the reply box answers it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
@@ -60,7 +62,8 @@ pub struct Cards {
     /// Permission inputs opened with "Show all".
     all: HashSet<u64>,
     /// Each permission command's laid-out width, by post, read from the layout (D-788-1).
-    widths: HashMap<u64, f32>,
+    /// Held in cells because Rune's exact layout watch has no state to write to; 0 is unmeasured.
+    widths: RefCell<HashMap<u64, Rc<Cell<f32>>>>,
     /// The whole input of a permission whose thread read cut it (`input_more`), by post.
     whole: HashMap<u64, Whole>,
     /// An answer of a card is out.
@@ -1209,19 +1212,18 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .color(k.c.text_muted),
             )
             .child({
+                let measured = Rc::clone(t.cards.widths.borrow_mut().entry(post).or_default());
                 let shown = text(input.to_owned())
                     .font(k.ty.mono)
                     .color(k.c.text_base)
                     .w_full()
                     .key(format!("input-{post}"))
-                    .on_layout_tx(move |st: &mut State, [_, _, w, _]: [f32; 4], tx| {
+                    .on_layout_any_exact(move |[_, _, w, _], tx| {
                         // Only a new width runs the view again, not a scroll that moves it. Any
-                        // change counts: a word can cross a wrap boundary by a fraction of a point.
-                        match cards(st, id) {
-                            Some(c) if c.widths.get(&post).is_none_or(|&was| was != w) => {
-                                c.widths.insert(post, w);
-                            }
-                            _ => tx.live_only(),
+                        // change counts, with no deadband: a word can cross a wrap boundary by
+                        // a fraction of a point.
+                        if measured.replace(w) == w {
+                            tx.live_only();
                         }
                     });
                 if open {
@@ -1234,7 +1236,8 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     // Closed, the command shows its first lines (D-788-1). The thread read cuts a long input and
     // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
     // pressed on a command the owner could not read.
-    let width = t.cards.widths.get(&post).copied().unwrap_or(NARROWEST);
+    let width = t.cards.widths.borrow().get(&post).map_or(0.0, |w| w.get());
+    let width = if width > 0.0 { width } else { NARROWEST };
     // An open command keeps its Show less at any width, so a column widened past the point where
     // the command fits cannot leave it open with no way to close it.
     if perm.input_more || cut.is_some() || open || over_shown(&perm.input, k, width) {
@@ -1917,24 +1920,71 @@ mod tests {
             shows_all(narrow),
             "wraps past four lines on the narrow column"
         );
-        // Read from the drawn text, not from `over_shown`: opened, the command's height on the
-        // narrow column is more than four lines of the one-line command's, and on the wide column
-        // (closed, where it is capped at four) it is more than one line and no more than four.
-        let height = |size, input: &str, open: bool| {
+        // Read from the drawn text, not from `over_shown`: forced open, so nothing caps it, the
+        // command takes more than four lines of the one-line command's height on the narrow
+        // column, and two to four on the wide one.
+        let height = |size, input: &str| {
             let fake = Arc::new(Fake::console());
             permission_with(&fake, "waiting", input);
             let mut rt = opened(&fake, size, 10);
-            if open {
-                click(&mut rt, "show-all-19");
-            }
+            rt.update(|st, _| {
+                cards(st, 10).unwrap().all.insert(19);
+            });
             still(&mut rt);
             rect(&rt, "input-19")[3]
         };
-        let one = height(wide, "ab", false);
+        let one = height(wide, "ab");
         let lines = |h: f32| (h / one).round() as usize;
-        assert!(lines(height(narrow, &input, true)) > 4);
-        let broad_lines = lines(height(wide, &input, false));
+        assert!(lines(height(narrow, &input)) > 4);
+        let broad_lines = lines(height(wide, &input));
         assert!((2..=4).contains(&broad_lines), "{broad_lines} lines");
+    }
+
+    #[test]
+    fn a_column_resized_by_a_fraction_of_a_point_across_a_wrap_boundary_changes_show_all() {
+        let size = |w: f32| (w, 2400.0);
+        let open_at = |w: f32, input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let mut rt = opened(&fake, size(w), 10);
+            still(&mut rt);
+            rt
+        };
+        let thin = rect(&open_at(320.0, "cargo test"), "input-19")[2];
+        let k = Kit::neutral(false);
+        let input = "ab ".repeat(
+            (1..400)
+                .find(|&n| over_shown(&"ab ".repeat(n), &k, thin))
+                .expect("a long line wraps"),
+        );
+        // The widest column that still takes more than four lines, to within a tenth of a point.
+        let (mut over, mut fits) = (thin, thin + 300.0);
+        assert!(over_shown(&input, &k, over) && !over_shown(&input, &k, fits));
+        while fits - over > 0.1 {
+            let mid = (over + fits) / 2.0;
+            if over_shown(&input, &k, mid) {
+                over = mid;
+            } else {
+                fits = mid;
+            }
+        }
+        let (w_over, w_fits) = (320.0 + (over - thin), 320.0 + (fits - thin));
+        let mut rt = open_at(w_fits, &input);
+        let at_fits = rect(&rt, "input-19")[2];
+        assert!(!has(&rt, "show-all-19"), "fits at {at_fits}");
+        // The same runtime, narrowed by less than half a point: the fifth line appears.
+        rt.set_viewport(size(w_over), 2.0);
+        still(&mut rt);
+        let at_over = rect(&rt, "input-19")[2];
+        assert!(
+            at_fits - at_over > 0.0 && at_fits - at_over < 0.5,
+            "{at_fits} {at_over}"
+        );
+        assert!(has(&rt, "show-all-19"), "wraps past four at {at_over}");
+        // And widened again: it fits, and Show all goes.
+        rt.set_viewport(size(w_fits), 2.0);
+        still(&mut rt);
+        assert!(!has(&rt, "show-all-19"));
     }
 
     #[test]
