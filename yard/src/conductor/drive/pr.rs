@@ -5,14 +5,14 @@ use super::*;
 impl Conductor<'_> {
     /// Whether the code `text` cites is on main as it says: every file it
     /// cites is at `origin/<main>` as it is now, and the code it quotes is in
-    /// one of them. A text that cites no file cannot be shown to hold: it
-    /// does not.
+    /// one of them; its line numbers are not read here. A text that cites
+    /// no file cannot be shown to hold: it does not.
     pub(super) fn holds_on_main(
         &self,
         worktree: &Worktree,
         text: &str,
     ) -> Result<bool, ConductorError> {
-        let (paths, quotes) = citation(text);
+        let (paths, cited) = citation(text);
         if paths.is_empty() {
             return Ok(false);
         }
@@ -21,6 +21,7 @@ impl Conductor<'_> {
                 return Ok(false);
             }
         }
+        let quotes = code_of(&cited);
         if quotes.is_empty() {
             return Ok(true);
         }
@@ -30,6 +31,60 @@ impl Conductor<'_> {
             }
         }
         Ok(false)
+    }
+
+    /// Whether `text` cites code the branch at `commit` added: it names a
+    /// file, and that file is not at the merge-base, a line it cites is one
+    /// the branch added or changed, or no cited file at the merge-base holds
+    /// the code it quotes (t-1024). Such a finding was introduced here, so it
+    /// is never pre-existing. A text that cites no file cannot be checked:
+    /// it is not shown to be the branch's.
+    pub(super) fn branch_added(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        text: &str,
+    ) -> Result<bool, ConductorError> {
+        let (paths, cited) = citation(text);
+        // Every `<path>:<line>` the text cites is checked, not only the
+        // first: a later one may be the branch's.
+        let mut sites: Vec<(String, u32, u32)> = text
+            .split_whitespace()
+            .filter_map(|word| {
+                let word = word
+                    .trim_matches(|c: char| "`'\"()[]{},;".contains(c))
+                    .trim_end_matches(['.', ':']);
+                cited_lines(word)
+            })
+            .collect();
+        if let Some(first) = cited_lines(text.trim().trim_start_matches('`')) {
+            sites.push(first);
+        }
+        for (path, from, to) in &sites {
+            // A range wider than this cannot be shown to be old.
+            if to - from >= CITED_LINES_MAX {
+                return Ok(true);
+            }
+            let lines: Vec<u32> = (*from..=*to).collect();
+            if !self.git.base_holds(worktree, commit, path, &lines, &[])? {
+                return Ok(true);
+            }
+        }
+        for path in &paths {
+            if !self.git.base_holds(worktree, commit, path, &[], &[])? {
+                return Ok(true);
+            }
+        }
+        let quotes = code_of(&cited);
+        if paths.is_empty() || quotes.is_empty() {
+            return Ok(false);
+        }
+        for path in &paths {
+            if self.git.base_holds(worktree, commit, path, &[], &quotes)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Mark the draft PR `pr` ready and record it. An error that may clear

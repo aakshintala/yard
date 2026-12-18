@@ -22,10 +22,11 @@ dismiss-60 "Dismiss" 333 945 41 12 bg=#e0e0e0 ink=#2080e0 label="Dismiss"
 - "Undoing the merge." 54 1092 320 22 bg=#e0e0e0 ink=#202020
 reply "" 20 1229 350 51 bg=#e0e0e0 ink=#808080
 send "" 326 1280 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 1342 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 106 1342 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 1343 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 1369 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 1342 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 1369 38 12 bg=#e0e0e0 ink=#606060

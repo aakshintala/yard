@@ -26,6 +26,12 @@ impl FakeGit {
         *self.merge_base.borrow_mut() = base.map(|base| CommitSha(base.to_string()));
     }
 
+    /// What the branch added since the merge base, for `base_holds`: each
+    /// a path, a `<path>:<line>` or a quote (t-1024).
+    pub fn set_branch_adds(&self, adds: &[&str]) {
+        *self.branch_adds.borrow_mut() = adds.iter().map(|add| add.to_string()).collect();
+    }
+
     /// Give the merge commit `commit` the parents `parents`, head first.
     pub fn set_parents(&self, commit: &str, parents: &[&str]) {
         self.merges.borrow_mut().insert(

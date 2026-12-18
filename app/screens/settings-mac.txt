@@ -79,5 +79,6 @@ settings-foot "" 300 680 800 40 bg=#e0e0e0 ink=#202020
 settings-version "" 316 688 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 328 690 61 20 bg=#e0e0e0 ink=#202020
 settings-yardd "yardd 0.1.0" 409 694 56 12 bg=#e0e0e0 ink=#606060
+settings-origin "https://yard.example.ts.net" 473 694 139 12 bg=#e0e0e0 ink=#606060
 settings-address "" 958 688 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 - "Change address" 970 690 102 20 bg=#e0e0e0 ink=#202020

@@ -441,7 +441,7 @@ fn a_cut_after_a_no_result_retry_parks_the_retry_is_shared() {
     assert!(
         park.seen.contains("ended its turn with no result recorded")
             && park.seen.contains("(no_result)")
-            && park.seen.contains("the retry was cut short"),
+            && park.seen.contains("was cut short with no end recorded"),
         "{}",
         park.seen
     );
@@ -470,11 +470,7 @@ fn a_no_result_after_a_cut_retry_parks_naming_the_cut_first() {
         "{}",
         park.seen
     );
-    assert!(
-        park.seen.ends_with("and the retry failed too"),
-        "{}",
-        park.seen
-    );
+    assert!(park.seen.ends_with("failed too"), "{}", park.seen);
 }
 
 /// D-546-1 covers every supported model build: one on a runner whose jobs

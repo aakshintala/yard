@@ -28,6 +28,8 @@ pub struct Settings {
     /// `GET /api/push`'s `app_off`: why push to the app is off, as `yardd` words it. `None`
     /// while it is on, or when the read failed.
     pub app_off: Option<String>,
+    /// The console's address, as kept, shown at the foot.
+    pub origin: String,
 }
 
 /// A screen's head: Back when a screen is under it, then its title.
@@ -51,22 +53,26 @@ pub(super) fn head(title: &str, back: bool, k: &Kit) -> El {
 /// Opens Settings: from the gear at the top right of home under 900 points, from the foot of
 /// the left column from 900, and from the Mac's menu.
 pub fn open(st: &mut State) {
-    super::open_place(st, Screen::Settings(Settings { read: None, app_off: None }));
+    let origin = st.kept().unwrap_or_default();
+    let settings = Settings { read: None, app_off: None, origin };
+    super::open_place(st, Screen::Settings(settings));
     load(st);
 }
 
-/// The Mac's "Settings…" on Command-comma. Settings opens over the window, so an open thread
-/// stays (app.md, On the Mac), as it does from the gear.
+/// The Mac's "Settings…" on Command-comma. An open thread is kept, not closed (app.md, On the
+/// Mac): from 900 points it is not drawn while Settings shows, and is back when another place
+/// is picked (console-api.md, Moving about), as System keeps it. Below 900 it would be the only
+/// screen, so Settings opens over it and Back returns to it.
 pub fn open_from_menu(st: &mut State, _: &mut Tx) {
     if st.open().any(|s| matches!(s, Screen::Settings(_))) {
         return;
     }
-    if super::rail_covers(st) {
-        // The thread would cover Settings: it stays under it, and Back returns to it.
-        super::push(st, Screen::Settings(Settings { read: None, app_off: None }));
-        load(st);
-    } else {
+    if st.width.get() >= super::WIDE {
         open(st);
+    } else {
+        let origin = st.kept().unwrap_or_default();
+        super::push(st, Screen::Settings(Settings { read: None, app_off: None, origin }));
+        load(st);
     }
 }
 
@@ -395,8 +401,9 @@ fn stopping(k: &Kit) -> El {
         )
 }
 
-/// The foot: the app's version, which opens About, beside `yardd`'s, and "Change address".
-fn foot(system: Option<&System>, device: &Device, k: &Kit) -> El {
+/// The foot: the app's version, which opens About, beside `yardd`'s and the console's address,
+/// and "Change address" (console-api.md, Settings' foot).
+fn foot(system: Option<&System>, origin: &str, device: &Device, k: &Kit) -> El {
     let yardd = system
         .and_then(|s| s.version.as_deref())
         .map_or("yardd: not read".to_owned(), |v| format!("yardd {v}"));
@@ -424,6 +431,14 @@ fn foot(system: Option<&System>, device: &Device, k: &Kit) -> El {
                         .font(k.ty.small)
                         .color(k.c.text_muted)
                         .key("settings-yardd"),
+                )
+                .child(
+                    text(origin.to_owned())
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .min_w(0.0)
+                        .fit(k)
+                        .key("settings-origin"),
                 )
                 .child(el().grow(1.0))
                 .child(
@@ -489,7 +504,7 @@ pub fn view(p: &Settings, k: &Kit, back: bool, device: &Device) -> El {
                 .scroll(ScrollSpec::default())
                 .child(list),
         )
-        .child(foot(system, device, k))
+        .child(foot(system, &p.origin, device, k))
 }
 
 #[cfg(test)]
@@ -504,7 +519,8 @@ pub(super) mod tests {
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
-        KEPT, MAC, PHONE, compare, has, home_settled, kept, press, read, runtime, settings_open,
+        KEPT, MAC, PHONE, compare, has, home_settled, kept, press, read, rect, runtime,
+        settings_open,
         texts, until,
     };
 
@@ -601,10 +617,14 @@ pub(super) mod tests {
             "Stopping things",
             "Yard 7.8.9",
             "yardd 0.1.0",
+            "https://yard.example.ts.net",
             "Change address",
         ] {
             assert!(shown.contains(&words.to_owned()), "{words} in {shown:?}");
         }
+        // The console's address sits beside the versions at the foot.
+        let (yardd, origin) = (rect(&rt, "settings-yardd"), rect(&rt, "settings-origin"));
+        assert!(origin[1] < yardd[1] + yardd[3] + 8.0, "{yardd:?} {origin:?}");
         for (row, screen) in [
             ("settings-passkey-2", "passkey"),
             ("settings-text-size", "text-size"),
@@ -1240,14 +1260,14 @@ pub(super) mod tests {
         click(&mut rt, "channel-general");
         assert!(has(&rt, "channel"));
         assert_eq!(bar(&rt), [true; 5], "a channel");
-        // Inbox leaves the thread for the stub that stands for it, Tickets for its list.
+        // Inbox leaves the thread for Inbox, Tickets for its list.
         for tab in ["bar-inbox", "bar-tickets"] {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             assert_eq!(bar(&rt), [true; 5], "a thread");
             click(&mut rt, tab);
             let opened = match rt.state.top() {
-                Screen::Stub(s) => s.name == "Inbox",
+                Screen::Needs(_) => tab == "bar-inbox",
                 Screen::Tickets(_) => tab == "bar-tickets",
                 _ => false,
             };
@@ -1431,13 +1451,44 @@ pub(super) mod tests {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             rt.update(open_from_menu);
-            until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some())));
-            assert!(has(&rt, "settings"), "{size:?}");
+            until(&mut rt, |st| {
+                st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some()))
+            });
+            assert!(has(&rt, "settings") && !has(&rt, "thread"), "{size:?}");
             // Settings opens over the window: the thread stays open (app.md, On the Mac).
             assert!(
                 crate::ui_tests::read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Thread(_)))),
                 "{size:?}"
             );
+        }
+    }
+
+    #[test]
+    fn on_the_mac_settings_keeps_the_open_thread_and_another_place_brings_it_back() {
+        let fake = Arc::new(Fake::console());
+        // From the menu and from the left column's foot alike.
+        for how in ["menu", "side-settings"] {
+            let mut rt = home(&fake, MAC);
+            rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
+            until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.idle()));
+            assert!(has(&rt, "rail"));
+            if how == "menu" {
+                rt.update(open_from_menu);
+            } else {
+                click(&mut rt, how);
+            }
+            until(&mut rt, |st| {
+                st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some()))
+            });
+            // Settings fills the main column; the thread is not drawn, but kept.
+            assert!(has(&rt, "settings") && !has(&rt, "rail"), "{how}");
+            assert!(read(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 10)));
+            // Picking another place closes the thread: it belongs to the place it was beside
+            // (D-1004-1).
+            rt.update(|st, _| super::super::home::open_needs(st));
+            rt.frame(1.0 / 60.0);
+            assert!(!has(&rt, "rail") && !has(&rt, "settings"), "{how}");
+            assert!(read(&mut rt, |st| !matches!(st.top(), Screen::Thread(_))));
         }
     }
 

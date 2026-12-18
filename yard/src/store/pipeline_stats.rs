@@ -45,6 +45,7 @@ struct Facts {
     resets: u32,
     model_jobs: u32,
     no_result_retries: u32,
+    no_verdict_retries: u32,
     no_result_parks: u32,
     form_refusals: u32,
     questions: Vec<i64>,
@@ -72,6 +73,9 @@ pub struct Figures {
     pub model_jobs: u32,
     /// Turns retried with the "End with `yard job end`" line (`no_result`).
     pub no_result_retries: u32,
+    /// Reviewer and verify jobs retried after the harness ended their turn
+    /// failed with no verdict (`no_verdict`).
+    pub no_verdict_retries: u32,
     /// Parks of a job that ended with no result recorded.
     pub no_result_parks: u32,
     /// Job-end forms the store refused.
@@ -161,6 +165,7 @@ fn figures<'a>(facts: impl Iterator<Item = &'a Facts>) -> Figures {
         session_resets: sum(|f| f.resets),
         model_jobs: sum(|f| f.model_jobs),
         no_result_retries: sum(|f| f.no_result_retries),
+        no_verdict_retries: sum(|f| f.no_verdict_retries),
         no_result_parks: sum(|f| f.no_result_parks),
         form_refusals: sum(|f| f.form_refusals),
         questions: mean(|f| f.questions.len() as f64),
@@ -394,6 +399,9 @@ impl Store {
                 "job.form_refused" => facts.form_refusals += 1,
                 "job.retried" if payload["rule"].as_str() == Some("no_result") => {
                     facts.no_result_retries += 1;
+                }
+                "job.retried" if payload["rule"].as_str() == Some("no_verdict") => {
+                    facts.no_verdict_retries += 1;
                 }
                 "parked" => match payload["reason"].as_str() {
                     Some("job_failed")

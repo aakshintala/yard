@@ -111,11 +111,19 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
-### Inbox, `GET /api/inbox`
+### GET /api/inbox
 
-Not built (t-485). The ticket that builds it adds its fixture, a `Fixture:` line, and retitles this section `GET /api/inbox` so `console/check.sh` reads it.
+Inbox's two sections. Fixture: `fixtures/inbox.json`.
 
-Inbox's two sections: `{needs: [...], unread: [...]}`. Each is an entry as a channel's read gives, with `place`; an `unread` entry also carries `last: {by, line}`. `needs` is Needs you, as `GET /api/needs-you` fills it. `unread` is every other thread the owner is subscribed to that holds an unread post, the latest post first.
+`{needs: [...], unread: [...]}`. Each entry is a thread as the thread list gives it (`GET /api/topics`), with `place`. `needs` is Needs you, in the order `GET /api/needs-you` fills its `topics`; an entry there that is no thread, such as a park the owner takes, is given as that fill gives it. `unread` is every other thread the owner is subscribed to that is unread by `topics[].unread`'s rule, the latest post first, so a thread in Needs you is only in `needs`, and a thread leaves `unread` when the owner's read mark reaches its newest post. Alerts that are not a thread's root stay in `GET /api/needs-you`'s `alerts` alone.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
+| `needs[].place`, `unread[].place` | string | Where the thread is placed: `#<slug>` for a channel, the role's name for Direct, else `General` | works, subscriptions |
+| `needs[].asked_by` | string | As in needs-you | posts.sender |
+| `unread[].last.by` | string | The newest post's sender | posts.sender |
+| `unread[].last.line` | string | The newest post's first line | posts.body |
 
 ### GET /api/nav
 
