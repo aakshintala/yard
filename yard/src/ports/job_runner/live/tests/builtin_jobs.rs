@@ -512,6 +512,26 @@ fn a_builtin_job_stops_through_ctl() {
     assert!(!dir.join("ctl").exists());
 }
 
+/// A ticketless activation spec: its ticket is `TicketId(0)`, as `yardd`
+/// builds it, and its key is `t-0-activation-<ms>-<id>`.
+fn ticketless_activation(setup: &Setup) -> JobSpec {
+    JobSpec {
+        ticket: TicketId(0),
+        models: None,
+        kind: JobKind::Activation,
+        brief: "## How an activation works\n\nThe brief.\n".to_string(),
+        activation: Some(super::super::super::ActivationJob {
+            id: 9,
+            model: "example/role:high".to_string(),
+            timeout_ms: 60_000,
+            token: "role-token-for-9".to_string(),
+            compact_window_tokens: 120_000,
+            permission_wait_secs: None,
+        }),
+        ..setup.spec(JobKind::Activation)
+    }
+}
+
 /// An activation has no ticket: its spec carries `TicketId(0)` and its key
 /// is `t-0-activation-<ms>-<id>`. The order the runner writes must read back,
 /// as the job's own runner reads it.
@@ -519,10 +539,10 @@ fn a_builtin_job_stops_through_ctl() {
 fn a_ticketless_activation_order_reads_back() {
     let setup = Setup::new("ticketless");
     let runner = LiveJobRunner::new(setup.harnessed(&[]));
-    let mut spec = setup.spec(JobKind::Build);
-    spec.ticket = TicketId(0);
+    let spec = ticketless_activation(&setup);
     let order = runner.prepare(&spec).unwrap();
-    let key = "t-0-activation-1-1";
+    assert_eq!(order.ticket, None);
+    let key = "t-0-activation-1-9";
     runner.launch(key, &order).unwrap();
     let text = std::fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap();
     let read: Result<Order, _> = serde_json::from_str(&text);
@@ -536,9 +556,8 @@ fn a_ticketless_activation_runs_to_its_end() {
     let setup = Setup::new("ticketless-run");
     fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
     let runner = LiveJobRunner::new(setup.harnessed(&[]));
-    let mut spec = setup.spec(JobKind::Build);
-    spec.ticket = TicketId(0);
-    let key = "t-0-activation-1-1";
+    let spec = ticketless_activation(&setup);
+    let key = "t-0-activation-1-9";
     let job = runner.start(key, &spec).unwrap();
     assert_eq!(
         runner.wait_for(&job, wait::bound()).unwrap(),
