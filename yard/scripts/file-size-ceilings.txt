@@ -2226,6 +2226,8 @@
 # t-823: merge of main; each Conductor literal gains the hosts field
 1721 yard/src/conductor/event.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
+# t-940: grew 1551 -> 1553 lines
+1228 yard/tests/end_to_end.rs
 1224 yard/tests/end_to_end.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 1593 yard/tests/end_to_end/adoption_and_notes.rs
