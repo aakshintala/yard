@@ -42,7 +42,7 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-search "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+search "" 301 36 890 756 bg=#e0e0e0 ink=#202020
 - "Search" 442 50 608 21 bg=#e0e0e0 ink=#202020
 search-capsule "" 442 84 608 36 bg=#e0e0e0 ink=#202020
 search-field "" 454 86 584 32 bg=#e0e0e0 ink=#202020

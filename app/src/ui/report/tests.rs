@@ -349,7 +349,8 @@ fn on_a_mac_too_narrow_for_both_the_report_covers_the_list() {
     open(&mut rt, "reports-example-yard");
     let main = rect(&rt, "main");
     let report = rect(&rt, "report");
-    assert!((report[0] - main[0]).abs() < 1.0, "{report:?} over {main:?}");
+    // Over the list, inside the card's left hairline (t-1050).
+    assert!((report[0] - main[0] - 1.0).abs() < 1.0, "{report:?} over {main:?}");
 }
 
 #[test]

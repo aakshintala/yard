@@ -997,11 +997,13 @@ fn wide(
             0.0
         }
     });
+    // What a pane is drawn in: its card's width inside the card's two side hairlines.
     let drawn_width = if side_card > 0.0 {
         width - left - side_card - 2.0 * CARD_GAP
     } else {
         width - left - CARD_GAP
-    };
+    } - 2.0 * CARD_BORDER;
+    let side_inner = side_card - 2.0 * CARD_BORDER;
     // Each pane draws its own header and the line under it from its card (`card`).
     let main_device = Device {
         card: Some(st.cards[0].clone()),
@@ -1051,7 +1053,7 @@ fn wide(
         let is_card = ticket_card(t);
         let inner = if is_card {
             let own = Device {
-                pane: [side_card, device.pane[1]],
+                pane: [side_inner, device.pane[1]],
                 ..side_device
             };
             draw(t, k, false, &own)
@@ -1062,7 +1064,7 @@ fn wide(
                 let own = Device {
                     pane: [
                         if side_card > 0.0 {
-                            side_card
+                            side_inner
                         } else {
                             drawn_width
                         },
@@ -1130,11 +1132,18 @@ fn framed(k: &Kit, key: &str, pane: El) -> El {
                 .min_w(0.0)
                 .fill(k.c.bg_base)
                 .radius(CARD_RADIUS)
-                .border(1.0, k.c.border_muted)
+                .border(CARD_BORDER, k.c.border_muted)
                 .clip_rounded(CARD_RADIUS)
+                // The border takes no layout room, and a pane's rows fill their own surface (a
+                // post's swipe row does), so the pane sits inside its sides rather than over them
+                // (t-1050). The header and composer leave the top and foot clear.
+                .px(CARD_BORDER)
                 .child(pane),
         )
 }
+
+/// A card's hairline, which its pane sits inside.
+const CARD_BORDER: f32 = 1.0;
 
 fn launch() -> State {
     State::new(

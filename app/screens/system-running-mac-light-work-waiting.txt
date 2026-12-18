@@ -42,10 +42,10 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-system "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "System" 316 52 61 21 bg=#e0e0e0 ink=#202020
-- "running" 385 52 47 20 bg=#e0e0e0 ink=#606060
-system-list "" 300 89 892 703 bg=#e0e0e0 ink=#202020
+system "" 301 36 890 756 bg=#e0e0e0 ink=#202020
+- "System" 317 52 61 21 bg=#e0e0e0 ink=#202020
+- "running" 386 52 47 20 bg=#e0e0e0 ink=#606060
+system-list "" 301 89 890 703 bg=#e0e0e0 ink=#202020
 - "Yard is running, with 6 things to watch." 354 -93 806 21 empty
 - "✓" 334 -55 10 12 empty
 - "yardd up 6 h 20 min" 351 -55 104 12 empty

@@ -42,12 +42,12 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-picture "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-back "" 316 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Your picture" 368 50 808 21 bg=#e0e0e0 ink=#202020
-- "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is." 316 92 860 40 bg=#e0e0e0 ink=#606060
-mark-owner "" 316 148 48 48 bg=#e0e0e0 ink=#202020
-- "Y" 336 166 8 12 bg=#e0e0e0 ink=#202020
-picture-now "No picture: your mark is shown." 376 162 195 20 bg=#e0e0e0 ink=#202020
-picture-choose "" 316 212 129 24 bg=#e0e0e0 ink=#202020 label="Choose a picture"
-- "Choose a picture" 328 214 105 20 bg=#e0e0e0 ink=#202020
+picture "" 301 36 890 756 bg=#e0e0e0 ink=#202020
+back "" 317 38 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Your picture" 369 50 806 21 bg=#e0e0e0 ink=#202020
+- "A PNG, JPEG or WebP, at most 512 KB and 64 to 1024 pixels a side. Large photos are made smaller to fit. It is shown in a circle wherever your mark is." 317 92 858 40 bg=#e0e0e0 ink=#606060
+mark-owner "" 317 148 48 48 bg=#e0e0e0 ink=#202020
+- "Y" 337 166 8 12 bg=#e0e0e0 ink=#202020
+picture-now "No picture: your mark is shown." 377 162 195 20 bg=#e0e0e0 ink=#202020
+picture-choose "" 317 212 129 24 bg=#e0e0e0 ink=#202020 label="Choose a picture"
+- "Choose a picture" 329 214 105 20 bg=#e0e0e0 ink=#202020
