@@ -1578,7 +1578,8 @@
 # t-816: a bundle call can ask for a self-contained bundle, for yardd's clone
 1538 yard/src/worker/protocol.rs
 # t-696: owes asserts became needs checks, and a titled record subscribes the owner
-1534 yard/src/store/owner_said.rs
+# t-447: grew 1534 -> 1540 lines
+1540 yard/src/store/owner_said.rs
 # t-696: subscribe and unsubscribe tests beside the other topic tests
 1800 yard/src/cli/tests/board.rs
 # t-696: the posts_to test helper follows a close, now addressed to all, through its thread
@@ -2372,7 +2373,8 @@
 # t-697: a held close's hand push records its sha on the unpark
 # t-697: grew 1507 -> 1527 lines
 # t-447: grew 1527 -> 1528 lines
-1528 yard/src/store/decisions.rs
+# t-447: grew 1528 -> 1592 lines
+1592 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
