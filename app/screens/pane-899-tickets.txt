@@ -1,0 +1,106 @@
+tickets "" 0 28 899 706 bg=#e0e0e0 ink=#202020
+tickets-title "Tickets" 16 42 49 21 bg=#e0e0e0 ink=#202020
+tickets-tab-open "" 75 38 63 28 bg=#e0e0e0 ink=#202020 label="Open 11"
+- "Open" 85 46 28 12 bg=#e0e0e0 ink=#202020
+- "11" 119 46 9 12 bg=#e0e0e0 ink=#606060
+tickets-tab-running "" 142 38 76 28 bg=#e0e0e0 ink=#202020 label="Running 4"
+- "Running" 152 46 42 12 bg=#e0e0e0 ink=#202020
+- "4" 200 46 7 12 bg=#e0e0e0 ink=#606060
+tickets-tab-parked "" 222 38 69 28 bg=#e0e0e0 ink=#202020 label="Parked 2"
+- "Parked" 232 46 36 12 bg=#e0e0e0 ink=#202020
+- "2" 274 46 7 12 bg=#e0e0e0 ink=#606060
+tickets-tab-done "" 295 38 60 28 bg=#e0e0e0 ink=#202020 label="Done 6"
+- "Done" 305 46 27 12 bg=#e0e0e0 ink=#202020
+- "6" 338 46 7 12 bg=#e0e0e0 ink=#606060
+tickets-filter-capsule "" 763 36 120 32 bg=#e0e0e0 ink=#606060
+tickets-state "" 16 76 57 28 bg=#e0e0e0 ink=#202020 label="State ▾"
+- "State ▾" 26 84 37 12 bg=#e0e0e0 ink=#202020
+tickets-filters "" 81 76 63 28 bg=#e0e0e0 ink=#202020 label="Filters ▾"
+- "Filters ▾" 91 84 43 12 bg=#e0e0e0 ink=#202020
+tickets-sort "" 789 76 94 28 bg=#e0e0e0 ink=#202020 label="Newest first ▾"
+- "Newest first ▾" 799 84 74 12 bg=#e0e0e0 ink=#202020
+tickets-list "" 0 115 899 619 bg=#e0e0e0 ink=#202020
+- "○" 16 127 12 41 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Status bar shows the git branch of the focused pane" 44 127 839 20 bg=#e0e0e0 ink=#202020
+- "t-58" 44 153 22 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 72 153 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 135 153 66 12 bg=#e0e0e0 ink=#606060
+- "area:status" 207 150 72 18 bg=#e0e0e0 ink=#008020
+- "◌" 16 193 9 35 bg=#e0e0e0 ink=#606060 label="Held"
+- "Tab titles follow the shell's working directory" 44 193 744 20 bg=#e0e0e0 ink=#202020
+- "t-57" 44 216 21 12 bg=#e0e0e0 ink=#606060
+- "4 days ago" 71 216 58 12 bg=#e0e0e0 ink=#606060
+- "v0.5" 135 216 22 12 bg=#e0e0e0 ink=#606060
+- "held until 17 Dec" 798 193 85 35 bg=#e0e0e0 ink=#606060
+- "○" 16 253 12 35 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Show a version skew between the box and a Mac lane host" 44 253 839 20 bg=#e0e0e0 ink=#202020
+- "t-56" 44 276 22 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 72 276 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 135 276 66 12 bg=#e0e0e0 ink=#606060
+tickets-row-t-55 "" 0 301 899 59 bg=#e0e0e0 ink=#202020 label="t-55 Copy mode: select a whole word on double press"
+- "○" 16 313 12 35 bg=#e0e0e0 ink=#808080 label="Ready"
+- "Copy mode: select a whole word on double press" 44 313 839 20 bg=#e0e0e0 ink=#202020
+- "t-55" 44 336 22 12 bg=#e0e0e0 ink=#606060
+- "9 days ago" 72 336 57 12 bg=#e0e0e0 ink=#606060
+- "v0.5" 135 336 22 12 bg=#e0e0e0 ink=#606060
+- "◉" 16 373 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "Back up the store with VACUUM INTO every hour" 44 373 670 20 bg=#e0e0e0 ink=#202020
+- "t-52" 44 399 22 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 72 399 57 12 bg=#e0e0e0 ink=#606060
+- "#51" 135 399 18 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 159 399 66 12 bg=#e0e0e0 ink=#606060
+- "urgent" 231 396 48 18 bg=#e0e0e0 ink=#806000 label="urgent, set by surveyor: the backup test fails every ticket's check"
+- "fixing 2 review findings on box" 724 373 159 41 bg=#e0e0e0 ink=#606060
+- "⊖" 16 439 18 35 bg=#e0e0e0 ink=#606060 label="Blocked"
+- "Blocked" 44 439 761 20 bg=#e0e0e0 ink=#202020
+- "t-51" 44 462 19 12 bg=#e0e0e0 ink=#606060
+- "5 days ago" 69 462 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 132 462 66 12 bg=#e0e0e0 ink=#606060
+- "waits on t-50" 815 439 68 35 bg=#e0e0e0 ink=#606060
+- "●" 16 499 12 35 bg=#e0e0e0 ink=#806000 label="Parked"
+- "Renamed panes show their new name in the tab" 44 499 641 20 bg=#e0e0e0 ink=#202020
+- "t-49" 44 522 22 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 72 522 57 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 136 522 66 12 bg=#e0e0e0 ink=#606060
+- "for surveyor: questions, 2 hours ago" 695 499 188 35 bg=#e0e0e0 ink=#806000
+- "◉" 16 559 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "Scrollback search keeps the current match in view" 44 559 749 20 bg=#e0e0e0 ink=#202020
+- "t-47" 44 585 22 12 bg=#e0e0e0 ink=#606060
+- "7 days ago" 72 585 57 12 bg=#e0e0e0 ink=#606060
+- "v0.4" 134 585 23 12 bg=#e0e0e0 ink=#606060
+- "urgent" 164 582 48 18 bg=#e0e0e0 ink=#806000 label="urgent, as t-52 is"
+- "area:search" 217 582 75 18 bg=#e0e0e0 ink=#008020
+- "building on box" 803 559 80 41 bg=#e0e0e0 ink=#606060
+- "◉" 16 625 9 41 bg=#e0e0e0 ink=#202020 label="Running"
+- "Replay a Mac lane's events after a network break" 44 625 710 20 bg=#e0e0e0 ink=#202020
+- "t-44" 44 651 23 12 bg=#e0e0e0 ink=#606060
+- "4 days ago" 73 651 58 12 bg=#e0e0e0 ink=#606060
+- "#49" 136 651 21 12 bg=#e0e0e0 ink=#606060
+- "Lanes" 163 651 31 12 bg=#e0e0e0 ink=#606060
+- "improve" 200 648 56 18 bg=#e0e0e0 ink=#008020
+- "review round 2 on mac" 764 625 119 41 bg=#e0e0e0 ink=#606060
+tickets-row-t-41 "" 0 679 899 59 under the bar label="t-41 Fade the abandoned-extension notice after 10 s"
+- "◉" 16 691 9 35 bg=#e0e0e0 ink=#202020 label="Running"
+- "Fade the abandoned-extension notice after 10 s" 44 691 723 20 bg=#e0e0e0 ink=#202020
+- "t-41" 44 714 20 12 bg=#e0e0e0 ink=#606060
+- "8 days ago" 70 714 57 12 bg=#e0e0e0 ink=#606060
+- "#5302" 133 714 34 12 bg=#e0e0e0 ink=#606060
+- "no milestone" 173 714 66 12 bg=#e0e0e0 ink=#606060
+- "waiting on CI on box" 777 691 106 35 bg=#e0e0e0 ink=#606060
+- "●" 16 751 12 41 under the bar label="Parked"
+- "Ready list skips tickets whose claim lease expired" 44 751 636 20 under the bar
+- "t-38" 44 777 22 12 under the bar
+- "5 days ago" 72 777 57 12 under the bar
+- "#45" 135 777 21 12 under the bar
+- "Lanes" 162 777 31 12 under the bar
+- "bug" 199 774 34 18 under the bar
+- "for flywheel: merge conflict, just now" 690 751 193 41 under the bar
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060
+bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#606060 label="Home"
+- "Home" 109 769 31 12 bg=#e0e0e0 ink=#606060
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+- "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Tickets"
+- "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#2080e0
+bar-search "" 666 742 217 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 756 769 37 12 bg=#e0e0e0 ink=#606060

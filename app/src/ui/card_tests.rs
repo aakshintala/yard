@@ -8,7 +8,7 @@ use rune::Runtime;
 use crate::fixtures::Fake;
 use crate::fixtures::system::SYSTEM;
 use crate::ui::{Screen, State, card::HEAD};
-use crate::ui_tests::{PHONE, WIDE, has, home_ready, rect, until};
+use crate::ui_tests::{PHONE, WIDE, compare, has, home_ready, rect, until};
 
 /// A pane under test: the screen open, its card's key and its header line's.
 struct Pane {
@@ -398,5 +398,17 @@ fn under_900_points_and_on_the_phone_no_pane_is_a_card() {
         let bar = rect(&pane.rt, "thread-bar");
         assert_eq!(bar[3], 48.0, "the thread's bar at {size:?}");
         let _ = &mut pane;
+    }
+}
+
+/// Under 900 points each pane is drawn as it was before cards: the kept drawings
+/// `screens/pane-899-*.txt` were written by the code before t-1016 (the Tickets filter and every
+/// other place and size included), and the phone's are the kept drawings of 390 points, which
+/// this ticket leaves as they were.
+#[test]
+fn under_900_points_each_pane_is_drawn_as_it_was_before_cards() {
+    for mut pane in panes((899.0, 800.0)) {
+        let name = format!("pane-899-{}", pane.name);
+        compare(&mut pane.rt, &name);
     }
 }
