@@ -2479,3 +2479,5 @@
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
 2015 yard/src/worker/runner.rs
+# t-1031 cards measure fix
+2496 app/src/ui/cards.rs
