@@ -2262,7 +2262,8 @@
 1160 yard/src/conductor/drive.rs
 # t-963: the test that runs both production paths on the every-key config
 # t-955: grew 2386 -> 2388 lines
-2388 yard/src/cli/tests/tickets.rs
+# t-1049: grew 2388 -> 2487 lines
+2487 yard/src/cli/tests/tickets.rs
 # t-914 adopt from another clone
 1899 yard/src/ports/git/fake.rs
 # t-914 adopt from another clone
@@ -2388,7 +2389,8 @@
 # t-697: grew 1507 -> 1527 lines
 # t-1036: grew 1527 -> 1528 lines
 # t-1036: grew 1528 -> 1534 lines
-1534 yard/src/store/decisions.rs
+# t-1049: grew 1534 -> 1535 lines
+1535 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2544,7 +2546,8 @@
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
 # t-1036: grew 2215 -> 2219 lines
 # t-1036: grew 2219 -> 2221 lines
-2221 yard/src/cli.rs
+# t-1049: grew 2221 -> 2223 lines
+2223 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
 # t-1045: grew 2006 -> 2008 lines
 2008 yard/src/service/console/topics.rs

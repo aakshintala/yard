@@ -153,11 +153,9 @@ impl Conductor<'_> {
         if paths.is_empty() && check.is_empty() {
             return Ok(false);
         }
-        if facts
-            .approvals
-            .iter()
-            .any(|(role, approved)| *role == gate.role && approved == head)
-        {
+        if facts.approvals.iter().any(|(role, approved)| {
+            (*role == gate.role || role == crate::store::ADMIN) && approved == head
+        }) {
             return Ok(false);
         }
         let due = crate::conductor::position::SecondReviewDue {
