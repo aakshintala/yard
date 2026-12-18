@@ -2184,13 +2184,67 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
     }
 }
 
+/// A console that answers from the fixtures, except the channel's page of threads, which waits
+/// at a gate until it is let through.
+struct HeldChannel {
+    asked: AtomicUsize,
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Fetch for HeldChannel {
+    fn get(&self, url: &str) -> Result<Answer, NoAnswer> {
+        if url.contains("/api/topics?") {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            let open = self.open.lock().unwrap();
+            let (_open, timeout) = self
+                .opened
+                .wait_timeout_while(open, Duration::from_secs(10), |open| !*open)
+                .unwrap();
+            assert!(!timeout.timed_out(), "the gate was never opened");
+        }
+        Fake::console().get(url)
+    }
+}
+
 #[test]
 fn t1040_home_ready_waits_for_the_beside_channel() {
-    for _ in 0..30 {
-        let rt = home_ready(WIDE);
+    let held = Arc::new(HeldChannel {
+        asked: AtomicUsize::new(0),
+        open: Mutex::new(false),
+        opened: Condvar::new(),
+    });
+    let mut rt = headless(
+        ui::app(
+            Arc::clone(&held) as _,
+            kept(KEPT),
+            device(WIDE, Profile::None),
+        ),
+        WIDE,
+    );
+    rt.frame(0.0);
+    rt.update(|st, _| ui::home::refresh(st));
+    // Home is read and General is open beside it, its read held at the gate.
+    let start = Instant::now();
+    while !(held.asked.load(Ordering::SeqCst) > 0 && read(&mut rt, home_settled)) {
+        rt.frame(1.0 / 60.0);
         assert!(
-            has(&rt, "channel-counts"),
-            "channel read not Ready when home_ready returned"
+            start.elapsed() < Duration::from_secs(10),
+            "General never asked"
         );
+        std::thread::sleep(Duration::from_millis(1));
     }
+    rt.frame(1.0 / 60.0);
+    assert!(
+        !read(&mut rt, home_and_beside_settled(WIDE.0)),
+        "settled while General's read is held"
+    );
+    assert!(!has(&rt, "channel-counts"));
+    *held.open.lock().unwrap() = true;
+    held.opened.notify_all();
+    until(&mut rt, home_and_beside_settled(WIDE.0));
+    assert!(
+        has(&rt, "channel-counts"),
+        "General's counts line is drawn once it is read"
+    );
 }
