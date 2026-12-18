@@ -35,3 +35,13 @@ fn settings_opened_while_home_reads_is_not_replaced_by_inbox() {
     until(&mut rt, |st| !home::reading(st));
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Settings(_))));
 }
+
+#[test]
+fn search_opened_while_home_reads_is_not_replaced_by_inbox() {
+    let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), PHONE);
+    rt.update(|st, _| home::refresh(st));
+    rt.update(|st, _| home::open_needs(st));
+    rt.update(|st, _| super::search::open(st));
+    until(&mut rt, |st| !home::reading(st));
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Search(_))));
+}

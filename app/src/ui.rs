@@ -437,6 +437,8 @@ impl State {
 
 /// Opens `screen` over the one drawn; [`back`] returns to it.
 pub fn push(st: &mut State, screen: Screen) {
+    // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
+    home::cancel_inbox(st);
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
