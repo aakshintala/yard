@@ -1215,6 +1215,28 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn in_a_narrow_window_the_title_stays_put_when_the_counts_line_arrives() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = home(&fake, (800.0, 720.0));
+        fake.hold_reads("/api/topics?work=identities&state=any&order=started");
+        rt.click("channel-identities");
+        rt.frame(1.0 / 60.0);
+        let title = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.text.as_deref() == Some("Identities"))
+                .map(|e| e.rect)
+                .last()
+                .expect("the title")
+        };
+        let before = title(&rt);
+        fake.release_reads();
+        until(&mut rt, ready);
+        assert!(has(&rt, "channel-counts"));
+        assert_eq!(title(&rt), before, "the title moved when the counts line arrived");
+    }
+
+    #[test]
     fn the_header_counts_the_threads_and_those_that_need_you() {
         let fake = Arc::new(Fake::console());
         let rt = opened(&fake, PHONE, "channel-general");
