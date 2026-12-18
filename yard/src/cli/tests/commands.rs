@@ -40,6 +40,8 @@ fn a_repos_check_timeout_reaches_its_check() {
         builds: None,
         lane: Default::default(),
         token_limit: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let order = |config: &Config| {
         let live = live_ports(
@@ -116,6 +118,8 @@ fn live_ports_gives_a_repo_its_own_briefs_and_every_other_job_the_shared_ones() 
         builds: None,
         lane: Default::default(),
         token_limit: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let prompt = |repo: Option<&str>| {
         let live = live_ports(&config, &yard_binary(), repo, &Default::default()).unwrap();

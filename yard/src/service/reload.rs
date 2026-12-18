@@ -767,6 +767,8 @@ pub(crate) mod tests {
             merge_review: None,
             activation: None,
             docs: String::new(),
+            build_only: false,
+            failed_first: Vec::new(),
         }
     }
 

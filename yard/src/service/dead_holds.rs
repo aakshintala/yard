@@ -184,6 +184,8 @@ mod tests {
                 claim_within: None,
                 fix: false,
                 first: false,
+                test_mem_mb: 0,
+                test_disk_gb: 0,
             };
             shared
                 .slots(host)
