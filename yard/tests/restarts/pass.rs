@@ -91,8 +91,10 @@ const BUILT: &str = r#"{"changed":"- widget.txt holds the widget.","check":"- `t
 fn fake_claude(marks: &Path, held: Held, model: Model, gate: &str) -> String {
     let at = |kind: Held| if kind == held { gate } else { "" };
     let questions = match model.asks {
-        true => r#"{"questions":["Refuse a fourth item or drop the oldest?"],"description":"ok"}"#,
-        false => r#"{"questions":[],"description":"ok"}"#,
+        true => {
+            r#"{"questions":["Refuse a fourth item or drop the oldest?"],"description":"ok","estimate":100}"#
+        }
+        false => r#"{"questions":[],"description":"ok","estimate":100}"#,
     };
     let review = match model.finds {
         true => "if [ -f \"$marks/found\" ]; then end approved '{\"findings\":[]}'; else\n    \
@@ -204,8 +206,15 @@ fn seed(root: &Path, worker: &Path) {
         &bare,
         &["remote", "add", "origin", remote.to_str().unwrap()],
     );
-    // The worker refuses a bare root another user could reach.
-    for private in [worker.join("bare"), worker.join("bare/example")] {
+    // The worker refuses a bare root another user could reach or rename, so
+    // every directory from the scratch root down is private, whatever the
+    // caller's umask.
+    for private in [
+        root.to_path_buf(),
+        worker.to_path_buf(),
+        worker.join("bare"),
+        worker.join("bare/example"),
+    ] {
         fs::set_permissions(private, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
     }
 }

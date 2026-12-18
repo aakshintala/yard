@@ -174,7 +174,7 @@ fn a_ticket_between_pass_steps_when_yardd_dies_moves_on_from_where_it_was() {
 const STALLED_PARKING: &str = "CREATE TRIGGER stalled_parking BEFORE INSERT ON events \
      WHEN NEW.name = 'parked' \
      BEGIN SELECT count(*) FROM (WITH RECURSIVE c(x) AS \
-     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 200000000) SELECT x FROM c); END;";
+     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 4000000000) SELECT x FROM c); END;";
 
 /// yardd dies inside the transaction that writes the question pass's park:
 /// the park is written once, with its reason, after the restart.
@@ -192,20 +192,19 @@ fn a_park_yardd_dies_writing_is_written_once_after_the_restart() {
     db.busy_timeout(Duration::from_secs(30)).unwrap();
     db.execute_batch(STALLED_PARKING).unwrap();
     pass.open();
-    // The write lock stays held for a while: yardd is inside the park's
-    // transaction, which the trigger keeps open.
+    // Only the stalled trigger holds the write lock for two seconds on end:
+    // every other write of yardd's takes milliseconds. So a lock held at
+    // every poll for that long means yardd is inside the park's transaction.
     let probe = rusqlite::Connection::open(&pass.rig.yard.config.database).unwrap();
     probe.busy_timeout(Duration::ZERO).unwrap();
-    pass.wait("yardd to hold the write lock inside the park", || {
-        let mut held_for = 0;
-        while probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_err() {
-            held_for += 1;
-            if held_for == 15 {
-                return true;
+    pass.wait("yardd to sit inside the park's transaction", || {
+        for _ in 0..100 {
+            if probe.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_ok() {
+                return false;
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        false
+        true
     });
     pass.rig.yard.kill();
     assert!(pass.parks(ticket).is_empty(), "{}", pass.report(ticket));
