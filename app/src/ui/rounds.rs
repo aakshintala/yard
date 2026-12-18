@@ -659,6 +659,24 @@ mod tests {
     }
 
     #[test]
+    fn a_newer_failed_report_does_not_drop_an_older_whole_one() {
+        let mut rt = opened(ROUNDS, PHONE);
+        let report: Rounds = serde_json::from_str(ROUNDS).unwrap();
+        // Reads 11 and 12 are out; 12 fails and lands first, then 11's report lands.
+        rt.update(move |st, _| {
+            super::super::system::land_rounds_for_test(st, 12, 5, None);
+            super::super::system::land_rounds_for_test(st, 11, 4, Some(report));
+        });
+        rt.frame(1.0 / 60.0);
+        let (failed, at) = read(&mut rt, |st| match st.top() {
+            Screen::System(s) => (s.rounds_failed, s.rounds_at),
+            _ => (false, 0),
+        });
+        assert!(failed, "the newest read failed, so the report is stale");
+        assert_eq!(at, 4, "the older whole report is kept");
+    }
+
+    #[test]
     fn durations_read_as_minutes_or_hours() {
         assert_eq!(secs(0), "0 min");
         assert_eq!(secs(1200), "20 min");

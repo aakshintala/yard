@@ -48,9 +48,11 @@ pub struct System {
     pub(super) blocked_all: bool,
     /// Counts the reads; only the newest one lands.
     seq: u64,
-    /// The newest read whose report has landed; an older report that comes later is dropped, but
-    /// one that comes before a newer one's lands.
-    rounds_seen: u64,
+    /// The newest read whose report landed whole, and the newest whose report failed. A report
+    /// is stale while the failure is the newer; an older report that comes late never replaces a
+    /// newer one, and a failure never drops a report that is whole.
+    rounds_ok: u64,
+    rounds_bad: u64,
     /// The newest read has not landed.
     reading: bool,
 }
@@ -126,7 +128,8 @@ pub fn open(st: &mut State) {
             rounds_failed: false,
             blocked_all: false,
             seq: 0,
-            rounds_seen: 0,
+            rounds_ok: 0,
+            rounds_bad: 0,
             reading: false,
         }),
     );
@@ -167,19 +170,25 @@ pub fn refresh(st: &mut State) {
     }
 }
 
-/// The rounds report asked for with read `seq` came back, or `None` when it failed. It lands
-/// unless a report asked for later has landed already.
+/// The rounds report asked for with read `seq` came back, or `None` when it failed.
 fn landed_rounds(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
     let Some(s) = find(st) else { return };
-    if seq < s.rounds_seen {
-        return;
+    match report {
+        Some(report) if seq > s.rounds_ok => {
+            s.rounds = Some(Box::new(report));
+            s.rounds_at = at;
+            s.rounds_ok = seq;
+        }
+        Some(_) => {}
+        None => s.rounds_bad = s.rounds_bad.max(seq),
     }
-    s.rounds_seen = seq;
-    s.rounds_failed = report.is_none();
-    if let Some(report) = report {
-        s.rounds = Some(Box::new(report));
-        s.rounds_at = at;
-    }
+    s.rounds_failed = s.rounds_bad > s.rounds_ok;
+}
+
+/// Lands a rounds answer as if read `seq` returned it.
+#[cfg(test)]
+pub(super) fn land_rounds_for_test(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
+    landed_rounds(st, seq, at, report);
 }
 
 /// The read on the page's schedule while System is open (console-api.md, Refresh): what Home
