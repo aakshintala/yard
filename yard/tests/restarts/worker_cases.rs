@@ -16,13 +16,19 @@ use super::worker::{Job, Rig};
 
 /// A yardd with its worker and runner up and registered, and a job of `kind`
 /// running on its host.
+///
+/// The job starts before the worker registers, so the register lists its
+/// dir. A job put in the store after the register, while yardd's reserve of
+/// the host is still in flight, is one the listing did not name: the reserve
+/// stops it as a job that never began (t-1002). yardd launches nothing on a
+/// host before that reserve ends, so only the rig could make that job.
 fn running(name: &str, kind: JobKind) -> (Rig, Job) {
     let mut rig = Rig::new(name);
     rig.yard.start();
     rig.start_runner();
+    let job = rig.job(kind);
     rig.start_worker();
     rig.wait_registered();
-    let job = rig.job(kind);
     (rig, job)
 }
 
