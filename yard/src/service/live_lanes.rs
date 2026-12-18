@@ -557,6 +557,8 @@ impl LiveLanes {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         jobs.pick(&spec)
     }

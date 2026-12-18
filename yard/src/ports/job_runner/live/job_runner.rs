@@ -121,6 +121,29 @@ impl JobRunner for LiveJobRunner {
         stopped
     }
 
+    fn splits_checks(&self) -> bool {
+        self.config.check_split.is_some()
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        check_key(&job.0).is_ok() && self.build_awaits_test(&job.0)
+    }
+
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        check_key(&job.0).ok()?;
+        self.running_test_slot(&job.0)
+    }
+
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        check_key(&job.0)?;
+        self.start_test_job(&job.0, slot, threads)
+    }
+
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         loop {
             if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
@@ -135,8 +158,15 @@ impl JobRunner for LiveJobRunner {
         let kind = self.kind(key)?;
         if kind == JobKind::Check {
             let state = self.wait_check(key, timeout)?;
+            // A split check's build that passed keeps its token and archive
+            // for the test job the gate starts next.
+            if state == Some(JobState::Succeeded) && self.build_awaits_test(key) {
+                return Ok(state);
+            }
             if state.is_some() {
                 self.forget_token(key);
+                self.forget_token(&super::super::split::test_key(key));
+                self.drop_archive(key);
                 // The wait is over: its base run has ended, or none is due.
                 let wait = self.dir(key).join(BASE_WAIT);
                 match fs::remove_file(&wait) {
@@ -228,6 +258,15 @@ impl JobRunner for LiveJobRunner {
             errors: None,
             cut: false,
         };
+        // A split check's result is its test job's, with its build's
+        // measure.
+        if kind == JobKind::Check
+            && let Some(test) = self.started_test(key)
+        {
+            let mut result = self.result(&JobHandle(test))?;
+            result.usage.build = self.check_measure(key);
+            return Ok(result);
+        }
         if kind == JobKind::Check {
             let (failed, flaky) = self.after_rerun(key)?;
             let running = self.check_named(key)?.1;

@@ -1681,6 +1681,8 @@ mod tests {
             docs: String::new(),
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         }
     }
 

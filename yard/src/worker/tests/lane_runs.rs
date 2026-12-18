@@ -56,6 +56,8 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
     });
 
     let key = "t-1-check-1000-1";
@@ -139,6 +141,8 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),

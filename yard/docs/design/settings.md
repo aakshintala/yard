@@ -136,6 +136,7 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 | Key | Where it is described |
 |---|---|
+| `test_slots`, `test_slot_threads` | `[hosts.<name>]` only, for any host, a worker's too: ci-throughput.md section 5 and worker.md section 6. A host with `test_slots = 0` (default) does not split its checks |
 | `test_threads` | worker.md section 6c: the `RUST_TEST_THREADS` each model job on the host gets, default 4, 0 for none. A host in `yardd` sets it in `[hosts.<name>]`. `yard settings` shows it per host beside the ceilings; until that command exists, `yard status` does |
 
 ## Pause outlives a restart

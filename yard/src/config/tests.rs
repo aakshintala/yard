@@ -424,6 +424,8 @@ fn a_full_config_parses_and_relative_paths_follow_the_file() {
             clear_below_gb: 30,
             send_mid_run: true,
             test_threads: 4,
+            test_slots: 0,
+            test_slot_threads: None,
         }
     );
     assert_eq!(config.github.api, "https://api.github.com");
@@ -1225,6 +1227,8 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         builds: None,
         build_mem_gb: 0,
         build_free_gb: 0,
+        test_mem_gb: 0,
+        test_free_gb: 0,
         receipt_days: 3,
         overlap_wait_minutes: 240,
         pipeline: None,
