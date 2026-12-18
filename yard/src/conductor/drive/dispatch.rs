@@ -56,6 +56,13 @@ impl Conductor<'_> {
         if writes {
             brief.push_str(&known_failures_note(&self.known_failures(ticket)?));
         }
+        // A placement at this job's node: the job answers its decision.
+        let shape = self.shape(ticket);
+        if let Some(decision) = shape.pipeline.placed_job_decision(shape, facts, step)
+            && let Some(node) = &facts.placed
+        {
+            brief = answered_placement(self.store, ticket.id, node, decision, brief)?;
+        }
         let event = match step {
             Step::Claim => {
                 // The host goes in the record before anything touches its

@@ -1,4 +1,4 @@
-//! CI-missing causes, amendments and answered parks.
+//! CI-missing causes, amendments, answered parks and answered placements.
 
 use super::*;
 
@@ -313,4 +313,39 @@ pub(super) fn answered_park(
         "{head}It was released with ruling {ruling}: {text}\n\nThis job answers that park: act on \
          the ruling.\n"
     ))
+}
+
+/// `brief` with the decision a role placed the ticket under (`yard ticket
+/// place`), for the job of the node it was placed at: that job answers it,
+/// with or without an open finding (t-1037).
+pub(super) fn answered_placement(
+    store: &Store,
+    ticket: TicketId,
+    node: &str,
+    decision: &str,
+    brief: String,
+) -> Result<String, StoreError> {
+    let text = store
+        .decisions(ticket)?
+        .into_iter()
+        .find(|ruled| ruled.name() == decision)
+        .map_or_else(String::new, |ruled| ruled.text);
+    Ok(format!(
+        "{brief}\n\n## The placement this job answers\n\nA role put the ticket at the {node} \
+         node under decision {decision}: {text}\n\nThis job answers that decision: act on it.\n"
+    ))
+}
+
+/// The failure a repair placed on a head whose check passed is sent back on:
+/// none of its own, so the job acts on the placement's decision (t-1037).
+pub(super) fn placed_repair(commit: &CommitSha) -> CheckFailed {
+    CheckFailed {
+        job: JobId(0),
+        commit: commit.clone(),
+        tests: Vec::new(),
+        running: None,
+        log: "No check failed: a role placed the ticket at the repair node. \
+              Act on the placement's decision in the brief."
+            .to_string(),
+    }
 }

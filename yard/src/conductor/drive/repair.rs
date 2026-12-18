@@ -30,6 +30,9 @@ impl Conductor<'_> {
             (Some(JobKind::Fix), Some(_)) if placed_build => JobKind::Build,
             (Some(kind), _) => kind,
             (None, Some(_)) => JobKind::Fix,
+            // A repair placed on a head a clean merge of main made: no job
+            // made it, and the placement's decision is the ruling (t-1037).
+            (None, None) if failure.job == JobId(0) => JobKind::Fix,
             // Its failure recorded, with no ruling yet (the park after it
             // was not recorded): park on it, so a ruling can start the fix.
             (None, None) => {

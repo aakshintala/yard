@@ -392,6 +392,7 @@ impl Facts {
                     facts.head_job = Some(JobKind::Build);
                     facts.repaired = false;
                     facts.check_failed = None;
+                    facts.placed_built = true;
                 }
                 Event::CeilingsRaised { commit, .. } => {
                     // Yard's raise of the ceilings is the head from here on,
@@ -487,8 +488,10 @@ impl Facts {
                         log,
                     });
                 }
-                Event::TicketPlaced { node, .. } => {
+                Event::TicketPlaced { node, decision, .. } => {
                     facts.placed = Some(node.clone());
+                    facts.placed_decision = Some(decision.clone());
+                    facts.placed_built = false;
                     facts.placed_repaired = false;
                     facts.placed_fixed = false;
                     facts.last_done = None;
