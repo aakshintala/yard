@@ -65,6 +65,7 @@ mod admits;
 mod backup;
 mod fit;
 mod fix_first;
+mod hand_ci;
 mod hosts;
 mod kinds;
 mod launch;
@@ -187,6 +188,8 @@ pub struct Dispatcher {
     last_poll: HashMap<String, Duration>,
     /// The release hold's reads (order.md, Amendment 2026-12-09).
     releases: release::Reads,
+    /// When each repo's open PRs were last read for `yard/ci`.
+    hand_reads: hand_ci::HandReads,
     /// Where the once-per-ticket "placed nowhere" line goes; stderr unless a
     /// test takes it.
     unplaced_log: Box<dyn Fn(&str) + Send>,
@@ -232,6 +235,7 @@ impl Dispatcher {
             last_span_delete: None,
             last_poll: HashMap::new(),
             releases: release::Reads::default(),
+            hand_reads: hand_ci::HandReads::default(),
             unplaced_log: Box::new(|line| eprintln!("{line}")),
             quota_feed: quota_feed::Reader::live(),
         };
@@ -376,6 +380,7 @@ impl Dispatcher {
         }
         self.read_main();
         self.read_releases();
+        self.read_hand_prs();
         self.sync_issues();
         self.ask_triage();
         self.read_hosts();
