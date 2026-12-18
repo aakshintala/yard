@@ -67,6 +67,8 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
         rt.click(key);
         rt.frame(1.0 / 60.0);
     };
+    // A few frames for what animates in. A screen that reads off the UI thread is first waited
+    // on with `until`: frames alone take no real time, so its read may not have landed (t-1029).
     let settled = |rt: &mut Runtime<State>| {
         for _ in 0..30 {
             rt.frame(1.0 / 60.0);
@@ -137,6 +139,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("picture", settings(&["settings-picture"])));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::search::open(st));
+    until(&mut rt, crate::ui::search::settled);
     settled(&mut rt);
     out.push(("search", rt));
     out.push(("section", settings(&["settings-roles"])));
@@ -161,6 +164,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("notifications", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::system::open(st));
+    until(&mut rt, crate::ui::system::settled);
     settled(&mut rt);
     out.push(("system", rt));
     out.push(("thread", opened(&Arc::new(Fake::console()), size, 500)));
@@ -171,19 +175,25 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     out.push(("image", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::hidden::open(st));
+    until(&mut rt, crate::ui::hidden::settled);
     settled(&mut rt);
     out.push(("hidden", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::reports::open(st));
+    until(&mut rt, crate::ui::reports::settled);
     settled(&mut rt);
     out.push(("reports", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::reports::open(st));
     rt.update(|st, _| crate::ui::report::open_week(st));
+    until(&mut rt, |st| {
+        crate::ui::reports::settled(st) && crate::ui::report::settled(st)
+    });
     settled(&mut rt);
     out.push(("report", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
+    until(&mut rt, crate::ui::sheet::settled);
     settled(&mut rt);
     out.push(("sheet", rt));
     let mut rt = home_ready(size);
