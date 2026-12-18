@@ -1,0 +1,206 @@
+//! The briefs of repair and merge jobs: the failed tests, the check's log
+//! and the conflicted merge.
+
+use super::*;
+
+#[test]
+fn a_repair_brief_names_the_failed_tests_and_quotes_the_last_200_lines_of_the_check() {
+    let setup = Setup::new("repair");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    let lines: Vec<String> = (1..=250).map(|n| format!("line {n}")).collect();
+    fs::write(&log, lines.join("\n")).unwrap();
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        repair: Some(CheckFailure {
+            tests: vec!["widgets::holds_three".to_string()],
+            log: log.display().to_string(),
+            running: None,
+        }),
+        ..setup.spec(JobKind::Build)
+    };
+    let runner = setup.runner();
+    runner.start("t-3-build-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-build-1-1/prompt.md")).unwrap();
+    assert!(prompt.contains("## The local check failed"));
+    assert!(prompt.contains("- `widgets::holds_three`\n"));
+    assert!(prompt.contains("line 51\n") && prompt.contains("line 250"));
+    assert!(!prompt.contains("line 50\n"));
+    assert!(prompt.contains(&format!("`{}`", log.display())));
+    // The section follows the ticket, inside the build brief.
+    assert!(prompt.find("## The local check failed") > prompt.find("## Ticket"));
+    assert!(!prompt.contains("{{"));
+}
+
+/// The brief of a check killed at its timeout names the failed tests and
+/// the ones still running at the kill; one that names neither says it was
+/// killed, with the log's tail.
+#[test]
+fn a_repair_brief_for_a_timed_out_check_names_the_failed_and_the_still_running_tests() {
+    let setup = Setup::new("repair-timeout");
+    let log = setup.root.join("state/t-3-check-1-1/stdout");
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    fs::write(
+        &log,
+        "test worker::b has been running for over 60 seconds\n",
+    )
+    .unwrap();
+    let prompt = |key: &str, tests: &[&str], running: &[&str]| {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect();
+        let spec = JobSpec {
+            models: None,
+            head: None,
+            token: None,
+            repair: Some(CheckFailure {
+                tests: names(tests),
+                log: log.display().to_string(),
+                running: Some(names(running)),
+            }),
+            ..setup.spec(JobKind::Build)
+        };
+        setup.runner().start(key, &spec).unwrap();
+        fs::read_to_string(setup.root.join(format!("state/{key}/prompt.md"))).unwrap()
+    };
+    let named = prompt("t-3-build-1-1", &["worker::a"], &["worker::b"]);
+    assert!(named.contains("- `worker::a`\n"), "{named}");
+    assert!(
+        named.contains(
+            "- `worker::b`: still running when the check was killed at check_timeout_secs\n"
+        ),
+        "{named}"
+    );
+    let failed_only = prompt("t-3-build-1-3", &["worker::a"], &[]);
+    assert!(failed_only.contains("- `worker::a`\n"), "{failed_only}");
+    assert!(
+        failed_only.contains(
+            "- the check was killed at check_timeout_secs, and its log names no test as still running\n"
+        ),
+        "{failed_only}"
+    );
+    let none = prompt("t-3-build-1-2", &[], &[]);
+    assert!(
+        none.contains("the check was killed at check_timeout_secs"),
+        "{none}"
+    );
+    assert!(none.contains("has been running for over 60 seconds"));
+}
+
+#[test]
+fn a_fix_job_sent_a_conflicted_merge_gets_the_merge_brief_with_main_and_the_files() {
+    let setup = Setup::new("merge");
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        conflict: Some(MergeConflict {
+            main: CommitSha("abc123".to_string()),
+            files: vec!["src/lib.rs".to_string(), "README.md".to_string()],
+            generated: Vec::new(),
+        }),
+        ..setup.spec(JobKind::Fix)
+    };
+    let mut config = setup.config();
+    let builder = config.models[&(JobKind::Build, Tier::Normal)].clone();
+    config.models.insert((JobKind::Fix, Tier::Normal), builder);
+    let runner = LiveJobRunner::new(config);
+    runner.start("t-3-fix-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-fix-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Finish the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("(abc123)"));
+    assert!(prompt.contains("- `src/lib.rs`\n- `README.md`\n"));
+    assert!(!prompt.contains("Fix review findings"));
+    assert!(!prompt.contains("{{"));
+}
+
+#[test]
+fn the_review_of_a_merge_resolution_gets_the_merge_review_brief_with_its_section() {
+    let setup = Setup::new("review-merge");
+    let section =
+        "This branch (t-3): Widget\n\n- `src/lib.rs`: main moves\n\n```diff\n+{{brief}}\n```";
+    let spec = JobSpec {
+        models: None,
+        head: None,
+        token: None,
+        merge_review: Some(section.to_string()),
+        ..setup.spec(JobKind::Review)
+    };
+    let runner = LiveJobRunner::new(setup.config());
+    runner.start("t-3-review-1-1", &spec).unwrap();
+
+    let prompt = fs::read_to_string(setup.root.join("state/t-3-review-1-1/prompt.md")).unwrap();
+    assert!(
+        prompt.contains("# Review the merge of main into t-3"),
+        "{prompt}"
+    );
+    assert!(prompt.contains("this is how a conflict with the base branch was resolved"));
+    // The section as given: a placeholder quoted in its diff is left alone.
+    assert!(prompt.contains(section), "{prompt}");
+    assert!(prompt.contains("yard job end"));
+}
+
+/// The form the merge review brief shows must be one `yard job end` takes:
+/// a reviewer who copies it records its blocking finding and its note
+/// instead of being refused.
+#[test]
+fn the_merge_review_brief_example_is_a_form_job_end_takes() {
+    let brief = fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/review-merge.md"),
+    )
+    .unwrap();
+    assert!(brief.contains("`spec_gap`") && brief.contains("`UNDECIDED:`"));
+    let example = brief
+        .split("```json\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n```").next())
+        .unwrap();
+    let form: serde_json::Value = serde_json::from_str(example).unwrap();
+    let output = crate::store::reviewer_forms::review_output(&form).unwrap();
+    let JobOutput::Review {
+        findings, notes, ..
+    } = output
+    else {
+        panic!("{output:?}")
+    };
+    assert_eq!((findings.len(), notes.len()), (1, 1));
+}
+
+/// The log a repair brief quotes comes from the store, where a worker's
+/// `finished` put it: `yardd` reads it only inside its own job dirs, so a
+/// worker cannot have a key or the store read back to it in a prompt.
+#[test]
+fn a_repair_brief_never_quotes_a_log_outside_the_job_dirs() {
+    let setup = Setup::new("repair-outside");
+    let secret = setup.root.join("app-key.pem");
+    fs::write(&secret, "SECRET\n").unwrap();
+    let jobs = setup.root.join("state/t-3-check-1-1");
+    fs::create_dir_all(&jobs).unwrap();
+    let link = jobs.join("stdout");
+    std::os::unix::fs::symlink(&secret, &link).unwrap();
+    let dotted = jobs.join("../../app-key.pem");
+    let runner = setup.runner();
+    for (n, log) in [&secret, &link, &dotted].into_iter().enumerate() {
+        let spec = JobSpec {
+            models: None,
+            head: None,
+            token: None,
+            repair: Some(CheckFailure {
+                tests: vec!["widgets::holds_three".to_string()],
+                log: log.display().to_string(),
+                running: None,
+            }),
+            ..setup.spec(JobKind::Build)
+        };
+        let order = runner.prepare(&spec).unwrap();
+        let prompt = order.prompt.unwrap();
+        assert!(!prompt.contains("SECRET"), "{log:?}: {prompt}");
+        assert!(prompt.contains("outside yard's job dirs"), "{n}: {prompt}");
+        assert!(prompt.contains("- `widgets::holds_three`\n"));
+    }
+}
