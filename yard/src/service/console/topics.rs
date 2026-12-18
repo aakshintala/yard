@@ -18,6 +18,7 @@ use crate::types::{TicketId, Timestamp};
 
 pub mod channel;
 pub mod dm;
+pub mod search;
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
