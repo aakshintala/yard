@@ -833,7 +833,7 @@ fn left_name_weight(rt: &Runtime<State>) -> f32 {
 }
 
 #[test]
-fn the_left_column_draws_no_count_for_the_channel_in_the_frame_of_the_press() {
+fn every_mark_is_gone_from_the_channel_and_the_left_column_in_the_frame_of_the_press() {
     let fake = Arc::new(Fake::console());
     fake.serve(EVAL, crate::fixtures::topics::page(&many(12), "work=eval"));
     let mut rt = opened(&fake, MAC, "channel-eval");
@@ -843,10 +843,15 @@ fn the_left_column_draws_no_count_for_the_channel_in_the_frame_of_the_press() {
     set_left_count(&mut rt, 12);
     rt.frame(1.0 / 60.0);
     assert!(texts(&rt).contains(&"12".to_owned()), "the count is drawn: {:?}", texts(&rt));
+    assert!(has(&rt, "new-12") && has(&rt, "unread-pill"), "the dots and the pill are drawn");
     let bold = left_name_weight(&rt);
     fake.hold_writes();
     rt.click("mark-all-read");
     rt.frame(1.0 / 60.0);
+    for id in 1..=12 {
+        assert!(!has(&rt, &format!("new-{id}")), "the dot of {id} is drawn");
+    }
+    assert!(!has(&rt, "unread-pill"), "the pill is drawn");
     assert!(!texts(&rt).contains(&"12".to_owned()), "the count is still drawn: {:?}", texts(&rt));
     assert!(left_name_weight(&rt) < bold, "the name is still bold");
     fake.release_writes();
