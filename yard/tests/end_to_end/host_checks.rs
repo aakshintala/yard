@@ -558,6 +558,7 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
         commit: sha("c1"),
     });
     let before = world.git.read_paths().len();
+    let started = world.jobs.started().len();
 
     // An error here is what yardd counts toward a `pass_failed` park.
     let conductor = checked_on(&world, &mac, "test-host");
@@ -569,11 +570,31 @@ fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_g
         .github
         .set_pr(
             PrNumber(1),
-            FakeGitHub::snapshot(&pushed, CheckState::Passed),
+            FakeGitHub::snapshot(&pushed, CheckState::Failed),
         )
         .unwrap();
-    let outcome = drive_with(&world, &conductor, ticket);
-    assert_eq!(outcome, Outcome::Done, "the moved ticket did not go on");
+    // CI is rerun once; its second failure starts a fix round.
+    conductor.run(ticket).unwrap();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+        )
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    // The jobs after the move run in the new host's worktree.
+    let next = &world.jobs.started()[started..];
+    assert!(!next.is_empty(), "no job started after the move");
+    assert!(
+        next.iter().all(|job| job.worktree == new.path),
+        "{:?}",
+        next.iter()
+            .map(|job| (job.kind, &job.worktree))
+            .collect::<Vec<_>>()
+    );
 
     let paths = world.git.read_paths();
     assert!(
