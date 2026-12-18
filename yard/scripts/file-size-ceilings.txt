@@ -1603,7 +1603,8 @@
 # t-955: grew 1729 -> 1733 lines
 # t-955: grew 1733 -> 1734 lines
 # t-955: grew 1734 -> 1737 lines
-1737 yard/src/store/mod.rs
+# t-315: grew 1737 -> 1739 lines
+1739 yard/src/store/mod.rs
 # t-795: the drawing lists the thread rail's keys (its glyph, the ⋯, the sheet's first line, the panel and its body), and the merge of main with the Tickets list's keys left it at 1865 lines
 1865 app/src/ui_tests.rs
 # t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
@@ -2206,7 +2207,9 @@
 # t-928: a paused_repos[] row in the doc after a merge of main
 2002 yard/docs/design/console-api.md
 # t-928: the system read gains paused_repos, after a merge of main
-1855 yard/src/service/console.rs
+# t-315: grew 1855 -> 1885 lines
+# t-315: grew 1885 -> 1893 lines
+1893 yard/src/service/console.rs
 # t-928: the conductor config literal in this test gate gains the paused field
 1457 yard/tests/end_to_end/merge_conflicts.rs
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
@@ -2410,8 +2413,10 @@
 1729 yard/src/store/mod.rs
 # t-998: a Direct message thread keeps its quotes, pick-ups and no conversation summary, and unread counts per thread root (D-998-1): grew 1946 -> 1971 lines
 # t-697: grew 1961 -> 1991 lines
+# t-315: grew 1991 -> 1992 lines
 # t-485: grew 1991 -> 1992 lines
-1992 yard/src/service/console/topics.rs
+# t-315: grew 1992 -> 1993 lines
+1993 yard/src/service/console/topics.rs
 # t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
 2813 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
@@ -2434,6 +2439,9 @@
 2466 app/src/ui/cards.rs
 # t-788: the 320-point post column test for Show all
 2486 app/src/ui/cards.rs
+# t-1023: Show all is judged at the command's laid-out width, with a wide and a narrow column test
+# t-1023: grew 2522 -> 2554 lines
+2554 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
 2075 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
@@ -2479,3 +2487,5 @@
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
 2015 yard/src/worker/runner.rs
+# t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
+2604 app/src/ui/cards.rs
