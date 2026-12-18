@@ -267,6 +267,8 @@ fn a_ruled_fix_for_a_mac_only_failure_with_no_ci_fix_round_goes_to_the_mac() {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
 

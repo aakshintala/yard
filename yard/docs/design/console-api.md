@@ -466,7 +466,7 @@ Today's record: yardd's events and roles' decisions and alerts, newest first, wi
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
+yardd rows come from: `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
 
 A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are on the board, not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
@@ -507,6 +507,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `repo_hosts[].job_builds.count`, `repo_hosts[].job_builds.slot_minutes` | integer, number | Builds jobs ran through `yard slot run` that their guard claimed, and the slot minutes they held in the 7 days | builds |
 | `repo_hosts[].cache_suspect` | integer | Commits a local check on this host passed whose CI then failed a test with no flake record, in the 7 days (repos.md section 6) | events `cache.suspect`, `flake.seen` |
 | `repo_hosts[].worktree_build_gb` | object or null | `{median, max}`, GB: the build output a lane worktree held when a job ended, for a repo whose builds belong in a slot (repos.md section 6); `null` when none was measured | jobs |
+| `repo_hosts[].test_peak_mem_gb`, `repo_hosts[].test_disk_gb` | object or null | `{median, max}`, GB: the peak memory of a split check's test job, and the size of its test slot's checkout when its result was read, in the 7 days (ci-throughput.md section 7, measure 7); `null` when no split check ran | builds |
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
@@ -1151,7 +1152,7 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 | Item | Rule |
 |---|---|
-| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel |
+| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel. A notice `yardd` writes about a ticket (a repeated-conflict report, outside comments) records a `notice.sent` event with its taker and headline in the same transaction, and the ticket's Activity draws it as "Notice to <taker>: <headline>" |
 | A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
 | A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket follows "One rule for every card to the owner" |
 

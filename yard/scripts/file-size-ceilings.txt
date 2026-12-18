@@ -568,22 +568,24 @@
 1517 yard/src/store/owner_said.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
-1405 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
 # t-618: the park card takes its owner controls from the park's state, and the diagnosis's test of it
 # t-618: the park bar and card draw a workflow_edit park from its state (park_offer), as merged with main
 # t-232 pipelines load from config: this file grew with the pipeline_changed park and merges of main
-1405 yard/src/store/parks.rs
-1405 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
 # t-652: a spec_gap park on an unfiled ticket goes to its repo's import.triage role; the routing and its test live beside the other park takers
-1405 yard/src/store/parks.rs
-1405 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
 # t-640: a move needs no save after a review or verify, which saves nothing
-1405 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
 # t-304: a park carries its cause (park_cause), which GET /api/system's waiting[].park serves
-1405 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-1405 yard/src/store/parks.rs
+1400 yard/src/store/parks.rs
 # t-942: parks() and park_at() share one query, so the stale-park pass reads one park under the write lock
+# t-697: the merge of main keeps main's stale-park pass beside the notice model (a park opens no thread)
+1487 yard/src/store/parks.rs
 # t-955: grew 1497 -> 1508 lines
 1508 yard/src/store/parks.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
@@ -596,7 +598,7 @@
 857 yard/src/store/posts.rs
 1864 yard/src/store/standup.rs
 # t-879: open-PR count for the lane cap
-2783 yard/src/store/tickets.rs
+2764 yard/src/store/tickets.rs
 # t-863: a red main's fix sorts first in ready order, urgent tickets included
 2753 yard/src/store/tickets.rs
 # t-741: tests that an omitted import triage key sends topics to the console triage role
@@ -1878,7 +1880,8 @@
 # t-909: grew 1595 -> 1609 lines: the `workflow_refused` error kind crosses the worker protocol, on top of main's own growth
 1592 yard/src/worker/protocol.rs
 # t-847: the wait_ci.rerun literals in the fold fixtures name the new checks field
-1976 yard/tests/position_fold.rs
+# t-697: the unparked initializers name the new why and pushed fields
+1990 yard/tests/position_fold.rs
 # t-896: the live plumbing runs the clamp script after a merge of main
 1534 yard/src/ports/git/live/plumbing.rs
 # t-823: the host-proof fold and its test, on top of main's growth
@@ -1984,6 +1987,23 @@
 # t-914: grew 1892 -> 1895 lines: the worker runs the new reset-keep git call, after main's growth
 1895 yard/src/worker/runner.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
+# t-697: a park the owner takes is a row in Needs you, with its test
+1949 app/src/ui_tests.rs
+# t-888: the remote runner forwards supervisor_gone to the runner that holds the key; a merge of main grew remote.rs first
+1543 yard/src/ports/job_runner/remote.rs
+# t-697: grew 5343 -> 5353 lines: the park tests promote a park's notice to an old park thread, as before this ticket
+5349 yard/src/activations.rs
+# t-697: grew 2548 -> 2549 lines: the unpark --why test
+2549 yard/src/cli/tests/parks.rs
+# t-697: grew 1906 -> 1936 lines: Needs you lists the parks the owner takes, with its test
+1936 yard/src/service/console/topics.rs
+# t-697: grew 1687 -> 1700 lines: a park's thread is found only among old park threads, with its test
+1700 yard/src/store/activations.rs
+# t-697: grew 1911 -> 1912 lines: the triage notice is in no thread
+1912 yard/src/sync/tests.rs
+# t-697: grew 1499 -> 1528 lines: the repeated-conflict notice to the coordinator lists each repair's files
+# t-697: its tests grew one more line (1528 -> 1529)
+1486 yard/tests/end_to_end/merge_conflicts.rs
 # t-843: grew 1925 -> 1930 lines
 1927 app/src/ui_tests.rs
 1922 app/src/ui_tests.rs
@@ -2008,8 +2028,9 @@
 # t-950: ForTicket forwards commit_ci, which the yard/ci verdict reads for main's commits
 1589 yard/src/ports/github/mod.rs
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
+1470 yard/src/store/parks/tests.rs
 # t-989: grew 1583 -> 1610 lines
-1610 yard/src/store/parks/tests.rs
+1532 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 # t-955: grew 1836 -> 1856 lines
 # t-955: grew 1856 -> 1862 lines
@@ -2103,15 +2124,16 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
+1522 yard/src/store/parks.rs
 # t-955: grew 1532 -> 1543 lines
 # t-955: grew 1543 -> 1552 lines
-1552 yard/src/store/parks.rs
+1542 yard/src/store/parks.rs
 # t-989: grew 1532 -> 1541 lines
-1541 yard/src/store/parks.rs
+1531 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1873 yard/src/store/standup.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
-2838 yard/src/store/tickets.rs
+2816 yard/src/store/tickets.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 # t-955: grew 1504 -> 1505 lines
 1224 yard/tests/end_to_end.rs
@@ -2124,13 +2146,39 @@
 # t-955: grew 2002 -> 2003 lines
 2003 yard/docs/design/console-api.md
 2001 yard/docs/design/console-api.md
+# t-697: the owner-park row test and the merge of main
+# t-697: grew 1951 -> 1952 lines
+1952 app/src/ui_tests.rs
+# t-697: Needs you lists the parks the owner takes, after the merge of main
+1955 yard/src/service/console/topics.rs
+# t-697: a moved park wakes its new taker, with its test
+1505 yard/src/store/parks/tests.rs
+# t-697: a park moved to a role wakes it
+1722 yard/src/store/activations.rs
+# t-864 merge with main
+1594 yard/src/worker/protocol.rs
+# t-697: the merge of main keeps main's stale-park pass beside the notice model
+1522 yard/src/store/parks.rs
+# t-697: the merge of main; the fixes_main pass records who marked it, with no report post
+2816 yard/src/store/tickets.rs
+# t-697: a moved park wakes its new taker, with the merge of main
+1728 yard/src/store/activations.rs
+# t-697: the unparked event documents why and pushed
+1649 yard/src/conductor/event.rs
+# t-697: the merge of main; a park's decisions notice
+1504 yard/src/store/decisions.rs
+# t-697: an unthreaded notice settles on the role's clean exit
+1732 yard/src/store/activations.rs
 # t-860: merged with main again; main's console-api growth lands on top of the fix_ci rows
 2003 yard/docs/design/console-api.md
 # t-860: merged with main again; the fix_ci events' doc comments sit on top of main's event docs
+# t-697: grew 1714 -> 1725 lines
+1725 yard/src/conductor/event.rs
 # t-955: grew 1714 -> 1730 lines
 # t-955: grew 1730 -> 1742 lines
 # t-955: grew 1742 -> 1745 lines
-1745 yard/src/conductor/event.rs
+# t-697: grew 1745 -> 1756 lines
+1756 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
@@ -2185,6 +2233,7 @@
 # t-955: grew 2004 -> 2005 lines
 2005 yard/docs/design/console-api.md
 # t-786: the console rows for the Needs you opening and the Yard rows: grew 2004 -> 2008 lines
+# t-874: grew 2008 -> 2009 lines
 # t-955: grew 2008 -> 2009 lines
 2009 yard/docs/design/console-api.md
 # t-963: the conductor test probe in run, and the two-path settings test
@@ -2241,11 +2290,36 @@
 # t-984: expiry at the deadline proceeds without the lock against an unnamed holder; its diagnosis test and the reworked lock tests stay beside expire_slot
 1802 yard/src/ports/job_runner/slots.rs
 # t-984: the restart tests check that an ended hold with a recorded group is expired on its host, or kept for the gate's sweep on a worker's
-2495 yard/src/service/slot.rs
+# t-874: grew 2495 -> 2560 lines
+2560 yard/src/service/slot.rs
 # t-984: the guard-entry test for a copy-back that cannot name itself, and its injectable naming step
 2022 yard/src/cli/slot_run.rs
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+5353 yard/src/activations.rs
+# t-874: the test_phase tests' module line and CheckOrder's phase and failed_first fields
+64 yard/src/ports/job_runner/live/tests.rs
+# t-874: the remote runner forwards the split check calls (splits_checks, awaits_test, start_test)
+# t-874: grew 1561 -> 1565 lines
+1565 yard/src/ports/job_runner/remote.rs
+# t-874: a test slot's checkout and directory paths (SlotPaths::test)
+1822 yard/src/ports/job_runner/slots.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+# t-874: grew 2453 -> 2454 lines
+2454 yard/src/service/console/tests/writes.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+3325 yard/src/service/workers.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+2943 yard/src/settings.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+1639 yard/src/worker/protocol.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+# t-874: grew 1593 -> 1595 lines
+# t-874: grew 1595 -> 1597 lines
+1597 yard/tests/end_to_end/adoption_and_notes.rs
+# t-874: JobSpec's build_only and failed_first fields in its spec literals
+1551 yard/tests/end_to_end/red_main.rs
 # t-994: fix_ci.rerun_asked records each failed run's attempt for the flake rerun's replay
 1720 yard/src/conductor/event.rs
 # t-994: the fake reruns a run past attempt 1 only for rerun_failed_jobs, reads a landed run back, and can fail before a rerun
@@ -2277,6 +2351,17 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-697: the merge of main: the park row's test opens the Inbox, where Needs you now lives
+2050 app/src/ui_tests.rs
+# t-697: the merge of main with t-697's park tests
+2633 yard/src/cli/tests/parks.rs
+# t-697: the merge of main with t-697's unparked fields
+1737 yard/src/conductor/event.rs
+# t-697: the merge of main with t-697's unparked initializers
+1992 yard/tests/position_fold.rs
+# t-697: a held close's hand push records its sha on the unpark
+# t-697: grew 1507 -> 1527 lines
+1527 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2300,6 +2385,8 @@
 # t-955: grew 1650 -> 1701 lines
 1701 yard/src/ports/git/live/port.rs
 # t-917: the ScratchCheckout call of the worker wire
+# t-874: grew 1650 -> 1652 lines
+1652 yard/src/worker/protocol.rs
 # t-955: grew 1650 -> 1655 lines
 1655 yard/src/worker/protocol.rs
 # t-917: the worker's handler of the ScratchCheckout call
@@ -2315,7 +2402,8 @@
 # t-1003: a failed copy of a job's files asks the worker for its list again
 1571 yard/src/ports/job_runner/remote.rs
 # t-1003: the ask again takes only a list that dropped files, and keeps what finished said
-1580 yard/src/ports/job_runner/remote.rs
+# t-874: grew 1580 -> 1602 lines
+1602 yard/src/ports/job_runner/remote.rs
 # t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
 1804 yard/src/ports/github/fake.rs
 # t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
@@ -2323,7 +2411,8 @@
 # t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
 1729 yard/src/store/mod.rs
 # t-998: a Direct message thread keeps its quotes, pick-ups and no conversation summary, and unread counts per thread root (D-998-1): grew 1946 -> 1971 lines
-1961 yard/src/service/console/topics.rs
+# t-697: grew 1961 -> 1991 lines
+1991 yard/src/service/console/topics.rs
 # t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
 2813 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
@@ -2334,3 +2423,26 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-697: the last merge of main with t-697's tests
+2153 app/src/ui_tests.rs
+# t-697: the last merge of main with t-697's unparked fields
+1740 yard/src/conductor/event.rs
+# t-697: the ticket Activity draws a notice to a role
+1505 yard/src/service/console/tickets.rs
+# t-697: a notice to a role is drawn whole on the ticket
+# t-697: grew 1516 -> 1522 lines
+1522 yard/src/service/console/tickets.rs
+# t-874: the remote runner's test hand-off calls (awaits_test, test_slot_of, start_test) for worker hosts (D-874-1)
+1654 yard/src/ports/job_runner/remote.rs
+# t-874: the worker protocol's test call and its round-trip test (D-874-1)
+1695 yard/src/worker/protocol.rs
+# t-874: the worker runs the test call, and watches a check's test job again (D-874-1)
+2003 yard/src/worker/runner.rs
+# t-874 (D-874-2): grew 2021 -> 2022 lines on top of main's growth
+2022 yard/docs/design/console-api.md
+# t-874 (D-874-2): the test call's wire shape grew the worker protocol file
+1700 yard/src/worker/protocol.rs
+# t-874 (D-874-2): the runner's test call and re-watch grew the file
+2006 yard/src/worker/runner.rs
+# t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
+1605 yard/tests/end_to_end/adoption_and_notes.rs

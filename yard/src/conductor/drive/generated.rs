@@ -107,6 +107,8 @@ impl Conductor<'_> {
             command: Some(crate::ports::job_runner::CheckCommand::new(&command)),
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let (job, state, result, _) =
             match self.run_job(Step::MergeMain, run, &spec, Some(main), false) {

@@ -406,6 +406,19 @@ pub fn notice_for(store: &Store, post: &Post) -> Result<Option<Notice>, StoreErr
                 None,
             )));
         }
+        // A park the owner takes enters Needs you with no thread
+        // (console-api.md, "A stop's notice").
+        Err(StoreError::NotInTopic(_))
+            if post.kind == PostKind::Park && post.addressee == OWNER =>
+        {
+            let title = post.headline();
+            return Ok(Some(Notice::in_thread(
+                Why::NeedsYou,
+                &post.sender,
+                &title,
+                None,
+            )));
+        }
         Err(StoreError::NotInTopic(_)) => return Ok(None),
         Err(err) => return Err(err),
     };

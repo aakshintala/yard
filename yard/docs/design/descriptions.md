@@ -39,7 +39,7 @@ Nothing refuses, parks or holds a ticket because of what its body leaves out. A 
 | Where | What happens |
 |---|---|
 | The filer | Writes the two parts, as `yard ticket template` prints them (section 5). Each role's charter points at the command |
-| The question pass | Already reads every ticket before a build (`briefs/questions.md`, `briefs/questions-task.md`). Its brief gains one check, below. When the check fails, the pass writes one `note` post to the filer naming the ticket and the missing part, and carries on to the build. It asks no question for it and parks nothing |
+| The question pass | Already reads every ticket before a build (`briefs/questions.md`, `briefs/questions-task.md`). Its brief gains one check, below. When the check fails, `yardd` sends the filer one notice naming the ticket and the missing part, in no thread, which wakes a role it is to (console-api.md, What `yardd` posts; t-697), and the pass carries on to the build. It asks no question for it and parks nothing |
 | The count | Each such note is counted against the filer in the rounds report (review-rounds.md), beside its other figures |
 | The console | A ticket with neither part says so on its page (console-api.md) |
 

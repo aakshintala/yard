@@ -790,6 +790,8 @@ mod tests {
                 base_peak_mem_mb: Some(3072),
                 run_ms: Some(120_000),
                 base_ms: Some(60_000),
+                test_peak_mem_mb: Some(5000),
+                test_disk_mb: Some(900),
             },
             ..Usage::default()
         };
@@ -818,6 +820,21 @@ mod tests {
             Some(crate::store::Pair {
                 mid: 2048,
                 high: 3072
+            })
+        );
+        // The test slot's own peak and checkout size are kept with it.
+        assert_eq!(
+            figures[0].test_peak_mem_mb,
+            Some(crate::store::Pair {
+                mid: 5000,
+                high: 5000
+            })
+        );
+        assert_eq!(
+            figures[0].test_disk_mb,
+            Some(crate::store::Pair {
+                mid: 900,
+                high: 900
             })
         );
     }

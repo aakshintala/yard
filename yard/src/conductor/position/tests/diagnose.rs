@@ -194,6 +194,8 @@ fn a_cause_not_found_parks_until_a_ruling_or_a_second_diagnosis() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(bug(&ruled), Position::Run(Step::Build));
 
@@ -210,6 +212,8 @@ fn a_cause_not_found_parks_until_a_ruling_or_a_second_diagnosis() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(bug(&events), Position::Run(Step::Diagnose));
     assert!(Facts::fold(&events).diagnosed_again);
@@ -314,6 +318,8 @@ fn unparked_proof(ci_job: Option<&str>, waive_proof: bool) -> Event {
         ci_job: ci_job.map(str::to_string),
         waive_proof,
         recheck: false,
+        why: None,
+        pushed: None,
     }
 }
 

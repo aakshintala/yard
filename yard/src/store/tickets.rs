@@ -1120,10 +1120,9 @@ impl Store {
 
     /// Record that `id`, marked as the fix for its repo's red main, merges
     /// in spite of the red main: append `main.hold_passed` {`ticket`,
-    /// `step`}, and at the first such pass under the mark send the owner a
-    /// `report` naming the step (`docs/design/order.md`, section 4). `step`
-    /// is `merge`; a red main holds no start since t-147, and a `start`
-    /// record from before still counts as the mark's report.
+    /// `step`, `cause`, `by`, `why`}, which Activity shows with who marked
+    /// it and why (`docs/design/order.md`, section 4); no post. `step` is
+    /// `merge`; a red main holds no start since t-147.
     ///
     /// The mark is read and the record written in one transaction, so a
     /// ticket whose mark was cleared a moment ago is not passed. Returns
@@ -1142,7 +1141,7 @@ impl Store {
 
     /// [`Store::record_hold_passed`] for the hold `cause` names: [`HOLD_MAIN`]
     /// for a red main, [`HOLD_RELEASE`] for a red release run (order.md,
-    /// Amendment 2026-12-09). The record carries the cause, and the report
+    /// Amendment 2026-12-09). The record carries the cause, and Activity
     /// says which hold the merge went through.
     pub fn record_hold_passed_for(
         &self,
@@ -1175,46 +1174,25 @@ impl Store {
         {
             return Ok(Some((*done).clone()));
         }
-        // A pass since the mark was last set has had its report.
-        let reported = since.iter().any(|event| event.name == "main.hold_passed");
         // The event `main.hold_passed` {`ticket`, `step` (`merge`; a record from before t-147
         // may say `start`), `cause` (`main` or `release`; absent on a record from before
-        // t-492)}: a ticket marked `fixes_main` merged while its repo's main was red, or its
-        // release run was (order.md, "A red release run holds merges"). The first one under a
-        // mark sends the owner a `report` from `yardd`: "<ticket> merged while main is red, as
-        // its fix (marked by <role>: <why>)", or "while the release run is red"; no second
-        // report for the same mark. Written, with the report, in one transaction that first
-        // reads the mark, before the merge it records: a write that fails holds the merge,
-        // which a later pass tries again, and a mark cleared a moment before passes nothing. A
-        // merge is recorded once per mark. A merge passes only while no other open ticket of
-        // the repo was marked earlier. Not a conductor event.
+        // t-492), `by` and `why` (the mark's, from t-697)}: a ticket marked `fixes_main`
+        // merged while its repo's main was red, or its release run was (order.md, "A red
+        // release run holds merges"). Activity shows it with who marked the ticket and why
+        // (console-api.md, What `yardd` posts); no post. Written before the merge it records:
+        // a write that fails holds the merge, which a later pass tries again, and a mark
+        // cleared a moment before passes nothing. A merge is recorded once per mark. A merge
+        // passes only while no other open ticket of the repo was marked earlier. Not a
+        // conductor event.
+        let by = ticket.fixes_main_by.as_deref().unwrap_or(UNKNOWN_FILER);
+        let why = ticket.fixes_main_why.as_deref().unwrap_or("");
         let row = self.append_event(
             id,
             "main.hold_passed",
-            &serde_json::json!({ "ticket": id, "step": step, "cause": cause }),
+            &serde_json::json!({
+                "ticket": id, "step": step, "cause": cause, "by": by, "why": why,
+            }),
         )?;
-        if !reported {
-            let event = match step {
-                "merge" => "merged",
-                _ => "started",
-            };
-            let by = ticket.fixes_main_by.as_deref().unwrap_or(UNKNOWN_FILER);
-            let why = ticket.fixes_main_why.as_deref().unwrap_or("");
-            self.new_post(&super::NewPost {
-                sender: super::commitments::YARDD.to_string(),
-                addressee: Some(OWNER.to_string()),
-                kind: super::PostKind::Post,
-                ticket: Some(id),
-                reply_to: None,
-                body: format!(
-                    "{id} {event} while {}, as its fix (marked by {by}: {why})",
-                    match cause {
-                        HOLD_RELEASE => "the release run is red",
-                        _ => "main is red",
-                    }
-                ),
-            })?;
-        }
         if let Some(tx) = tx {
             tx.commit()?;
         }
