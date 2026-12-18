@@ -66,6 +66,32 @@ fn a_query_is_cut_into_words_at_anything_but_letters_and_digits() {
 }
 
 #[test]
+fn a_decomposed_accent_stays_in_its_word() {
+    let (store, _) = store();
+    let a = root(&store, "surveyor", "Résumé of caffeine");
+    let b = root(&store, "surveyor", "Un café noir");
+    assert_eq!(words("re\u{301}sume\u{301}"), ["re\u{301}sume\u{301}"]);
+    assert_eq!(roots(&store, "re\u{301}sume\u{301}"), [a]);
+    assert_eq!(roots(&store, "cafe\u{301} noir"), [b]);
+    assert_eq!(roots(&store, "caffeine"), [a]);
+    assert_eq!(roots(&store, "caf\u{e9}ine"), Vec::<i64>::new());
+}
+
+#[test]
+fn a_line_is_cut_around_the_match_and_not_from_its_start() {
+    let (store, _) = store();
+    let long = "abcdefghijklmnop ".repeat(30);
+    let a = root(&store, "surveyor", &format!("Long line\n{long}needle {long}"));
+    let line = store.match_line(a, &words("needle")).unwrap().unwrap();
+    assert!(line.contains("needle"), "{line}");
+    assert!(line.len() <= 140, "{}", line.len());
+    let wide = "é".repeat(100);
+    let b = root(&store, "surveyor", &format!("Wide line\n{wide} needle {wide}"));
+    let line = store.match_line(b, &words("needle")).unwrap().unwrap();
+    assert!(line.contains("needle") && line.len() <= 140, "{line}");
+}
+
+#[test]
 fn every_word_must_be_in_the_thread_and_the_last_matches_a_start() {
     let (store, _) = store();
     let a = root(&store, "surveyor", "The merge queue stalls");
@@ -119,6 +145,14 @@ fn from_searches_only_that_senders_posts_and_not_the_title() {
             .unwrap()
             .is_empty()
     );
+    // A title that matches does not rank a thread found by the sender's post.
+    let b = root(&store, "surveyor", "Unrelated");
+    reply(&store, "switchyard", b, "full of rust");
+    store.rename_topic(b, "owner", "Full house").unwrap();
+    let hits = store
+        .search_topics(&words("full"), Some("switchyard"))
+        .unwrap();
+    assert!(hits.iter().all(|hit| !hit.in_title), "{hits:?}");
     assert!(
         store
             .search_topics(&words("floor"), Some("switchyard"))
@@ -187,10 +221,6 @@ fn the_upgrade_indexes_the_posts_titles_files_and_tickets_already_stored() {
             "DROP TABLE board_text; DROP VIEW board_post_rows; DROP VIEW board_ticket_rows",
         )
         .unwrap();
-    let (_, sql) = crate::store::MIGRATIONS
-        .iter()
-        .find(|(name, _)| *name == "202612181300_board_search")
-        .unwrap();
     // Dropping the table dropped no trigger; the migration makes them again.
     let triggers: Vec<String> = store
         .conn
@@ -203,10 +233,13 @@ fn the_upgrade_indexes_the_posts_titles_files_and_tickets_already_stored() {
     for trigger in triggers {
         execute(&store, &format!("DROP TRIGGER {trigger}"), []);
     }
-    store
-        .conn
-        .execute_batch(&format!("BEGIN; {sql} COMMIT;"))
-        .unwrap();
+    execute(
+        &store,
+        "DELETE FROM migrations WHERE name = '202612181300_board_search'",
+        [],
+    );
+    // The runner finds the migration unrecorded and applies it.
+    store.migrate().unwrap();
     assert_eq!(roots(&store, "systemd"), [a], "the stored title");
     assert_eq!(roots(&store, "slice boot"), [a], "the posts");
     assert_eq!(roots(&store, "unit file"), [a], "a file's name");

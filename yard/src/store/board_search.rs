@@ -47,10 +47,18 @@ pub struct TicketHit {
     pub line: Option<String>,
 }
 
-/// The words of a query: its runs of letters and digits.
+/// A combining mark, which the index's tokenizer keeps inside its word
+/// and folds away.
+fn combining(c: char) -> bool {
+    matches!(c, '\u{300}'..='\u{36F}' | '\u{1AB0}'..='\u{1AFF}' | '\u{1DC0}'..='\u{1DFF}'
+        | '\u{20D0}'..='\u{20FF}' | '\u{FE20}'..='\u{FE2F}')
+}
+
+/// The words of a query: its runs of letters and digits, with the
+/// combining marks of a decomposed accent kept in their word.
 pub fn board_words(query: &str) -> Vec<String> {
     query
-        .split(|c: char| !c.is_alphanumeric())
+        .split(|c: char| !(c.is_alphanumeric() || combining(c)))
         .filter(|word| !word.is_empty())
         .map(str::to_string)
         .collect()
@@ -80,6 +88,38 @@ fn all_of(words: &[String], column: Option<&str>) -> String {
 /// The most tokens a line's snippet holds; the console cuts it to 140
 /// bytes.
 const SNIPPET_TOKENS: i64 = 24;
+
+/// The most bytes of a line, ellipses included.
+const LINE_BYTES: usize = 140;
+
+/// A snippet's first match is wrapped in these.
+const OPEN: char = '\u{1}';
+const CLOSE: char = '\u{2}';
+
+/// `marked` without its marks, cut to `LINE_BYTES` around the first
+/// marked word.
+fn window(marked: &str) -> String {
+    let at = marked.find(OPEN).unwrap_or(0);
+    let plain: String = marked
+        .chars()
+        .filter(|c| *c != OPEN && *c != CLOSE)
+        .collect();
+    if plain.len() <= LINE_BYTES {
+        return plain;
+    }
+    let room = LINE_BYTES - 6;
+    let mut start = at.saturating_sub(room / 4).min(plain.len());
+    while !plain.is_char_boundary(start) {
+        start += 1;
+    }
+    let mut end = (start + room).min(plain.len());
+    while !plain.is_char_boundary(end) {
+        end -= 1;
+    }
+    let head = if start > 0 { "…" } else { "" };
+    let tail = if end < plain.len() { "…" } else { "" };
+    format!("{head}{}{tail}", &plain[start..end])
+}
 
 impl Store {
     /// The threads whose title and posts that are not `event`s hold every
@@ -129,9 +169,12 @@ impl Store {
             let in_titles: HashSet<i64> = statement
                 .query_map([format!("title : {}", phrase(words, i))], |row| row.get(0))?
                 .collect::<Result<_, _>>()?;
-            if from.is_none() {
+            let in_titles = if from.is_none() {
                 found.extend(&in_titles);
-            }
+                in_titles
+            } else {
+                HashSet::new()
+            };
             titled = Some(match titled {
                 None => in_titles,
                 Some(before) => before.intersection(&in_titles).copied().collect(),
@@ -186,7 +229,7 @@ impl Store {
         let mut statement = self.conn.prepare(
             "SELECT t.id, t.title, t.state,
                     coalesce((SELECT max(at) FROM events WHERE ticket_id = t.id), t.created_at),
-                    snippet(board_text, 1, '', '', '…', ?2)
+                    snippet(board_text, 1, char(1), char(2), '…', ?2)
              FROM board_text JOIN tickets t ON t.id = board_text.rowid / 2
              WHERE board_text MATCH ?1 AND board_text.rowid % 2 = 1",
         )?;
@@ -197,7 +240,7 @@ impl Store {
                 state: row.get(2)?,
                 in_title: false,
                 last_at: row.get(3)?,
-                line: row.get(4)?,
+                line: row.get::<_, Option<String>>(4)?.map(|line| window(&line)),
             })
         })?;
         let mut hits: Vec<TicketHit> = rows.collect::<Result<_, _>>()?;
@@ -233,12 +276,13 @@ impl Store {
         Ok(self
             .conn
             .query_row(
-                "SELECT snippet(board_text, 1, '', '', '…', ?3) FROM board_text
+                "SELECT snippet(board_text, 1, char(1), char(2), '…', ?3) FROM board_text
                  WHERE board_text MATCH ?1 AND rowid = ?2",
                 params![any_of(words, "text"), post * 2, SNIPPET_TOKENS],
-                |row| row.get(0),
+                |row| row.get::<_, String>(0),
             )
-            .optional()?)
+            .optional()?
+            .map(|line| window(&line)))
     }
 
     /// Of `posts`, those that hold any of `words`, oldest first.
