@@ -1055,6 +1055,31 @@ pub(crate) mod tests {
         });
         frame(&mut rt);
         assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| thread::files(st, 500).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        paste_in(&mut rt, ClipboardContent::new("pasted"));
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| {
+            let e = thread::draft(st, 500);
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(&mut rt, Key::Backspace);
+        assert!(shown(&mut rt), "back once emptied");
+        press(&mut rt, Key::Text("@".into()));
+        press(&mut rt, Key::Enter);
+        assert_eq!(
+            rich::tags(thread::draft(&mut rt.state, 500)).len(),
+            1,
+            "a pill"
+        );
+        assert!(!shown(&mut rt), "an inserted pill");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        press(&mut rt, Key::Enter);
+        crate::ui_tests::until(&mut rt, sent);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
     }
 
     #[test]

@@ -2226,5 +2226,5 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
-# t-1001: the Mac box's placeholder tests (a list or quote mark, a pick, a paste, a file, a send, a Direct conversation) and the pixel check the iPhone box's tests share
-1725 app/src/ui/mac_box.rs
+# t-1001: the Mac box's placeholder tests (a list or quote mark, a pick, a paste, a file, a send, a Direct conversation with its paste, pick and send) and the pixel check the iPhone box's tests share
+1750 app/src/ui/mac_box.rs
