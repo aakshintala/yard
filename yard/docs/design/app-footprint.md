@@ -116,7 +116,7 @@ No caller holds more than 1 MB. UNVERIFIED: how much the app was used in that ho
 
 Measured 2026-12-17 (t-1015) with the installed build, window 2200 × 1440 pixels, on a scratch copy (`--data-dir` empty, not signed in, no posts). The owner saw the footprint go from 85 MB to 225 MB and back to 152 MB within two minutes, an hour and a half into use (build 1039, window 3600 × 2260), with `Physical footprint (peak)` at 349 MB.
 
-The burst is driver-side GPU memory the process owns, not an app buffer and not a Metal resource the app or Rune makes. It appears on a bare launch, with no sign-in, no posts and no channel open, so posts, threads, reads and channel switches are not its cause.
+The burst is driver-side GPU memory the process owns, not an app buffer and not a Metal resource the app or Rune makes. It appears on a bare launch, with no sign-in, no posts and no channel open, so the launch burst is not caused by posts, threads, reads or channel switches. That says nothing about the separate burst in the owner's hour-long run: its trigger is UNVERIFIED (below).
 
 Method:
 
@@ -131,12 +131,12 @@ Numbers:
 |---|---|
 | Footprint, sampled every 0.1 s from launch | 153 MB for about 1 s, then 51 MB |
 | `Owned physical footprint (unmapped) (graphics)` at the peak | 98 MB in 35 regions; 2 MB at rest |
-| The same line over 12 `vmmap -summary` samples after the peak | 99, 83, 67, 55, 43, 35, 31, 27, 23, 19 MB, falling in 16 MB steps while the footprint already reads 51 MB: the memory is purgeable and no longer counted |
+| The same line over 10 `vmmap -summary` samples after the peak | 99, 83, 67, 55, 43, 35, 31, 27, 23, 19 MB: 16 MB steps at first, then 12, 8 and 4 MB, while the footprint already reads 51 MB: the memory is purgeable and no longer counted |
 | Installed copy, footprint only, first 28 s | 134, 245, 137, 256, 76 MB |
 | `malloc_history -highWaterMark`, heap and VM at the high water | 60.8 MB, against `Physical footprint (peak)` 190.5 MB. Its only large stack is `IOSurfaceCreate` under `CAMetalLayer nextDrawable` (24.8 MB, the swap chain) |
 | Metal System Trace, `metal-current-allocated-size` | never above 28.03 MiB: two 12.39 MiB drawables at 2200 × 1440, the 2.06 MiB glyph atlas, 128 KiB buffers. 31 resources, none above 12.4 MiB |
 
-So at least 130 MB of the peak is neither malloc nor a resource the trace lists, and a `malloc_history` call tree cannot name a caller for it. What the trace does not list and the graphics line counts is memory the Metal driver allocates for the process in 16 MB steps and releases within seconds. Ruled out as the whole burst: picture decoding (`pictures.rs` decodes to at most 144 × 144, under 4 MB) and Rune's damage target (capped at 32 MiB on Apple Silicon, `APPLE_TBDR_RETAINED_MAX_BYTES`). The app uses no blur or backdrop layer.
+So at least 130 MB of the peak is neither malloc nor a resource the trace lists, and a `malloc_history` call tree cannot name a caller for it. What the trace does not list and the graphics line counts is memory the Metal driver allocates for the process and releases within seconds, in steps of up to 16 MB. Ruled out as the whole burst: picture decoding and Rune's damage target. A picture is decoded whole (`decode` in `pictures.rs`) and then reduced to at most 144 pixels a side (`drawn`) or 1200 for a post image (`TILE_SIDE`). The console fits a picture to 1024 pixels a side and 512 KB, so a decode is about 4 MB, and 8 MB with the copy `to_rgba8` makes; no measurement covers a picture the console did not fit. Rune's damage target is capped at 32 MiB on Apple Silicon (`APPLE_TBDR_RETAINED_MAX_BYTES`). The app uses no blur or backdrop layer.
 
 `Physical footprint (peak)` counts this driver memory. A peak reading is therefore not a budget measure, and `app.md`'s Budget stays on the footprint at rest.
 
