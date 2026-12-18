@@ -1,0 +1,123 @@
+//! A job's process group and session are killed whole.
+
+use super::*;
+
+/// A timed-out check's group is gone when `kill_group` returns, not only its
+/// leader. A member that cannot go yet is forced here: a zombie in the group,
+/// whose parent (this test) has not reaped it, stays a member however often it
+/// is killed, so `kill_group` must still be waiting after the leader is
+/// reaped, and return once the member is reaped.
+#[test]
+fn kill_group_waits_for_a_member_that_outlives_the_leader() {
+    use std::os::unix::process::CommandExt;
+    let mut leader = crate::testing::command("sleep")
+        .arg("100")
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = leader.id();
+    let mut member = crate::testing::command("true")
+        .process_group(pid as i32)
+        .spawn()
+        .unwrap();
+    // Wait without reaping, so `member` stays a zombie in the group.
+    let until = Instant::now() + Duration::from_secs(60);
+    while !member_is_zombie(member.id()) {
+        assert!(Instant::now() < until, "the member never exited");
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(group_alive(pid as i32), "no group to kill");
+    let (done, returned) = std::sync::mpsc::channel();
+    let killer = thread::spawn(move || {
+        kill_group(pid, Some(&mut leader));
+        done.send(()).unwrap();
+    });
+    assert!(
+        returned.recv_timeout(Duration::from_millis(1500)).is_err(),
+        "kill_group returned while a member of the group remained"
+    );
+    member.wait().unwrap();
+    returned
+        .recv_timeout(Duration::from_secs(30))
+        .expect("kill_group did not return once the group was empty");
+    killer.join().unwrap();
+    assert!(!group_alive(pid as i32), "group still alive");
+}
+
+fn member_is_zombie(pid: u32) -> bool {
+    let out = crate::testing::command("ps")
+        .args(["-o", "stat=", "-p", &pid.to_string()])
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().starts_with('Z')
+}
+
+/// The wait for a group to empty does not give up at `STOP_WAIT`: a member
+/// that stays past it must still be waited for.
+#[test]
+fn wait_until_gone_outlasts_the_stop_wait() {
+    let gone_at = Instant::now() + STOP_WAIT + Duration::from_millis(300);
+    wait_until_gone(|| Instant::now() < gone_at);
+    assert!(
+        Instant::now() >= gone_at,
+        "returned while a member remained"
+    );
+}
+
+/// Set by the leader test below for the process it starts under `setsid`.
+const LEADER_CHILD: &str = "YARD_TEST_RUNNER_LEADER_CHILD";
+
+/// A session leader ending its session returns at once, not after `STOP_WAIT`.
+#[test]
+fn end_session_returns_when_only_the_leader_is_left() {
+    use std::os::unix::process::CommandExt;
+    let module = module_path!().split_once("::").unwrap().1;
+    let child = format!("{module}::a_session_leader_ends_its_session");
+    let mut command = crate::testing::command(std::env::current_exe().unwrap());
+    command
+        .args(["--exact", child.as_str(), "--test-threads=1"])
+        .env(LEADER_CHILD, "1");
+    // SAFETY: setsid is async-signal-safe and touches no memory.
+    unsafe { command.pre_exec(|| Ok(()).inspect(|_| _ = libc::setsid())) };
+    let out = command.output().unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success(), "the leader counted itself\n{text}");
+    assert!(text.contains("1 passed"), "the child ran nothing: {text}");
+}
+
+/// The child of the test above. Without [`LEADER_CHILD`] it passes at once.
+#[test]
+fn a_session_leader_ends_its_session() {
+    // hermetic: the test above sets it for this child.
+    if std::env::var_os(LEADER_CHILD).is_none() {
+        return;
+    }
+    let mut sleeper = crate::testing::command("sleep").arg("30").spawn().unwrap();
+    let start = Instant::now();
+    let _ = end_session(std::process::id() as i32, SIGTERM, false, STOP_WAIT);
+    let took = start.elapsed();
+    let _ = sleeper.wait();
+    assert!(took < Duration::from_millis(500), "took {took:?}");
+}
+
+/// A timeout kill of a job that exits on TERM ends within 500 ms of a job that
+/// ends by itself at the same moment.
+#[test]
+fn a_timeout_kill_of_a_term_responsive_job_returns_at_once() {
+    let run = |name: &str, check: &str, timeout_ms: u64| {
+        let setup = Setup::new(name);
+        let mut config = setup.config();
+        config.check = check.to_string();
+        config.check_timeout = Duration::from_millis(timeout_ms);
+        let runner = LiveJobRunner::new(config);
+        let start = Instant::now();
+        let spec = setup.spec(JobKind::Check);
+        let job = runner.start("t-3-check-1-1", &spec).unwrap();
+        runner.wait_for(&job, wait::bound()).unwrap();
+        start.elapsed()
+    };
+    let by_itself = run("check-ends-itself", "sleep 0.2", 30_000);
+    let killed = run("check-timeout-fast", "sleep 30 & wait", 200);
+    let extra = killed.saturating_sub(by_itself);
+    assert!(extra.as_millis() < 500, "the kill took {extra:?} more");
+}

@@ -79,6 +79,7 @@ pub mod attach;
 pub mod bar;
 pub mod cards;
 pub mod compose;
+mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
@@ -91,6 +92,7 @@ mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
+mod post_actions;
 pub mod rich;
 pub mod signin;
 pub mod split;
@@ -195,8 +197,6 @@ pub struct State {
     next: u64,
     /// The frame clock, in seconds, at the last frame.
     clock: f64,
-    /// The post whose menu is open, and where it opened.
-    post_menu: Option<(u64, rune::PointerPress)>,
     /// When Home reads again by itself.
     due: Option<f64>,
     /// Where pictures are kept between launches, by their hash.
@@ -253,12 +253,19 @@ pub struct State {
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
     closed: bool,
+    /// The window is off screen: minimised or hidden on the Mac, the app in the background on
+    /// iPhone. A post drawn meanwhile is not seen (app.md, Direct).
+    pub(crate) hidden: bool,
+    /// The app is not in front: another app is active on the Mac, or iPhone's app is inactive.
+    pub(crate) behind: bool,
     /// The count on the Dock icon.
     badge: Option<u32>,
     /// The window's place, kept when it closes.
     placed: Option<WindowPlacement>,
     /// The last write to the app's settings failed; the value stays in memory for this run.
     unsaved: bool,
+    /// A post's actions and a thread's ⋯ (`post_actions.rs`, `thread/menu.rs`).
+    acts: post_actions::Acts,
     /// The app's own text size, in percent of the device's, kept on the device (`text_size`).
     pub(crate) text_size: u32,
     /// A sign-in keeps its token in the Keychain; not in a `--data-dir` copy, which writes no
@@ -314,6 +321,8 @@ impl State {
             width: Cell::new(0.0),
             menu: None,
             closed: false,
+            hidden: false,
+            behind: false,
             badge: None,
             placed: None,
             unsaved: false,
@@ -345,13 +354,13 @@ impl State {
             screens: vec![(0, screen)],
             next: 1,
             clock: 0.0,
-            post_menu: None,
             due: None,
             opened: 0,
             thread_due: None,
             spare: TextEdit::default(),
             going: HashMap::new(),
             sends: 0,
+            acts: post_actions::Acts::new(),
         }
     }
 
@@ -507,6 +516,21 @@ pub fn open_thread(st: &mut State, screen: Screen) {
     }
 }
 
+/// The window went off screen or came back.
+pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
+    if cfg!(target_os = "macos") {
+        mac::shown(st, visible, tx);
+    }
+    st.hidden = !visible;
+    channel::direct::check(st);
+}
+
+/// The app went behind another, or came to the front.
+fn front(st: &mut State, focused: bool, _: &mut Tx) {
+    st.behind = !focused;
+    channel::direct::check(st);
+}
+
 /// Runs at the start of each frame: ends a slide that is over, and starts Home's reads when
 /// they are due or pulled for.
 fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
@@ -528,6 +552,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     changed |= needs::tick(st, now, tx);
     changed |= measure::step(st, now, tx);
     mac::sync(st);
+    changed |= post_actions::sync(st);
     if home::pulled(st) {
         home::refresh(st);
         changed = true;
@@ -748,6 +773,7 @@ fn controls_band(st: &State, cx: &Cx<State>) -> f32 {
 }
 
 pub fn view(st: &State, cx: &mut Cx<State>) -> El {
+    post_actions::show(st);
     // Text follows the device's text size times the app's own (app.md, Accessibility, Text size).
     let device_scale = cx.system_text_scale();
     text_size::set_plain(st.device.text_size as f32 / 100.0);
@@ -819,7 +845,8 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     mac_box::layer(st, &k, cx, &mut layer);
     pause::layer(st, &k, width, &mut layer);
     hide::layer(st, &k, &mut layer);
-    thread::menu(st, &k, &mut layer);
+    post_actions::layer(st, &k, cx, &mut layer);
+    thread::menu::layer(st, &k, cx, &mut layer);
     setting::layer(st, &k, &mut layer);
     signin::sheet(st, &k, cx.window_size().0, &mut layer);
     thread::rail::layer(st, &k, cx, &mut layer);
@@ -1038,7 +1065,11 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let mut app = App::new(spec).on_key_capture(keys);
+    // Whether the owner can see the window decides whether a post drawn is seen (app.md, Direct).
+    let mut app = App::new(spec)
+        .on_key_capture(keys)
+        .on_visibility(shown)
+        .on_focus(front);
     if cfg!(target_os = "macos") {
         for item in mac::items(mac::Enabled::default()) {
             app = app.menu_item(item);
@@ -1048,7 +1079,6 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
             .keep_running()
             .on_close(mac::closed)
             .on_quit(mac::quit)
-            .on_visibility(mac::shown)
             .on_reopen(mac::reopened)
             .on_placement(mac::placed);
         if let Some(placed) = mac::kept_place(&prefs) {

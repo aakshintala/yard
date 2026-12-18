@@ -48,6 +48,7 @@ channel-counts "4 threads, 1 needs you" 316 57 804 12 bg=#e0e0e0 ink=#808080
 - "More" 1140 42 32 20 bg=#e0e0e0 ink=#202020
 channel-list "" 300 77 900 582 bg=#e0e0e0 ink=#202020
 - "2 Dec" 735 83 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 343 133 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 336 107 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 346 115 8 12 bg=#e0e0e0 ink=#202020
 - "You" 374 107 24 20 bg=#e0e0e0 ink=#202020
@@ -56,6 +57,7 @@ mark-owner "" 336 107 28 28 bg=#e0e0e0 ink=#202020
 - "Touch ID needed for every decision I send is ridiculous. What's the threat model?" 374 131 790 20 bg=#e0e0e0 ink=#202020
 - "8 replies" 386 157 45 12 bg=#e0e0e0 ink=#202020
 - "Last reply 12:06" 503 157 83 12 bg=#e0e0e0 ink=#808080
+- "Reply" 343 213 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 336 187 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 346 195 8 12 bg=#e0e0e0 ink=#202020
 - "You" 374 187 24 20 bg=#e0e0e0 ink=#202020
@@ -64,6 +66,7 @@ mark-owner "" 336 187 28 28 bg=#e0e0e0 ink=#202020
 - "2 replies" 374 237 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 12:01" 446 237 80 12 bg=#e0e0e0 ink=#808080
 - "29 Nov" 731 271 38 12 bg=#e0e0e0 ink=#808080
+- "Reply" 343 321 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 336 295 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 346 303 8 12 bg=#e0e0e0 ink=#202020
 - "You" 374 295 24 20 bg=#e0e0e0 ink=#202020
@@ -72,6 +75,7 @@ mark-owner "" 336 295 28 28 bg=#e0e0e0 ink=#202020
 - "2 replies" 374 345 44 12 bg=#e0e0e0 ink=#606060
 - "Last reply 18:40" 446 345 82 12 bg=#e0e0e0 ink=#808080
 - "2 Dec" 735 379 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 343 517 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 336 403 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 346 411 8 12 bg=#e0e0e0 ink=#202020
 - "You" 374 403 24 20 bg=#e0e0e0 ink=#202020
