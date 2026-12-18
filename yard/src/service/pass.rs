@@ -1,9 +1,10 @@
 //! One conductor pass, and the jobs yardd reserves or stops around it.
 
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use crate::conductor::{self, Conductor, ConductorError, Report};
+use crate::conductor::{Conductor, ConductorError, Report};
 use crate::config::Config;
 use crate::dispatcher::{self};
 use crate::ports::PortError;
@@ -16,10 +17,11 @@ use crate::ports::job_runner::{
 use crate::store::{LOST_ON_REGISTER, NOT_STARTED, Store, StoreError, UnfinishedJob};
 use crate::types::TicketId;
 use crate::worker::protocol::{JobDirState, JobEntry};
-use std::rc::Rc;
 
 use gate::Gated;
+mod settings;
 use hold::HoldMerges;
+use settings::Settings;
 
 use super::*;
 
@@ -55,6 +57,29 @@ pub fn run_pass_on(
     host: &str,
     ticket: TicketId,
 ) -> Result<Report, ConductorError> {
+    run_pass_reaching(ports, config, live, shared, host, ticket, None)
+}
+
+/// `host`'s git and job runner, for a host check run there from a pass on
+/// another host; an error when `host` is not in the fleet or its worker
+/// does not answer.
+pub type HostPorts<'a> = &'a dyn Fn(&str) -> Result<OnHost, PortError>;
+
+/// A host's git and job runner, as [`HostPorts`] gives them.
+pub type OnHost = (Box<dyn Git>, Box<dyn JobRunner>);
+
+/// [`run_pass_on`], with `hosts` the other hosts its repo's host checks
+/// run on (repos.md section 2); `None` where the pass reaches none, and a
+/// ticket a host check is due on waits for yardd.
+pub fn run_pass_reaching(
+    ports: Ports<'_>,
+    config: &Config,
+    live: Option<&crate::config::Live>,
+    shared: &Shared,
+    host: &str,
+    ticket: TicketId,
+    hosts: Option<HostPorts<'_>>,
+) -> Result<Report, ConductorError> {
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
@@ -84,7 +109,8 @@ pub fn run_pass_on(
         pass: Some((ports.store, ticket)),
         red_main_holds: &red_main_holds,
     };
-    let repo = ports.store.ticket(ticket)?.repo;
+    let row = ports.store.ticket(ticket)?;
+    let repo = row.repo.clone();
     let need = |id: TicketId| {
         let now = live.map(crate::config::Live::get);
         gate::Need::of_ticket(now.as_deref().unwrap_or(config), ports.store, &repo, id)
@@ -105,6 +131,13 @@ pub fn run_pass_on(
         }
         .low_disk(host);
     };
+    let paused = || {
+        shared
+            .lock()
+            .paused_repos
+            .contains_key(&repo)
+            .then(|| repo.clone())
+    };
     let jobs = Gated {
         jobs: ports.jobs,
         slots: &slots,
@@ -119,34 +152,160 @@ pub fn run_pass_on(
         queue: config.lease() / 2,
         retry: Duration::from_secs(config.service.wait_secs),
         spend_factor: config.limits.spend_factor,
+        paused: &paused,
+        host_check: None,
     };
-    let of = |config: &Config| conductor_config(config, &repo, host, &held_by);
-    let cache: std::cell::RefCell<Option<(Arc<Config>, Rc<conductor::Config>)>> =
-        Default::default();
-    let fresh = || {
-        let Some(live) = live else {
-            return Rc::new(of(config));
-        };
-        let now = live.get();
-        let mut cache = cache.borrow_mut();
-        match cache.as_ref() {
-            Some((seen, held)) if Arc::ptr_eq(seen, &now) => held.clone(),
-            _ => {
-                let made = Rc::new(of(&now));
-                *cache = Some((now, made.clone()));
-                made
-            }
-        }
+    let others = hosts.map(|ports_of| Others {
+        store: ports.store,
+        config,
+        live,
+        shared,
+        held_by: &held_by,
+        need: &need,
+        ports_of,
+        paused: &paused,
+    });
+    // The hosts this ticket may be marked for, as `yard ticket mark` reads
+    // them, for a diagnosis that names one (review-rounds.md, section 2c).
+    // They depend on which workers are connected and what each lists, which
+    // change during a pass, so they are read again on every use.
+    let hosts = Settings {
+        config,
+        live,
+        shared,
+        row: &row,
     };
+    let read_hosts = || hosts.read();
+    let started = Arc::new(config.clone());
+    let now = Fresh::new(live, ports.store, started.clone());
+    let fresh = || now.get();
     let conductor = Conductor {
         store: ports.store,
         github: &github,
         jobs: &jobs,
         git: ports.git,
-        config: of(config),
+        holder: held_by.clone(),
+        host: host.to_string(),
+        passes: config.jobs.state.join("passes"),
+        repo: repo.clone(),
+        config: started.clone(),
         fresh: live.is_some().then_some(&fresh),
+        hosts: Some(&read_hosts),
+        others: others
+            .as_ref()
+            .map(|others| others as &dyn crate::conductor::OtherHosts),
     };
     conductor.run(ticket)
+}
+
+/// The hosts a pass reaches for its host checks, each check job under that
+/// host's build slots and caps, ahead of builds (worker.md section 6).
+struct Others<'a> {
+    store: &'a Store,
+    config: &'a Config,
+    live: Option<&'a crate::config::Live>,
+    shared: &'a Shared,
+    held_by: &'a str,
+    need: &'a dyn Fn(TicketId) -> gate::Need,
+    ports_of: HostPorts<'a>,
+    paused: &'a dyn Fn() -> Option<String>,
+}
+
+impl crate::conductor::OtherHosts for Others<'_> {
+    fn on_host(
+        &self,
+        host: &str,
+        check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError> {
+        let (git, jobs) = (self.ports_of)(host)?;
+        let slots = self.shared.slots(host);
+        let apply_caps = || admit_caps(self.store, self.live, self.config, self.shared, host);
+        let clear_one = |ticket: TicketId, paths: Option<&[String]>| {
+            let repo = self.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            git.clear_build(&repo, ticket, paths)
+                .map_err(|e| e.to_string())
+        };
+        let clear = || {
+            dispatcher::builds::Clearing {
+                store: self.store,
+                config: self.config,
+                shared: self.shared,
+                clear: &clear_one,
+            }
+            .low_disk(host);
+        };
+        let gated = Gated {
+            jobs: &*jobs,
+            slots: &slots,
+            review_slots: None,
+            starts: &self.shared.starts,
+            apply_caps: &apply_caps,
+            clear: &clear,
+            need: self.need,
+            store: self.store,
+            holder: self.held_by,
+            lease: self.config.lease(),
+            queue: self.config.lease() / 2,
+            retry: Duration::from_secs(self.config.service.wait_secs),
+            spend_factor: self.config.limits.spend_factor,
+            paused: self.paused,
+            host_check: Some((check, host)),
+        };
+        run(&*git, &gated);
+        Ok(())
+    }
+}
+
+/// The config in force now, for a pass that reads it fresh: the file as
+/// last loaded with the stored `yard set` values over it, made again only
+/// when either changed. With no live file, or when the store cannot say,
+/// the config the pass started on.
+pub(crate) struct Fresh<'a> {
+    live: Option<&'a crate::config::Live>,
+    store: &'a Store,
+    started: Arc<Config>,
+    seen: std::cell::RefCell<Option<Seen>>,
+}
+
+type Seen = (Arc<Config>, Vec<crate::store::SettingRow>, Arc<Config>);
+
+impl<'a> Fresh<'a> {
+    pub(crate) fn new(
+        live: Option<&'a crate::config::Live>,
+        store: &'a Store,
+        started: Arc<Config>,
+    ) -> Fresh<'a> {
+        Fresh {
+            live,
+            store,
+            started,
+            seen: std::cell::RefCell::default(),
+        }
+    }
+
+    pub(crate) fn get(&self) -> Arc<Config> {
+        let Some(live) = self.live else {
+            return self.started.clone();
+        };
+        let file = live.get();
+        let made = || {
+            crate::conductor::settings::in_force(&file, self.store)
+                .unwrap_or_else(|_| self.started.clone())
+        };
+        let Ok(rows) = self.store.settings() else {
+            return made();
+        };
+        let mut seen = self.seen.borrow_mut();
+        match seen.as_ref() {
+            Some((was, read, held)) if Arc::ptr_eq(was, &file) && *read == rows => held.clone(),
+            _ => {
+                let now = made();
+                *seen = Some((file.clone(), rows, now.clone()));
+                now
+            }
+        }
+    }
 }
 
 /// What each admission of a pass does first: set `host`'s caps from the
@@ -164,80 +323,6 @@ pub(super) fn admit_caps(
     dispatcher::apply_caps(store, now.as_deref().unwrap_or(started), shared, host)?;
     dispatcher::apply_review_job_cap(shared);
     Ok(())
-}
-
-/// What the conductor reads of `config` for `repo`'s pass on `host`.
-pub(super) fn conductor_config(
-    config: &Config,
-    repo: &str,
-    host: &str,
-    held_by: &str,
-) -> conductor::Config {
-    let settings = config.repos.get(repo);
-    let (deep_paths, ci_start, required_checks, environment_hints, docs, merge) = match settings {
-        Some(repo) => (
-            repo.deep_paths.clone(),
-            repo.ci_start(),
-            repo.required_checks.clone(),
-            repo.environment_hints.clone(),
-            repo.docs.clone(),
-            repo.merge_measure(),
-        ),
-        None => (
-            Vec::new(),
-            crate::config::Repo::default_ci_start(),
-            Vec::new(),
-            Vec::new(),
-            crate::config::Docs::default(),
-            crate::config::MergeMeasure::default(),
-        ),
-    };
-    conductor::Config {
-        holder: held_by.to_string(),
-        host: host.to_string(),
-        lease: config.lease(),
-        passes: config.jobs.state.join("passes"),
-        deep_paths,
-        ci_start,
-        required_checks,
-        main_checks: settings
-            .map(|repo| repo.main_checks.clone())
-            .unwrap_or_default(),
-        waits: config.waits,
-        quota: config.quota.clone(),
-        models: config.models.clone(),
-        environment_hints,
-        docs,
-        merge,
-        receipt_days: settings.map_or(0, |repo| repo.receipt_days),
-        pipelines: config.repo_pipelines(repo),
-        merge_check: settings.and_then(|repo| repo.merge_check.clone()),
-        merge_method: settings.map(|repo| repo.merge_method).unwrap_or_default(),
-        merge_lock_lease: config.merge_lock_lease(),
-        rerun_failed_checks: settings.is_none_or(|repo| repo.rerun_failed_checks),
-        pull_requests: settings
-            .map(|repo| repo.pull_requests.clone())
-            .unwrap_or_default(),
-        check_timeout: settings.map_or_else(
-            || config.check_timeout(),
-            |repo| config.repo_check_timeout(repo),
-        ),
-        migrations: settings.and_then(|repo| repo.migrations.clone()),
-        generated: settings
-            .map(|repo| repo.generated.clone())
-            .unwrap_or_default(),
-        pr_template: config.templates.pr(repo).clone(),
-        briefs: config.briefs_for(repo),
-        title_max: config.tickets.title_max,
-        dispatch_stop_after: config.dispatch_stop_after,
-        failed_test_pattern: settings.and_then(|repo| repo.failed_test_pattern.clone()),
-        second_review: settings.and_then(|repo| repo.second_review_gate()),
-        close_issue: settings.map(|repo| repo.close_issue).unwrap_or_default(),
-        limits: config.limits,
-        flake: settings.map(|repo| repo.flake).unwrap_or_default(),
-        file_flake_tickets: settings.is_none_or(|repo| repo.file_flake_tickets),
-        ci_verdict: settings.and_then(|repo| repo.ci_verdict_gate()),
-    }
 }
 
 /// Hold a build slot for each build or check on `host` that the store shows
@@ -353,7 +438,7 @@ pub fn reserve_unfinished(
         {
             Ok(spent) => {
                 store.end_job_unfenced(&job.key, ended, spent)?;
-                shared.lock().unstopped.remove(&job.key);
+                shared.stopped(&job.key);
             }
             Err(error) => {
                 eprintln!("yardd: stopping {}'s job {}: {error}", job.ticket, job.key);
@@ -363,7 +448,7 @@ pub fn reserve_unfinished(
                 if gate::takes_a_job(job.kind) {
                     slots.reserve_job(&job.key, None, ask(&job)?);
                 }
-                shared.lock().unstopped.insert(job.key, job.ticket);
+                shared.stop_failed(job.key, job.ticket, host, &error, store.now());
             }
         }
     }
@@ -419,7 +504,7 @@ fn end_lost_jobs(
         }
         shared.slots(host).free_key(&job.key);
         store.end_job_unfenced(&job.key, LOST_ON_REGISTER, (None, Usage::default()))?;
-        shared.lock().unstopped.remove(&job.key);
+        shared.stopped(&job.key);
         ended.push(job.key);
     }
     Ok(ended)
@@ -440,27 +525,60 @@ pub(super) fn restore_run_holds(
     // still be running the command: yardd's restart does not free its slot.
     // A check keeps the number it was given, so it keeps its checkout. A hold
     // whose guard has not claimed it keeps its deadline. One past its
-    // deadline or its end is dropped unless its guard is still running: one
+    // deadline or its end is dropped unless its guard is still running (one
     // found by its key in `guards`, or, on a host yardd runs, by the pid it
-    // claimed with. An unclaimed hold whose guard is found running stays
+    // claimed with) or, past its end, it recorded its command's group
+    // (below). An unclaimed hold whose guard is found running stays
     // unclaimed: the guard has not started its command, so the 30 seconds
     // between build starts run from its real claim, which checks the CPU
     // guard as any first claim does (repos.md section 5). One whose deadline
     // passed while yardd was down gets a fresh one, as the guard is alive.
+    // A claimed hold whose command is gone, or past its end with its guard
+    // running, is freed by the first tick's sweep (t-848). One past its end
+    // that recorded its command's group is expired on its host, which sets
+    // its directory aside if a process of the group is left: now on a host
+    // yardd runs, by the gate's sweep on a worker's (D-848-5).
     let kept = store.slot_holds(host)?;
     let now_ms = crate::ports::job_runner::remote::now_ms();
     for hold in kept.iter().filter(|hold| hold.key.contains(slot::MARK)) {
         let mut unclaimed_for = hold.claim_by_ms.map(|by| by - now_ms);
         let overdue = unclaimed_for.is_some_and(|left| left <= 0);
-        let ended = hold.until_ms.is_some_and(|until| until < now_ms);
-        let mut seen = false;
+        let ended = slot::deadline_passed(config, hold, now_ms, store.now().0);
         if overdue || ended || unclaimed_for.is_some() {
-            seen = guards.is_some_and(|guards| guards.contains(&hold.key))
+            let seen = guards.is_some_and(|guards| guards.contains(&hold.key))
                 || slot::guard_runs(config, host, hold);
             let runs = seen || guards.is_none();
             if !runs && (overdue || ended) {
-                store.drop_slot_hold(&hold.key)?;
-                continue;
+                // A claimed hold that names its command's group may have left
+                // a process of it that its guard file cannot vouch for (an
+                // earlier release's, with no identity): its host sets the
+                // directory aside before the slot is given again (D-848-5).
+                // Here yardd does that now; a worker host's hold is kept with
+                // its end for the gate's sweep, which asks the worker and
+                // keeps the hold until it confirms.
+                let named = ended && hold.claim_by_ms.is_none() && hold.guard_pid.is_some();
+                if !named {
+                    // Nothing of it runs, so nothing is left to kill: one past
+                    // its deadline is recorded as expired, as the sweep does.
+                    match ended {
+                        true => store.slot_expired(hold, Some(&[]), None)?,
+                        false => store.drop_slot_hold(&hold.key)?,
+                    }
+                    continue;
+                }
+                let here = slot::runs_here(config, host);
+                if let Some(left) = here
+                    .then(|| slot::expire_here(config, hold))
+                    .flatten()
+                    .filter(|left| !left.busy)
+                {
+                    let aside = left
+                        .set_aside
+                        .as_ref()
+                        .map(|path| path.display().to_string());
+                    store.slot_expired(hold, Some(&left.survivors), aside.as_deref())?;
+                    continue;
+                }
             }
             if runs && overdue {
                 let within = i64::try_from(gate::CLAIM_WITHIN.as_millis()).unwrap_or(i64::MAX);
@@ -468,12 +586,8 @@ pub(super) fn restore_run_holds(
                 unclaimed_for = Some(within);
             }
         }
-        // One kept only as the guards are not known keeps its end, so the
-        // pass at the worker's register drops it if its guard is gone.
-        if ended && seen {
-            let grace = i64::try_from(gate::HOLD_GRACE.as_millis()).unwrap_or(i64::MAX);
-            store.extend_slot_hold(&hold.key, now_ms.saturating_add(grace))?;
-        }
+        // One past its end whose guard runs keeps its end: the first tick
+        // expires it (D-848-1), and a restart never moves a deadline on.
         let need = gate::Need {
             ticket: hold.ticket.map(TicketId),
             repo: hold.repo.clone(),
@@ -606,7 +720,14 @@ pub(super) const STOPPED: &str = "stopped: yardd stopped the ticket; yard unpark
 /// slot; the others are still stopped. The dispatcher calls this again with
 /// that job's key alone, so a job of an active ticket that stopped is not
 /// stopped twice. A key whose job is no longer unfinished is dropped from
-/// `unstopped` and its slot freed.
+/// `unstopped` and its slot freed. A job a `job.stopped` already names was
+/// stopped by `yard job stop`: one whose stop fails now ends lost at once
+/// and leaves `unstopped`, and is never tried again (t-888).
+/// The line logged when a job's stop fails.
+pub(crate) fn stop_failure_line(ticket: TicketId, key: &str, error: &PortError) -> String {
+    format!("yardd: stopping {ticket}'s job {key}: {error}")
+}
+
 pub fn stop_jobs(
     store: &Store,
     host: &str,
@@ -619,6 +740,7 @@ pub fn stop_jobs(
     let slots = shared.slots(host);
     let review_slots = shared.slots(crate::store::REVIEW_WORKER);
     let mut seen = Vec::new();
+    let recorded = recorded_stopped(store, ticket)?;
     for job in store.unfinished_jobs_on(host)? {
         if job.ticket != ticket || !wanted(&job.key) {
             continue;
@@ -632,11 +754,30 @@ pub fn stop_jobs(
                 store.end_job_unfenced(&job.key, STOPPED, spent)?;
                 // A job sent to the review worker counts under its slots.
                 review_slots.free_key(&job.key);
-                shared.lock().unstopped.remove(&job.key);
+                shared.stopped(&job.key);
+            }
+            // A job `yard job stop` already recorded stopped was stopped
+            // then: a stop that fails now (its dir or `exit` is gone on the
+            // host) can never get through, so it ends lost and is not
+            // tried again (t-888).
+            Err(error)
+                if recorded.contains(&job.key)
+                    && (jobs.find(&job.key).is_ok_and(|found| found.is_none())
+                        || jobs.supervisor_gone(&job.key)) =>
+            {
+                eprintln!(
+                    "{}; it is recorded stopped, so it ends lost",
+                    stop_failure_line(ticket, &job.key, &error)
+                );
+                let none = (None, crate::ports::job_runner::Usage::default());
+                store.end_job_unfenced(&job.key, &format!("lost: {error}"), none)?;
+                slots.free_key(&job.key);
+                review_slots.free_key(&job.key);
+                shared.stopped(&job.key);
             }
             Err(error) => {
-                eprintln!("yardd: stopping {ticket}'s job {}: {error}", job.key);
-                shared.lock().unstopped.insert(job.key, ticket);
+                eprintln!("{}", stop_failure_line(ticket, &job.key, &error));
+                shared.stop_failed(job.key, ticket, host, &error, store.now());
             }
         }
     }
@@ -647,9 +788,20 @@ pub fn stop_jobs(
     {
         slots.free_key(key);
         review_slots.free_key(key);
-        shared.lock().unstopped.remove(key);
+        shared.stopped(key);
     }
     Ok(())
+}
+
+/// The keys of `ticket`'s jobs that a `job.stopped` names.
+fn recorded_stopped(store: &Store, ticket: TicketId) -> Result<Vec<String>, ServiceError> {
+    let stopped = store.stopped_job_ids(ticket)?;
+    Ok(store
+        .jobs(ticket)?
+        .into_iter()
+        .filter(|job| stopped.contains(&job.id))
+        .map(|job| job.key)
+        .collect())
 }
 
 pub(super) fn failed(message: String) -> PortError {
@@ -752,6 +904,12 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn can_resume(&self, job: &JobHandle) -> bool {
         self.held().can_resume(job)
+    }
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.held().recorded_lost(job)
+    }
+    fn supervisor_gone(&self, key: &str) -> bool {
+        self.held().supervisor_gone(key)
     }
     fn recorded_by(&self, kind: JobKind) -> Option<String> {
         self.held().recorded_by(kind)

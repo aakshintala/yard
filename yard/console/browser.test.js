@@ -48,7 +48,7 @@ const assert = require("node:assert/strict");
 const started = [];
 const childProcess = require("node:child_process");
 for (const fn of ["spawn", "execFile"]) { const real = childProcess[fn]; childProcess[fn] = function (file, ...rest) { started.push(file); return real.call(this, file, ...rest); }; }
-const { launchDevtools, openPage, dumpPage } = require("./chrome_dump.js"); // one Chrome for the run (t-685), its launch retried (t-533)
+const { failureLine, launchDevtools, openPage, dumpPage } = require("./chrome_dump.js"); // one Chrome for the run (t-685), its launch retried (t-533)
 
 const chrome = [process.env.CHROME, "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome", "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser"]
   .find(p => p && fs.existsSync(p));
@@ -929,7 +929,7 @@ wait("the thread", () => D().getElementById("post-14") && D().querySelector("#th
           out.people.list = [...D().querySelectorAll("#sheet .peoplelist li")].map(li => li.textContent.trim());
           D().getElementById("sheet").close();
         }
-        // ⋯: the thread's actions; under 900px the place and the members lead.
+        // ⋯: the thread's actions; under 900px the place and the subscribers lead.
         D().querySelector("#thread > header .dots").click();
         const body = D().getElementById("sheet-body");
         out.dots = { ...sheet(), lead: [...body.children].slice(0, 2).map(e => e.textContent.trim()), link: body.querySelector(".sheetplace a") && body.querySelector(".sheetplace a").getAttribute("href") };
@@ -1114,10 +1114,10 @@ const FOLLOW = {
 };
 function padded(kind, d, added) {
   if (kind === "thread") {
-    const last = d.posts[d.posts.length - 1], role = d.members.find(m => m !== "owner");
+    const last = d.posts[d.posts.length - 1], role = d.subscribers.find(m => m !== "owner");
     for (let i = 1; i <= 24 + added; i++) {
       const text = longText(i);
-      d.posts.push({ ...last, id: last.id + i, at: last.at + i * 60000, sender: role, kind: "reply", text, headline: text.slice(0, 40), tags: [], cc: [], reply_to: null, question: null, answered: null, picked_up: [], picked_up_by_all: false });
+      d.posts.push({ ...last, id: last.id + i, at: last.at + i * 60000, sender: role, kind: "reply", text, headline: text.slice(0, 40), tags: [], reply_to: null, question: null, answered: null, picked_up: [], picked_up_by_all: false });
     }
     d.last_id = d.posts[d.posts.length - 1].id; d.last_at = d.posts[d.posts.length - 1].at;
     return d;
@@ -1231,7 +1231,9 @@ function olderPage(d) {
   const dump = (url, media = [], budget = PAGE_MS) => dumpPage(port, url, { budget, media, ms: WAIT_MS });
   try {
     ({ stop: stopChrome, port } = await launchDevtools(chrome, ["--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "about:blank"], profile,
-      { probe: async port => (await openPage(port)).close() }));
+      { probe: async port => (await openPage(port)).close(), portMs: Number(process.env.YARD_CHROME_PORT_MS) || 20000 })); // the env knob lets chrome_dump.test.js run a Chrome that never starts
+    // The launch may start Chrome more than once (a retry, t-533, t-993); no page may start it again after.
+    const launches = started.filter(f => f === chrome).length;
     // Control: a raw <img> to the far origin is seen by the far server, so an empty log below means something.
     nearLog.length = 0;
     const ctl = await serve((req, res) => res.writeHead(200, { "content-type": "text/html" }).end(`<!doctype html><pre id="result"></pre><img src="${farUrl}/control.png" onload="result.textContent='seen'" onerror="result.textContent='seen'">`));
@@ -1317,7 +1319,7 @@ function olderPage(d) {
     assert.equal(r.card.md, false, "the detail is not drawn as Markdown");
     assert.ok(r.card.opened.length === 1 && r.card.opened[0].scroll > r.card.opened[0].client && r.card.opened[0].right <= 390,
       "the detail's long line scrolls inside the 390px post: " + JSON.stringify(r.card.opened));
-    // At 390px a tap on "Show more" reaches it, not the Mute button of the swipe layer under the entry.
+    // At 390px a tap on "Show more" reaches it, not the Unsubscribe button of the swipe layer under the entry.
     {
       const o = await dump(`${base}/showmore.html`), m = /<pre id="result">([\s\S]*?)<\/pre>/.exec(o);
       assert.ok(m, "the Show more harness wrote a result");
@@ -1507,7 +1509,7 @@ function olderPage(d) {
       assert.ok(v.header.cut && v.header.ellipsis === "ellipsis" && v.header.titleHeight <= v.header.line * 1.5, at + "the header's title is one line, cut with an ellipsis" + show);
       assert.ok(v.header.oneRow && v.header.height < 90 && v.header.inOrder, at + "the bar is one row, in order" + show);
       if (w < 900) assert.deepEqual(v.header.parts, ["Back", TITLE, "⋯"], at + "Back, the title and ⋯" + show);
-      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯", "Expand thread", "Close thread"], at + "the place, the title, the members' count, ⋯, Expand and Close" + show);
+      else assert.deepEqual(v.header.parts, ["Identities", TITLE, "6", "⋯", "Expand thread", "Close thread"], at + "the place, the title, the subscribers' count, ⋯, Expand and Close" + show);
       assert.equal(v.header.tip, TITLE, at + "the title is the bar's tooltip" + show);
       assert.ok(v.header.pageScroll, at + "the page does not scroll sideways" + show);
       assert.equal(v.header.rule, "0px", at + "no rule under the bar" + show);
@@ -1520,12 +1522,12 @@ function olderPage(d) {
       assert.notEqual(v.shadow.scrolled, "none", at + "a shadow once scrolled" + show);
       const names = "You, Surveyor, Design, Switchyard, Flywheel and Coordinator";
       if (w >= 900) {
-        assert.ok(v.people.focused && v.people.tip === names && v.people.label === `6 members: ${names}`, at + "focusing the marks names every member" + show);
+        assert.ok(v.people.focused && v.people.tip === names && v.people.label === `6 subscribers: ${names}`, at + "focusing the marks names every subscriber" + show);
         assert.ok(v.people.enter && v.people.marks === 6, at + "Enter on the focused marks opens the list, and the bar draws all six marks" + show);
-        assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the members" + show);
+        assert.deepEqual(v.people.list, names.replace(" and ", ", ").split(", "), at + "pressing them lists the subscribers" + show);
       }
-      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Summarise,Mute,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
-      if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the members" + show);
+      assert.ok(v.dots.open && v.dots.acts.join() === "Rename,Move,Summarise,Unsubscribe,✓ Done,Your picture,Cancel", at + "⋯ opens the thread's actions" + show);
+      if (w < 900) assert.ok(v.dots.lead[0] === "Identities" && v.dots.link === "#w/identities" && v.dots.lead[1] === names, at + "the sheet starts with the place, as a link, and the subscribers" + show);
       if (w < 900) assert.ok(v.reply.before.display === "none" && v.reply.focused.display === "none", at + "a post has no bar" + show);
       else assert.ok(v.reply.before.visibility === "hidden" && v.reply.focused.visibility === "visible" && v.reply.focused.display !== "none", at + "the bar shows when the post has focus, not before" + show);
       assert.ok(v.reply.postFocused, at + "a post takes focus" + show);
@@ -1575,7 +1577,7 @@ function olderPage(d) {
       assert.ok(!v.error, at + v.error + show);
       if (w >= 900) assert.deepEqual(v.left.map(h => h.text), ["Channels", "Direct", "Yard"], at + "the left column's headings" + show);
       else assert.equal(v.left.length, 0, at + "the left column is a row of chips, with no headings" + show);
-      if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed", "Muted"], at + "the list's headings" + show);
+      if (hash === "needs") assert.deepEqual(v.list.map(h => h.text), ["Yours, nothing needed"], at + "the list's headings" + show);
       for (const h of v.left.concat(v.list)) {
         assert.deepEqual([h.size, h.weight, h.color], ["13px", "600", v.quietColor], at + `"${h.text}" is 13px, weight 600, in the quiet colour` + show);
         assert.deepEqual([h.above, h.below], [14, 6], at + `"${h.text}" has 14px above and 6px below` + show);
@@ -1783,7 +1785,7 @@ function olderPage(d) {
         assert.equal(v.placeholder, holder, at + show);
         assert.ok(v.panel.shown && v.panel.above, at + "@ opens the roles above the box" + show);
         assert.ok(v.panel.left >= 0 && v.panel.right <= v.panel.width && v.panel.scroll <= v.panel.width, at + "inside the page" + show);
-        assert.ok(v.panel.copy.every(c => c === "Copy") && v.panel.copy.length === v.panel.rows.length, at + "each row ends in Copy" + show);
+        assert.ok(v.panel.copy.length === 0, at + "no row has Copy" + show);
         assert.ok(v.direct.found && !v.direct.plus, at + "\"Direct\" has no +" + show);
         const LINE = "For another role, start a thread in a channel.";
         if (direct) {
@@ -1853,7 +1855,7 @@ function olderPage(d) {
     console.log("ok   headless Chrome: at 390px and 1280px the box of a thread and of Direct grows from two lines to eight and then scrolls, the posts staying put; a post that arrives while it has focus leaves its text, cursor and selection as they were");
     console.log("ok   headless Chrome: at 2400px a thread's header, posts, day lines, owed question and box share one centred 1,000px column, and at 1280px the pane less 28px a side; an event line starts at the posts' text");
     console.log("ok   headless Chrome: at 390px and 1280px a reply, a new thread and Direct hold Attach, the text and Send with no role control or chip, and @ opens the roles above the box");
-    console.log("ok   headless Chrome: at 390px and 1280px the bar is one row (Back or the place, a 120-byte title cut to one line, six members' marks, ⋯) with no rule or outlined control and a shadow only once scrolled; the title shows the whole title until pressed again, Escape or a scroll; the marks name every member on focus and list them on a press; ⋯ opens the thread's actions; a focused post opens its sheet at 390px and its menu at 1280px by the menu key and Shift+F10");
+    console.log("ok   headless Chrome: at 390px and 1280px the bar is one row (Back or the place, a 120-byte title cut to one line, six subscribers' marks, ⋯) with no rule or outlined control and a shadow only once scrolled; the title shows the whole title until pressed again, Escape or a scroll; the marks name every member on focus and list them on a press; ⋯ opens the thread's actions; a focused post opens its sheet at 390px and its menu at 1280px by the menu key and Shift+F10");
     console.log("ok   headless Chrome: a thread, a thread in Direct and a Direct page open at the newest post and follow it at 390px and 1280px; scrolled up, New messages shows and goes to the newest");
     console.log("ok   headless Chrome: scrolled up in a thread and a Direct page at 390px and 1280px, a row added at the top, the bottom row removed or a row above growing leaves the first row on screen in place");
     console.log("ok   headless Chrome: the activity indicator pulses while a role works, is a filled dot under reduced motion, and a ring while roles hold the post");
@@ -2110,11 +2112,12 @@ function olderPage(d) {
       console.log("ok   headless Chrome: at 1280px hovering or focusing a post shows its bar (Reply, Copy text, Copy link, ⋯) and tint; a right click opens the menu at the pointer, inside the window at each corner; ⋯, the menu key and Shift+F10 open it under ⋯; Quote only with a selection; Escape, a click outside and scrolling close it; the arrows, Enter, Q, R and Ctrl+C work it, and no dialog opens; Copy link's address opens the thread at the post, marked for 2 seconds; a missing post or thread is handled; at 390px a long press opens the same rows as compact rows");
     }
     // One Chrome serves every page of the run (t-685): a Chrome for each page would start the program again.
-    assert.equal(started.filter(f => f === chrome).length, 1, "Chrome was started once for the whole run: " + started.join(" "));
+    assert.equal(started.filter(f => f === chrome).length, launches, "Chrome was started once for the whole run: " + started.join(" "));
   } catch (e) { failed = e; }
   if (stopChrome) await stopChrome();
   near.close(); far.close();
   fs.rmSync(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-  if (failed) { console.error("FAIL headless Chrome:", failed.message); process.exit(1); }
+  // Chrome that never started, on both tries, is the host's failure, not the page's: INFRA, not FAIL (t-993).
+  if (failed) { console.error(failureLine(failed)); process.exit(1); }
   process.exit(0);
 })();

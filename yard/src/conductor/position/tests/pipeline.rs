@@ -81,7 +81,11 @@ fn a_record_written_before_node_events_folds_to_the_same_position() {
         })
         .collect();
     let events = read(&old);
-    let derived = position(TicketKind::Task.into(), &events, None);
+    let derived = position(
+        Shape::from(TicketKind::Task).on(publish_first()),
+        &events,
+        None,
+    );
     assert_eq!(derived.position, Position::Run(Step::Verify));
     assert_eq!(derived.rounds, Rounds::during(1));
     // Written now, with `node` and `outcome`, the record folds the same.
@@ -92,7 +96,12 @@ fn a_record_written_before_node_events_folds_to_the_same_position() {
     assert_eq!(read(&marked), events);
     // Each prefix of the old record is where today's order puts it.
     let steps: Vec<Step> = (1..=old.len())
-        .map(|n| next_step(TicketKind::Task.into(), &Facts::fold(&read(&old[..n]))))
+        .map(|n| {
+            next_step(
+                Shape::from(TicketKind::Task).on(publish_first()),
+                &Facts::fold(&read(&old[..n])),
+            )
+        })
         .collect();
     assert_eq!(
         steps,
@@ -878,4 +887,120 @@ fn a_job_node_renamed_with_its_brief_kept_is_gone() {
         node: Some("build".to_string()),
     };
     assert_eq!(stored.to_record().unwrap().1["node"], "build");
+}
+
+/// A ticket placed at the repair, whose repair job ended done and whose
+/// check then passed, goes on to review (a ticket never pushed is reviewed
+/// before its first push): the placement is not read again as a reason to
+/// run the check.
+#[test]
+fn a_ticket_placed_at_repair_moves_on_to_review_once_its_check_passes() {
+    let mut events = built_to("c1");
+    events.push(Event::TicketPlaced {
+        node: "repair".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    events.push(Event::CheckRepaired {
+        job: JobId(3),
+        commit: sha("c2"),
+        node: None,
+    });
+    events.push(Event::Checked {
+        job: JobId(4),
+        commit: sha("c2"),
+        receipt: None,
+    });
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Review);
+}
+
+/// t-898: a ticket placed at the fix, whose fix ended and was verified,
+/// goes on past the fix: the placement is not read again as a reason to
+/// run the fix.
+#[test]
+fn a_ticket_placed_at_fix_does_not_rerun_it_once_it_has_ended() {
+    let mut events = built_to("c1");
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    events.push(round(1).remove(0));
+    events.push(Event::Checked {
+        job: JobId(5),
+        commit: sha("f1"),
+        receipt: None,
+    });
+    events.push(Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
+        reading: None,
+        job: JobId(6),
+        commit: sha("f1"),
+        open: Vec::new(),
+        surveyor: Vec::new(),
+        causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
+    });
+    assert_ne!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
+}
+
+/// t-898: a fix of another node that ends after the placement is not the
+/// placed node's fix: the placed fix still runs.
+#[test]
+fn a_fix_of_another_node_does_not_finish_the_placed_fix() {
+    let mut events = built_to("c1");
+    events.push(Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    });
+    let mut other = round(1).remove(0);
+    if let Event::Fixed { node, .. } = &mut other {
+        *node = Some("other_fix".to_string());
+    }
+    events.push(other);
+    assert!(!Facts::fold(&events).placed_fixed);
+    let mut own = round(2).remove(0);
+    if let Event::Fixed { node, .. } = &mut own {
+        *node = Some("fix".to_string());
+    }
+    events.push(own);
+    assert!(Facts::fold(&events).placed_fixed);
+}
+
+/// t-898: a new placement at the fix clears the fix that ended before it:
+/// the walk runs the fix again.
+#[test]
+fn a_new_placement_at_fix_runs_the_fix_again() {
+    let mut events = built_to("c1");
+    let placed = Event::TicketPlaced {
+        node: "fix".to_string(),
+        by: "flywheel".to_string(),
+        decision: "D-1-1".to_string(),
+    };
+    events.push(placed.clone());
+    events.push(round(1).remove(0));
+    events.push(Event::Checked {
+        job: JobId(5),
+        commit: sha("f1"),
+        receipt: None,
+    });
+    events.push(Event::Verified {
+        unquoted: Vec::new(),
+        node: None,
+        warning: None,
+        reading: None,
+        job: JobId(6),
+        commit: sha("f1"),
+        open: Vec::new(),
+        surveyor: Vec::new(),
+        causes: Default::default(),
+        failed: Vec::new(),
+        refused: Vec::new(),
+    });
+    events.push(placed);
+    assert_eq!(walked(Pipeline::default_pipeline(), &events), Step::Fix);
 }

@@ -21,15 +21,17 @@ fn gate() -> CiVerdictGate {
     }
 }
 
-fn verdict_conductor(world: &World) -> Conductor<'_> {
+pub(super) fn verdict_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
-    conductor.config.ci_verdict = Some(gate());
+    let gate = gate();
+    conductor.repo_mut().ci_verdict = Some(gate.mode);
+    conductor.repo_mut().ci_test_jobs = gate.test_jobs;
     conductor
 }
 
 /// Run `run` on `commit`, completed as `conclusion`, its test job's artifact
 /// failing the tests in `failed` and passing `widget::holds_three`.
-fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
+pub(super) fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
     put_run_at(
         &world.github,
         commit,
@@ -95,7 +97,7 @@ fn put_run_at(
 }
 
 /// main at `head`, decided, failing `failed`.
-fn main_at(world: &World, head: &str, run: i64, failed: &[&str]) {
+pub(super) fn main_at(world: &World, head: &str, run: i64, failed: &[&str]) {
     let ci = if failed.is_empty() {
         CommitCi::Green
     } else {
@@ -123,7 +125,7 @@ fn pr_failing(world: &World, failed: &[&str]) -> TicketId {
     ticket
 }
 
-fn statuses(world: &World) -> Vec<(String, String)> {
+pub(super) fn statuses(world: &World) -> Vec<(String, String)> {
     world
         .github
         .ci_statuses()
@@ -271,7 +273,7 @@ fn a_nextest_retry_flake_is_sighted_once_under_either_policy() {
         let world = World::new();
         let ticket = flaky_head(&world);
         let mut conductor = verdict_conductor(&world);
-        conductor.config.flake = policy;
+        conductor.repo_mut().flake = policy;
         conductor.run(ticket).unwrap();
         // The same head read again records nothing new.
         conductor.run(ticket).unwrap();
@@ -384,4 +386,51 @@ fn an_attempt_that_uploaded_no_report_is_not_judged_by_an_earlier_attempts() {
         .expect("a verdict was posted");
     assert_eq!(posted.payload["state"], "failure");
     assert!(posted.payload["forgiven"].as_array().unwrap().is_empty());
+}
+
+// ci-throughput.md, section 3: with a verdict, fix_ci gets the unforgiven
+// tests by full identity, even when main fails the same job.
+#[test]
+fn a_new_test_in_a_job_main_fails_too_starts_fix_ci_with_that_test_only() {
+    let world = World::new();
+    main_at(&world, "m-red", 9, &["widget::flaky_clock"]);
+    world.github.set_main_red("m-red", &[JOB]);
+    let ticket = pr_failing(&world, &["widget::flaky_clock", "widget::holds_four"]);
+    world
+        .github
+        .add_failed_log(&sha("c1"), JOB, "widget::holds_four FAILED");
+    let conductor = verdict_conductor(&world);
+    let rerun = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::Rerun,
+    };
+    assert_eq!(conductor.run(ticket).unwrap().outcome, rerun);
+    let mut again = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    again.checks[0].name = JOB.to_string();
+    world.github.set_pr(PrNumber(1), again).unwrap();
+    let second = RunAttempt { run: 1, attempt: 2 };
+    put_run_at(
+        &world.github,
+        "c1",
+        second,
+        "pull_request",
+        &["widget::flaky_clock", "widget::holds_four"],
+        &[],
+    );
+
+    conductor.run(ticket).unwrap();
+
+    let record = world.record(ticket);
+    assert!(!record.contains(&"parked".to_string()), "{record:?}");
+    let events = world.store.events(ticket).unwrap();
+    let failed = events.iter().find(|e| e.name == "wait_ci.failed").unwrap();
+    assert_eq!(failed.payload["checks"], serde_json::json!([JOB]));
+    let new = failed.payload["new"].as_array().unwrap();
+    assert_eq!(new.len(), 1, "{new:?}");
+    assert!(new[0].as_str().unwrap().ends_with("widget::holds_four"));
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1);
+    let brief = &fixes[0].brief;
+    assert!(brief.contains("holds_four"), "{brief}");
+    assert!(brief.contains("fails on main too"), "{brief}");
 }

@@ -1,7 +1,10 @@
 //! The traits the conductor and the store reach the outside world through.
 //!
-//! Each port is a directory: the trait and its value types in `mod.rs`, a fake
-//! for tests in `fake.rs`, and the real adapter in `live.rs`.
+//! Each port is a directory. Its `mod.rs` holds the trait and its value types:
+//! edit it for a change to the port's contract, and update the fake and the
+//! adapter in the same PR. `live.rs` holds the real adapter, `fake.rs` the
+//! fake for tests, and `remote.rs` the adapter over a worker's connection:
+//! each is edited by the ticket that builds that adapter.
 
 pub mod clock;
 pub mod git;
@@ -40,6 +43,9 @@ pub enum HeldBy {
     /// A merge held while the repo's newest counting release run is red, or
     /// not read yet since `yardd` started (order.md, Amendment 2026-12-09).
     ReleaseRed,
+    /// A job's launch held while launching is paused for its repo alone;
+    /// the repo's name.
+    RepoPaused(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -57,6 +63,11 @@ pub enum PortError {
     /// A merge was refused because the PR cannot be merged as it stands.
     #[error("{port}: not mergeable: {message}")]
     NotMergeable { port: &'static str, message: String },
+    /// GitHub refused the App's merge because the PR changes a file under
+    /// `.github/workflows/` and the App lacks the `workflows` permission,
+    /// which it is never given: a person merges it by hand (t-909).
+    #[error("{port}: the merge changes a workflow file: {message}")]
+    WorkflowRefused { port: &'static str, message: String },
     /// The service asked for a wait longer than the adapter will sleep. The
     /// caller can wait `wait` and try the pass again later.
     /// The caller's claim on the ticket is gone, so the pass must stop: a

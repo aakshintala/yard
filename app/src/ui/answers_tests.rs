@@ -9,7 +9,7 @@ use super::*;
 use crate::fixtures::system::SYSTEM;
 use crate::fixtures::{Fake, Passkeys};
 use crate::ui_tests::{
-    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until,
+    KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, rect, runtime, texts, until,
 };
 
 fn section(st: &State) -> Option<&Section> {
@@ -106,6 +106,7 @@ fn needs_you_says_an_answer_waits_and_opens_settings_at_its_confirm_card() {
     for (size, name) in [(WIDE, "answers-1200"), (PHONE, "answers-phone")] {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, size);
+        crate::ui_tests::inbox(&mut rt);
         assert!(
             shows(
                 &rt,
@@ -186,6 +187,28 @@ fn confirm_and_not_what_i_said_ask_again_then_send_and_read_again() {
         );
         assert!(!read(&mut rt, asking));
     }
+}
+
+#[test]
+fn the_second_press_puts_its_buttons_side_by_side_when_they_fit_and_under_each_other_when_not() {
+    let fake = Arc::new(Fake::console());
+    // The Mac's 115% on a wide window: room for both, so one line, as at the device's own size.
+    let mut rt = opened(&fake);
+    rt.update(|st, _| st.text_size = 115);
+    click(&mut rt, "confirm-D-131-1-yes");
+    let [_, send_y, _, _] = rect(&rt, "confirm-send-D-131-1");
+    let [_, cancel_y, _, _] = rect(&rt, "confirm-cancel-D-131-1");
+    assert_eq!(send_y, cancel_y, "the buttons are not on one line at 115%");
+    // The largest text on a phone: no room, so Cancel goes under Send.
+    let mut rt = home(&fake, PHONE);
+    rt.update(|st, _| open(st));
+    until(&mut rt, settled);
+    rt.set_system_text_scale(3.0);
+    rt.frame(1.0 / 60.0);
+    click(&mut rt, "confirm-D-131-1-yes");
+    let [_, send_y, _, _] = rect(&rt, "confirm-send-D-131-1");
+    let [_, cancel_y, _, _] = rect(&rt, "confirm-cancel-D-131-1");
+    assert!(cancel_y > send_y, "Cancel is not under Send at 300%");
 }
 
 #[test]
@@ -365,7 +388,11 @@ fn a_confirm_or_retraction_refused_for_want_of_a_session_opens_the_sheet_and_goe
 fn a_confirm_that_was_taken_but_whose_reply_was_lost_shows_its_state_and_not_not_sent() {
     let fake = Arc::new(Fake::console());
     fake.lose_writes(true);
-    fake.after_write("/api/system", system_with("used"));
+    fake.after_write(
+        "POST /api/decisions/D-131-1/confirm",
+        "/api/system",
+        system_with("used"),
+    );
     let mut rt = opened(&fake);
     click(&mut rt, "confirm-D-131-1-yes");
     click(&mut rt, "confirm-send-D-131-1");
@@ -378,7 +405,11 @@ fn a_confirm_that_was_taken_but_whose_reply_was_lost_shows_its_state_and_not_not
     // The same for a retraction.
     let fake = Arc::new(Fake::console());
     fake.lose_writes(true);
-    fake.after_write("/api/system", system_with("retracted"));
+    fake.after_write(
+        "POST /api/decisions/D-131-1/retract",
+        "/api/system",
+        system_with("retracted"),
+    );
     let mut rt = opened(&fake);
     click(&mut rt, "confirm-D-131-1-no");
     click(&mut rt, "confirm-send-D-131-1");

@@ -323,8 +323,16 @@ pub(super) fn rerun_then(
     world.github.set_pr(PrNumber(pr), snapshot).unwrap();
 }
 
+/// A PR at `commit` whose one check, `ci`, failed and is not an Actions
+/// job: it has no log, so it parks `ci_failed` with no CI fix round (t-847).
+pub(super) fn failed_not_actions(commit: &str) -> yard::ports::github::PrSnapshot {
+    let mut snapshot = FakeGitHub::snapshot(&sha(commit), CheckState::Failed);
+    snapshot.checks[0].run = None;
+    snapshot
+}
+
 /// yardd's alerts to the owner, oldest first.
-fn owner_alerts(world: &World) -> Vec<String> {
+pub(super) fn owner_alerts(world: &World) -> Vec<String> {
     world
         .store
         .read_posts(&yard::store::PostFilter {
@@ -341,8 +349,8 @@ fn owner_alerts(world: &World) -> Vec<String> {
 }
 
 #[test]
-fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
-    let world = World::new();
+fn a_failed_check_is_rerun_once_and_a_second_failure_after_the_ci_fix_round_parks_with_its_name() {
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     world.run(ticket);
@@ -353,8 +361,19 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
     };
     assert_eq!(world.run(ticket).outcome, pending);
 
-    // The rerun's own attempt fails.
+    // The rerun's own attempt fails: yardd sends its own CI fix round
+    // instead of parking (t-847), and the round pushes c2.
     let snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.run(ticket);
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
+    assert_eq!(world.git.pushed().last(), Some(&sha("c2")));
+
+    // The round's head fails, and fails its own rerun too: that parks.
+    let snapshot = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
+    world.run(ticket);
+    let snapshot = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 2);
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
     for _ in 0..2 {
         let Outcome::Park(report) = world.run(ticket).outcome else {
@@ -364,7 +383,7 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
         assert_eq!(report.reason, ParkReason::CiFailed);
         assert_eq!(report.seen, "failed checks after a rerun: ci");
     }
-    assert_eq!(world.github.reruns(), [sha("c1")]);
+    assert_eq!(world.github.reruns(), [sha("c1"), sha("c2")]);
     // The park goes to the role that takes it, and to nobody else: the
     // owner gets no card, no entry under Needs you and no notification.
     let taker = world.store.park_taker("ci_failed", ticket).unwrap();
@@ -393,18 +412,24 @@ fn a_failed_check_is_rerun_once_and_a_second_failure_parks_with_its_name() {
             .iter()
             .filter(|name| *name == "wait_ci.rerun")
             .count(),
-        1
+        2
     );
 }
 
 #[test]
-fn a_repo_with_reruns_off_parks_a_failed_check_with_no_rerun() {
-    let world = World::new();
+fn a_repo_with_reruns_off_sends_the_ci_fix_round_and_parks_its_failed_head_with_no_rerun() {
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
+    conductor.repo_mut().rerun_failed_checks = false;
     conductor.run(ticket).unwrap();
+    // No rerun, but yardd's own CI fix round still runs (t-847).
+    conductor.run(ticket).unwrap();
+    assert!(world.record(ticket).contains(&"ci_fix.sent".to_string()));
+    assert_eq!(world.git.pushed().last(), Some(&sha("c2")));
+    let snapshot = FakeGitHub::snapshot_at(&sha("c2"), CheckState::Failed, 1);
+    world.github.set_pr(PrNumber(1), snapshot).unwrap();
     for _ in 0..2 {
         let Outcome::Park(report) = conductor.run(ticket).unwrap().outcome else {
             panic!("expected a park");
@@ -421,8 +446,8 @@ fn a_repo_with_reruns_off_parks_a_failed_check_with_no_rerun() {
 }
 
 #[test]
-fn a_repo_with_reruns_off_merges_a_moved_main_before_parking_a_failed_check() {
-    let world = World::new();
+fn a_repo_with_reruns_off_merges_a_moved_main_before_sending_the_ci_fix_round() {
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Failed);
     // Main moves on after the claim: the merge of main is not a rerun.
@@ -430,33 +455,32 @@ fn a_repo_with_reruns_off_merges_a_moved_main_before_parking_a_failed_check() {
         .git
         .set_merge_main_after(1, MergeMain::Merged(sha("m1")));
     let mut conductor = world.conductor("lane-a");
-    conductor.config.rerun_failed_checks = false;
-    let mut parked = None;
+    conductor.repo_mut().rerun_failed_checks = false;
     let mut seen = Vec::new();
     for _ in 0..6 {
         let outcome = conductor.run(ticket).unwrap().outcome;
         seen.push(format!("{outcome:?}"));
+        let record = world.record(ticket);
+        if record.contains(&"ci_fix.sent".to_string()) {
+            break;
+        }
         // The merged head's own CI fails too.
-        if world
-            .record(ticket)
-            .contains(&"wait_ci.merged_main_before_rerun".to_string())
-        {
+        if record.contains(&"wait_ci.merged_main_before_rerun".to_string()) {
             let snapshot = FakeGitHub::snapshot_at(&sha("m1"), CheckState::Failed, 1);
             world.github.set_pr(PrNumber(1), snapshot).unwrap();
         }
-        if let Outcome::Park(report) = outcome {
-            parked = Some(report);
-            break;
-        }
     }
-    let report = parked.unwrap_or_else(|| panic!("no park: {seen:?}"));
-    assert_eq!(report.reason, ParkReason::CiFailed);
-    assert_eq!(
-        report.seen,
-        "failed checks, not rerun (rerun_failed_checks is off): ci"
-    );
     let record = world.record(ticket);
-    assert!(record.contains(&"wait_ci.merged_main_before_rerun".to_string()));
+    assert!(record.contains(&"ci_fix.sent".to_string()), "{seen:?}");
+    let merged = record
+        .iter()
+        .position(|name| name == "wait_ci.merged_main_before_rerun")
+        .expect("main merged");
+    let sent = record
+        .iter()
+        .position(|name| name == "ci_fix.sent")
+        .unwrap();
+    assert!(merged < sent, "{record:?}");
     assert!(!record.contains(&"wait_ci.rerun".to_string()));
     assert_eq!(world.github.reruns(), Vec::<CommitSha>::new());
 }
@@ -477,22 +501,10 @@ fn owner_posts(world: &World) -> Vec<String> {
         .collect()
 }
 
-/// The clearing lines `yardd` closed the owner's alerts with: each closes
-/// the alert's topic (console-api.md Amendment 15).
+/// The clearing lines `yardd` resolved the owner's alerts with: each
+/// resolves the alert's topic (console-api.md, What `yardd` posts).
 fn owner_notes(world: &World) -> Vec<String> {
-    world
-        .store
-        .read_posts(&yard::store::PostFilter {
-            addressee: "owner",
-            after: 0,
-            kind: Some(yard::store::PostKind::Closed),
-            open_questions: false,
-        })
-        .unwrap()
-        .into_iter()
-        .filter(|post| post.sender == "yardd")
-        .map(|post| post.body)
-        .collect()
+    yardd_posts(world, "owner", yard::store::PostKind::Event)
 }
 
 /// A conductor whose repo requires `required` and waits `waits`.
@@ -503,7 +515,7 @@ fn conductor_with<'a>(
 ) -> Conductor<'a> {
     let mut conductor = world.conductor("lane-a");
     conductor.github = github;
-    conductor.config.required_checks = required.iter().map(|name| name.to_string()).collect();
+    conductor.repo_mut().required_checks = required.iter().map(|name| name.to_string()).collect();
     conductor
 }
 
@@ -511,18 +523,19 @@ fn conductor_with<'a>(
 fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
     use yard::ports::github::{Check, RunAttempt};
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     conductor_with(&world, &world.github, &["ci"])
         .run(ticket)
         .unwrap();
     // `ci` is green; `lint` is not required, and red again after its rerun.
+    // It is no Actions job, so yardd sends no CI fix round and it parks.
     let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Passed, 1);
     snapshot.checks.push(Check {
         name: "lint".to_string(),
         state: CheckState::Failed,
-        run: Some(RunAttempt { run: 7, attempt: 2 }),
+        run: None,
         queued: false,
         platform: None,
         conclusion: CheckState::Failed.conclusion(),
@@ -531,6 +544,7 @@ fn an_optional_check_red_after_its_rerun_leaves_the_owner_no_alert() {
     world.append(
         ticket,
         &Event::RerunRequested {
+            checks: Vec::new(),
             commit: sha("c1"),
             tests: Vec::new(),
             runs: vec![RunAttempt { run: 7, attempt: 2 }],
@@ -592,19 +606,19 @@ fn a_ticket_waiting_an_hour_on_checks_alerts_the_owner_once_and_a_note_clears_it
 }
 
 #[test]
-fn a_required_check_red_after_its_rerun_parks_and_still_leaves_the_owner_no_alert() {
-    use yard::ports::github::{Check, RunAttempt};
+fn a_required_check_red_with_no_rerun_possible_parks_and_leaves_the_owner_no_alert() {
+    use yard::ports::github::Check;
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
     world.github.open_with(CheckState::Pending);
     conductor_with(&world, &world.github, &["ci"])
         .run(ticket)
         .unwrap();
-    // `ci` is required and red on its first attempt: a rerun is still to come.
-    // `lint` is not required and is no Actions job: nothing can rerun it, and
-    // it parks the ticket.
-    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 1);
+    // `ci` is required and red, `lint` is not required: neither is an
+    // Actions job, so nothing can rerun them, yardd sends no CI fix round
+    // (t-847), and they park the ticket.
+    let mut snapshot = failed_not_actions("c1");
     snapshot.checks.push(Check {
         name: "lint".to_string(),
         state: CheckState::Failed,
@@ -614,38 +628,18 @@ fn a_required_check_red_after_its_rerun_parks_and_still_leaves_the_owner_no_aler
         conclusion: CheckState::Failed.conclusion(),
     });
     world.github.set_pr(PrNumber(1), snapshot).unwrap();
-    let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
-        .run(ticket)
-        .unwrap()
-        .outcome
-    else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.reason, ParkReason::CiFailed);
-    assert_eq!(owner_alerts(&world), Vec::<String>::new());
-    // Once `ci` was rerun and is red again, the park is its role's alone.
-    world.append(
-        ticket,
-        &Event::RerunRequested {
-            commit: sha("c1"),
-            tests: Vec::new(),
-            runs: vec![RunAttempt { run: 1, attempt: 2 }],
-        },
-    );
-    let mut snapshot = FakeGitHub::snapshot_at(&sha("c1"), CheckState::Failed, 2);
-    snapshot.checks.push(Check {
-        name: "lint".to_string(),
-        state: CheckState::Failed,
-        run: None,
-        queued: false,
-        platform: None,
-        conclusion: CheckState::Failed.conclusion(),
-    });
-    world.github.set_pr(PrNumber(1), snapshot).unwrap();
-    conductor_with(&world, &world.github, &["ci"])
-        .run(ticket)
-        .unwrap();
-    assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    // The park is its role's alone, however often it is read.
+    for _ in 0..2 {
+        let Outcome::Park(report) = conductor_with(&world, &world.github, &["ci"])
+            .run(ticket)
+            .unwrap()
+            .outcome
+        else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::CiFailed);
+        assert_eq!(owner_alerts(&world), Vec::<String>::new());
+    }
 }
 
 #[test]
@@ -806,6 +800,7 @@ fn a_step_after_a_queue_sighting_starts_the_queue_clock_again() {
     world.append(
         ticket,
         &Event::RerunRequested {
+            checks: Vec::new(),
             commit: sha("c1"),
             tests: Vec::new(),
             runs: Vec::new(),
@@ -1021,29 +1016,31 @@ fn an_outage_that_clears_inside_the_window_never_reaches_the_owner() {
     assert_eq!(owner_notes(&world), Vec::<String>::new());
 }
 
-/// `yardd`'s posts of `kind` to `to`, oldest first.
+/// `yardd`'s posts of `kind` to `to`, oldest first. Of `Event`, only the
+/// events that resolve a thread.
 fn yardd_posts(world: &World, to: &str, kind: yard::store::PostKind) -> Vec<String> {
-    world
-        .store
-        .read_posts(&yard::store::PostFilter {
-            addressee: to,
-            after: 0,
-            kind: Some(kind),
-            open_questions: false,
-        })
-        .unwrap()
+    // A resolution goes to `all`: it is `to`'s when its thread's root went to `to`.
+    let posts = world.store.posts_since(yard::types::Timestamp(0)).unwrap();
+    let roots: Vec<i64> = posts
+        .iter()
+        .filter(|p| p.addressee == to)
+        .map(|p| p.id)
+        .collect();
+    posts
         .into_iter()
-        .filter(|post| post.sender == "yardd" && post.addressee == to)
+        .filter(|post| post.kind == kind && post.sender == "yardd")
+        .filter(|post| kind != yard::store::PostKind::Event || yard::store::resolves(post))
+        .filter(|post| post.addressee == to || post.topic.is_some_and(|t| roots.contains(&t)))
         .map(|post| post.body)
         .collect()
 }
 
 /// Every post `yardd` wrote to a role or the owner about a wait condition.
 fn condition_posts(world: &World) -> Vec<String> {
-    use yard::store::PostKind::{Alert, Closed, Note};
+    use yard::store::PostKind::{Alert, Event as Resolved, Post};
     ["switchyard", "flywheel", "owner"]
         .into_iter()
-        .flat_map(|to| [Alert, Note, Closed].map(|kind| yardd_posts(world, to, kind)))
+        .flat_map(|to| [Alert, Post, Resolved].map(|kind| yardd_posts(world, to, kind)))
         .flatten()
         .filter(|body| body.starts_with("Wait "))
         .collect()
@@ -1054,7 +1051,7 @@ fn condition_posts(world: &World) -> Vec<String> {
 /// `github:<repo>` alert, and park none; the outage's end gives one note.
 #[test]
 fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
-    use yard::store::PostKind::{Alert, Closed};
+    use yard::store::PostKind::{Alert, Event as Resolved};
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -1115,11 +1112,11 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
     // GitHub answers again. Checks still run, short of the CI limit.
     for ticket in &tickets {
         let mut conductor = world.conductor("lane-a");
-        conductor.config.waits.ci_minutes = 24 * 60;
+        conductor.config_mut().waits.ci_minutes = 24 * 60;
         conductor.run(*ticket).unwrap();
     }
     for role in ["switchyard", "flywheel", "owner"] {
-        let notes = to(role, Closed);
+        let notes = to(role, Resolved);
         assert_eq!(notes.len(), 1, "{role}: {notes:?}");
         let cleared = match role {
             "owner" => "GitHub answers again for",
@@ -1136,7 +1133,7 @@ fn twenty_tickets_on_an_hour_long_outage_give_one_alert_no_park_and_one_note() {
 /// clearing note.
 #[test]
 fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
-    use yard::store::PostKind::Closed;
+    use yard::store::PostKind::Event as Resolved;
 
     let world = World::new();
     world.github.open_with(CheckState::Pending);
@@ -1166,11 +1163,11 @@ fn one_ticket_getting_past_an_outage_clears_it_for_the_others() {
     assert_eq!(world.store.open_conditions().unwrap().len(), 2);
     // GitHub answers one ticket's pass; the other has not run again.
     let mut conductor = world.conductor("lane-a");
-    conductor.config.waits.ci_minutes = 24 * 60;
+    conductor.config_mut().waits.ci_minutes = 24 * 60;
     conductor.run(tickets[0]).unwrap();
     assert!(world.store.open_conditions().unwrap().is_empty());
     for role in ["switchyard", "flywheel", "owner"] {
-        assert_eq!(yardd_posts(&world, role, Closed).len(), 1, "{role}");
+        assert_eq!(yardd_posts(&world, role, Resolved).len(), 1, "{role}");
     }
 }
 
@@ -1207,7 +1204,7 @@ fn an_outage_of_ten_minutes_posts_nothing() {
 /// one note.
 #[test]
 fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert() {
-    use yard::store::PostKind::{Alert, Closed};
+    use yard::store::PostKind::{Alert, Event as Resolved};
 
     let world = World::new();
     let ticket = world.ticket(TicketKind::Task, &[]);
@@ -1253,49 +1250,10 @@ fn a_ticket_waiting_61_minutes_on_its_heads_checks_opens_ci_repo_with_its_alert(
         )
         .unwrap();
     world.run(ticket);
-    let notes = yardd_posts(&world, "switchyard", Closed);
+    let notes = yardd_posts(&world, "switchyard", Resolved);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert!(notes[0].contains("CI wait"), "{notes:?}");
     assert!(world.store.open_conditions().unwrap().is_empty());
-}
-
-#[test]
-fn a_rerun_not_yet_possible_waits_and_one_refused_parks_and_neither_is_recorded() {
-    let world = World::new();
-    let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
-    world.github.answer_next_rerun(Rerun::NotYet);
-    assert_eq!(
-        world.run(ticket).outcome,
-        Outcome::Wait {
-            step: Step::WaitCi,
-            on: Wait::FailedRunNotDone,
-        }
-    );
-
-    world.github.answer_next_rerun(Rerun::Refused(
-        "403: Must have admin rights to Repository.".to_string(),
-    ));
-    let Outcome::Park(report) = world.run(ticket).outcome else {
-        panic!("expected a park");
-    };
-    assert_eq!(report.step, Step::WaitCi);
-    assert_eq!(report.reason, ParkReason::CiFailed);
-    assert_eq!(
-        report.seen,
-        "CI failed on ci; rerun refused: 403: Must have admin rights to Repository."
-    );
-    // Not retried: the park is the pass's end, and only one rerun was asked.
-    assert!(world.github.reruns().is_empty());
-    // A refused rerun parks `ci_failed` like any red check: the park goes to
-    // the role that takes it, not to the owner.
-    assert_eq!(owner_alerts(&world), Vec::<String>::new());
-    assert!(
-        !world
-            .record(ticket)
-            .iter()
-            .any(|name| name == "wait_ci.rerun")
-    );
 }
 
 /// A pass that stops writing a `ci_failed` park leaves none, and the pass
@@ -1313,12 +1271,14 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
         github: FakeGitHub::new(),
         jobs: FakeJobRunner::new(),
         git: FakeGit::new(),
+        pipelines: parking_ci_pipelines(),
     };
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     world
         .github
-        .answer_next_rerun(Rerun::Refused("403: no rerun here".to_string()));
+        .set_pr(PrNumber(1), failed_not_actions("c1"))
+        .unwrap();
     // The process stops as the park is written.
     let other = rusqlite::Connection::open(&path).unwrap();
     other
@@ -1334,9 +1294,6 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
 
     // Restarted, the pass parks again; the owner hears nothing of it.
     other.execute_batch("DROP TRIGGER stop;").unwrap();
-    world
-        .github
-        .answer_next_rerun(Rerun::Refused("403: no rerun here".to_string()));
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -1351,12 +1308,13 @@ fn a_pass_that_stops_writing_a_ci_failed_park_leaves_none_and_the_next_writes_it
 fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
     use yard::store::DecisionKind;
 
-    let world = World::new();
+    let world = World::new().parking_ci();
     let ticket = world.ticket(TicketKind::Task, &[]);
-    world.github.open_with(CheckState::Failed);
+    rerun_then(&world, ticket, 1, "c1", CheckState::Pending);
     world
         .github
-        .answer_next_rerun(Rerun::Refused("403: no rerun here".to_string()));
+        .set_pr(PrNumber(1), failed_not_actions("c1"))
+        .unwrap();
     let Outcome::Park(report) = world.run(ticket).outcome else {
         panic!("expected a park");
     };
@@ -1407,7 +1365,8 @@ fn a_ruling_on_a_ci_failed_park_sends_a_fix_with_the_ci_log() {
     assert!(brief.contains(&format!("- D-1-1: {ruling}")), "{brief}");
     assert!(fixes[0].findings.is_empty());
     assert!(world.record(ticket).contains(&"fix.done".to_string()));
-    assert!(world.github.reruns().is_empty());
+    // Only the rerun before the park: the ruling asks none.
+    assert_eq!(world.github.reruns(), [sha("c1")]);
 }
 
 /// A ticket whose PR at `c1` waits on a pending `ci`, then shows it failed,
@@ -1436,7 +1395,7 @@ pub(super) fn from_ci_merge(record: &[String], count: usize) -> Vec<String> {
 
 #[test]
 fn a_ci_failure_after_main_moved_merges_main_and_a_failing_merged_tree_goes_to_the_build() {
-    let world = World::new();
+    let world = World::publish_first();
     // The build's check passes; the merged tree's fails on a test the base
     // passes, as a new enum variant meeting a new exhaustive match would.
     world

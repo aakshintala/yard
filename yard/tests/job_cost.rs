@@ -5,6 +5,7 @@
 //! tests use). The job's result is stored as the conductor stores it, and
 //! the row is read back: `cost_usd`, `cost_source` and `harness`.
 
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -14,8 +15,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
+use yard::config::Harness;
 use yard::ports::clock::SystemClock;
-use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner};
+use yard::ports::job_runner::live::{Harnesses, LiveConfig, LiveJobRunner, Model};
 use yard::ports::job_runner::{JobHandle, JobKind, JobRunner, JobState};
 use yard::store::{NewTicket, Store, TicketKind};
 use yard::types::Tier;
@@ -31,6 +33,15 @@ fn streams() -> PathBuf {
 
 /// A live runner over the job dirs under `root/state`.
 fn runner(root: &Path) -> LiveJobRunner {
+    runner_with(root, Default::default(), Default::default())
+}
+
+/// A live runner over `models`, with the harnesses of `table`.
+fn runner_with(
+    root: &Path,
+    models: HashMap<(JobKind, Tier), Vec<Model>>,
+    table: BTreeMap<String, Harness>,
+) -> LiveJobRunner {
     hermetic::no_rustc_wrapper(root);
     LiveJobRunner::new(LiveConfig {
         builds: None,
@@ -46,8 +57,9 @@ fn runner(root: &Path) -> LiveJobRunner {
         path: "/usr/bin:/bin".into(),
         state: root.join("state"),
         briefs: Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs").into(),
-        models: Default::default(),
+        models,
         check: "true".to_string(),
+        check_split: None,
         check_tests: None,
         format: None,
         base_branch: "main".to_string(),
@@ -58,6 +70,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         cache_max_gb: None,
         measure_build: false,
         running_test_pattern: None,
@@ -65,7 +78,7 @@ fn runner(root: &Path) -> LiveJobRunner {
         job_timeout: None,
         session_keep_days: 60,
         harness: Harnesses {
-            table: Default::default(),
+            table,
             idle_secs: 3600,
             tool_idle_secs: 3600,
             refuse: Vec::new(),
@@ -131,13 +144,18 @@ fn hub(home: &Path, lines: Vec<String>, hold: Option<&'static str>) {
 
 /// A job dir for `harness` on model `model`, as yardd writes one.
 fn job_dir(root: &Path, key: &str, harness: Value, model: &str) -> PathBuf {
+    job_dir_of(root, key, "review", harness, model)
+}
+
+/// A job dir for a job of `kind` (`review` or `verify`).
+fn job_dir_of(root: &Path, key: &str, kind: &str, harness: Value, model: &str) -> PathBuf {
     let dir = root.join("state").join(key);
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("kind"), "review").unwrap();
+    fs::write(dir.join("kind"), kind).unwrap();
     fs::write(dir.join("findings"), "[]").unwrap();
     fs::write(dir.join("prompt.md"), "# Review t-1\n\nReview it.\n").unwrap();
     let order = json!({
-        "kind": "review", "ticket": "t-1", "worktree": root, "findings": [],
+        "kind": kind, "ticket": "t-1", "worktree": root, "findings": [],
         "model": model, "start_within_secs": null, "harness": harness,
     });
     fs::write(dir.join("order.json"), order.to_string()).unwrap();
@@ -159,6 +177,10 @@ fn supervise(dir: &Path, home: &Path) -> std::process::Child {
 type Row = (Option<f64>, String, Option<String>, Option<i64>);
 
 fn stored(root: &Path, key: &str, handle: &JobHandle) -> Row {
+    stored_as(root, key, handle, JobKind::Review)
+}
+
+fn stored_as(root: &Path, key: &str, handle: &JobHandle, kind: JobKind) -> Row {
     let result = runner(root).result(handle).unwrap();
     let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
     let ticket = store
@@ -175,7 +197,7 @@ fn stored(root: &Path, key: &str, handle: &JobHandle) -> Row {
         .unwrap()
         .id;
     let run = store.start_run(ticket, "lane-host").unwrap();
-    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+    let job = store.new_job(run, ticket, kind).unwrap();
     store
         .finish_job_using(job.id, JobState::Failed, key, result.tokens, &result.usage)
         .unwrap();
@@ -275,6 +297,58 @@ fn a_fiber_jobs_cost_is_stored() {
     assert_eq!(row.1, "estimated");
     assert_eq!(row.2.as_deref(), Some("fiber"));
     assert_eq!(row.3, Some(5712));
+}
+
+/// t-932: a verify job run through the real supervisor on each harness
+/// stores its harness and the usage it reported, as a review job does, and
+/// a verify that reported no usage stores no cost with its harness named.
+#[test]
+fn a_verify_job_on_each_harness_stores_its_harness_and_cost() {
+    let root = scratch("verify-claude");
+    let key = "t-1-verify-1-1";
+    let program = claude(&root, Some("clean-end"));
+    let dir = job_dir_of(
+        &root,
+        key,
+        "verify",
+        claude_order(&program, "claude-haiku-5-5"),
+        "claude-haiku-5-5",
+    );
+    assert!(supervise(&dir, &root).wait().unwrap().success());
+    let claude_row = stored_as(&root, key, &ended(&root, key), JobKind::Verify);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(claude_row.0, Some(0.00446546));
+    assert_eq!(claude_row.1, "reported");
+    assert_eq!(claude_row.2.as_deref(), Some("claude"));
+
+    let root = scratch("verify-fiber");
+    let key = "t-1-verify-1-2";
+    let dir = job_dir_of(&root, key, "verify", fiber_order(), "fiber/m");
+    let home = root.join("h");
+    hub(&home, fiber_lines(), None);
+    assert!(supervise(&dir, &home).wait().unwrap().success());
+    let fiber_row = stored_as(&root, key, &ended(&root, key), JobKind::Verify);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(fiber_row.0, Some(0.000603378));
+    assert_eq!(fiber_row.1, "estimated");
+    assert_eq!(fiber_row.2.as_deref(), Some("fiber"));
+    assert_eq!(fiber_row.3, Some(5712));
+
+    let root = scratch("verify-none");
+    let key = "t-1-verify-1-3";
+    let program = claude(&root, None);
+    let dir = job_dir_of(
+        &root,
+        key,
+        "verify",
+        claude_order(&program, "claude-sonnet-5-5"),
+        "claude-sonnet-5-5",
+    );
+    let _ = supervise(&dir, &root).wait().unwrap();
+    let none_row = stored_as(&root, key, &ended(&root, key), JobKind::Verify);
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!((none_row.0, none_row.1.as_str()), (None, "none"));
+    assert_eq!(none_row.2.as_deref(), Some("claude"));
 }
 
 /// A run that reported no usage has no cost, even on a priced model: not an
@@ -384,4 +458,177 @@ fn a_form_ending_job_gets_no_status_instruction_and_its_status_line_is_not_read(
     let (state, prompt) = play("lineend", None);
     assert_eq!(state, JobState::Failed);
     assert!(prompt.contains("STATUS: NEEDS_CONTEXT."), "{prompt}");
+}
+
+/// t-932: a review job whose model was picked and recorded, then ended
+/// because the runner was never asked to start it, still reads as a job
+/// that named a model. It must record its harness and a cost, or say the
+/// cost is unknown: today both are null.
+#[test]
+fn a_review_job_with_a_picked_model_that_never_started_records_a_harness() {
+    use yard::ports::job_runner::JobModel;
+    use yard::store::Held;
+    let root = scratch("unstarted");
+    let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Review the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let lease = Duration::from_secs(60);
+    store.claim(ticket, "host", lease).unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let job = store.new_job(run, ticket, JobKind::Review).unwrap();
+    store
+        .set_job_model(
+            job.id,
+            &JobModel::of("claude-haiku-5-5", "claude"),
+            Tier::Normal,
+        )
+        .unwrap();
+    let held = Held {
+        ticket,
+        holder: "host",
+        lease,
+    };
+    store
+        .end_unstarted_job(held, &job.key, "not started")
+        .unwrap();
+    let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    let row: (Option<String>, Option<String>, Option<f64>, String) = db
+        .query_row(
+            "SELECT model, harness, cost_usd, cost_source FROM jobs WHERE id = ?1",
+            [job.id.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(row.0.as_deref(), Some("claude-haiku-5-5"));
+    assert!(row.1.is_some(), "model set, harness null: {row:?}");
+}
+
+/// t-932: a review or verify job whose model the real picker chose on either
+/// harness, ended before its runner reported, keeps the harness the pick
+/// named, and its cost reads as unknown: `cost_usd` null with `cost_source`
+/// `none`. The pick runs through `LiveJobRunner`, not a hand-made model.
+#[test]
+fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
+    use yard::ports::job_runner::{JobSpec, LaneJob, QuotaView};
+    use yard::store::Held;
+    let root = scratch("picked");
+    let entry = |model: &str, harness: &str| Model {
+        model: model.to_string(),
+        effort: None,
+        family: model.to_string(),
+        provider: format!("model:{model}"),
+        quota_key: None,
+        harness: Some(harness.to_string()),
+    };
+    let harness = |prefix: &str| Harness {
+        program: "true".to_string(),
+        models: vec![prefix.to_string()],
+        carries_env: true,
+    };
+    let mut models = HashMap::new();
+    for kind in [JobKind::Review, JobKind::Verify] {
+        let list = vec![
+            entry("claude-haiku-5-5", "claude"),
+            entry("fiber/m", "fiber"),
+        ];
+        models.insert((kind, Tier::Normal), list);
+    }
+    let table = BTreeMap::from([
+        ("claude".to_string(), harness("claude-")),
+        ("fiber".to_string(), harness("fiber/")),
+    ]);
+    let runner = runner_with(&root, models, table);
+    let store = Store::open(&root.join("yard.db"), Arc::new(SystemClock)).unwrap();
+    let ticket = store
+        .new_ticket(&NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Review the widget".to_string(),
+            body: "It should hold three items.".to_string(),
+            kind: TicketKind::Task,
+            internal: false,
+            blocked_by: Vec::new(),
+            tier: Tier::Normal,
+        })
+        .unwrap()
+        .id;
+    let lease = Duration::from_secs(60);
+    store.claim(ticket, "host", lease).unwrap();
+    let run = store.start_run(ticket, "lane-host").unwrap();
+    let db = rusqlite::Connection::open(root.join("yard.db")).unwrap();
+    let mut rows = Vec::new();
+    for kind in [JobKind::Review, JobKind::Verify] {
+        // Marking one harness out leaves the pick the other's entry.
+        for (harness, skip) in [("claude", "fiber"), ("fiber", "claude")] {
+            let tier = Tier::Normal;
+            let spec = JobSpec {
+                ticket,
+                ticket_kind: TicketKind::Task,
+                kind,
+                worktree: root.join("worktree"),
+                brief: "Add the widget".to_string(),
+                revision: 1,
+                findings: Vec::new(),
+                authors: Vec::new(),
+                builder: None,
+                tier,
+                repair: None,
+                conflict: None,
+                merge_review: None,
+                activation: None,
+                docs: String::new(),
+                not_harness: vec![skip.to_string()],
+                token: None,
+                quota: QuotaView::default(),
+                models: None,
+                head: None,
+                slot: None,
+                command: None,
+                builds: None,
+                lane: LaneJob::default(),
+                token_limit: None,
+            };
+            let picked = runner.pick(&spec).unwrap().chosen.unwrap();
+            let job = store.new_job(run, ticket, kind).unwrap();
+            store.set_job_model(job.id, &picked, tier).unwrap();
+            let held = Held {
+                ticket,
+                holder: "host",
+                lease,
+            };
+            store
+                .end_unstarted_job(held, &job.key, "not started")
+                .unwrap();
+            let row: (Option<String>, Option<f64>, String) = db
+                .query_row(
+                    "SELECT harness, cost_usd, cost_source FROM jobs WHERE id = ?1",
+                    [job.id.0],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            rows.push((kind, harness, row));
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+    assert_eq!(rows.len(), 4);
+    for (kind, harness, row) in rows {
+        assert_eq!(row.0.as_deref(), Some(harness), "{kind:?} on {harness}");
+        assert_eq!(
+            (row.1, row.2.as_str()),
+            (None, "none"),
+            "{kind:?} on {harness}"
+        );
+    }
 }

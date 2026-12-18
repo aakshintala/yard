@@ -18,6 +18,14 @@
 #   fixtures     each GitHub fixture is replayed by a test in replay.rs
 #   hermetic     scripts/hermetic.sh, the hermetic-test lint (its header owns
 #                the rule): perl, no build
+#   features     no dev-dependency changes the features of a package the
+#                normal build uses (t-851): `cargo tree` (CARGO names its
+#                cargo, default `cargo`), no build. `cargo test` resolves
+#                features with dev-dependencies and `cargo build` without, so
+#                a difference makes the yard binary a test builds
+#                (testing::yard_binary) recompile that package and every
+#                crate above it. The fix: turn the feature on in
+#                [dependencies] too.
 # It prints each failure as `<file>:<line>: <what>`, then each check's result
 # and time, and exits 1 naming the checks that failed (2 on a usage error).
 #
@@ -176,7 +184,7 @@ if [ ! -d yard/scripts ]; then
   exit 2
 fi
 
-all="merge-check leak-scan deploy briefs fixtures hermetic"
+all="merge-check leak-scan deploy briefs fixtures hermetic features"
 checks="${*:-$all}"
 for name in $checks; do
   case " $all " in
@@ -597,7 +605,8 @@ check_briefs() {
 # As build.md below: only the changed code's tests, and builds through
 # `yard slot run`.
 *;;has;;Run only the tests for the code you changed
-*;;has;;The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite.
+*;;has;;Do not run the whole suite.
+*;;lacks;;The whole suite runs on main after merge
 *;;lacks;;CI run after you finish
 *;;has;;New behaviour gets a new or changed test.
 *;;has;;If a test for your change also fails on main, say so in `check` and do not try to fix it.
@@ -627,7 +636,8 @@ check_briefs() {
 # names each test run and the test for new behaviour, and a test that also
 # fails on main is named, not fixed.
 *;;has;;Run only the tests for the code you changed
-*;;has;;The whole suite runs on main after merge, not before: the tests you run are the only tests this change gets before it merges. Do not run the whole suite.
+*;;has;;Do not run the whole suite.
+*;;lacks;;The whole suite runs on main after merge
 *;;lacks;;CI run after you finish
 *;;has;;New behaviour gets a new or changed test.
 *;;has;;If a test for your change also fails on main, say so in `check` and do not try to fix it.
@@ -666,15 +676,15 @@ upto:## How to end;;words<;;150
 = yard/briefs/questions-task.md
 *;;carries;;yard/docs/design/descriptions.md;;> Does the ticket say
 
-# The activation preamble's Replies: when to post `--quiet`, and that a reply
-# that is not quiet starts its role, so it asks one question.
+# The activation preamble's Replies: post only when you add something, and
+# a reply starts every subscribed role, so it asks one question
+# (console-api.md, the board).
 = yard/briefs/activation.md
-para:## Replies;;lines;;3
-para:## Replies;;starts;;1;;Do not acknowledge.
-para:## Replies;;contains;;1;;`--quiet`
-para:## Replies;;contains;;2;;starts the role it goes to
+para:## Replies;;lines;;2
+para:## Replies;;starts;;1;;Post only when you add something.
+para:## Replies;;contains;;1;;Do not acknowledge
+para:## Replies;;contains;;2;;starts every role subscribed to the thread
 para:## Replies;;contains;;2;;one question
-para:## Replies;;starts;;3;;A reply that gives what someone asked for is never quiet
 EOF
 }
 
@@ -713,6 +723,39 @@ check_hermetic() {
   return "$hermetic_status"
 }
 
+# Each package of the workspace's normal graph, and again of its build graph,
+# with its features, as `cargo tree` resolves them for every target without
+# dev-dependencies and with them; a package the two list with different
+# features fails, named once per difference as `yard/Cargo.toml:1: <package>:
+# ...`. The normal and the build graph are compared apart, so a row one has
+# cannot hide a change in the other. A package only dev-dependencies bring is
+# not compared.
+check_features() {
+  features_status=0
+  for kind in normal build; do
+    for edges in "$kind" "$kind,dev"; do
+      (cd yard && "${CARGO:-cargo}" tree --workspace --prefix none --target all \
+        -e "$edges" -f '{p}|{f}') >"$scratch/tree-$edges" 2>"$scratch/tree-err" || {
+        cat "$scratch/tree-err"
+        echo "yard/Cargo.toml:1: cargo tree -e $edges failed"
+        return 1
+      }
+    done
+    awk -v kind="$kind" '
+      { sub(/ \(\*\)$/, "") ; sub(/ \(proc-macro\)/, "") }
+      FILENAME == ARGV[1] { normal[$0] = 1; split($0, p, "|"); innormal[p[1]] = 1; next }
+      {
+        split($0, p, "|")
+        if (!(p[1] in innormal) || ($0 in normal) || seen[$0]++) next
+        printf "yard/Cargo.toml:1: %s: features with dev-dependencies are [%s], not as the %s build has them; turn them on in [dependencies]\n", p[1], p[2], kind
+        failed = 1
+      }
+      END { exit failed }
+    ' "$scratch/tree-$kind" "$scratch/tree-$kind,dev" || features_status=1
+  done
+  return "$features_status"
+}
+
 failed=""
 for name in $checks; do
   start=$(now_ms)
@@ -724,6 +767,7 @@ for name in $checks; do
     briefs) check_briefs || status=$? ;;
     fixtures) check_fixtures || status=$? ;;
     hermetic) check_hermetic || status=$? ;;
+    features) check_features || status=$? ;;
   esac
   ms=$(($(now_ms) - start))
   result=ok

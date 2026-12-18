@@ -1,5 +1,10 @@
 //! `yard search` and `yard query`: looking up what is not in a session's
 //! context (`docs/design/roles.md`, section 10).
+//!
+//! Holds: The commands over search and query.
+//!
+//! Edit it for: `yard search`, `yard query`, `yard query --schema`
+//! (`docs/design/roles.md`, section 10).
 
 use super::{CliError, Output, escape};
 use crate::store::{QUERY_ROWS, SearchFilter, Store, age_words};

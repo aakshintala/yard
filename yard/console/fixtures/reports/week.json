@@ -1,0 +1,15 @@
+{
+ "range": "week",
+ "days": [
+  {"day": "2026-11-26", "merged": 2, "filed": 7, "parks": {"job_failed": 2, "pr_closed": 1, "questions": 2}, "spend_usd": 0},
+  {"day": "2026-11-27", "merged": 18, "filed": 65, "parks": {"job_failed": 11, "merge_conflict": 12, "questions": 14, "ci_failed": 5, "round_limit": 2}, "spend_usd": 26.33},
+  {"day": "2026-11-28", "merged": 63, "filed": 126, "parks": {"questions": 48, "job_failed": 30, "merge_conflict": 59, "finding_stuck": 27, "round_limit": 9}, "spend_usd": 227.2},
+  {"day": "2026-11-29", "merged": 27, "filed": 27, "parks": {"job_failed": 6, "merge_conflict": 4, "finding_stuck": 22, "questions": 18}, "spend_usd": 266.59},
+  {"day": "2026-11-30", "merged": 37, "filed": 63, "parks": {"merge_conflict": 14, "questions": 30, "finding_stuck": 11, "job_failed": 38, "spec_gap": 7}, "spend_usd": 278.37},
+  {"day": "2026-12-01", "merged": 32, "filed": 75, "parks": {"finding_stuck": 14, "questions": 27, "job_failed": 23, "spec_gap": 6}, "spend_usd": 274.36},
+  {"day": "2026-12-02", "merged": 32, "filed": 40, "parks": {"spec_gap": 7, "questions": 20, "finding_stuck": 13, "job_failed": 14}, "spend_usd": 181.76}
+ ],
+ "lead_time": {"median_hours": 6.5, "p90_hours": 52},
+ "findings": {"implementation": 141, "test_gap": 12, "disputed": 6, "spec_gap": 2},
+ "jobs_without_cost": 3
+}

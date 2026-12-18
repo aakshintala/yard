@@ -269,7 +269,8 @@ impl GitHub for LiveGitHub {
     }
 
     /// Merge by `squash.method` only if the head is still `head`. GitHub answers 409 when
-    /// the head moved and 405 when the PR cannot be merged.
+    /// the head moved and 405 when the PR cannot be merged, and 403 naming a
+    /// workflow when the PR changes one and the App lacks `workflows` (t-909).
     fn merge(
         &self,
         repo: &str,
@@ -303,6 +304,10 @@ impl GitHub for LiveGitHub {
                 message: message(),
             }),
             405 => Err(PortError::NotMergeable {
+                port: "github",
+                message: message(),
+            }),
+            403 if refuses_workflow(&answer.message()) => Err(PortError::WorkflowRefused {
                 port: "github",
                 message: message(),
             }),
@@ -456,11 +461,13 @@ impl GitHub for LiveGitHub {
     /// for a refusal, `<status>: <message>`.
     fn rerun_failed(&self, repo: &str, commit: &CommitSha) -> Result<Rerun, PortError> {
         let runs = self.ci_runs(repo, commit)?;
-        let job_failed = |job: &Job| failed_conclusion(&job.status, job.conclusion.as_deref());
         for run in &runs {
             if run.run_attempt == 1
-                && run.status != "completed"
-                && self.jobs(repo, run.id, 1)?.iter().any(job_failed)
+                && !finished(&run.status, run.conclusion.as_deref())
+                && self
+                    .jobs(repo, run.id, 1)?
+                    .iter()
+                    .any(|job| job.failed(false))
             {
                 return Ok(Rerun::NotYet);
             }
@@ -525,6 +532,117 @@ impl GitHub for LiveGitHub {
         Ok(found)
     }
 
+    /// Lists the Actions runs on `commit`, every page. While a run that has
+    /// not completed has a failed job at its latest attempt, answers
+    /// [`FailedRuns::NotDone`]; otherwise each failed run at its latest
+    /// attempt. Asks for no rerun.
+    fn failed_runs(&self, repo: &str, commit: &CommitSha) -> Result<FailedRuns, PortError> {
+        let mut failed = Vec::new();
+        for run in self.ci_runs(repo, commit)? {
+            if !finished(&run.status, run.conclusion.as_deref()) {
+                let jobs = self.jobs(repo, run.id, run.run_attempt)?;
+                if jobs.iter().any(|job| job.failed(false)) {
+                    return Ok(FailedRuns::NotDone);
+                }
+                continue;
+            }
+            if failed_conclusion(&run.status, run.conclusion.as_deref()) {
+                failed.push(RunAttempt {
+                    run: run.id,
+                    attempt: run.run_attempt,
+                });
+            }
+        }
+        Ok(FailedRuns::Done(failed))
+    }
+
+    /// Lists the Actions runs on `commit`, every page, and asks for a rerun
+    /// of the failed jobs of each of `runs`, at whatever attempt it is on:
+    /// one `rerun-failed-jobs` per run, which GitHub takes on any attempt
+    /// of a completed run and answers by raising its `run_attempt`. A 422
+    /// is read back: a run that is no longer completed, or is past the
+    /// attempt asked of, took a rerun already and is reported at its
+    /// current attempt, as is a run listed past it, with no request. Any
+    /// other 403, 404 or 422 is [`Rerun::Refused`]. A run of `runs` not
+    /// listed on `commit` is refused too.
+    fn rerun_failed_jobs(
+        &self,
+        repo: &str,
+        commit: &CommitSha,
+        runs: &[RunAttempt],
+    ) -> Result<Rerun, PortError> {
+        let listed = self.ci_runs(repo, commit)?;
+        let mut requested = Vec::new();
+        let mut tests: Vec<String> = Vec::new();
+        for asked in runs {
+            let id = asked.run;
+            let Some(run) = listed.iter().find(|run| run.id == id) else {
+                return Ok(Rerun::Refused(format!(
+                    "no CI run {id} on {commit} to rerun"
+                )));
+            };
+            self.first_attempt_tests(repo, run, &mut tests)?;
+            if run.run_attempt > asked.attempt {
+                requested.push(RunAttempt {
+                    run: id,
+                    attempt: run.run_attempt,
+                });
+                continue;
+            }
+            let answer = self.call(
+                App::Agents,
+                repo,
+                "POST",
+                "/repos/{owner}/{repo}/actions/runs/{run_id}/rerun-failed-jobs",
+                &format!("/repos/{repo}/actions/runs/{id}/rerun-failed-jobs"),
+                Some(&json!({})),
+            )?;
+            if answer.status == 422 {
+                let what = format!("read CI run {id}");
+                let now: CiRun = self
+                    .call(
+                        App::Agents,
+                        repo,
+                        "GET",
+                        "/repos/{owner}/{repo}/actions/runs/{run_id}",
+                        &format!("/repos/{repo}/actions/runs/{id}"),
+                        None,
+                    )?
+                    .expect_ok(&what)?
+                    .json(&what)?;
+                let running = !finished(&now.status, now.conclusion.as_deref());
+                if running || now.run_attempt > asked.attempt {
+                    requested.push(RunAttempt {
+                        run: id,
+                        attempt: now.run_attempt,
+                    });
+                    continue;
+                }
+            }
+            if matches!(answer.status, 403 | 404 | 422) {
+                return Ok(Rerun::Refused(format!(
+                    "{}: {}",
+                    answer.status,
+                    answer.message()
+                )));
+            }
+            answer.expect_ok(&format!("rerun the failed jobs of CI run {id}"))?;
+            requested.push(RunAttempt {
+                run: id,
+                attempt: run.run_attempt + 1,
+            });
+        }
+        if requested.is_empty() {
+            return Ok(Rerun::Refused(format!(
+                "no failed GitHub Actions run on {commit} to rerun"
+            )));
+        }
+        Ok(Rerun::Requested {
+            runs: requested,
+            tests,
+        })
+    }
+
     /// Lists the Actions runs on `commit`, every page, and reads the log of
     /// each failed job of each failed run's latest attempt.
     fn failed_logs(&self, repo: &str, commit: &CommitSha) -> Result<Vec<FailedLog>, PortError> {
@@ -534,7 +652,7 @@ impl GitHub for LiveGitHub {
                 continue;
             }
             for job in self.jobs(repo, run.id, run.run_attempt)? {
-                if !failed_conclusion(&job.status, job.conclusion.as_deref()) {
+                if !job.failed(true) {
                     continue;
                 }
                 let answer = self.call(
@@ -951,6 +1069,18 @@ impl GitHub for LiveGitHub {
             .collect())
     }
 
+    fn active_runs(&self, repo: &str) -> Result<Vec<super::super::ActiveRun>, PortError> {
+        self.in_progress_runs(repo)
+    }
+
+    fn cancel_run(&self, repo: &str, run: RunAttempt) -> Result<RunAttempt, PortError> {
+        self.cancel_current_attempt(repo, run)
+    }
+
+    fn rerun_run(&self, repo: &str, run: RunAttempt) -> Result<(), PortError> {
+        self.act_on_run(repo, run, "rerun")
+    }
+
     fn workflow_runs(
         &self,
         repo: &str,
@@ -1055,6 +1185,10 @@ impl GitHub for LiveGitHub {
         self.list_commit_runs(repo, commit)
     }
 
+    fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<super::super::OpenPull>, PortError> {
+        self.list_open_prs(repo, base)
+    }
+
     fn run_artifact(
         &self,
         repo: &str,
@@ -1081,4 +1215,13 @@ impl GitHub for LiveGitHub {
     fn held_tokens(&self) -> Vec<String> {
         self.cache.held(self.clock.now())
     }
+}
+
+/// Whether a 403's `message` is GitHub refusing a change to a workflow file
+/// for want of the `workflows` permission: "refusing to allow a GitHub App to
+/// create or update workflow `<path>` without `workflows` permission".
+fn refuses_workflow(message: &str) -> bool {
+    let message = message.to_lowercase();
+    message.contains("create or update workflow")
+        && message.contains("without `workflows` permission")
 }

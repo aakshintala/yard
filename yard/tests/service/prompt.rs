@@ -18,7 +18,7 @@ fn a_prompt_goes_from_the_supervisor_through_yardd_to_the_owner_and_back() {
         .new_post(&yard::store::NewPost {
             sender: "coordinator".to_string(),
             addressee: Some("owner".to_string()),
-            kind: yard::store::PostKind::Note,
+            kind: yard::store::PostKind::Post,
             ticket: None,
             reply_to: None,
             body: "go".to_string(),

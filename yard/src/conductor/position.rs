@@ -1,12 +1,18 @@
 //! Where a ticket is, worked out from its event record and one read of its PR.
 //! Pure: no clock, no store, no network.
+//!
+//! Holds: `position` (pure), `Facts`.
+//!
+//! Edit it for: Where a ticket is.
 
 use super::event::Event;
-use super::pipeline::Pipeline;
-use super::rounds::Rounds;
+use super::pipeline::{Brief, NodeType, Pipeline};
+use super::rounds::{Limit, Rounds};
 use super::step::{ParkReason, ParkReport, Step, Wait};
 use crate::config::Limits;
-use crate::ports::github::{Check, CheckState, PrRead, PrSnapshot, PrState, RunAttempt};
+use crate::ports::github::{
+    Check, CheckState, Mergeable, PrRead, PrSnapshot, PrState, PrWait, RunAttempt,
+};
 use crate::store::{Ticket, TicketKind};
 use crate::types::{CommitSha, FindingId};
 
@@ -62,7 +68,7 @@ impl Shape {
 
     /// The next round, about to start, under the limit of the pipeline's
     /// rounds node.
-    fn starting(self, facts: &Facts) -> Rounds {
+    pub(crate) fn starting(self, facts: &Facts) -> Rounds {
         self.pipeline
             .rounds_limit()
             .starting(self.round(facts) + 1, facts.acknowledged)
@@ -210,6 +216,7 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
                     facts.refused.as_ref().map_or("", |(_, message)| message)
                 ),
             ),
+            Step::Merge if conflicting_without_checks(pr) => Position::Run(Step::MergeMain),
             Step::Merge => match trusted(Step::Merge, pr) {
                 Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
                 // Checks can go red, or be created, after `wait_ci.done`:
@@ -255,9 +262,50 @@ pub fn place(shape: Shape, facts: &Facts, pr: Option<&PrRead>) -> Derived {
             Step::Diagnose if facts.no_ci_job() && !facts.rerunning("diagnose") => park(
                 Step::Diagnose,
                 ParkReason::NoCiJob,
-                "reproduces only where the local check does not run; no CI job runs there"
-                    .to_string(),
+                match &facts.host_refused {
+                    Some(refused) => {
+                        format!("reproduces only where the local check does not run; {refused}")
+                    }
+                    None => "reproduces only where the local check does not run; \
+                             no CI job runs there"
+                        .to_string(),
+                },
             ),
+            // A CI failure that stood after wait_ci's own rerun starts a
+            // `fix_ci` round at once, under its node's limit: every round
+            // counts, a suspected flake's too. A ruling on its park buys one
+            // round past it (ci-throughput.md, section 3).
+            Step::Fix
+                if let Some(node) = shape.pipeline.job_due(shape, facts, Step::Fix)
+                    && node.kind == NodeType::Job(Brief::FixCi) =>
+            {
+                let limit = node.limit.unwrap_or(Limit::FIX_CI);
+                // A suspected flake's owed rerun finishes a round already
+                // counted: no new round starts, so no limit parks or alerts.
+                rounds = match facts.flake_owed {
+                    Some(_) => Rounds::during(facts.fix_ci_rounds),
+                    None => limit.starting(facts.fix_ci_rounds + 1, facts.acknowledged),
+                };
+                rounds.stop &= facts.fix_owed.is_none() && facts.flake_owed.is_none();
+                let failing = facts
+                    .ci_failure
+                    .as_ref()
+                    .map(|failure| failure.checks.join(", "))
+                    .unwrap_or_default();
+                if rounds.stop {
+                    park(
+                        Step::Fix,
+                        limit.reason,
+                        format!(
+                            "fix_ci round {} would start and no role has acknowledged; \
+                             failing: {failing}",
+                            rounds.round
+                        ),
+                    )
+                } else {
+                    Position::Run(Step::Fix)
+                }
+            }
             // A finding the host or a tool caused is no fix either: it waits
             // on the tooling role's repair, then on the verify run again. It
             // parks first: that verify decides whether a spec gap still
@@ -360,6 +408,19 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
     Err(Position::Wait { step, on })
 }
 
+/// A PR with no checks that GitHub knows conflicts with its base: GitHub
+/// starts no run on it, so a wait for checks would run out into a
+/// `ci_missing` park. It merges main instead. `Unknown` stays a wait, read
+/// again next pass, as GitHub computes it lazily.
+fn conflicting_without_checks(pr: Option<&PrRead>) -> bool {
+    matches!(
+        pr,
+        Some(PrRead::Wait(PrWait::NoChecks {
+            mergeable: Mergeable::Conflicting
+        }))
+    )
+}
+
 /// Conflicting with main: merge main, every time; a conflict goes to a
 /// repair.
 /// Green: record it. Failed: the rerun step first merges main when it moved;
@@ -371,6 +432,9 @@ fn trusted(step: Step, pr: Option<&PrRead>) -> Result<&PrSnapshot, Position> {
 /// at least the one asked for. A failed check that is not an Actions job
 /// cannot be rerun: the rerun step parks on it once main is in the branch.
 fn judge_ci(facts: &Facts, pr: Option<&PrRead>) -> Position {
+    if conflicting_without_checks(pr) {
+        return Position::Run(Step::MergeMain);
+    }
     match trusted(Step::WaitCi, pr) {
         Ok(snapshot) if snapshot.conflicting() => Position::Run(Step::MergeMain),
         Ok(snapshot) => match judge_checks(Step::WaitCi, facts, snapshot) {
@@ -444,7 +508,8 @@ fn judge_checks(step: Step, facts: &Facts, snapshot: &PrSnapshot) -> Position {
 /// The failed checks on the pushed head, sorted by what a rerun can do: the
 /// `seen` of a `ci_failed` park when some cannot be rerun (not an Actions job,
 /// or failed again on the attempt a rerun asked for), whether any has not
-/// been rerun, and whether any is a rerun's old attempt still showing. The
+/// been rerun, and whether any is a rerun's old attempt still showing or a
+/// run cancelled for a red main's fix. The
 /// rerun step merges main before it parks or reruns on this.
 pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>, bool, bool) {
     let rerun: &[RunAttempt] = match &facts.rerun {
@@ -459,11 +524,28 @@ pub(super) fn failed_checks(facts: &Facts, checks: &[Check]) -> (Option<String>,
         .iter()
         .filter(|check| check.state == CheckState::Failed)
     {
-        let Check { name, run, .. } = check;
+        let Check {
+            name,
+            run,
+            conclusion,
+            ..
+        } = check;
         let Some(run) = run else {
             cannot.push(name.as_str());
             continue;
         };
+        // A run cancelled for a red main's fix is no failure: it waits for
+        // its requeue, as a rerun's old attempt does. GitHub cancels whichever
+        // attempt is current, so a later attempt ended `cancelled` is that
+        // cancel too; one that failed is judged.
+        if facts
+            .cancelled_runs
+            .iter()
+            .any(|cancelled| cancelled.hides(*run, conclusion.as_deref()))
+        {
+            stale = true;
+            continue;
+        }
         match rerun.iter().find(|asked| asked.run == run.run) {
             Some(asked) if run.attempt >= asked.attempt => again.push(name.as_str()),
             Some(_) => stale = true,

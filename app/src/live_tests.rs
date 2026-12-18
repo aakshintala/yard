@@ -7,6 +7,8 @@
 //! the example fills and signs the owner in to, and changes the store with the example while
 //! `yardd` runs. That the fixtures match the server's reads is yard's own tests' (the console
 //! tests rebuild each fixture from a store), so this test does not compare them again (P-4552).
+//!
+//! That target directory is `target/yard-live`.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -23,7 +25,7 @@ use crate::platform::NoPasskey;
 use crate::profile::Profile;
 use crate::ui::channel::Place;
 use crate::ui::{self, Screen, State, home};
-use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, kept, texts, until};
+use crate::ui_tests::{MAC, PHONE, device, has, headless, home_settled, inbox, kept, texts, until};
 
 /// `yardd` and the example, built once for every test in the run.
 struct Built {
@@ -265,7 +267,7 @@ impl Live {
     fn note(&self, id: u64, text: &str) -> u64 {
         let read = thread::get(&*self.http, &self.origin, id).unwrap();
         let to = read.posts.last().unwrap().id.to_string();
-        self.post(&["--kind", "reply", "--reply-to", &to, "--text", text])
+        self.post(&["--kind", "post", "--reply-to", &to, "--text", text])
     }
 
     /// Opens a piece of work as the console's New channel does: its slug.
@@ -376,7 +378,7 @@ fn each_write_of_home_a_channel_a_thread_and_a_card_reads_back_from_yardd() {
     assert!(unread(), "a role's reply leaves the thread unread");
     thread::seen(fetch, origin, id, note).unwrap();
     assert!(!unread(), "the owner's last look clears it");
-    thread::reply(fetch, origin, id, "Thanks.", &[], Some(note)).unwrap();
+    thread::reply(fetch, origin, id, "Thanks.", &[], Some(note), &[]).unwrap();
     let read = thread::get(fetch, origin, id).unwrap();
     let last = read.posts.last().unwrap();
     assert_eq!(
@@ -462,22 +464,29 @@ fn the_phone_s_home_a_channel_a_thread_and_a_card_draw_what_yardd_holds() {
     let asked = live.ask("Keep the phone build?");
     let mut rt = live.app(PHONE);
 
-    // Home: the channel and the question the owner owes.
+    // Home: the channel; the question the owner owes is under the Inbox row.
     assert!(has(&rt, &format!("channel-{slug}")), "{:?}", texts(&rt));
-    assert!(has(&rt, &format!("owed-{asked}")), "{:?}", texts(&rt));
     assert!(
         shows(&rt, "Live phone"),
         "the channel's name: {:?}",
         texts(&rt)
     );
+    inbox(&mut rt);
+    redrawn(&mut rt, "the question", |rt| {
+        has(rt, &format!("owed-{asked}"))
+    });
     assert!(
         shows(&rt, "Keep the phone build?"),
         "the question's title: {:?}",
         texts(&rt)
     );
     let later = live.ask("Ship the phone build?");
-    redrawn(&mut rt, "a new question on Home", |rt| {
+    redrawn(&mut rt, "a new question in Needs you", |rt| {
         has(rt, &format!("owed-{later}"))
+    });
+    rt.click("back");
+    redrawn(&mut rt, "Home again", |rt| {
+        has(rt, &format!("channel-{slug}"))
     });
 
     // A channel: its thread, then a thread started under it while it is open.
@@ -557,8 +566,13 @@ fn the_mac_s_left_column_draws_what_yardd_holds() {
     let slug = live.work("Live mac");
     let asked = live.ask("Keep the Mac build?");
     let mut rt = live.app(MAC);
-    redrawn(&mut rt, "the channel and the question", |rt| {
-        has(rt, &format!("channel-{slug}")) && has(rt, &format!("owed-{asked}"))
+    redrawn(&mut rt, "the channel", |rt| {
+        has(rt, &format!("channel-{slug}")) && has(rt, "needs-you")
+    });
+    // The Mac opens General: the Inbox row brings the owed questions to the main column.
+    inbox(&mut rt);
+    redrawn(&mut rt, "the question", |rt| {
+        has(rt, &format!("owed-{asked}"))
     });
     assert!(
         shows(&rt, "Live mac"),

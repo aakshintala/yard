@@ -1,33 +1,34 @@
 thread "" 0 28 390 1306 bg=#e0e0e0 ink=#202020
 thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
-back "" 16 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 79 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "General" 134 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
-thread-posts "" 0 76 390 1186 bg=#e0e0e0 ink=#202020
-thread-top "" 16 887 358 28 bg=#e0e0e0 ink=#606060
-thread-about "About t-38." 16 899 358 12 bg=#e0e0e0 ink=#606060
-- "Wed 2 Dec 2026" 151 927 88 12 bg=#e0e0e0 ink=#606060
-- "Y" 26 963 8 12 bg=#e0e0e0 ink=#202020
-- "Yard" 54 955 28 20 bg=#e0e0e0 ink=#202020
-- "12:58" 88 959 28 12 bg=#e0e0e0 ink=#808080
-- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 977 320 45 bg=#e0e0e0 ink=#202020
-- "Show the detail" 66 1028 96 20 bg=#e0e0e0 ink=#202020
-owner-card-60 "" 54 1054 320 118 bg=#e0e0e0 ink=#202020
-continue-60 "" 54 1058 112 24 bg=#e0e0e0 ink=#202020 label="Let it continue"
-- "Let it continue" 66 1060 88 20 bg=#e0e0e0 ink=#202020
-- "It runs again from where it stopped, with your note if you give one." 54 1088 320 24 bg=#e0e0e0 ink=#606060
-hand-60 "" 54 1118 110 24 bg=#e0e0e0 ink=#202020 label="Hand to a role"
-- "Hand to a role" 66 1120 86 20 bg=#e0e0e0 ink=#202020
-- "The stop and this thread go to the role you pick, with your reason." 54 1148 320 24 bg=#e0e0e0 ink=#606060
-- "Surveyor added flywheel." 16 1178 358 12 bg=#e0e0e0 ink=#808080
-- "Flywheel" 54 1206 56 20 bg=#e0e0e0 ink=#202020
-- "13:00" 116 1210 28 12 bg=#e0e0e0 ink=#808080
-- "Undoing the merge." 54 1228 320 22 bg=#e0e0e0 ink=#202020
-- "Attach" 28 1291 41 20 bg=#e0e0e0 ink=#202020
-reply "" 89 1275 222 51 bg=#e0e0e0 ink=#808080
-send "" 318 1289 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 330 1291 32 20 bg=#e0e0e0 ink=#808080
+back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "General" 124 42 48 20 bg=#e0e0e0 ink=#606060 label="General"
+thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 0 76 390 1050 bg=#e0e0e0 ink=#202020
+thread-top "" 16 751 358 28 bg=#e0e0e0 ink=#606060
+thread-about "About t-38." 16 763 358 12 bg=#e0e0e0 ink=#606060
+- "Wed 2 Dec 2026" 151 791 88 12 bg=#e0e0e0 ink=#606060
+- "Reply" 1 916 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Y" 26 827 8 12 bg=#e0e0e0 ink=#202020
+- "Yard" 54 819 28 20 bg=#e0e0e0 ink=#202020
+- "12:58" 88 823 28 12 bg=#e0e0e0 ink=#808080
+- "The failing check is the socket test on Linux. It started with the merge at \u{2066}15:37\u{2069}." 54 841 320 45 bg=#e0e0e0 ink=#202020
+- "Show the detail" 66 892 96 20 bg=#e0e0e0 ink=#202020
+owner-card-60 "" 54 918 320 118 bg=#e0e0e0 ink=#202020
+continue-60 "" 54 922 112 24 bg=#e0e0e0 ink=#202020 label="Let it continue"
+- "Let it continue" 66 924 88 20 bg=#e0e0e0 ink=#202020
+- "It runs again from where it stopped, with your note if you give one." 54 952 320 24 bg=#e0e0e0 ink=#606060
+hand-60 "" 54 982 110 24 bg=#e0e0e0 ink=#202020 label="Hand to a role"
+- "Hand to a role" 66 984 86 20 bg=#e0e0e0 ink=#202020
+- "The stop and this thread go to the role you pick, with your reason." 54 1012 320 24 bg=#e0e0e0 ink=#606060
+- "Surveyor added flywheel." 16 1042 358 12 bg=#e0e0e0 ink=#808080
+- "Reply" 39 1081 29 12 bg=#e0e0e0 ink=#202020
+- "Flywheel" 54 1070 56 20 bg=#e0e0e0 ink=#202020
+- "13:00" 116 1074 28 12 bg=#e0e0e0 ink=#808080
+- "Undoing the merge." 54 1092 320 22 bg=#e0e0e0 ink=#202020
+reply "" 20 1229 350 51 bg=#e0e0e0 ink=#808080
+send "" 326 1280 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 home-bar "" 0 1334 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 1342 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 1369 31 12 bg=#e0e0e0 ink=#2080e0

@@ -12,7 +12,7 @@ permissions:
 # macOS runs on main only, after merge. Every step after the toolchain runs even
 # when an earlier one failed, so one failure never hides another, and the
 # suite runs under cargo-nextest without fail-fast. Tests in
-# yard/scripts/quarantine.txt are skipped.
+# yard/scripts/quarantine/yard/ are skipped.
 # On a PR a new push cancels the old run. On main a run is never cancelled: one
 # runs and the newest push waits, so main is tested in batches, back to back.
 concurrency:
@@ -58,6 +58,10 @@ jobs:
       # header). Markdown counts too, so it runs on a docs-only PR as well.
       # Blocking again now that the file splits have landed (owner, 12-13).
       - run: bash scripts/file-size.sh
+      # A quarantine entry file main's history removed fails the PR (t-897; its
+      # rule is in the script's header). It reads main's whole history of the
+      # directory, so the shallow checkout is deepened first.
+      - run: git fetch --quiet --no-tags --unshallow origin && bash scripts/quarantine-check.sh
       # The console's fixture contract (its rule is in console/contract.sh's
       # header), python3 alone: on every PR that changes console-api.md,
       # app.md or console/fixtures/, docs-only ones included (t-709). HEAD^1
@@ -128,40 +132,31 @@ jobs:
           YARD_URL: http://127.0.0.1:9
           YARD_REQUIRE_BROWSERS: "1"
           YARD_TEST_BINARY_BUILT: "1"
-        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)"
-      # binaries.json beside junit.xml: the test binaries this run built, so the yard/ci
-      # verdict can map a JUnit case to its binary (t-858, D-858-1). Same profile and
-      # filter as the run above.
+        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)"
+      # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
+      # knows which binaries had a test to run and can map a JUnit case to its binary
+      # (t-858, D-858-1, t-950). Same profile and filter as the run above.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)" --list-type binaries-only --message-format json > target/nextest/ci/binaries.json
+        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)" --message-format json > target/nextest/ci/binaries.json
+      # Every entry in scripts/quarantine/yard/ names a test in that list, so a renamed or
+      # moved test is never left running unquarantined (t-983).
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
+        run: bash scripts/quarantine-skips.sh yard --check-listed target/nextest/ci/binaries.json
+      # A docs-only PR skips the tests above, but the yard/ci verdict wants a report from
+      # every test job that did not skip: with none it fails "uploaded no yard-junit-linux".
+      # So upload an empty one: no suite, no binary with a test to run.
+      - if: ${{ !cancelled() && steps.scope.outputs.docs_only == 'true' }}
+        run: |
+          mkdir -p target/nextest/ci
+          printf '%s' '<?xml version="1.0" encoding="UTF-8"?><testsuites name="nextest-run" tests="0" failures="0" errors="0"></testsuites>' > target/nextest/ci/junit.xml
+          printf '%s' '{"rust-build-meta": {}, "test-count": 0, "rust-suites": {}}' > target/nextest/ci/binaries.json
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: yard-junit-linux
           path: |
             yard/target/nextest/ci/junit.xml
             yard/target/nextest/ci/binaries.json
-      # The file viewer's browser test, by name, though quarantine.txt skips
-      # it above as a flake (t-749): a verify on a host whose browser will not
-      # start leaves the browser part of a claim to CI (t-662), so CI must run
-      # it. Up to three tries, so the flake alone does not fail the job; a
-      # real failure fails all three. Remove this step when t-749 removes the
-      # quarantine line.
-      - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        env:
-          YARD_TOKEN: dummy
-          YARD_URL: http://127.0.0.1:9
-          YARD_REQUIRE_BROWSERS: "1"
-          VIEWER_TEST: service::console::tests::files::an_html_file_runs_in_the_viewer_and_reaches_nothing
-        run: |
-          for try in 1 2 3; do
-            if cargo test --lib -- --exact "$VIEWER_TEST" 2>&1 | tee "$RUNNER_TEMP/viewer.log" \
-              && grep -q 'test result: ok. 1 passed' "$RUNNER_TEMP/viewer.log"; then
-              exit 0
-            fi
-            echo "the viewer's browser test failed, try $try of 3" >&2
-          done
-          exit 1
       # Containers and cloud builders run the tests as root, which a file mode
       # does not stop. The tests that lean on a file mode live in two modules,
       # cli::doctor and ports::job_runner::live; run those as root too. A new
@@ -177,7 +172,7 @@ jobs:
           me="$(id -un)"
           lib="$(cargo test --lib --no-run --message-format=json \
             | jq -r 'select(.profile.test and .target.name == "yard") | .executable')"
-          skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh)
+          skips=(); while IFS= read -r arg; do skips+=("$arg"); done < <(bash scripts/quarantine-skips.sh yard)
           status=0
           sudo env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
             "YARD_TEST_BINARY=$PWD/target/debug/yard" \
@@ -189,19 +184,35 @@ jobs:
       # Make them, then run it from a fresh login of this user, so the new
       # group is live; the run above skipped it. As above, cargo names the
       # test binary `cargo test` built and only that runs under sudo.
+      # The lib's two-user worker test (src/worker/tests.rs) needs the same
+      # lane user and starts the runner with `sudo -n -u <lane> -g <this
+      # user's group>`; a sudoers line allows exactly that, and the lib test
+      # binary runs that one test with the lane user set, as the run above
+      # skipped it too.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         run: |
           me="$(id -un)"
+          group="$(id -gn)"
           lane_uid="$(cargo test --test lane_uid --no-run --message-format=json \
             | jq -r 'select(.profile.test and .target.name == "lane_uid") | .executable')"
+          lib="$(cargo test --lib --no-run --message-format=json \
+            | jq -r 'select(.profile.test and .target.name == "yard") | .executable')"
           sudo groupadd yard-test-clients
           sudo useradd --no-create-home --shell /usr/sbin/nologin --gid yard-test-clients yard-test-client
           sudo useradd --no-create-home --shell /usr/sbin/nologin --user-group yard-test-lane
           sudo usermod -aG yard-test-clients "$me"
+          echo "$me ALL=(yard-test-lane:$group) NOPASSWD: ALL" \
+            | sudo tee /etc/sudoers.d/yard-test-lane > /dev/null
+          sudo chmod 0440 /etc/sudoers.d/yard-test-lane
           YARD_TEST_LANE_USER=yard-test-lane \
           YARD_TEST_SOCKET_USER=yard-test-client \
           YARD_TEST_SOCKET_GROUP=yard-test-clients \
             sudo -E -u "$me" env "PATH=$PATH" "$lane_uid" --nocapture
+          YARD_TEST_LANE_USER=yard-test-lane \
+            sudo -E -u "$me" env "PATH=$PATH" "CARGO_MANIFEST_DIR=$PWD" CARGO_PKG_NAME=yard \
+            "YARD_TEST_BINARY=$PWD/target/debug/yard" \
+            "$lib" --exact --nocapture \
+            worker::tests::confined::a_job_launched_through_the_worker_and_runner_cannot_read_the_workers_token_or_environment
 
   # Lanes run their local check on macOS; this catches a test that passes on
   # Linux and fails there. Formatting and the console check do not depend on
@@ -210,7 +221,7 @@ jobs:
     # macOS runs on main only, after merge (owner, 12-14); main fixes forward.
     if: github.event_name == 'push'
     runs-on: macos-latest
-    timeout-minutes: 20
+    timeout-minutes: 35  # 12-17: 4 of 7 main runs hit 20m; passes take 16-18m
     # As in `check`: SQLite's memory statistics off, for CI's builds only.
     env:
       LIBSQLITE3_FLAGS: -DSQLITE_DEFAULT_MEMSTATUS=0
@@ -272,12 +283,12 @@ jobs:
         env:
           YARD_REQUIRE_BROWSERS: "1"
           YARD_TEST_BINARY_BUILT: "1"
-        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)"
-      # binaries.json beside junit.xml: the test binaries this run built, so the yard/ci
-      # verdict can map a JUnit case to its binary (t-858, D-858-1). Same profile and
-      # filter as the run above.
+        run: cargo nextest run --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)"
+      # binaries.json beside junit.xml: nextest's full test list, so the yard/ci verdict
+      # knows which binaries had a test to run and can map a JUnit case to its binary
+      # (t-858, D-858-1, t-950). Same profile and filter as the run above.
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
-        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh --nextest)" --list-type binaries-only --message-format json > target/nextest/ci/binaries.json
+        run: cargo nextest list --profile ci -E "$(bash scripts/quarantine-skips.sh yard --nextest)" --message-format json > target/nextest/ci/binaries.json
       - if: ${{ !cancelled() && steps.scope.outputs.docs_only != 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

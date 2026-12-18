@@ -1,19 +1,128 @@
 //! One ticket through the conductor, in process: the in-memory store and the
 //! fakes for GitHub, git and the job runner. No network, no child process.
+//!
+//! Holds: One ticket through the conductor on fakes.
+//!
+//! Edit it for: A case for new conductor behaviour.
 
+#[path = "end_to_end/adoption_and_notes.rs"]
+mod adoption_and_notes;
+#[path = "end_to_end/cache_suspect.rs"]
+mod cache_suspect;
+#[path = "end_to_end/ceilings_clamp.rs"]
+mod ceilings_clamp;
+#[path = "end_to_end/ceilings_raise.rs"]
+mod ceilings_raise;
+#[path = "end_to_end/check_failures.rs"]
+mod check_failures;
+#[path = "end_to_end/ci_fix.rs"]
+mod ci_fix;
+#[path = "end_to_end/ci_mac.rs"]
+mod ci_mac;
+#[path = "end_to_end/ci_verdict.rs"]
+mod ci_verdict;
+#[path = "end_to_end/ci_wait.rs"]
+mod ci_wait;
+#[path = "end_to_end/close_and_reruns.rs"]
+mod close_and_reruns;
+#[path = "end_to_end/close_issue.rs"]
+mod close_issue;
+#[path = "end_to_end/diagnose_hosts.rs"]
+mod diagnose_hosts;
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
+#[path = "end_to_end/fix_ci.rs"]
+mod fix_ci;
+#[path = "end_to_end/flake_policy.rs"]
+mod flake_policy;
+#[path = "end_to_end/hand_verdicts.rs"]
+mod hand_verdicts;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/host_checks.rs"]
+mod host_checks;
+#[path = "end_to_end/job_retries.rs"]
+mod job_retries;
+#[path = "end_to_end/merge_conflicts.rs"]
+mod merge_conflicts;
+#[path = "end_to_end/merge_follow_ups.rs"]
+mod merge_follow_ups;
+#[path = "end_to_end/merge_generated.rs"]
+mod merge_generated;
+#[path = "end_to_end/merge_lock.rs"]
+mod merge_lock;
+#[path = "end_to_end/merge_overlap.rs"]
+mod merge_overlap;
+#[path = "end_to_end/merge_repairs.rs"]
+mod merge_repairs;
+#[path = "end_to_end/models_and_titles.rs"]
+mod models_and_titles;
+#[path = "end_to_end/nodes_and_second_review.rs"]
+mod nodes_and_second_review;
+#[path = "end_to_end/publish_first.rs"]
+mod publish_first;
+#[path = "end_to_end/quarantine.rs"]
+mod quarantine;
+#[path = "end_to_end/receipts.rs"]
+mod receipts;
+#[path = "end_to_end/red_main.rs"]
+mod red_main;
+#[path = "end_to_end/review_first.rs"]
+mod review_first;
 #[path = "end_to_end/review_notes.rs"]
 mod review_notes;
+#[path = "end_to_end/rewritten.rs"]
+mod rewritten;
+#[path = "end_to_end/ruled_parks.rs"]
+mod ruled_parks;
+#[path = "end_to_end/saved_work.rs"]
+mod saved_work;
+#[path = "end_to_end/split_receipts.rs"]
+mod split_receipts;
+#[path = "end_to_end/verify_and_close.rs"]
+mod verify_and_close;
+#[path = "end_to_end/world.rs"]
+mod world;
+
+use adoption_and_notes::{description_is, hand_pushed, posts_on};
+use check_failures::{
+    CHECK, RECEIPT_DAYS, check_ended, checks_done, conflict_against, drive_receipts, local_failure,
+    rerun_check, sightings, timed_out, times, with_check_left_running,
+};
+use ci_wait::{no_checks_at_the_pushed_head, open_pr, parked_at_check};
+use close_and_reruns::{
+    ci_failed_after_main_moved, failed_not_actions, from_ci_merge, owner_alerts, rerun_then,
+};
+use job_retries::{LoseClaimOnResult, checked, count, refused, retries, unpark};
+use merge_conflicts::{conflicting_at_merge, restart_yardd};
+use merge_lock::{
+    FORMAT_PIPELINE, MERGE_LOCK, build_named, format_pipelines, gone_at_build, merge_checked,
+    repo_of,
+};
+use merge_repairs::{EditAtPick, file_world};
+use models_and_titles::{
+    conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair,
+};
+use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
+use publish_first::PUBLISH_FIRST;
+use receipts::{
+    append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
+    failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
+    unpark_ruling, unparked_after_a_repair_that_changed_nothing,
+};
+use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
+use verify_and_close::{
+    ALL_SUB_STEPS, Hooked, ISSUE, Limited, after_merge, asked_to_close_with_an_open_pr, claim_lost,
+    died, one_finding, outlasted,
+};
+use world::*;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use yard::conductor::{
-    Conductor, ConductorError, Config, Event, Outcome, ParkReason, Report, Step, Wait,
-};
+use yard::conductor::{Conductor, ConductorError, Event, Outcome, ParkReason, Report, Step, Wait};
 use yard::config::{Glob, MergeMeasure};
 use yard::ports::PortError;
 use yard::ports::clock::Clock;
@@ -37,342 +146,6 @@ use yard::store::{
     TicketKind, TicketState, command_hash,
 };
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
-
-const REPO: &str = "example/widgets";
-const LEASE: Duration = Duration::from_secs(600);
-/// The default window: `ci_start_minutes` of 15.
-const CI_START: Duration = Duration::from_secs(15 * 60);
-
-/// A quote of a line that still shows each of `open`, as a Verifier that
-/// keeps them open gives (D-203-1).
-fn quoted(open: &[FindingId]) -> Vec<(FindingId, yard::ports::job_runner::Quote)> {
-    open.iter()
-        .map(|id| {
-            let quote = yard::ports::job_runner::Quote {
-                file: "src/lib.rs".to_string(),
-                line: format!("still broken {}", id.0),
-                why: "the fix's test does not reach it".to_string(),
-            };
-            (*id, quote)
-        })
-        .collect()
-}
-
-/// A fresh dir for one world's pass locks.
-fn passes_dir(name: &str) -> std::path::PathBuf {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = hermetic::temp_path(&format!("{name}-{n}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.passes);
-    }
-}
-
-struct World {
-    passes: std::path::PathBuf,
-    clock: Arc<FakeClock>,
-    store: Store,
-    github: FakeGitHub,
-    jobs: FakeJobRunner,
-    git: FakeGit,
-}
-
-impl World {
-    fn new() -> World {
-        World::routed(ParkRouting::default())
-    }
-
-    /// A world with `routing` as who takes parks and missing-part notes.
-    fn routed(routing: ParkRouting) -> World {
-        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        World {
-            passes: passes_dir("e2e"),
-            store: Store::in_memory(clock.clone())
-                .unwrap()
-                .with_routing(routing),
-            clock,
-            github: FakeGitHub::new(),
-            jobs: FakeJobRunner::new(),
-            git: FakeGit::new(),
-        }
-    }
-
-    fn conductor(&self, holder: &str) -> Conductor<'_> {
-        self.conductor_over(holder, &self.jobs)
-    }
-
-    /// A conductor whose jobs start through `jobs`.
-    fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
-        Conductor {
-            fresh: None,
-            store: &self.store,
-            github: &self.github,
-            jobs,
-            git: &self.git,
-            config: Config {
-                merge_check: None,
-                merge_method: Default::default(),
-                migrations: None,
-                generated: Vec::new(),
-                quota: Default::default(),
-                models: Default::default(),
-                holder: holder.to_string(),
-                host: "test-host".to_string(),
-                lease: LEASE,
-                passes: self.passes.clone(),
-                deep_paths: Vec::new(),
-                ci_start: CI_START,
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                receipt_days: 3,
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                rerun_failed_checks: true,
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pipelines: Default::default(),
-                pr_template: Default::default(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                flake: Default::default(),
-                file_flake_tickets: true,
-                ci_verdict: None,
-                close_issue: Default::default(),
-                limits: Default::default(),
-            },
-        }
-    }
-
-    fn run(&self, ticket: TicketId) -> Report {
-        self.conductor("lane-a").run(ticket).unwrap()
-    }
-
-    /// Run `ticket` with the conductor's config changed by `change`.
-    fn run_with(&self, ticket: TicketId, change: impl FnOnce(&mut Config)) -> Report {
-        let mut conductor = self.conductor("lane-a");
-        change(&mut conductor.config);
-        conductor.run(ticket).unwrap()
-    }
-
-    fn ticket(&self, kind: TicketKind, blocked_by: &[TicketId]) -> TicketId {
-        let new = NewTicket {
-            github_issue: None,
-            repo: REPO.to_string(),
-            title: "Add the widget".to_string(),
-            body: "It should hold three items.".to_string(),
-            kind,
-            internal: false,
-            blocked_by: blocked_by.to_vec(),
-            tier: Tier::Normal,
-        };
-        self.store.new_ticket(&new).unwrap().id
-    }
-
-    /// A task moved onto yard, carrying `moved`.
-    fn moved(&self, moved: Moved) -> TicketId {
-        let new = NewTicket {
-            github_issue: None,
-            repo: REPO.to_string(),
-            title: "Add the widget".to_string(),
-            body: "It should hold three items.".to_string(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        };
-        self.store.new_ticket_moved(&new, &moved).unwrap().id
-    }
-
-    /// The names in the ticket's record, oldest first.
-    /// The ticket's record, less its `placed`, which says where it runs, and
-    /// the queue sightings, which time a wait: neither says how far it got.
-    /// The first test checks `placed`.
-    fn record(&self, ticket: TicketId) -> Vec<String> {
-        let events = self.store.events(ticket).unwrap();
-        let names = events.into_iter().map(|event| event.name);
-        // The fake runner picks no model for most kinds, so each of their
-        // starts is a `job.started`; production appends one only for a check.
-        names
-            .filter(|name| {
-                name != "placed" && name != "job.started" && !name.starts_with("ci.queued_")
-            })
-            // A wip save follows every job; `wip_saves` reads them.
-            .filter(|name| !name.starts_with("wip."))
-            .collect()
-    }
-
-    fn job_kinds(&self) -> Vec<JobKind> {
-        self.jobs.started().iter().map(|spec| spec.kind).collect()
-    }
-}
-
-/// A clock that appends `unparked` on its `at`-th read, through a second
-/// connection to the same file. The read is the one a CI window check makes
-/// after it has read the record, so the unpark lands between the two.
-struct UnparkOnRead {
-    clock: Arc<FakeClock>,
-    reads: AtomicUsize,
-    at: usize,
-    armed: AtomicBool,
-    other: Mutex<Store>,
-    ticket: OnceLock<TicketId>,
-}
-
-impl Clock for UnparkOnRead {
-    fn now(&self) -> Timestamp {
-        let armed = self.armed.load(Ordering::SeqCst);
-        if armed && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
-            let ticket = *self.ticket.get().unwrap();
-            self.other
-                .lock()
-                .unwrap()
-                .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
-                .unwrap();
-        }
-        self.clock.now()
-    }
-}
-
-/// A world whose record is a file, so a second connection can write to it
-/// while the conductor is between its read and its write.
-fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
-    let dir = passes_dir("race");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("yard.db");
-    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let other = Store::open(&path, clock.clone()).unwrap();
-    let hook = Arc::new(UnparkOnRead {
-        clock: clock.clone(),
-        reads: AtomicUsize::new(0),
-        at,
-        armed: AtomicBool::new(false),
-        other: Mutex::new(other),
-        ticket: OnceLock::new(),
-    });
-    let store = Store::open(&path, hook.clone()).unwrap();
-    let world = World {
-        passes: dir,
-        clock,
-        store,
-        github: FakeGitHub::new(),
-        jobs: FakeJobRunner::new(),
-        git: FakeGit::new(),
-    };
-    (world, hook)
-}
-
-fn sha(text: &str) -> CommitSha {
-    CommitSha(text.to_string())
-}
-
-fn done() -> Report {
-    Report {
-        outcome: Outcome::Done,
-        alerts: Vec::new(),
-    }
-}
-
-#[path = "end_to_end/rewritten.rs"]
-mod rewritten;
-
-#[path = "end_to_end/ceilings_raise.rs"]
-mod ceilings_raise;
-
-#[path = "end_to_end/ci_wait.rs"]
-mod ci_wait;
-use ci_wait::{no_checks_at_the_pushed_head, open_pr, parked_at_check};
-
-#[path = "end_to_end/verify_and_close.rs"]
-mod verify_and_close;
-use verify_and_close::{
-    ALL_SUB_STEPS, Hooked, ISSUE, Limited, after_merge, asked_to_close_with_an_open_pr, claim_lost,
-    died, one_finding, outlasted,
-};
-
-#[path = "end_to_end/close_issue.rs"]
-mod close_issue;
-
-#[path = "end_to_end/close_and_reruns.rs"]
-mod close_and_reruns;
-use close_and_reruns::{ci_failed_after_main_moved, from_ci_merge, rerun_then};
-
-#[path = "end_to_end/cache_suspect.rs"]
-mod cache_suspect;
-#[path = "end_to_end/flake_policy.rs"]
-mod flake_policy;
-
-#[path = "end_to_end/check_failures.rs"]
-mod check_failures;
-use check_failures::{
-    CHECK, RECEIPT_DAYS, check_ended, checks_done, conflict_against, drive_receipts, local_failure,
-    rerun_check, sightings, timed_out, times, with_check_left_running,
-};
-
-#[path = "end_to_end/receipts.rs"]
-mod receipts;
-use receipts::{
-    append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
-    failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
-    unpark_ruling, unparked_after_a_repair_that_changed_nothing,
-};
-
-#[path = "end_to_end/models_and_titles.rs"]
-mod models_and_titles;
-use models_and_titles::{
-    conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair,
-};
-
-#[path = "end_to_end/merge_conflicts.rs"]
-mod merge_conflicts;
-use merge_conflicts::{conflicting_at_merge, restart_yardd};
-
-#[path = "end_to_end/job_retries.rs"]
-mod job_retries;
-use job_retries::{LoseClaimOnResult, checked, count, refused, retries, unpark};
-
-#[path = "end_to_end/adoption_and_notes.rs"]
-mod adoption_and_notes;
-use adoption_and_notes::{description_is, hand_pushed, posts_on};
-
-#[path = "end_to_end/merge_repairs.rs"]
-mod merge_repairs;
-use merge_repairs::{EditAtPick, file_world};
-
-#[path = "end_to_end/merge_follow_ups.rs"]
-mod merge_follow_ups;
-#[path = "end_to_end/merge_generated.rs"]
-mod merge_generated;
-
-#[path = "end_to_end/red_main.rs"]
-mod red_main;
-use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
-
-#[path = "end_to_end/ci_verdict.rs"]
-mod ci_verdict;
-
-#[path = "end_to_end/merge_lock.rs"]
-mod merge_lock;
-use merge_lock::{
-    FORMAT_PIPELINE, MERGE_LOCK, build_named, format_pipelines, gone_at_build, merge_checked,
-    repo_of,
-};
-
-#[path = "end_to_end/nodes_and_second_review.rs"]
-mod nodes_and_second_review;
-use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
 
 /// t-161, D-161-1: a push that edits a workflow parks for the holder of the
 /// `workflows` grant, and its unpark records the role's push.
@@ -426,7 +199,7 @@ mod workflow_edit {
     #[test]
     fn a_workflow_edit_parks_before_the_push_and_its_unpark_goes_on_at_the_pr() {
         let remote = Arc::new(Mutex::new(None));
-        let world = world(remote.clone());
+        let world = world(remote.clone()).publishing_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let edited = CI.replace("cargo test", "cargo test --all");
         world.git.set_workflow_files(&[file(&edited, None)]);
@@ -1017,8 +790,7 @@ mod workflow_edit {
         let topic = world.store.topic(first).unwrap();
         assert!(!topic.open);
         let closed = topic.replies.last().unwrap();
-        assert_eq!(closed.kind, PostKind::Closed);
-        assert_eq!(closed.sender, "yardd");
+        assert!(yard::store::resolves(closed), "{closed:?}");
         assert!(closed.body.contains("withdrawn"), "{}", closed.body);
     }
 
@@ -1120,6 +892,20 @@ mod workflow_edit {
             assert!(report.seen.contains(named), "{named}: {}", report.seen);
         }
         assert_eq!(world.git.save_attempts(), 0);
+        // D-816-1: yardd's clone keeps the close's commit, so the taker
+        // pushes it from there and never needs the lane's host.
+        assert!(
+            world
+                .git
+                .parked()
+                .contains(&("closed/t-1".to_string(), sha("saved-t-1")))
+        );
+        let push = format!(
+            "git -C 'clones/{REPO}' push origin \
+             'refs/yard/parked/closed/t-1:refs/yard/closed/t-1'"
+        );
+        assert!(report.seen.contains(&push), "{push}: {}", report.seen);
+        assert!(!report.seen.contains("yard park bundle"), "{}", report.seen);
         let events = world.store.events(ticket).unwrap();
         let park = events.last().unwrap();
         // The reason's taker, not the closer.
@@ -1168,6 +954,7 @@ mod workflow_edit {
             "{record:?}"
         );
         assert_eq!(record.last().unwrap(), "after_merge.done");
+        assert_eq!(world.git.parked(), []);
         assert_eq!(
             world.store.ticket(ticket).unwrap().state,
             TicketState::Closed
@@ -1257,6 +1044,136 @@ mod workflow_edit {
         }]);
         world.run(ticket);
         assert!(held(&world, ticket)["question"].is_i64());
+    }
+
+    /// D-816-1: a held push's head is kept in yardd's clone as
+    /// `refs/yard/parked/<branch>`; the park names that ref and the push a
+    /// role runs from yardd's host. The ref goes once the branch is pushed
+    /// with that head.
+    #[test]
+    fn a_held_push_keeps_its_head_in_yardds_clone_until_the_branch_has_it() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        let branch = format!("yard/{ticket}");
+        assert_eq!(world.git.parked(), [(branch.clone(), sha("c1"))]);
+        let parked = format!("refs/yard/parked/{branch}");
+        let push = format!("git -C 'clones/{REPO}' push origin '{parked}:refs/heads/{branch}'");
+        for named in [format!("{parked} at c1"), push] {
+            assert!(report.seen.contains(&named), "{named}: {}", report.seen);
+        }
+        assert_eq!(
+            world.record(ticket)[3..],
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked"
+            ]
+        );
+
+        // The role pushed it from yardd's clone: the next pass drops the ref.
+        *remote.lock().unwrap() = Some(sha("c1"));
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        world
+            .git
+            .set_workflow_files(&[file(&edited, Some(&edited))]);
+        assert_eq!(world.run(ticket), done());
+        assert_eq!(world.git.parked(), []);
+    }
+
+    /// An approved unpark records `push.done` itself, so no push step runs to
+    /// drop the head: the ref is gone by the pass after it, with the ticket
+    /// still waiting on CI and nowhere near a merge or a close.
+    #[test]
+    fn an_approved_unpark_drops_the_kept_head_before_the_ticket_merges() {
+        let remote = Arc::new(Mutex::new(None));
+        let world = world(remote.clone());
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        let Outcome::Park(_) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(world.git.parked().len(), 1);
+
+        *remote.lock().unwrap() = Some(sha("c1"));
+        world.store.unpark(ticket, "switchyard", || Ok(())).unwrap();
+        world
+            .git
+            .set_workflow_files(&[file(&edited, Some(&edited))]);
+        world.github.open_with(CheckState::Pending);
+        let report = world.run(ticket);
+        assert!(matches!(report.outcome, Outcome::Wait { .. }), "{report:?}");
+        assert!(world.record(ticket).contains(&"open_pr.done".to_string()));
+        assert_eq!(world.git.parked(), []);
+    }
+
+    /// D-816-1: a head that never reached yardd's clone is a
+    /// `parked_save.failed` event, and the park stands.
+    #[test]
+    fn a_head_that_does_not_reach_yardds_clone_is_recorded_and_the_park_stands() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        let edited = CI.replace("cargo test", "cargo test --all");
+        world.git.set_workflow_files(&[file(&edited, None)]);
+        world.git.fail_next_save_parked();
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("expected a park");
+        };
+        assert_eq!(report.reason, ParkReason::WorkflowEdit);
+        assert!(report.seen.contains("never arrived"), "{}", report.seen);
+        assert!(report.seen.contains("yard park bundle"), "{}", report.seen);
+        assert_eq!(
+            world.record(ticket)[3..],
+            [
+                "check.done",
+                "review.done",
+                "review.done",
+                "push.held",
+                "parked_save.failed",
+                "parked"
+            ]
+        );
+        let events = world.store.events(ticket).unwrap();
+        let failed = events
+            .iter()
+            .find(|row| row.name == "parked_save.failed")
+            .unwrap();
+        assert_eq!(failed.payload["commit"], "c1");
+        assert_eq!(failed.payload["branch"], format!("yard/{ticket}"));
+        assert!(world.store.parked(ticket).unwrap());
+        assert_eq!(world.git.parked(), []);
+    }
+
+    /// D-816-1: closing the ticket deletes the head yardd's clone kept.
+    #[test]
+    fn a_closed_ticket_drops_the_head_yardds_clone_kept() {
+        let world = world(Arc::new(Mutex::new(None)));
+        let ticket = parked_edit(&world, None);
+        assert_eq!(world.git.parked().len(), 1);
+        world
+            .store
+            .request_close(
+                ticket,
+                "close.requested",
+                &serde_json::json!({"reason": "not wanted.", "by": "coordinator"}),
+            )
+            .unwrap();
+        world.run(ticket);
+        assert_eq!(
+            world.store.ticket(ticket).unwrap().state,
+            TicketState::Closed
+        );
+        assert_eq!(world.git.parked(), []);
     }
 }
 

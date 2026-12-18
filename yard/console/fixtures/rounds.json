@@ -33,6 +33,7 @@
     }
   ],
   "description_notes": [],
+  "fix_ci_rounds": 0,
   "held": [
     {
       "host": "box",
@@ -63,14 +64,16 @@
       "median_secs": 1200,
       "p90_secs": 1200,
       "reason": "ci_failed",
-      "repeat_share": 0
+      "repeat_share": 0,
+      "total_secs": 1200
     },
     {
       "count": 1,
       "median_secs": 1800,
       "p90_secs": 1800,
       "reason": "questions",
-      "repeat_share": 0
+      "repeat_share": 0,
+      "total_secs": 1800
     }
   ],
   "per_ticket": [

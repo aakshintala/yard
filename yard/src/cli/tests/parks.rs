@@ -828,6 +828,7 @@ fn a_confirmed_cause_builds_with_its_reproduction_in_the_brief() {
         command: None,
         local: true,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };
@@ -1214,6 +1215,7 @@ fn a_flake_is_captured_seen_again_diagnosed_and_fixed() {
         command: None,
         local: true,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };
@@ -2321,6 +2323,88 @@ fn answer_works_after_the_park_moved() {
     assert_eq!(store.events(id).unwrap().last().unwrap().name, "unparked");
 }
 
+/// A block, unblock, edit, hold, mark or priority change between a
+/// questions park and its answer leaves the park answerable: `yard answer`
+/// records the answer and the unpark after each, run as the real command.
+#[test]
+fn answer_works_after_each_triage_operation() {
+    use crate::conductor::{ParkReport, Step};
+
+    let world = World::new("answer-triage");
+    world.new_ticket("a", &[]);
+    world.new_ticket("b", &[]);
+    let (store, id) = (&world.store, TicketId(1));
+    // `ticket mark` needs yardd, so the marks are written to the store.
+    type Operation<'a> = (&'a str, Box<dyn Fn() + 'a>);
+    let operations: Vec<Operation> = {
+        let cli = |args: &'static [&'static str]| -> (&'static str, Box<dyn Fn()>) {
+            let world = &world;
+            (
+                args[1],
+                Box::new(move || {
+                    world.yard(args).unwrap_or_else(|e| panic!("{args:?}: {e}"));
+                }),
+            )
+        };
+        vec![
+            cli(&["ticket", "block", "t-1", "--by", "t-2"]),
+            cli(&["ticket", "unblock", "t-1", "--by", "t-2"]),
+            cli(&[
+                "ticket", "edit", "t-1", "--at", "1", "--title", "a2", "--by", "surveyor",
+            ]),
+            cli(&["note", "t-1", "--text", "triage", "--by", "surveyor"]),
+            cli(&[
+                "ticket",
+                "hold",
+                "t-1",
+                "--merge-only",
+                "--why",
+                "w",
+                "--by",
+                "flywheel",
+            ]),
+            (
+                "mark",
+                Box::new(|| {
+                    store.set_host_mark(id, Some("box"), "flywheel").unwrap();
+                }),
+            ),
+            cli(&["ticket", "priority", "t-1", "low", "--by", "flywheel"]),
+            cli(&[
+                "ticket",
+                "fixes-main",
+                "t-1",
+                "--by",
+                "flywheel",
+                "--why",
+                "red",
+            ]),
+        ]
+    };
+    for (label, operation) in operations {
+        let park = Event::Parked(ParkReport {
+            step: Step::Questions,
+            reason: ParkReason::Questions,
+            seen: "questions no doc answers".to_string(),
+            logs: Vec::new(),
+        });
+        let (name, payload) = park.to_row().unwrap();
+        store.append_event(id, &name, &payload).unwrap();
+        operation();
+        world
+            .yard(&["answer", "t-1", "--by", "surveyor", "--text", "A fade."])
+            .unwrap_or_else(|e| panic!("answer after {label}: {e}"));
+        let events = store.events(id).unwrap();
+        let names: Vec<_> = events
+            .iter()
+            .rev()
+            .take(2)
+            .map(|e| e.name.as_str())
+            .collect();
+        assert_eq!(names, ["unparked", "questions.answered"], "{label}");
+    }
+}
+
 /// Identities 18 end to end: a build refused a push parks `denied`; an
 /// override under a ratified decision sends the next build the command
 /// to run once; refused again, the park says so and only `--ran` is
@@ -2436,17 +2520,17 @@ fn a_note_to_the_lane_is_in_the_next_author_brief_once() {
         }
         world.yard_as(caller, &args)
     };
-    let refused = to_lane("lane:t-1", "note", Some("t-1"))
+    let refused = to_lane("lane:t-1", "post", Some("t-1"))
         .unwrap_err()
         .to_string();
     assert!(refused.contains("never a lane"), "{refused}");
     let refused = to_lane("surveyor", "alert", Some("t-1"))
         .unwrap_err()
         .to_string();
-    assert!(refused.contains("--kind note"), "{refused}");
-    let refused = to_lane("surveyor", "note", None).unwrap_err().to_string();
+    assert!(refused.contains("--kind post"), "{refused}");
+    let refused = to_lane("surveyor", "post", None).unwrap_err().to_string();
     assert!(refused.contains("--ticket"), "{refused}");
-    let note = to_lane("surveyor", "note", Some("t-1")).unwrap().value["id"]
+    let note = to_lane("surveyor", "post", Some("t-1")).unwrap().value["id"]
         .as_i64()
         .unwrap();
 

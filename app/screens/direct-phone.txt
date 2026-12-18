@@ -1,0 +1,45 @@
+channel "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Coordinator" 68 8 306 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread" 68 29 306 12 bg=#e0e0e0 ink=#808080
+channel-list "" 0 49 390 662 bg=#e0e0e0 ink=#202020
+- "2 Dec" 180 397 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 450 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 54 421 74 20 bg=#e0e0e0 ink=#202020
+- "12:21" 136 425 26 12 bg=#e0e0e0 ink=#808080
+- "About two hours. The ticket is ready and ninth in line." 54 445 320 45 bg=#e0e0e0 ink=#202020
+- "Reply" 23 523 29 12 bg=#e0e0e0 ink=#202020
+mark-owner "" 16 506 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 514 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 506 24 20 bg=#e0e0e0 ink=#202020
+- "12:22" 86 510 28 12 bg=#e0e0e0 ink=#808080
+- "Thanks. Tell me when it starts." 54 530 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 23 595 29 12 bg=#e0e0e0 ink=#e0e0e0
+mark-owner "" 16 569 28 28 bg=#e0e0e0 ink=#202020
+- "Y" 26 577 8 12 bg=#e0e0e0 ink=#202020
+- "You" 54 569 24 20 bg=#e0e0e0 ink=#202020
+- "12:24" 86 573 28 12 bg=#e0e0e0 ink=#808080
+- "Why is the prompt shown twice?" 54 593 320 20 bg=#e0e0e0 ink=#202020
+- "2 replies" 66 619 45 12 bg=#e0e0e0 ink=#202020
+- "Last reply 12:50" 139 619 83 12 bg=#e0e0e0 ink=#808080
+- "Reply" 23 666 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 54 649 74 20 bg=#e0e0e0 ink=#202020
+- "12:26" 136 653 28 12 bg=#e0e0e0 ink=#808080
+- "It started." 54 673 320 22 bg=#e0e0e0 ink=#202020
+new-replies "" 71 61 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 83 63 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 226 63 81 20 bg=#e0e0e0 ink=#202020
+phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020
+attach-plus "" 16 719 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
+- "+" 31 730 15 22 bg=#e0e0e0 ink=#202020
+compose-text "" 64 724 310 34 bg=#e0e0e0 ink=#808080
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

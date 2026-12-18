@@ -28,8 +28,11 @@ mod export;
 mod finding_cause;
 mod model_move;
 mod parks;
+mod recipients;
 mod red_main_verify;
 mod spec_gap_ruling;
+mod split_answer;
+mod subscriptions;
 mod tickets;
 
 /// A quote of a line that still shows each of `open`, as a Verifier
@@ -61,9 +64,14 @@ struct World {
 
 impl World {
     fn new(name: &str) -> World {
+        World::on(name, &testing::text("yard.db"))
+    }
+
+    /// A world whose config file is `text`.
+    fn on(name: &str, text: &str) -> World {
         let dir = temp_dir(name);
         let path = dir.join("yard.toml");
-        std::fs::write(&path, testing::text("yard.db")).unwrap();
+        std::fs::write(&path, text).unwrap();
         let config = Config::load(&path).unwrap();
         let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
         World {
@@ -161,7 +169,7 @@ impl World {
     /// follows shares its millisecond.
     fn activation_now(&self) -> i64 {
         let note = self.value(&[
-            "post", "--from", "owner", "--to", "flywheel", "--kind", "note", "--text", "look",
+            "post", "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", "look",
         ]);
         let subject = crate::store::Subject::parse(&format!("post:{}", note["id"])).unwrap();
         let store = Store::open(&self.config.database, self.clock.clone())
@@ -396,6 +404,7 @@ fn parked_on_no_ci_job(name: &str) -> World {
         command: None,
         local: false,
         ci_job: None,
+        host: None,
         written: false,
         test_patch: None,
     };
@@ -515,6 +524,31 @@ fn parked_on_failed(name: &str, kind: JobKind) -> World {
     world
 }
 
+/// A ticket whose PR is open, parked on its failed fix: the review before
+/// the first push has passed, and red CI sent the fix.
+fn parked_after_the_pr_opens(name: &str) -> World {
+    use crate::ports::github::CheckState;
+
+    let mut world = World::new(name);
+    // Red CI starts a fix_ci job, whose brief the world's own directory lacks.
+    world.config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
+    world.new_ticket("Work", &[]);
+    world.github.open_with(CheckState::Failed);
+    let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+    // GitHub refuses the rerun, and the fix for the red CI fails: the
+    // ticket parks.
+    world
+        .github
+        .answer_next_rerun(crate::ports::github::Rerun::Refused("no".to_string()));
+    world
+        .jobs
+        .script(JobKind::Fix, JobState::Failed, JobOutput::None);
+    let park = world.yard(&args).unwrap();
+    assert_eq!(park.code, EXIT_PARK, "{}", park.text);
+    assert_eq!(park.value["report"]["reason"], "job_failed");
+    world
+}
+
 const NOTE: &str = "Keep that commit and go on.";
 
 /// `world` with a repo's own `pr.md` that puts back `{decisions}`: the
@@ -580,7 +614,7 @@ fn pass(world: &World, jobs: &dyn JobRunner) -> Result<Output, CliError> {
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 prompt=$(head -n 1)
 case "$prompt" in
-*yard-questions*) text='```yard-questions\n{\"questions\": []}\n```\nSTATUS: DONE' ;;
+*yard-questions*) text='```yard-questions\n{\"questions\": [], \"estimate\": 100}\n```\nSTATUS: DONE' ;;
 *) echo built > widget.txt; text='Built.\n\nSTATUS: DONE' ;;
 esac
 printf '%s\n' "{\"type\":\"result\",\"is_error\":false,\"session_id\":\"s-$$\",\"result\":\"$text\"}"
@@ -695,7 +729,8 @@ fn run_wires_the_live_adapters_from_the_config() {
             1,
         )
         .replacen("\"briefs\"", &format!("{:?}", briefs), 1)
-        .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1);
+        .replacen("\"cargo test\"", "\"test -f widget.txt\"", 1)
+        + LIVE_PIPELINE;
     let path = dir.join("yard.toml");
     std::fs::write(&path, text).unwrap();
     let cli = |args: &[&str]| {
@@ -779,6 +814,47 @@ fn run_wires_the_live_adapters_from_the_config() {
 
 use crate::testing::yard_binary;
 
+/// The live-adapters run reaches the PR without yardd's review job, which a
+/// direct run cannot read: the owner's `unreviewed` setting lets this
+/// pipeline publish and wait on CI with no review node.
+const LIVE_PIPELINE: &str = r#"
+[pipeline.default]
+unreviewed = true
+
+[pipeline.default.questions]
+type = "job"
+brief = "questions"
+session = "fresh"
+done = "build"
+
+[pipeline.default.build]
+type = "job"
+brief = "build"
+done = "check"
+
+[pipeline.default.check]
+type = "check"
+pass = "publish"
+fail = "repair"
+
+[pipeline.default.repair]
+type = "job"
+brief = "repair"
+limit = { park = 2, reason = "job_failed" }
+done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "merge"
+
+[pipeline.default.merge]
+type = "merge"
+"#;
+
 /// The inverse of [`escape`], for the test: what a reader of the line does.
 fn unescape(line: &str) -> String {
     let mut body = String::new();
@@ -803,7 +879,7 @@ fn board_post(sender: &str, addressee: &str, body: &str) -> NewPost {
     NewPost {
         sender: sender.to_string(),
         addressee: Some(addressee.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: body.to_string(),
@@ -858,7 +934,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
             "--to",
             "flywheel",
             "--kind",
-            "note",
+            "post",
             "--text",
             "a new thread",
         ])
@@ -869,7 +945,7 @@ fn unshown_thread(world: &mut World, file: Option<&Path>) -> (i64, String, Strin
         "--from",
         "owner",
         "--kind",
-        "reply",
+        "post",
         "--reply-to",
         &root,
         "--text",
@@ -976,12 +1052,11 @@ fn owner_replies_to_yardds_question(store: &Store, ticket: TicketId) -> (Post, P
             &NewPost {
                 sender: "owner".to_string(),
                 addressee: None,
-                kind: PostKind::Reply,
+                kind: PostKind::Post,
                 ticket: None,
                 reply_to: Some(question.id),
                 body: "This doesn't tell me what the change is!".to_string(),
             },
-            &[],
             &[],
         )
         .unwrap();
@@ -1036,10 +1111,8 @@ fn decide_on_ticket(world: &World, id: i64, role: &str, text: &str) {
                 "decision",
                 "--ticket",
                 "t-1",
-                "--headline",
-                "Rule on the ticket",
                 "--text",
-                text,
+                &format!("Rule on the ticket\n{text}"),
             ],
         )
         .unwrap();
@@ -1070,10 +1143,8 @@ fn decide_in_repo(
         repo,
         "--doc",
         "d.md",
-        "--headline",
-        "Rule for the repo",
         "--text",
-        text,
+        &format!("Rule for the repo\n{text}"),
     ];
     let output = match id {
         Some(id) => world.yard_in(id, role, &args),

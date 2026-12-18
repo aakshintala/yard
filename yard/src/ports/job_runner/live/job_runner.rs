@@ -41,6 +41,27 @@ impl JobRunner for LiveJobRunner {
         self.resumable_id(&job.0).is_ok()
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        read(&self.dir(&job.0).join("exit"))
+            .ok()
+            .flatten()
+            .is_some_and(|exit| exit.trim() == supervise::LOST)
+    }
+
+    fn supervisor_gone(&self, key: &str) -> bool {
+        let dir = self.dir(key);
+        let Ok(Some(lock)) = read(&dir.join("lock")) else {
+            return false;
+        };
+        let lock = lock.trim();
+        !lock.is_empty()
+            && lock != STOPPED
+            && read(&dir.join("exit"))
+                .ok()
+                .is_some_and(|exit| exit.is_none())
+            && !super::process::alive(lock)
+    }
+
     fn same_harness(&self, job: &JobHandle, model: &str) -> bool {
         let Some(was) = ordered_harness(&self.dir(&job.0)) else {
             return true;

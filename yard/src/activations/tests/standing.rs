@@ -32,14 +32,12 @@ fn note(
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: Some(ROLE.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket,
         reply_to: None,
         body: "a note".to_string(),
     };
-    h.store
-        .new_post_placed(&new, tags, &[], work, None)
-        .unwrap()
+    h.store.new_post_placed(&new, tags, work, None).unwrap()
 }
 
 #[test]
@@ -48,7 +46,6 @@ fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes
     assert!(h.rows().is_empty(), "opening it starts no activation");
     let topic = h.store.topic(root).unwrap();
     assert!(topic.open);
-    assert_eq!(topic.owes, None);
     // Opening again opens nothing; opening a second by hand is refused.
     assert!(
         h.store
@@ -61,12 +58,14 @@ fn the_standing_topic_starts_nothing_and_a_second_is_refused_and_it_never_closes
         refused.contains("standing topic with the owner already"),
         "{refused}"
     );
-    for by in ["owner", ROLE, "yardd"] {
-        let refused = h.store.close_topic(root, by, None).unwrap_err().to_string();
-        assert!(refused.contains("never closed"), "{by}: {refused}");
+    for by in ["owner", ROLE] {
+        let refused = h
+            .store
+            .resolve_topic(root, by, None)
+            .unwrap_err()
+            .to_string();
+        assert!(refused.contains("a thread never closes"), "{by}: {refused}");
     }
-    h.clock.advance(Duration::from_secs(40 * 24 * 3600));
-    assert!(h.store.idle_close(30).unwrap().is_empty());
     assert!(h.store.topic(root).unwrap().open);
 }
 
@@ -81,7 +80,7 @@ fn two_owner_notes_an_hour_apart_are_two_activations_of_one_dm_session() {
             first_note.topic,
             first_note.addressee.as_str()
         ),
-        (PostKind::Reply, Some(root), ROLE)
+        (PostKind::Post, Some(root), "all")
     );
     h.jobs.hold(true);
     let [first] = h.tick().try_into().unwrap();
@@ -90,7 +89,7 @@ fn two_owner_notes_an_hour_apart_are_two_activations_of_one_dm_session() {
         h.row(first).uncapped,
         "the owner's note is uncapped as before"
     );
-    h.post(ROLE, "", PostKind::Reply, Some(root));
+    h.post(ROLE, "", PostKind::Post, Some(root));
     h.jobs.hold(false);
     h.tick();
     assert_eq!(h.row(first).end_reason, Some(EndReason::Waiting));
@@ -115,7 +114,7 @@ fn a_note_with_a_ticket_goes_to_the_tickets_session_not_the_standing_topic() {
     let (h, root) = standing();
     let t1 = ticket(&h.store, "one", &[]).id;
     let post = note(&h, Some(t1), &[], None);
-    assert_eq!((post.kind, post.topic), (PostKind::Note, None));
+    assert_eq!((post.kind, post.topic), (PostKind::Post, None));
     let [row] = h.rows().try_into().unwrap();
     assert_eq!(row.subject, format!("post:{}", post.id));
     h.jobs.hold(true);
@@ -142,7 +141,7 @@ fn a_note_with_a_piece_of_work_starts_its_own_topic() {
         })
         .unwrap();
     let post = note(&h, None, &[], Some("docs"));
-    assert_eq!((post.kind, post.topic), (PostKind::Note, None));
+    assert_eq!((post.kind, post.topic), (PostKind::Post, None));
     assert_ne!(post.id, root);
     assert_eq!(h.store.topic(root).unwrap().replies.len(), 0);
 }
@@ -151,7 +150,7 @@ fn a_note_with_a_piece_of_work_starts_its_own_topic() {
 fn a_note_to_one_role_with_another_tagged_starts_its_own_topic() {
     let (h, root) = standing();
     let post = note(&h, None, &[OTHER.to_string()], None);
-    assert_eq!((post.kind, post.topic), (PostKind::Note, None));
+    assert_eq!((post.kind, post.topic), (PostKind::Post, None));
     for role in [ROLE, OTHER] {
         let standing = h.store.standing_topic(role).unwrap().unwrap();
         assert_eq!(h.store.topic(standing).unwrap().replies.len(), 0, "{role}");
@@ -163,7 +162,7 @@ fn a_note_to_one_role_with_another_tagged_starts_its_own_topic() {
 fn a_triage_note_keeps_out_of_the_standing_topic() {
     let (h, _) = standing();
     let post = h.store.outside_standing(|| note(&h, None, &[], None));
-    assert_eq!((post.kind, post.topic), (PostKind::Note, None));
+    assert_eq!((post.kind, post.topic), (PostKind::Post, None));
 }
 
 #[test]
@@ -182,7 +181,7 @@ fn restore_of_the_dm_session_ends_asking_for_open_matters_to_be_split_into_topic
         "{restored}"
     );
     // Another topic's session does not get the line.
-    h.post(ROLE, "", PostKind::Reply, Some(root));
+    h.post(ROLE, "", PostKind::Post, Some(root));
     h.jobs.hold(false);
     h.tick();
     h.jobs.hold(true);
@@ -209,14 +208,14 @@ fn a_note_to_a_removed_role_is_refused_though_its_standing_topic_stays() {
     let new = NewPost {
         sender: "owner".to_string(),
         addressee: Some(ROLE.to_string()),
-        kind: PostKind::Note,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: None,
         body: "a note".to_string(),
     };
     let refused = h
         .store
-        .new_post_placed(&new, &[], &[], None, None)
+        .new_post_placed(&new, &[], None, None)
         .unwrap_err()
         .to_string();
     assert!(refused.contains("was removed as a role"), "{refused}");
@@ -232,19 +231,18 @@ fn an_owner_note_after_a_third_member_joined_still_owes_the_role() {
     let tag = NewPost {
         sender: ROLE.to_string(),
         addressee: None,
-        kind: PostKind::Reply,
+        kind: PostKind::Post,
         ticket: None,
         reply_to: Some(root),
         body: "bring in surveyor".to_string(),
     };
     h.store
-        .new_post_placed(&tag, &[OTHER.to_string()], &[], None, None)
+        .new_post_placed(&tag, &[OTHER.to_string()], None, None)
         .unwrap();
-    assert_eq!(h.store.members(root).unwrap().len(), 3);
+    assert_eq!(h.store.subscribers(root).unwrap().len(), 3);
     let later = note(&h, None, &[], None);
     assert_eq!((later.topic, later.addressee.as_str()), (Some(root), "all"));
-    let owes = h.store.topic(root).unwrap().owes.unwrap_or_default();
-    assert!(owes.split(',').any(|name| name == ROLE), "owes: {owes}");
+    assert!(h.store.topic(root).unwrap().unread_by(ROLE));
 }
 
 #[test]
@@ -262,15 +260,18 @@ fn the_standing_topic_opens_with_a_post_from_yardd() {
 fn the_standing_topic_is_between_the_owner_and_the_role_though_yardd_opened_it() {
     let (h, root) = standing();
     let topic = h.store.topic(root).unwrap();
-    let mut members = topic.members.clone();
+    let mut members = topic.subscribers.clone();
     members.sort();
     assert_eq!(members, vec![ROLE.to_string(), "owner".to_string()]);
-    // The role's reply goes to the owner, not to `yardd`, and the owner's
-    // to the role, not to `yardd`'s reader.
-    let reply = h.post(ROLE, "", PostKind::Reply, Some(root));
-    assert_eq!(h.store.post(reply).unwrap().addressee, "owner");
+    // Every reply goes to the thread's subscribers; the owner's line tags
+    // the role, not a `yardd` reader: the topic is the owner's and the role's.
+    let reply = h.post(ROLE, "", PostKind::Post, Some(root));
+    assert_eq!(h.store.post(reply).unwrap().addressee, "all");
     let note = note(&h, None, &[], None);
-    assert_eq!((note.topic, note.addressee.as_str()), (Some(root), ROLE));
-    let answer = h.post("owner", "", PostKind::Reply, Some(reply));
-    assert_eq!(h.store.post(answer).unwrap().addressee, ROLE);
+    assert_eq!(
+        (note.topic, note.addressee.as_str(), &note.tags[..]),
+        (Some(root), "all", &[ROLE.to_string()][..])
+    );
+    let answer = h.post("owner", "", PostKind::Post, Some(reply));
+    assert_eq!(h.store.post(answer).unwrap().tags, [ROLE]);
 }

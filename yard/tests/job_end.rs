@@ -13,7 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use serde_json::json;
-use yard::conductor::{Conductor, Config, Event, Outcome, ParkReason, Report, Step, Wait};
+use yard::conductor::{Conductor, Event, Outcome, ParkReason, Report, Step, Wait};
 use yard::ports::PortError;
 use yard::ports::clock::fake::FakeClock;
 use yard::ports::git::fake::FakeGit;
@@ -101,7 +101,7 @@ impl World {
 
     /// The next question pass finds no question.
     fn no_questions(&self, ticket: TicketId) {
-        let form = json!({"questions": []}).to_string();
+        let form = json!({"questions": [], "estimate": 100}).to_string();
         self.ends_with(JobKind::Questions, ticket, "done", form);
     }
 
@@ -127,49 +127,25 @@ impl World {
     fn try_run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Result<Report, String> {
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
+            others: None,
             store: &self.store,
             github: &self.github,
             jobs,
             git: &self.git,
-            config: Config {
-                merge_check: None,
-                merge_method: Default::default(),
-                migrations: None,
-                generated: Vec::new(),
-                quota: Default::default(),
-                models: Default::default(),
-                holder: "lane-a".to_string(),
-                host: "test-host".to_string(),
-                lease: Duration::from_secs(600),
-                passes: self.dir.join("passes"),
-                deep_paths: Vec::new(),
-                ci_start: Duration::from_secs(900),
-                required_checks: Vec::new(),
-                main_checks: Vec::new(),
-                waits: Default::default(),
-                environment_hints: Vec::new(),
-                docs: Default::default(),
-                merge: Default::default(),
-                receipt_days: 0,
-                pipelines: Default::default(),
-                merge_lock_lease: std::time::Duration::from_secs(60),
-                rerun_failed_checks: true,
-                pull_requests: Default::default(),
-                check_timeout: std::time::Duration::from_secs(1800),
-                pr_template: Default::default(),
-                briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("briefs")
-                    .into(),
-                title_max: 80,
-                dispatch_stop_after: 5,
-                failed_test_pattern: None,
-                second_review: None,
-                flake: Default::default(),
-                file_flake_tickets: true,
-                ci_verdict: None,
-                close_issue: Default::default(),
-                limits: Default::default(),
-            },
+            holder: "lane-a".to_string(),
+            host: "test-host".to_string(),
+            passes: self.dir.join("passes"),
+            repo: REPO.to_string(),
+            config: std::sync::Arc::new({
+                let mut config = yard::conductor::settings::testing::config_leased(
+                    REPO,
+                    Duration::from_secs(600),
+                );
+                let repo = config.repos.get_mut(REPO).expect("the helper names REPO");
+                repo.receipt_days = 0;
+                config
+            }),
         };
         conductor.run(ticket).map_err(|halt| format!("{halt:?}"))
     }
@@ -1286,6 +1262,7 @@ fn a_diagnosis_ends_through_the_tool_and_the_build_reads_its_handoff() {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         })
@@ -2114,7 +2091,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
     std::fs::write(&claude, FAKE_CLAUDE).unwrap();
     std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
     let line = |value: serde_json::Value| format!("{value}\n");
-    let text = "```yard-questions\n{\"questions\": []}\n```\n\nSTATUS: DONE";
+    let text = "```yard-questions\n{\"questions\": [], \"estimate\": 100}\n```\n\nSTATUS: DONE";
     std::fs::write(
         bin.join("questions.jsonl"),
         line(
@@ -2177,6 +2154,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
             .into(),
         models,
         check: "true".to_string(),
+        check_split: None,
         check_tests: None,
         format: None,
         base_branch: "main".to_string(),
@@ -2187,6 +2165,7 @@ fn a_build_that_records_done_and_is_killed_by_the_real_idle_watchdog_is_not_fail
         check_timeout: Duration::from_secs(60),
         base_timeout: Duration::from_secs(60),
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         cache_max_gb: None,

@@ -95,7 +95,7 @@ fn held_at_merge(world: &mut World, ticket: TicketId) {
     pr_green(world, ticket);
     world.clock.advance(WAIT);
     world.tick();
-    assert_eq!(world.last_event(ticket), "review.done");
+    assert_eq!(world.last_event(ticket), "wait_ci.done");
 }
 
 /// A marked ticket starts, passes its checks and merges through the hold.
@@ -146,7 +146,7 @@ fn a_red_release_run_holds_unmarked_merges_and_lets_each_marked_fix_through() {
     // A fix's merge does not end the hold.
     world.clock.advance(WAIT);
     world.tick();
-    assert_eq!(world.last_event(a), "review.done");
+    assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(release_holders(&world), Some(vec![a]));
 }
 
@@ -168,8 +168,8 @@ fn a_later_counting_run_that_passes_ends_the_hold_and_the_held_ticket_merges() {
     let alerts = to_flywheel(&world, yard::store::PostKind::Alert);
     assert_eq!(alerts.len(), 1, "{alerts:?}");
     assert_eq!(
-        alerts[0].headline.as_deref(),
-        Some("The nightly release is red on example/widgets, so merges are held")
+        alerts[0].headline(),
+        "The nightly release is red on example/widgets, so merges are held"
     );
     assert!(
         alerts[0]
@@ -206,7 +206,7 @@ fn a_later_counting_run_that_passes_ends_the_hold_and_the_held_ticket_merges() {
         .posts_since(Timestamp(0))
         .unwrap()
         .into_iter()
-        .filter(|post| post.kind == yard::store::PostKind::Closed && post.sender == "yardd")
+        .filter(yard::store::resolves)
         .map(|post| post.body)
         .collect();
     assert!(
@@ -244,7 +244,7 @@ fn a_green_run_that_skipped_the_named_jobs_does_not_end_the_hold() {
     );
     world.clock.advance(RELEASE_READ);
     world.tick();
-    assert_eq!(world.last_event(a), "review.done");
+    assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(release_holders(&world), Some(vec![a]));
 
     // A rerun of the first that passes, with its work done, ends it.
@@ -288,8 +288,16 @@ fn a_green_run_that_skipped_the_named_jobs_does_not_end_the_hold() {
 }
 
 #[test]
-fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_as_on_any_day() {
+fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_fix_as_on_any_day() {
     let mut world = release_world("release-fix-round", "");
+    // The fix round's brief is read from the world's own briefs directory.
+    let briefs = world.dir.join("briefs");
+    std::fs::create_dir_all(&briefs).unwrap();
+    std::fs::copy(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs/fix-ci.md"),
+        briefs.join("fix-ci.md"),
+    )
+    .unwrap();
     release_run(
         &world,
         1,
@@ -325,8 +333,8 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_a
         std::slice::from_ref(&head)
     );
     assert_ne!(waits_with(&world, a).0, "main_red");
-    // The rerun fails too: it parks `ci_failed` for flywheel, as on a green
-    // day, and never waits on the release run or on main.
+    // The rerun fails too: a fix_ci round starts, as on a green day, and
+    // it never waits on the release run or on main.
     let failed = FakeGitHub::snapshot_at(&head, CheckState::Failed, 2);
     world
         .lanes
@@ -338,11 +346,31 @@ fn a_head_that_fails_its_own_checks_during_the_hold_goes_to_its_rerun_and_park_a
     world.clock.advance(WAIT);
     world.tick();
     let events = world.store.events(a).unwrap();
-    let park = events
+    let failed = events
         .iter()
-        .rfind(|event| event.name == "parked")
-        .expect("no park");
-    assert_eq!(park.payload["reason"], "ci_failed");
+        .rfind(|event| event.name == "wait_ci.failed")
+        .expect("no CI failure");
+    assert_eq!(failed.payload["checks"], serde_json::json!(["ci"]));
+    world.clock.advance(WAIT);
+    world.tick();
+    let events = world.store.events(a).unwrap();
+    let failed = events
+        .iter()
+        .rposition(|event| event.name == "wait_ci.failed")
+        .expect("no CI failure");
+    assert_eq!(events[failed].payload["checks"], serde_json::json!(["ci"]));
+    // The fix round starts: a job follows the failure, and nothing waits.
+    world.clock.advance(WAIT);
+    world.tick();
+    let events = world.store.events(a).unwrap();
+    assert!(
+        events[failed..]
+            .iter()
+            .any(|event| event.name == "job.started"),
+        "no fix_ci job started: {:?}",
+        events[failed..].iter().map(|e| &e.name).collect::<Vec<_>>()
+    );
+    assert!(!events.iter().any(|event| event.name == "parked"));
     assert_eq!(release_holders(&world), Some(vec![]));
     assert_eq!(main_holders(&world), None);
 }
@@ -367,7 +395,7 @@ fn with_main_red_and_the_release_run_red_an_unmarked_ticket_merges_once_both_cle
     world.lanes.green.store(true, Ordering::SeqCst);
     world.clock.advance(WAIT);
     world.tick();
-    assert_eq!(world.last_event(a), "review.done");
+    assert_eq!(world.last_event(a), "wait_ci.done");
     assert_eq!(
         waits_with(&world, a),
         ("merge".to_string(), Some("release_red".to_string()))
@@ -456,7 +484,7 @@ fn before_the_first_read_no_unmarked_ticket_merges_and_a_failed_read_keeps_the_l
     );
     world.clock.advance(RELEASE_READ);
     world.tick();
-    assert_eq!(world.last_event(b), "review.done");
+    assert_eq!(world.last_event(b), "wait_ci.done");
     assert_eq!(release_holders(&world), Some(vec![b]));
 }
 

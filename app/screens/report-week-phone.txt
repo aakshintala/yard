@@ -1,0 +1,93 @@
+report "" 0 0 390 778 bg=#e0e0e0 ink=#202020
+back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
+- "The week" 79 14 295 21 bg=#e0e0e0 ink=#202020
+report-body "" 0 48 390 730 bg=#e0e0e0 ink=#202020
+range-week "" 16 56 87 24 bg=#e0e0e0 ink=#202020 label="This week"
+- "This week" 28 58 63 20 bg=#e0e0e0 ink=#202020
+range-30d "" 109 56 74 24 bg=#e0e0e0 ink=#202020 label="30 days"
+- "30 days" 121 58 50 20 bg=#e0e0e0 ink=#202020
+range-90d "" 189 56 74 24 bg=#e0e0e0 ink=#202020 label="90 days"
+- "90 days" 201 58 50 20 bg=#e0e0e0 ink=#202020
+week-sentences "" 0 80 390 182 bg=#e0e0e0 ink=#202020
+- "211 merged and 403 filed this week; the open list grew by 192." 16 92 358 40 bg=#e0e0e0 ink=#202020
+- "From filed to merged took 6 h 30 min at the median, and 2 days for one in ten." 16 138 358 40 bg=#e0e0e0 ink=#202020
+- "496 parks, 2.4 a merge; most from builder questions and failed jobs." 16 184 358 40 bg=#e0e0e0 ink=#202020
+- "$1254.61 spent; 3 jobs have no cost recorded." 16 230 358 20 bg=#e0e0e0 ink=#202020
+chart-flow "" 0 262 390 204 bg=#e0e0e0 ink=#202020
+- "Merged and filed" 0 262 390 32 bg=#e0e0e0 ink=#808080
+- "Merged" 31 300 40 12 bg=#e0e0e0 ink=#606060
+- "Filed" 98 300 25 12 bg=#e0e0e0 ink=#606060
+chart-flow-box "This week: 211 merged, 403 filed" 0 318 390 12 bg=#e0e0e0 ink=#202020
+- "2" 16 431 24 12 bg=#e0e0e0 ink=#606060
+- "7" 41 431 24 12 bg=#e0e0e0 ink=#606060
+- "18" 68 386 24 12 bg=#e0e0e0 ink=#606060
+- "65" 92 386 24 12 bg=#e0e0e0 ink=#606060
+- "63" 119 340 24 12 bg=#e0e0e0 ink=#606060
+- "126" 144 340 24 12 bg=#e0e0e0 ink=#606060
+- "27" 171 415 24 12 bg=#e0e0e0 ink=#606060
+- "27" 196 415 24 12 bg=#e0e0e0 ink=#606060
+- "37" 222 388 24 12 bg=#e0e0e0 ink=#606060
+- "63" 247 388 24 12 bg=#e0e0e0 ink=#606060
+- "32" 274 379 24 12 bg=#e0e0e0 ink=#606060
+- "75" 299 379 24 12 bg=#e0e0e0 ink=#606060
+- "32" 325 406 24 12 bg=#e0e0e0 ink=#606060
+- "40" 350 406 24 12 bg=#e0e0e0 ink=#606060
+- "Thu" 16 454 49 12 bg=#e0e0e0 ink=#808080
+- "Fri" 68 454 49 12 bg=#e0e0e0 ink=#808080
+- "Sat" 119 454 49 12 bg=#e0e0e0 ink=#808080
+- "Sun" 171 454 49 12 bg=#e0e0e0 ink=#808080
+- "Mon" 222 454 49 12 bg=#e0e0e0 ink=#808080
+- "Tue" 274 454 49 12 bg=#e0e0e0 ink=#808080
+- "Wed" 325 454 49 12 bg=#e0e0e0 ink=#808080
+chart-parks "" 0 466 390 240 bg=#e0e0e0 ink=#202020
+- "Parks, by cause" 0 466 390 32 bg=#e0e0e0 ink=#808080
+- "Builder questions" 31 504 90 12 bg=#e0e0e0 ink=#606060
+- "Failed jobs" 148 504 56 12 bg=#e0e0e0 ink=#606060
+- "Conflicts with main" 231 504 99 12 bg=#e0e0e0 ink=#606060
+- "Stuck findings" 31 528 74 12 bg=#e0e0e0 ink=#606060
+- "Other" 132 528 29 12 bg=#e0e0e0 ink=#606060
+chart-parks-box "This week: 496 parks: builder questions 159, failed jobs 124, conflicts with main 89, stuck findings 87, other 37" 0 546 390 24 bg=#e0e0e0 ink=#202020
+- "5" 16 673 49 12 bg=#e0e0e0 ink=#606060
+- "44" 68 652 49 12 bg=#e0e0e0 ink=#606060
+- "173" 119 580 49 12 bg=#e0e0e0 ink=#606060
+- "50" 171 648 49 12 bg=#e0e0e0 ink=#606060
+- "100" 222 621 49 12 bg=#e0e0e0 ink=#606060
+- "70" 274 637 49 12 bg=#e0e0e0 ink=#606060
+- "54" 325 646 49 12 bg=#e0e0e0 ink=#606060
+- "Thu" 16 694 49 12 bg=#e0e0e0 ink=#808080
+- "Fri" 68 694 49 12 bg=#e0e0e0 ink=#808080
+- "Sat" 119 694 49 12 bg=#e0e0e0 ink=#808080
+- "Sun" 171 694 49 12 bg=#e0e0e0 ink=#808080
+- "Mon" 222 694 49 12 bg=#e0e0e0 ink=#808080
+- "Tue" 274 694 49 12 bg=#e0e0e0 ink=#808080
+- "Wed" 325 694 49 12 bg=#e0e0e0 ink=#808080
+chart-spend "" 0 706 390 186 under the bar
+- "Spend" 0 706 390 32 bg=#e0e0e0 ink=#808080
+chart-spend-box "This week: $1254.61 spent" 0 744 390 12 bg=#e0e0e0 ink=#202020
+- "$0" 16 862 49 12 empty
+- "$26" 68 853 49 12 empty
+- "$227" 119 784 49 12 under the bar
+- "$267" 171 770 49 12 under the bar
+- "$278" 222 766 49 12 bg=#e0e0e0 ink=#606060
+- "$274" 274 767 49 12 under the bar
+- "$182" 325 799 49 12 under the bar
+- "Thu" 16 880 49 12 empty
+- "Fri" 68 880 49 12 empty
+- "Sat" 119 880 49 12 empty
+- "Sun" 171 880 49 12 empty
+- "Mon" 222 880 49 12 empty
+- "Tue" 274 880 49 12 empty
+- "Wed" 325 880 49 12 empty
+- "Review findings, by cause" 0 892 390 32 empty
+week-findings "Implementation 141, test gap 12, disputed 6, spec gap 2" 0 924 390 20 empty
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
+bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
+- "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
+- "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
+bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
+- "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060
+bar-search "" 285 786 90 44 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 311 813 37 12 bg=#e0e0e0 ink=#606060

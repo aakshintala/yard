@@ -1,7 +1,6 @@
 setting "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "console.file_kinds" 79 14 295 21 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "console.file_kinds" 68 14 306 21 bg=#e0e0e0 ink=#202020
 - "png" 16 56 20 16 bg=#e0e0e0 ink=#808080
 - "jpeg" 16 76 23 16 bg=#e0e0e0 ink=#808080
 - "webp" 16 96 29 16 bg=#e0e0e0 ink=#808080

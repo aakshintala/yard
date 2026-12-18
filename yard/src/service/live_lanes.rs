@@ -48,26 +48,7 @@ impl Lanes for LiveLanes {
         // `yard set` meanwhile is the next job's: each launch reads them
         // again, and a job already running keeps what it started with
         // (`docs/design/settings.md`).
-        let file = self.config.get();
-        let store = self.pass_store(&file, shared)?;
-        let repo = store.ticket(ticket)?.repo;
-        let config = &crate::settings::in_force(&file, &store)?;
-        let host = &shared.host_of(ticket, config);
-        let live = self.pass_ports(config, &repo, host)?;
-        let github = live.github;
-        let git = self.pass_git(&store, config, host, ticket, live.git)?;
-        self.pass_on(
-            &store,
-            &file,
-            config,
-            ticket,
-            shared,
-            &repo,
-            host,
-            &github,
-            &*git,
-            &|jobs| Box::new(jobs),
-        )
+        self.pass_through(ticket, shared, None, &|jobs| Box::new(jobs))
     }
 
     fn stop_jobs(
@@ -136,6 +117,16 @@ impl Lanes for LiveLanes {
         Ok(live.github.workflow_runs(repo, workflow, branch)?)
     }
 
+    fn hand_verdicts(
+        &self,
+        store: &crate::store::Store,
+        settings: &crate::conductor::settings::Settings<'_>,
+        repo: &str,
+    ) -> Result<Vec<crate::conductor::HandVerdict>, ConductorError> {
+        let live = live_ports(&self.config.get(), &self.yard, Some(repo), &self.tokens)?;
+        crate::conductor::hand_verdicts(store, &live.github, settings, repo)
+    }
+
     fn run_jobs(
         &self,
         repo: &str,
@@ -162,6 +153,7 @@ impl Lanes for LiveLanes {
                 host: host.to_string(),
                 main: live.git.main.clone(),
                 lane_token: crate::ports::job_runner::remote::no_lane_token(),
+                home: live.git.clone(),
             }),
             false => Box::new(live.git),
         };
@@ -404,8 +396,14 @@ impl Lanes for LiveLanes {
             }
             None => false,
         };
-        let gone = launched_here && jobs.find(key)?.is_none();
-        jobs.stop(key)?;
+        let gone = launched_here && (jobs.find(key)?.is_none() || jobs.supervisor_gone(key));
+        if let Err(error) = jobs.stop(key) {
+            // Confirmed gone before the stop: a dir that went under it is no
+            // reason to fail (t-888).
+            if !gone {
+                return Err(error.into());
+            }
+        }
         Ok(match gone {
             true => crate::cli::JobStop::Gone(format!("{host} has no such job")),
             false => crate::cli::JobStop::Stopped,
@@ -493,6 +491,7 @@ impl LiveLanes {
                 host: host.to_string(),
                 main: live.main.clone(),
                 lane_token: self.lane_token(),
+                home: live,
             }),
             false => Box::new(live),
         })
@@ -573,6 +572,37 @@ impl LiveLanes {
         Ok(store)
     }
 
+    /// A pass as yardd starts it: the config in force (the file with the
+    /// set values over it) is resolved once, then the ports are made and the
+    /// pass run on it. `ports` stands in for the live GitHub and git, so a
+    /// test runs this very path over fakes; `None` makes the live ones.
+    pub(crate) fn pass_through(
+        &self,
+        ticket: TicketId,
+        shared: &Shared,
+        ports: Option<(&dyn GitHub, &dyn Git)>,
+        local: &dyn Fn(LiveJobRunner) -> Box<dyn JobRunner>,
+    ) -> Result<Report, ConductorError> {
+        let file = self.config.get();
+        let store = self.pass_store(&file, shared)?;
+        let repo = store.ticket(ticket)?.repo;
+        let config = &*crate::conductor::settings::in_force(&file, &store)?;
+        let host = &shared.host_of(ticket, config);
+        match ports {
+            Some((github, git)) => self.pass_on(
+                &store, &file, config, ticket, shared, &repo, host, github, git, local,
+            ),
+            None => {
+                let live = self.pass_ports(config, &repo, host)?;
+                let github = live.github;
+                let git = self.pass_git(&store, config, host, ticket, live.git)?;
+                self.pass_on(
+                    &store, &file, config, ticket, shared, &repo, host, &github, &*git, local,
+                )
+            }
+        }
+    }
+
     /// The pass over `ticket` once its store, git and GitHub are made:
     /// each job and check starts on a runner built again from the config
     /// then in force. `local` wraps the runner a local start uses, so a
@@ -636,7 +666,35 @@ impl LiveLanes {
             jobs,
             git,
         };
-        run_pass_on(ports, config, Some(&self.config), shared, host, ticket)
+        // A host check runs on its own host, through that host's worker,
+        // and only while the worker answers (repos.md section 2).
+        let other = |other: &str| -> Result<pass::OnHost, PortError> {
+            let now = self.config.get();
+            if !dispatcher::connected(&now, shared, other) {
+                return Err(PortError::HostDown {
+                    host: other.to_string(),
+                });
+            }
+            let live = self
+                .pass_ports(&now, repo, other)
+                .map_err(|error| match error {
+                    ConductorError::Port(port) => port,
+                    error => PortError::Failed {
+                        port: "yardd",
+                        message: error.to_string(),
+                    },
+                })?;
+            Ok((self.git(other, live.git)?, self.jobs(other, live.jobs)?))
+        };
+        run_pass_reaching(
+            ports,
+            config,
+            Some(&self.config),
+            shared,
+            host,
+            ticket,
+            Some(&other),
+        )
     }
 
     /// The ports a pass of a `repo` ticket on `host` runs with, under
@@ -686,8 +744,9 @@ impl LiveLanes {
             true => Box::new(RemoteGit {
                 workers: self.workers.clone(),
                 host: host.to_string(),
-                main: live.main,
+                main: live.main.clone(),
                 lane_token: self.lane_token(),
+                home: live,
             }),
             false => Box::new(live),
         })

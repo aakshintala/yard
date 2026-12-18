@@ -6,6 +6,9 @@ mod ci_verdict;
 mod generated;
 mod models_and_roles;
 mod sections;
+mod split_check;
+mod subjects;
+mod unnamed;
 
 /// `[roles] standup_chair` and `standup_wait_minutes` sit beside the
 /// roles' tables; a chair that is not a configured role fails the load
@@ -223,7 +226,7 @@ fn a_repo_s_pipeline_loads_from_config_and_a_refused_one_fails_the_load() {
     let refused = picked.replace("findings = \"fix\"", "findings = \"merge\"");
     let error = Config::parse(&refused, dir).unwrap_err().to_string();
     assert!(
-        error.contains("only a review's `approved` leads to a merge"),
+        error.contains("only a review's `approved` or a wait_ci's `pass` leads to a merge"),
         "{error}"
     );
 }
@@ -244,7 +247,7 @@ fail = "repair"
 
 [pipeline.lint.check]
 type = "check"
-pass = "publish"
+pass = "review"
 fail = "repair"
 
 [pipeline.lint.repair]
@@ -253,19 +256,19 @@ brief = "repair"
 limit = { park = 2, reason = "job_failed" }
 done = "lint"
 
+[pipeline.lint.review]
+type = "review"
+kind = "code"
+approved = "publish"
+findings = "fix"
+
 [pipeline.lint.publish]
 type = "publish"
 done = "wait_ci"
 
 [pipeline.lint.wait_ci]
 type = "wait_ci"
-pass = "review"
-
-[pipeline.lint.review]
-type = "review"
-kind = "code"
-approved = "merge"
-findings = "fix"
+pass = "merge"
 
 [pipeline.lint.fix]
 type = "job"
@@ -543,6 +546,38 @@ fn flake_keys_load_and_default_to_pass_on_rerun_and_filing() {
 
     let unknown = set("flake = \"retry\"\n");
     assert!(Config::parse(&unknown, Path::new("")).is_err());
+}
+
+/// `host_for_label` loads a label's host kind (worker.md section 6),
+/// defaults to none, and refuses a kind that is not `mac` or `linux`.
+#[test]
+fn host_for_label_loads_and_refuses_an_unknown_kind() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert!(config.repos["example/widgets"].host_for_label.is_empty());
+
+    let set = |kind: &str| {
+        let with = text.replacen(
+            "main_checks = [\"ci\"]\n",
+            &format!("main_checks = [\"ci\"]\nhost_for_label = {{ \"area:app\" = \"{kind}\" }}\n"),
+            1,
+        );
+        assert_ne!(with, text);
+        with
+    };
+    let config = Config::parse(&set("mac"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Mac));
+    let config = Config::parse(&set("linux"), Path::new("")).unwrap();
+    let rules = &config.repos["example/widgets"].host_for_label;
+    assert_eq!(rules.get("area:app"), Some(&HostKind::Linux));
+
+    for refused in ["windows", "macos", "Mac"] {
+        assert!(
+            Config::parse(&set(refused), Path::new("")).is_err(),
+            "{refused}"
+        );
+    }
 }
 
 /// `rerun_failed_checks` loads, default `true` (repos.md section 2).
@@ -931,6 +966,19 @@ fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
 }
 
 #[test]
+fn split_lines_defaults_to_800_and_is_at_least_1() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].split_lines, 800);
+    let set = text.replacen("# split_lines = 800", "split_lines = 500", 1);
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].split_lines, 500);
+    let zero = text.replacen("# split_lines = 800", "split_lines = 0", 1);
+    let error = Config::parse(&zero, Path::new("")).unwrap_err();
+    assert!(error.to_string().contains("split_lines"), "{error}");
+}
+
+#[test]
 fn the_merge_measure_is_read_per_repo_with_its_defaults() {
     let text = testing::text("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
@@ -1082,6 +1130,19 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
     let config = Config::parse(&list, Path::new("")).unwrap();
     let patterns = config.repos["example/widgets"].failed_test_pattern.clone();
     assert_eq!(patterns.map(|p| p.list().len()), Some(2));
+    // `passed_test_pattern` is read as `failed_test_pattern` is (t-864).
+    for bad in [
+        "passed_test_pattern = '('",
+        "passed_test_pattern = 'PASS .*'",
+        "passed_test_pattern = []",
+    ] {
+        let error = Config::parse(&with(bad), Path::new("")).unwrap_err();
+        assert!(error.to_string().contains("passed_test_pattern"), "{error}");
+    }
+    let set = with("passed_test_pattern = ['PASS \\[.*\\] \\S+ (.+)', '^ok (.+)$']");
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    let patterns = config.repos["example/widgets"].passed_test_pattern.clone();
+    assert_eq!(patterns.map(|p| p.list().len()), Some(2));
     for bad in [
         "running_test_pattern = '('",
         "running_test_pattern = 'running .*'",
@@ -1114,17 +1175,21 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
+        host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
         generated: Vec::new(),
         base_branch: "main".to_string(),
         check: "true".to_string(),
+        check_build: None,
+        check_test: None,
         check_tests: None,
         format: None,
         check_timeout_secs: None,
         base_timeout_secs: None,
         check_env: None,
         failed_test_pattern: None,
+        passed_test_pattern: None,
         running_test_pattern: None,
         test_report: None,
         deep_paths: vec!["yard/src/store/".to_string(), "yard/src/ports".to_string()],
@@ -1134,6 +1199,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+        split_lines: DEFAULT_SPLIT_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
         labels: Vec::new(),
@@ -1160,14 +1226,21 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         build_mem_gb: 0,
         build_free_gb: 0,
         receipt_days: 3,
+        overlap_wait_minutes: 240,
         pipeline: None,
         ticket_template: None,
         pr_template: None,
+        pr_title: None,
+        commit_message: None,
         briefs: None,
         job_build_dir: JobBuildDir::Slot,
         cache_max_gb: None,
         park_clean: None,
         park_clean_after: Default::default(),
+        fix_cancel_after_secs: 60,
+        fix_cancel_max_fraction: crate::config::Fraction(0.5),
+        host_for_label: Default::default(),
+        mac_checks: Vec::new(),
     };
     let touches = |paths: &[&str]| {
         let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();

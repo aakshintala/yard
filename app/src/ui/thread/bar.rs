@@ -1,19 +1,21 @@
 //! The thread's bar: Back, "Thread" and the place, with no title (console-api.md, The thread's
 //! bar; D-734-1).
+//!
+//! The place opens what the thread is in.
 
-use rune::{El, el, row, text};
-use rune_kit::{Button, ButtonVariant, Kit};
+use rune::{El, col, el, row, text};
+use rune_kit::{Kit};
 
 use super::Thread;
 use crate::client::thread as client;
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
 use crate::ui::channel::{self, Place};
-use crate::ui::{State, home};
+use crate::ui::{State, compose, home};
 
 /// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
 /// that opens it (console-api.md, The thread's bar, The place).
-fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
+pub(super) fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
     if let Some(slug) = &thread.work {
         let name = t
             .nav
@@ -34,29 +36,36 @@ fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
 
 /// The reply box's placeholder: "Message <place>" on iPhone (app.md, The box on iPhone), and
 /// "Reply" on the Mac or before the thread is read.
+/// None while the box holds a file or a list or quote mark (`compose::placeholder`).
 pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
-    match &t.read {
+    let words = match &t.read {
         super::Read::Ready(thread) if phone => format!("Message {}", place(t, thread).0),
         _ => "Reply".to_owned(),
-    }
+    };
+    compose::placeholder(&t.draft, !t.files.is_empty(), words)
 }
 
-/// The header: Back, "Thread" and the place, which opens it. No title (D-734-1).
-pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &Kit) -> El {
+/// The header: Back, "Thread" and the place, which opens it, the rail's glyph from 900 points
+/// (`wide`) and the thread's ⋯. No title (D-734-1).
+pub(super) fn bar(
+    t: &Thread,
+    thread: Option<&client::Thread>,
+    back: bool,
+    wide: bool,
+    k: &Kit,
+) -> El {
     let mut bar = row()
         .key("thread-bar")
         .w_full()
         .min_h(48.0)
         .px(16.0)
         .gap(8.0)
-        .center_y();
+        .center_y()
+        // At a large text size the rail's control takes a line of its own, not the side.
+        .flex_wrap();
     if back {
         bar = bar.child(
-            Button::new("Back")
-                .variant(ButtonVariant::Ghost)
-                .on_press(crate::ui::back)
-                .build(k)
-                .key("back"),
+            crate::ui::icons::back(k),
         );
     }
     bar = bar.child(
@@ -67,7 +76,7 @@ pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &K
     );
     if let Some(thread) = thread {
         let (shown, to) = place(t, thread);
-        bar = bar.child(
+        bar = bar.child(el().grow(1.0).min_w(0.0).child(
             text(shown.clone())
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
@@ -83,9 +92,20 @@ pub(super) fn bar(t: &Thread, thread: Option<&client::Thread>, back: bool, k: &K
                     }
                     channel::open(st, to.clone());
                 }),
-        );
+        ));
     }
-    bar.child(el().grow(1.0))
+    // The place takes the room left, so the controls stay at the end at every text size.
+    if thread.is_none() {
+        bar = bar.child(el().grow(1.0));
+    }
+    let bar = bar
+        .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
+        .child(super::menu::trigger(t.id, t.title.clone(), k));
+    // The summary, while "Summarise" has it shown, goes under the bar.
+    match thread.and_then(|th| super::menu::summary_block(t.id, th, k)) {
+        Some(summary) => col().w_full().child(bar).child(summary),
+        None => bar,
+    }
 }
 
 #[cfg(test)]

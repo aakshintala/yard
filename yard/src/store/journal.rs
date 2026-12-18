@@ -4,6 +4,13 @@
 //! nobody, is not a post and writes no event. A later line of the same role
 //! closes one with `--closes`; a closed line leaves every brief and stays
 //! readable (D-205-1).
+//!
+//! Holds: Journal lines (`J-<n>`): add from an activation, stamped with role,
+//! activation, session, ticket or topic and time; close by a later line; read
+//! by the line's own role, the owner or admin.
+//!
+//! Edit it for: What a journal line holds and who reads it
+//! (`docs/design/roles.md`, section 10).
 
 use rusqlite::{OptionalExtension, Row, params};
 use serde::Serialize;
@@ -276,7 +283,7 @@ pub(crate) mod tests {
             .new_post(&crate::store::NewPost {
                 sender: "owner".to_string(),
                 addressee: Some("flywheel".to_string()),
-                kind: crate::store::PostKind::Note,
+                kind: crate::store::PostKind::Post,
                 ticket: None,
                 reply_to: None,
                 body: "x".to_string(),

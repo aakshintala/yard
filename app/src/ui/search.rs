@@ -731,11 +731,9 @@ fn chips(s: &Search, k: &Kit) -> El {
         );
         if set.is_some() {
             one = one.child(
-                Button::new("×")
-                    .variant(ButtonVariant::Ghost)
+                super::icons::glyph(&super::icons::CLOSE, format!("Clear {}", chip.title()))
                     .on_press(move |st: &mut State| choose(st, chip, None))
                     .build(k)
-                    .label(format!("Clear {}", chip.title()))
                     .key(format!("chip-{}-clear", chip.name())),
             );
         }
@@ -931,7 +929,9 @@ pub(super) fn picker(st: &State, k: &Kit, width: f32, layer: &mut Vec<El>) {
                 .label(label.clone())
                 .on_press(move |st: &mut State| choose(st, chip, value.clone()))
                 .child(text(label).font(k.ty.ui).color(k.c.text_base).grow(1.0))
-                .children(checked.then(|| text("✓").font(k.ty.ui).color(k.c.text_base))),
+                .children(checked.then(|| {
+                    super::icons::mark(&super::icons::CHECK, super::icons::GLYPH, k.c.text_base)
+                })),
         );
     }
     Dialog::new(format!("picker-{name}"), chip.title())
@@ -1337,7 +1337,7 @@ mod tests {
         typed(&mut rt, "box");
         rt.frame(QUIET);
         until(&mut rt, settled);
-        assert_eq!(searches(&fake), ["q=box&kind=ticket"]);
+        assert_eq!(searches(&fake), ["q=box&kind=ticket&in=general"]);
     }
 
     #[test]
@@ -1552,8 +1552,16 @@ mod tests {
 
     /// Two pages for "box": 20 threads from 100, then 3 from 200.
     fn two_pages(fake: &Fake) {
-        fake.serve("/api/search?q=box", page(100, 20, Some("c1")));
-        fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
+        two_pages_in(fake, "");
+    }
+
+    /// Two pages for "box" searched with `scope` (`&in=<place>`, or none for everywhere).
+    fn two_pages_in(fake: &Fake, scope: &str) {
+        fake.serve(&format!("/api/search?q=box{scope}"), page(100, 20, Some("c1")));
+        fake.serve(
+            &format!("/api/search?q=box{scope}&before=c1"),
+            page(200, 3, None),
+        );
     }
 
     fn result_count(st: &State) -> usize {
@@ -1584,7 +1592,8 @@ mod tests {
     #[test]
     fn the_next_page_is_read_on_focusing_the_last_row_with_the_keyboard() {
         let fake = Arc::new(Fake::console());
-        two_pages(&fake);
+        // The Mac opens on General, so Search starts in it.
+        two_pages_in(&fake, "&in=general");
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
@@ -1606,7 +1615,10 @@ mod tests {
         }
         assert_eq!(focused(&rt).as_deref(), Some("result-119"));
         until(&mut rt, |st| result_count(st) == 23);
-        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+        assert_eq!(
+            searches(&fake),
+            ["q=box&in=general", "q=box&in=general&before=c1"]
+        );
     }
 
     #[test]
@@ -1685,7 +1697,8 @@ mod tests {
     #[test]
     fn on_the_mac_down_to_the_last_row_reads_the_next_page() {
         let fake = Arc::new(Fake::console());
-        two_pages(&fake);
+        // The Mac opens on General, so Search starts in it.
+        two_pages_in(&fake, "&in=general");
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
@@ -1696,7 +1709,10 @@ mod tests {
         assert_eq!(searches(&fake).len(), 1, "not yet at the last row");
         press(&mut rt, Key::Down);
         until(&mut rt, |st| result_count(st) == 23);
-        assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
+        assert_eq!(
+            searches(&fake),
+            ["q=box&in=general", "q=box&in=general&before=c1"]
+        );
     }
 
     #[test]
@@ -1830,14 +1846,16 @@ mod tests {
     }
 
     #[test]
-    fn the_mac_search_capsule_sits_under_yard_and_its_status() {
+    fn the_mac_search_capsule_sits_under_yard_and_its_health_dot() {
         let fake = Arc::new(Fake::console());
         let rt = home(&fake, WIDE);
-        let [_, title_y, _, _] = crate::ui_tests::rect(&rt, "home-title");
-        let [_, status_y, _, status_h] = crate::ui_tests::rect(&rt, "home-status");
+        let [title_x, title_y, title_w, title_h] = crate::ui_tests::rect(&rt, "home-title");
+        let [dot_x, dot_y, _, dot_h] = crate::ui_tests::rect(&rt, "home-health");
         let [_, capsule_y, _, capsule_h] = crate::ui_tests::rect(&rt, "side-search");
-        assert!(title_y < status_y && status_y + status_h <= capsule_y);
-        assert!(capsule_y - (status_y + status_h) < 16.0, "right under them");
+        assert!(title_x + title_w <= dot_x, "the dot is after \"Yard\"");
+        let foot = (title_y + title_h).max(dot_y + dot_h);
+        assert!(foot <= capsule_y);
+        assert!(capsule_y - foot < 16.0, "right under them");
         assert!(capsule_h <= 36.0, "a capsule, not a row");
         let [_, needs_y, _, _] = crate::ui_tests::rect(&rt, "needs-you");
         assert!(capsule_y < needs_y);
@@ -1901,6 +1919,7 @@ mod tests {
         rt.click("pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
+        crate::ui::icons::assert_glyph(&rt, "chip-kind-clear", "Clear Kind");
         rt.click("chip-kind-clear");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));

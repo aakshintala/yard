@@ -12,6 +12,9 @@ use serde::{Deserialize, Serialize};
 use super::PortError;
 use crate::types::{CommitSha, TicketId};
 
+/// A file of a directory read from git: its name and its text.
+pub type DirFile = (String, String);
+
 /// A ticket's checkout and the branch it is on.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Worktree {
@@ -147,6 +150,16 @@ pub struct Remerged {
     pub removed: u32,
 }
 
+/// One file the ticket's branch changes against main, with its line counts
+/// (pipeline.md, "Splitting a big ticket"): a renamed file under its new
+/// path, counting only the lines it changed; a binary file counts none.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileLines {
+    pub path: String,
+    pub added: u32,
+    pub deleted: u32,
+}
+
 /// A change one side of a merge made that the merge commit undid.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Undone {
@@ -256,6 +269,12 @@ pub fn wip_ref(branch: &str) -> String {
     format!("refs/yard/wip/{branch}")
 }
 
+/// The ref a `workflow_edit` park's head is kept under in yardd's own clone
+/// of the repo, never on the remote (parks.md section 3b, D-816-1).
+pub fn parked_ref(branch: &str) -> String {
+    format!("refs/yard/parked/{branch}")
+}
+
 /// The ref a closed ticket's work is kept under on the remote.
 pub fn closed_ref(ticket: TicketId) -> String {
     format!("refs/yard/closed/{ticket}")
@@ -283,6 +302,13 @@ pub const WIP_SUBJECT: &str = "yard: uncommitted work at the end of a job";
 /// a saved commit from an ordinary one that happens to carry it: a commit is
 /// a save only with this line too, and exactly one parent.
 pub const WIP_TRAILER: &str = "Yard-Wip: saved";
+
+/// The ceilings file of the file-size ratchet, from the repo root.
+pub const CEILINGS_FILE: &str = "yard/scripts/file-size-ceilings.txt";
+
+/// The script that lowers ceilings above their files' sizes after a merge
+/// of main (t-896), from the repo root.
+pub const CLAMP_SCRIPT: &str = "yard/scripts/file-size-clamp.sh";
 
 /// The message of the commit yard adds on top of a repair job's commits
 /// when it renumbers the branch's migrations over them (t-802): a subject,
@@ -312,6 +338,20 @@ pub trait Git {
         branch: &str,
     ) -> Result<Option<Worktree>, PortError>;
 
+    /// A scratch checkout of `commit`, detached, apart from the ticket's own
+    /// worktree and branch: the commit is fetched from the remote and checked
+    /// out under a path of its own, made clean when it exists. Nothing of the
+    /// ticket's worktree, branch or wip ref is read or changed, so work an
+    /// earlier job left on this host stays as it was. `None` when the
+    /// remote does not hold `commit`. [`Git::remove_worktree`] removes it
+    /// with the ticket's worktree.
+    fn scratch_checkout(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError>;
+
     /// Whether `recorded`, the worktree the ticket's record names, can be
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the
@@ -321,6 +361,11 @@ pub trait Git {
     /// branch this host kept from an earlier stay is reset to it, so the
     /// work given up does not come back. Never starts from main. A worktree
     /// a call before made is found again.
+    ///
+    /// A worktree it makes is clean: when the start is saved uncommitted
+    /// work, it checks out the save's parent and keeps the save aside for
+    /// [`Git::restore_saved`], so a step of yardd's (a merge of main at
+    /// `wait_ci`) never runs git over it (parks.md section 3, t-747).
     fn locate(
         &self,
         repo: &str,
@@ -329,6 +374,24 @@ pub trait Git {
         branch: Option<&str>,
         start: &Start,
     ) -> Result<Located, PortError>;
+
+    /// Lay the saved uncommitted work a [`Git::locate`] kept aside over the
+    /// worktree as uncommitted changes, at the start of a job. Its change
+    /// against its parent is merged onto the head as it is now, which a
+    /// merge of main may have moved; a file both changed keeps git's
+    /// conflict markers. Returns the save laid, `None` when none was kept.
+    fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError>;
+
+    /// The save of uncommitted work the ticket's [`wip_ref`] holds when it
+    /// is not in the history of `head`, the head being merged or closed:
+    /// work no later step used. `None` when the ref is gone, holds an
+    /// ordinary commit, or `head` holds it. Found by repo and ticket.
+    fn unused_save(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        head: Option<&CommitSha>,
+    ) -> Result<Option<CommitSha>, PortError>;
 
     /// Whether the worktree has any change to commit: a changed, new or
     /// deleted file.
@@ -413,6 +476,19 @@ pub trait Git {
         head: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError>;
 
+    /// When `merge`, a merge commit, is the head or below it, the worktree
+    /// is clean, the merge changed [`CEILINGS_FILE`] from its first parent
+    /// and the tree has [`CLAMP_SCRIPT`]: run the script with the merge's
+    /// second parent, main, and record the entries it lowered (t-896): the
+    /// merge amended when it is the head, a commit on top of the job's
+    /// commits otherwise. The new head, or `None`, with nothing changed,
+    /// when it lowered nothing, failed, or changed any other file.
+    fn clamp_ceilings(
+        &self,
+        worktree: &Worktree,
+        merge: &CommitSha,
+    ) -> Result<Option<CommitSha>, PortError>;
+
     /// Drop a merge left in progress, if any: the worktree is back at its head.
     fn abort_merge(&self, worktree: &Worktree) -> Result<(), PortError>;
 
@@ -426,6 +502,12 @@ pub trait Git {
     /// Put the branch and the worktree's tracked files at `to`, dropping any
     /// merge in progress and any uncommitted change to a tracked file.
     fn reset(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
+
+    /// As [`Git::reset`] (`git reset --keep`), but fails, changing nothing,
+    /// when a tracked file has an uncommitted change that moving to `to`
+    /// would overwrite: git refuses in the same step that moves, so an edit
+    /// made after a read of [`Git::changed`] is never lost.
+    fn reset_keep(&self, worktree: &Worktree, to: &CommitSha) -> Result<(), PortError>;
 
     /// The paths [`Git::discard_strays`] would discard, and nothing else
     /// done: read first, so the record of them is written before they are
@@ -519,6 +601,12 @@ pub trait Git {
     /// --shortstat` gives it: files changed, lines added and removed.
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError>;
 
+    /// Each file the ticket's branch changes against where it left main,
+    /// with the lines added and deleted in it: `git diff --numstat` with
+    /// git's rename detection at its default threshold, so a moved file
+    /// counts only the lines the move changed.
+    fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError>;
+
     /// What the branch holds, committed or not, for a job sent to finish an
     /// earlier one's work: `git status --short`, then the diff from where
     /// the branch left main to the files as they stand, then the text of each
@@ -534,10 +622,24 @@ pub trait Git {
     /// request's diff holds, whichever commits made them.
     fn changed_paths(&self, worktree: &Worktree) -> Result<Vec<String>, PortError>;
 
+    /// The paths the worktree changes against its head, as `git status`
+    /// names them (untracked files too, ignored ones not), whose file differs
+    /// from the one at `commit`: changed, or there on one side only. What a
+    /// regenerate after a merge of main wrote that is not main's copy, a
+    /// drawing the branch's code changed (repos.md section 2, `generated`).
+    /// A commit the worktree cannot read is an error. No fetch.
+    fn differ_from(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+    ) -> Result<Vec<String>, PortError>;
+
     /// The paths each commit a push of `source` would send changes: those
     /// of `source` that `origin/<main>` (as last fetched) lacks, each
-    /// against every parent, so an edit a later commit reverts is seen. An
-    /// error when `source` is not a commit the worktree can read.
+    /// against every parent, so an edit a later commit reverts is seen. A
+    /// full sha the worktree lacks is fetched from origin first: it may be
+    /// another ticket's push. An error when `source` is still not a commit
+    /// the worktree can read.
     fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError>;
 
     /// The text of each file under `.github/workflows/` at the worktree's
@@ -581,6 +683,23 @@ pub trait Git {
         path: &str,
         quotes: &[String],
     ) -> Result<bool, PortError>;
+
+    /// Each regular file directly in directory `dir` at main as it is now
+    /// (`origin/<main>`, fetched first under the clone lock; nothing is
+    /// merged), as its name and its text, in name order. A directory main
+    /// lacks gives none. An unreadable base is an error. The conductor reads
+    /// the quarantine directory here (t-978).
+    fn main_dir(&self, worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError>;
+
+    /// Each regular file directly in directory `dir` at `commit`, as
+    /// `main_dir` gives them; a directory the commit lacks gives none. A
+    /// commit the worktree cannot read is an error. No fetch.
+    fn dir_at(
+        &self,
+        worktree: &Worktree,
+        commit: &CommitSha,
+        dir: &str,
+    ) -> Result<Vec<DirFile>, PortError>;
 
     /// Whether `path` is a file on the repo's base branch: fetches the base
     /// into the repo's clone first, then reads `origin/<main>`. A file only
@@ -709,7 +828,9 @@ pub trait Git {
     /// branch, on the remote branch `branch`, from the repo's clone and with
     /// no worktree (move.md section 8). Never forces: a branch that holds
     /// `saved` already is left alone and gives false, and one that has moved
-    /// past it on another path fails. True when it pushed.
+    /// past it on another path fails. A branch whose head is beside `saved`
+    /// (the same first parent) gets a merge of the two, as a worktree's push
+    /// does (parks.md, "A head beside the remote head"). True when it pushed.
     fn push_saved(
         &self,
         _repo: &str,
@@ -721,6 +842,37 @@ pub trait Git {
             port: "git",
             message: "this git adapter cannot push a saved head".to_string(),
         })
+    }
+
+    /// Keep `commit`, the head of a push held `workflow_edit`, in yardd's
+    /// own clone of `repo` as [`parked_ref`] of `branch`, so a role pushes
+    /// it from yardd's host and never needs the lane's (parks.md section 3b,
+    /// D-816-1). A lane host's worker sends it as a bundle over its
+    /// connection; nothing is pushed anywhere. Returns the path of yardd's
+    /// clone, where the ref is.
+    fn save_parked(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        _commit: &CommitSha,
+        _branch: &str,
+    ) -> Result<PathBuf, PortError> {
+        Err(PortError::Failed {
+            port: "git",
+            message: format!("this git adapter cannot keep {ticket}'s parked head"),
+        })
+    }
+
+    /// Delete [`parked_ref`] of `branch` from yardd's own clone of `repo`;
+    /// with `commit`, only while the ref holds it. A ref or clone already
+    /// gone is deleted with success.
+    fn delete_parked(
+        &self,
+        _repo: &str,
+        _branch: &str,
+        _commit: Option<&CommitSha>,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 
     /// `yard park bundle` (parks.md section 3b): the commit `outgoing` names

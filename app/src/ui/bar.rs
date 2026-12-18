@@ -7,6 +7,8 @@
 //! list.
 
 use rune::{El, Icon, col, el, icon, row, text};
+
+use super::icons::{HOME, INBOX, SEARCH, TICKETS};
 use rune_kit::Kit;
 
 use super::{Screen, State, home};
@@ -38,25 +40,6 @@ fn current(st: &State) -> Tab {
 
 /// A tab's icon is this many points square, over its 10 point label (phone mock, INVENTORY.md 4).
 const ICON: f32 = 22.0;
-
-/// The phone mock's own tab icons (`yard/docs/design/mocks/phone/index.html`, `HOME`, `INBOX`,
-/// `TIX` and `MAG`): 24-unit outlines with no fill, stroked 2 wide in the tab's text colour.
-static HOME: Icon = Icon::svg(
-    "tab-home",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1Z"/></svg>"#,
-);
-static INBOX: Icon = Icon::svg(
-    "tab-inbox",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 13h5l1.5 3h5L16 13h5"/><path d="M5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-6Z"/></svg>"#,
-);
-static TICKETS: Icon = Icon::svg(
-    "tab-tickets",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></svg>"#,
-);
-static SEARCH: Icon = Icon::svg(
-    "tab-search",
-    r#"<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg>"#,
-);
 
 /// The current tab's icons (INVENTORY.md 4): the same paths as the outlines with their bodies
 /// filled, the magnifier's handle still a stroke.

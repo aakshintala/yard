@@ -1,48 +1,52 @@
 home "" 0 28 300 772 bg=#e0e0e0 ink=#202020
-home-title "Yard" 16 40 268 21 bg=#e0e0e0 ink=#202020
-home-status "Design has no daily budget: 3 posts to it since 09:50 started nothing." 16 63 268 24 bg=#e0e0e0 ink=#806000
-side-search "" 16 95 268 32 bg=#e0e0e0 ink=#606060 label="Search"
-- "Search" 28 101 209 20 bg=#e0e0e0 ink=#606060
-- "⌘K" 247 105 25 12 bg=#e0e0e0 ink=#808080
-home-list "" 0 135 300 556 bg=#e0e0e0 ink=#202020
-needs-you "" 0 135 300 36 bg=#e0e0e0 ink=#806000 label="Needs you"
-- "Needs you" 16 143 251 20 bg=#e0e0e0 ink=#806000
-- "3" 277 147 7 12 bg=#e0e0e0 ink=#806000
-- "Roles" 0 171 300 32 bg=#e0e0e0 ink=#808080
-- "Coordinator" 48 212 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 216 5 12 bg=#e0e0e0 ink=#202020
-- "Surveyor" 48 250 236 20 bg=#e0e0e0 ink=#202020
-- "Flywheel" 48 288 236 20 bg=#e0e0e0 ink=#202020
-- "Switchyard" 48 326 236 20 bg=#e0e0e0 ink=#202020
-- "Design" 48 364 236 20 bg=#e0e0e0 ink=#202020
-- "Channels" 0 393 300 32 bg=#e0e0e0 ink=#808080
-- "#" 16 433 22 20 bg=#e0e0e0 ink=#808080
-- "General" 48 433 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 437 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 469 22 20 bg=#e0e0e0 ink=#808080
-- "Identities" 48 469 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 473 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 505 22 20 bg=#e0e0e0 ink=#808080
-- "Eval" 48 505 221 20 bg=#e0e0e0 ink=#202020
-- "1" 279 509 5 12 bg=#e0e0e0 ink=#202020
-- "◇" 16 541 22 20 bg=#e0e0e0 ink=#808080
-- "Fiber cutover" 48 541 236 20 bg=#e0e0e0 ink=#202020
-- "◇" 16 577 22 20 bg=#e0e0e0 ink=#808080
-- "Release notes" 48 577 236 20 bg=#e0e0e0 ink=#202020
-- "≈" 16 613 22 20 bg=#e0e0e0 ink=#808080
-- "Flaky tests" 48 613 236 20 bg=#e0e0e0 ink=#202020
-side-tickets "" 0 692 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
-- "Tickets" 16 700 44 20 bg=#e0e0e0 ink=#202020
-side-system "" 0 728 300 36 bg=#e0e0e0 ink=#202020 label="System"
-- "System" 16 736 46 20 bg=#e0e0e0 ink=#202020
+home-title "Yard" 16 40 30 21 bg=#e0e0e0 ink=#202020
+home-health "" 54 44 14 14 bg=#008020 ink=#e0e0e0 label="Yard running"
+- "✓" 57 45 10 12 bg=#008020 ink=#e0e0e0
+side-search "" 16 69 268 32 bg=#e0e0e0 ink=#606060 label="Search"
+- "Search" 28 75 209 20 bg=#e0e0e0 ink=#606060
+- "⌘K" 247 79 25 12 bg=#e0e0e0 ink=#808080
+home-list "" 0 109 300 654 bg=#e0e0e0 ink=#202020
+needs-you "" 0 109 300 36 bg=#e0e0e0 ink=#202020 label="Inbox, 5"
+- "Inbox" 16 117 251 20 bg=#e0e0e0 ink=#202020
+- "5" 277 121 7 12 bg=#e0e0e0 ink=#806000
+- "Channels" 0 145 300 32 bg=#e0e0e0 ink=#808080
+- "#" 16 185 22 20 bg=#e0e0e0 ink=#808080
+- "General" 48 185 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 189 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 221 22 20 bg=#e0e0e0 ink=#808080
+- "Identities" 48 221 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 225 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 257 22 20 bg=#e0e0e0 ink=#808080
+- "Eval" 48 257 221 20 bg=#e0e0e0 ink=#202020
+- "1" 279 261 5 12 bg=#e0e0e0 ink=#202020
+- "◇" 16 293 22 20 bg=#e0e0e0 ink=#808080
+- "Fiber cutover" 48 293 236 20 bg=#e0e0e0 ink=#202020
+- "◇" 16 329 22 20 bg=#e0e0e0 ink=#808080
+- "Release notes" 48 329 236 20 bg=#e0e0e0 ink=#202020
+- "≈" 16 365 22 20 bg=#e0e0e0 ink=#808080
+- "Flaky tests" 48 365 236 20 bg=#e0e0e0 ink=#202020
+- "Direct" 0 393 300 32 bg=#e0e0e0 ink=#808080
+- "Coordinator" 48 434 236 20 bg=#e0e0e0 ink=#202020
+- "Surveyor" 48 472 236 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 48 510 236 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 48 548 236 20 bg=#e0e0e0 ink=#202020
+- "Design" 48 586 236 20 bg=#e0e0e0 ink=#202020
+- "Yard" 0 615 300 32 bg=#e0e0e0 ink=#808080
+home-tickets "" 0 647 300 36 bg=#e0e0e0 ink=#202020 label="Tickets"
+- "Tickets" 16 655 249 20 bg=#e0e0e0 ink=#202020
+- "11" 275 659 9 12 bg=#e0e0e0 ink=#606060
+home-system "" 0 683 300 36 bg=#e0e0e0 ink=#202020 label="System"
+- "System" 16 691 268 20 bg=#e0e0e0 ink=#202020
+home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
+- "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Inbox" 316 36 309 21 bg=#e0e0e0 ink=#202020
-- "5 need you, 4 unread" 316 57 309 12 bg=#e0e0e0 ink=#606060
-dismiss-alerts "" 633 40 111 24 bg=#e0e0e0 ink=#202020 label="Dismiss alerts"
-- "Dismiss alerts" 645 42 87 20 bg=#e0e0e0 ink=#202020
+- "Inbox" 316 36 357 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 316 57 357 12 bg=#e0e0e0 ink=#606060
+needs-select "" 681 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 693 42 39 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 76 460 32 bg=#e0e0e0 ink=#606060
 needs-recorded "" 300 108 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
 - "An answer a role recorded in your name waits for you to confirm." 316 116 428 20 bg=#e0e0e0 ink=#202020
@@ -52,60 +56,62 @@ needs-recorded "" 300 108 460 36 bg=#e0e0e0 ink=#202020 label="An answer a role 
 - "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 222 323 60 bg=#e0e0e0 ink=#202020
 - "Surveyor in General" 350 284 323 12 bg=#e0e0e0 ink=#606060
 - "2 Dec 13:35" 683 253 61 12 bg=#e0e0e0 ink=#808080
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 312 234 60 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 374 234 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 594 343 61 12 bg=#e0e0e0 ink=#808080
-dismiss-215 "" 672 337 72 24 bg=#e0e0e0 ink=#202020 label="Dismiss"
-- "Dismiss" 684 339 48 20 bg=#e0e0e0 ink=#202020
-- "Unread" 300 394 460 32 bg=#e0e0e0 ink=#606060
-- "#General" 316 434 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 438 4 12 bg=#e0e0e0 ink=#606060
-- "#eval" 316 470 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 474 4 12 bg=#e0e0e0 ink=#606060
-- "#identities" 316 506 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 510 4 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 316 542 414 20 bg=#e0e0e0 ink=#202020
-- "1" 740 546 4 12 bg=#e0e0e0 ink=#606060
+- "Dismiss" 701 333 41 12 bg=#e0e0e0 ink=#808080
+swipe-215-content "" 300 304 460 70 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 350 312 323 40 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 354 323 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 683 333 61 12 bg=#e0e0e0 ink=#808080
+- "Unread" 300 374 460 32 bg=#e0e0e0 ink=#606060
+- "#General" 316 414 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 418 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 316 450 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 454 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 316 486 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 490 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 316 522 414 20 bg=#e0e0e0 ink=#202020
+- "1" 740 526 4 12 bg=#e0e0e0 ink=#606060
 rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread "" 760 28 440 772 bg=#e0e0e0 ink=#202020
 thread-bar "" 760 28 440 48 bg=#e0e0e0 ink=#202020
-back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
-thread-heading "Thread" 839 42 48 21 bg=#e0e0e0 ink=#202020
-thread-place "#eval" 894 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
-thread-posts "" 760 76 440 652 bg=#e0e0e0 ink=#202020
-thread-top "" 776 -400 408 16 empty
-- "Wed 2 Dec 2026" 936 -372 88 12 empty
-- "Coordinator" 814 -344 74 20 empty
-- "12:10" 894 -340 26 12 empty
-- "Asks you" 826 -310 346 12 empty
-- "Create the 22 eval repos now?" 826 -290 346 20 empty
-- "•" 826 -262 10 45 empty
-- "The eval needs one private repo per task, 22 in all." 842 -262 330 45 empty
-- "•" 826 -209 10 22 empty
-- "Each repo is empty until a run writes to it." 842 -209 330 22 empty
-- "A" 832 -174 8 12 empty
-- "Create them now" 854 -178 318 20 empty
-- "Coordinator recommends this." 854 -154 318 20 empty
-- "The run tonight is the point, and empty repos cost nothing." 854 -130 318 45 empty
-- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 854 -82 318 67 empty
-- "The run tonight is the point: it is the first full pass over every task, and \u{2066}tomorrow's\u{2069} work reads its results." 854 -10 318 67 cut by the top
-- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 854 61 318 67 bg=#e0e0e0 ink=#202020
-- "B" 832 140 7 12 bg=#202020 ink=#e0e0e0
-- "Create each repo when its task first runs" 854 136 318 20 bg=#e0e0e0 ink=#202020
-- "The eval creates a \u{2066}task's\u{2069} repo the first time that task runs, so no repo exists before it is used." 854 160 318 45 bg=#e0e0e0 ink=#202020
-- "No empty repos sit in the account, and a task that never runs never gets one." 854 209 318 45 bg=#e0e0e0 ink=#202020
-- "The first run waits on 22 creations, one after another, and a failed creation stops that \u{2066}task's\u{2069} run partway." 854 258 318 67 bg=#e0e0e0 ink=#202020
-- "C" 832 337 8 12 bg=#202020 ink=#e0e0e0
-- "Create the first 5 now and the rest later" 854 333 318 20 bg=#e0e0e0 ink=#202020
-- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 854 357 318 67 bg=#e0e0e0 ink=#202020
-- "\u{2066}Tonight's\u{2069} run starts on time, and fewer empty repos wait." 854 428 318 45 bg=#e0e0e0 ink=#202020
-- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 854 477 318 67 bg=#e0e0e0 ink=#202020
-- "A, Create them now" 838 560 322 20 bg=#e0e0e0 ink=#202020
-- "B, Create each repo when its task first runs" 838 602 322 20 bg=#e0e0e0 ink=#202020
-- "C, Create the first 5 now and the rest later" 838 644 322 20 bg=#e0e0e0 ink=#202020
-- "Add a note" 965 682 67 20 bg=#e0e0e0 ink=#202020
-- "Attach" 788 757 41 20 bg=#e0e0e0 ink=#202020
-reply "" 849 741 272 51 bg=#e0e0e0 ink=#808080
-send "" 1128 755 56 24 bg=#e0e0e0 ink=#808080 label="Send"
-- "Send" 1140 757 32 20 bg=#e0e0e0 ink=#808080
+back "" 776 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+thread-heading "Thread" 828 42 48 21 bg=#e0e0e0 ink=#202020
+thread-place "#eval" 884 42 33 20 bg=#e0e0e0 ink=#606060 label="#eval"
+thread-rail "" 1093 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread details, 1 waiting on you"
+- "1" 1139 46 5 12 bg=#e0e0e0 ink=#806000
+thread-more "" 1151 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 1163 42 9 20 bg=#e0e0e0 ink=#202020
+thread-posts "" 760 76 440 560 bg=#e0e0e0 ink=#202020
+thread-top "" 776 -492 408 16 empty
+- "Wed 2 Dec 2026" 936 -464 88 12 empty
+- "Reply" 761 83 29 12 bg=#e0e0e0 ink=#e0e0e0
+- "Coordinator" 814 -436 74 20 empty
+- "12:10" 894 -432 26 12 empty
+- "Asks you" 826 -402 346 12 empty
+- "Create the 22 eval repos now?" 826 -382 346 20 empty
+- "•" 826 -354 10 45 empty
+- "The eval needs one private repo per task, 22 in all." 842 -354 330 45 empty
+- "•" 826 -301 10 22 empty
+- "Each repo is empty until a run writes to it." 842 -301 330 22 empty
+- "A" 832 -266 8 12 empty
+- "Create them now" 854 -270 318 20 empty
+- "Coordinator recommends this." 854 -246 318 20 empty
+- "The run tonight is the point, and empty repos cost nothing." 854 -222 318 45 empty
+- "Coordinator creates all 22 private repos tonight, each empty, and the first eval run starts as soon as they exist." 854 -174 318 67 empty
+- "The run tonight is the point: it is the first full pass over every task, and \u{2066}tomorrow's\u{2069} work reads its results." 854 -102 318 67 empty
+- "The cost is 22 empty repos in the account for about a day. They hold nothing and are deleted with the eval if it is dropped." 854 -31 318 67 cut by the top
+- "B" 832 48 7 12 bg=#e0e0e0 ink=#202020
+- "Create each repo when its task first runs" 854 44 318 20 bg=#e0e0e0 ink=#202020
+- "The eval creates a \u{2066}task's\u{2069} repo the first time that task runs, so no repo exists before it is used." 854 68 318 45 bg=#e0e0e0 ink=#202020
+- "No empty repos sit in the account, and a task that never runs never gets one." 854 117 318 45 bg=#e0e0e0 ink=#202020
+- "The first run waits on 22 creations, one after another, and a failed creation stops that \u{2066}task's\u{2069} run partway." 854 166 318 67 bg=#e0e0e0 ink=#202020
+- "C" 832 245 8 12 bg=#202020 ink=#e0e0e0
+- "Create the first 5 now and the rest later" 854 241 318 20 bg=#e0e0e0 ink=#202020
+- "Coordinator creates the repos for the five tasks the first run uses, and the other 17 when their tasks are scheduled." 854 265 318 67 bg=#e0e0e0 ink=#202020
+- "\u{2066}Tonight's\u{2069} run starts on time, and fewer empty repos wait." 854 336 318 45 bg=#e0e0e0 ink=#202020
+- "It needs a list of which tasks run first, which the eval does not keep yet, and two creation steps to watch instead of one." 854 385 318 67 bg=#e0e0e0 ink=#202020
+- "A, Create them now" 838 468 322 20 bg=#e0e0e0 ink=#202020
+- "B, Create each repo when its task first runs" 838 510 322 20 bg=#e0e0e0 ink=#202020
+- "C, Create the first 5 now and the rest later" 838 552 322 20 bg=#e0e0e0 ink=#202020
+- "Add a note" 965 590 67 20 bg=#e0e0e0 ink=#202020
+reply "" 780 695 400 51 bg=#e0e0e0 ink=#808080
+send "" 1136 746 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"

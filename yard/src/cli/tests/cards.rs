@@ -30,22 +30,15 @@ fn post_card(
     let file = world.dir.join("card.json");
     std::fs::write(&file, card).unwrap();
     let file = file.to_str().unwrap();
-    let mut args = vec![
-        "post",
-        "--from",
-        sender,
-        "--to",
-        to,
-        "--kind",
-        kind,
-        "--text",
-        CARD_QUESTION,
-        "--card",
-        file,
+    // A question's text is its card's JSON; any other post's first line
+    // is its headline.
+    let text = match kind {
+        "question" => CARD_QUESTION.to_string(),
+        _ => format!("Schedule the window\n{CARD_QUESTION}"),
+    };
+    let args = vec![
+        "post", "--from", sender, "--to", to, "--kind", kind, "--text", &text, "--card", file,
     ];
-    if kind != "question" {
-        args.extend(["--headline", "Schedule the window"]);
-    }
     match caller {
         Some(caller) => world.yard_as(caller, &args),
         None => world.yard(&args),
@@ -83,10 +76,8 @@ fn a_card_on_a_question_to_the_owner_is_stored_with_its_version_and_read_as_text
             "post",
             "--from",
             "owner",
-            "--to",
-            "surveyor",
             "--kind",
-            "reply",
+            "post",
             "--reply-to",
             &id.to_string(),
             "--text",
@@ -123,9 +114,7 @@ fn a_card_is_refused_off_a_roles_question_to_the_owner_and_check_agrees() {
     let world = World::new("card-refused");
     for (caller, post, names) in [
         (Some("lane:t-1"), ("surveyor", "owner", "question"), "lane"),
-        (None, ("surveyor", "flywheel", "question"), "flywheel"),
-        (None, ("surveyor", "owner", "note"), "note"),
-        (None, ("owner", "surveyor", "question"), "configured role"),
+        (None, ("surveyor", "owner", "post"), "post"),
     ] {
         let error = post_card(&world, caller, post, CARD)
             .unwrap_err()
@@ -153,7 +142,7 @@ fn a_card_is_refused_off_a_roles_question_to_the_owner_and_check_agrees() {
 }
 
 #[test]
-fn a_card_question_answered_in_session_has_no_card_answer_and_closes_as_any() {
+fn a_card_question_answered_in_session_has_no_card_answer() {
     let world = parked_on_questions("card-owner-said");
     let file = world.dir.join("card.json");
     std::fs::write(&file, CARD).unwrap();
@@ -210,23 +199,11 @@ fn a_card_question_answered_in_session_has_no_card_answer_and_closes_as_any() {
     assert_eq!(recorded.value["topic"], second, "{}", recorded.value);
     let said = world.store.session_answers("surveyor").unwrap();
     assert_eq!(said.len(), 2, "{said:?}");
-    // The owner closes: a role's own close waits on an unanswered question
-    // to the owner, and `--owner-said` writes no answer post, card or not.
+    // `--owner-said` writes no answer post, card or not.
     for id in [first, second] {
-        world
-            .yard(&[
-                "close",
-                &id.to_string(),
-                "--by",
-                "owner",
-                "--text",
-                "Settled in session.",
-            ])
-            .unwrap();
         let card_question = world.store.post(id).unwrap();
         assert!(card_question.card.is_some(), "{card_question:?}");
         assert_eq!(card_question.card_answer, None, "{card_question:?}");
-        assert!(!world.store.topic(id).unwrap().open);
     }
     let posts = world.store.posts_since(Timestamp(0)).unwrap();
     assert!(

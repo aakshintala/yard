@@ -1,19 +1,12 @@
 section "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Roles" 79 14 295 21 bg=#e0e0e0 ink=#202020
-- "Surveyor" 16 66 345 20 bg=#e0e0e0 ink=#202020
-- "›" 369 66 5 20 bg=#e0e0e0 ink=#808080
-- "Flywheel" 16 106 345 20 bg=#e0e0e0 ink=#202020
-- "›" 369 106 5 20 bg=#e0e0e0 ink=#808080
-- "Switchyard" 16 146 345 20 bg=#e0e0e0 ink=#202020
-- "›" 369 146 5 20 bg=#e0e0e0 ink=#808080
-- "Coordinator" 16 186 345 20 bg=#e0e0e0 ink=#202020
-- "›" 369 186 5 20 bg=#e0e0e0 ink=#808080
-- "Design" 16 226 345 20 bg=#e0e0e0 ink=#202020
-- "›" 369 226 5 20 bg=#e0e0e0 ink=#808080
-- "Scout" 16 266 345 20 bg=#e0e0e0 ink=#202020
-- "›" 369 266 5 20 bg=#e0e0e0 ink=#808080
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Roles" 68 14 306 21 bg=#e0e0e0 ink=#202020
+- "Surveyor" 16 66 330 20 bg=#e0e0e0 ink=#202020
+- "Flywheel" 16 106 330 20 bg=#e0e0e0 ink=#202020
+- "Switchyard" 16 146 330 20 bg=#e0e0e0 ink=#202020
+- "Coordinator" 16 186 330 20 bg=#e0e0e0 ink=#202020
+- "Design" 16 226 330 20 bg=#e0e0e0 ink=#202020
+- "Scout" 16 266 330 20 bg=#e0e0e0 ink=#202020
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0

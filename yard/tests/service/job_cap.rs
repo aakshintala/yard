@@ -118,6 +118,127 @@ fn with_lanes_4_and_jobs_2_four_tickets_are_claimed_and_two_jobs_run() {
     );
 }
 
+/// A job held by a full job cap through many passes records at most one
+/// `job.model_picked` or `job.started`, not one per pass.
+#[test]
+fn a_job_held_by_the_job_cap_records_its_start_once() {
+    let mut world = job_world("job-cap-once", 2, Some(1));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+    assert_eq!(world.tick(), [b]);
+    for _ in 0..6 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert!(!world.started_a_job(b));
+    let starts = world
+        .store
+        .events(b)
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "job.model_picked" || e.name == "job.started")
+        .count();
+    assert!(starts <= 1, "{starts} starts recorded for a held job");
+}
+
+/// The starts recorded for `ticket`: each `job.model_picked` and
+/// `job.started` event's model and revision.
+fn recorded_starts(world: &World, ticket: TicketId) -> Vec<(Option<String>, i64)> {
+    world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .filter(|e| e.name == "job.model_picked" || e.name == "job.started")
+        .map(|e| {
+            (
+                e.payload["model"].as_str().map(str::to_string),
+                e.payload["revision"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A held job whose selected model changes records the new pick, and only
+/// one pick for each model through the passes between.
+#[test]
+fn a_held_job_records_a_new_pick_when_its_model_changes() {
+    let mut world = job_world("job-cap-model", 2, Some(1));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world
+        .lanes
+        .jobs
+        .lock()
+        .unwrap()
+        .use_model(JobKind::Questions, "a-1", "a");
+    world.running_jobs(&[a]);
+    assert_eq!(world.tick(), [b]);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert!(!world.started_a_job(b));
+    let models = |world: &World| -> Vec<Option<String>> {
+        recorded_starts(world, b).into_iter().map(|s| s.0).collect()
+    };
+    assert_eq!(models(&world), [Some("a-1".to_string())]);
+
+    world
+        .lanes
+        .jobs
+        .lock()
+        .unwrap()
+        .use_model(JobKind::Questions, "a-2", "a");
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert_eq!(
+        models(&world),
+        [Some("a-1".to_string()), Some("a-2".to_string())]
+    );
+}
+
+/// A held job whose ticket is edited records a fresh start on the new
+/// revision.
+#[test]
+fn a_held_job_records_a_new_start_when_its_ticket_is_edited() {
+    let mut world = job_world("job-cap-revision", 2, Some(1));
+    world.pending_ci();
+    let [a, b] = ["a", "b"].map(|title| world.ticket(title, TicketKind::Task));
+    world.running_jobs(&[a]);
+    assert_eq!(world.tick(), [b]);
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    assert_eq!(recorded_starts(&world, b).len(), 1);
+
+    let at = world.store.ticket(b).unwrap().revision;
+    world
+        .store
+        .edit_ticket(
+            b,
+            &yard::store::TicketEdit {
+                at: Some(at),
+                title: None,
+                body: Some("new text"),
+                by: "owner",
+                running: true,
+            },
+        )
+        .unwrap();
+    for _ in 0..3 {
+        world.clock.advance(WAIT);
+        world.tick();
+    }
+    let starts = recorded_starts(&world, b);
+    assert_eq!(starts.len(), 2, "{starts:?}");
+    assert_eq!(starts[1].1, at + 1);
+}
+
 /// A config with no `jobs` behaves as before: the job cap is the lane cap,
 /// so a ticket in each lane runs its job.
 #[test]
@@ -370,6 +491,7 @@ fn status_shows_each_hosts_test_threads() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: Some(2),
+        os: None,
     });
     let (shown, text) = far(&world);
     assert_eq!(shown, json!(2));
@@ -424,6 +546,7 @@ fn settings_prints_each_hosts_worker_version_ceilings_and_test_threads() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: Some(3),
+        os: None,
     });
     let (far, text) = host(&world, "far-host");
     assert_eq!(far["version"], json!("9.8.7"));
@@ -522,6 +645,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(2, "new").is_ok());
@@ -536,6 +660,7 @@ fn a_review_worker_that_has_sent_no_capacity_admits_no_job() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     });
     yard::dispatcher::apply_review_job_cap(&world.shared);
     assert!(take(3, "third").is_ok());
@@ -566,6 +691,7 @@ fn an_older_review_cap_reading_does_not_overwrite_a_newer_one() {
         refuse_harness: Vec::new(),
         check_env: Vec::new(),
         test_threads: None,
+        os: None,
     };
     let take = |ticket: i64, key: &str| {
         world.shared.slots(review).take_job(
@@ -758,12 +884,27 @@ fn one_lane(name: &str) -> World {
     world
 }
 
+/// [`one_lane`] on a host of eight lanes with the repo held to one, so the
+/// open pull requests of the parked tickets do not hold new starts
+/// (order.md section 3).
+fn one_repo_lane(name: &str) -> World {
+    let world = World::with(name, |text| {
+        repo_lanes_of_eight(text, 1).replacen(
+            "ci_start_minutes = 15\n",
+            "ci_start_minutes = 15\nmilestones = [\"v1\", \"v2\"]\n",
+            1,
+        )
+    });
+    world.pending_ci();
+    world
+}
+
 /// worker.md section 6a: a ticket parked past its lease and then unparked
 /// takes the next lane ahead of a ready ticket of its priority that
 /// order.md puts first, and behind an urgent one.
 #[test]
 fn an_unparked_ticket_whose_claim_lapsed_resumes_ahead_of_new_work() {
-    let mut world = one_lane("resume-lapsed");
+    let mut world = one_repo_lane("resume-lapsed");
     let a = world.ticket("a", TicketKind::Task);
     assert_eq!(world.tick(), [a]);
     park(&world, a, "job_failed");
@@ -826,7 +967,7 @@ fn a_placed_urgent_ticket_goes_before_an_unplaced_one_marked_earlier() {
 /// another ticket's unpark, it takes the lane first, whatever the ids.
 #[test]
 fn a_ticket_never_parked_is_ordered_by_its_placement_against_an_unpark() {
-    let mut world = one_lane("resume-placement");
+    let mut world = one_repo_lane("resume-placement");
     let unparked = world.ticket("unparked", TicketKind::Task);
     assert_eq!(world.tick(), [unparked]);
     park(&world, unparked, "job_failed");
@@ -1047,7 +1188,7 @@ fn a_reviewer_token_ends_its_own_job_and_runs_nothing_else() {
                 "--to",
                 "owner",
                 "--kind",
-                "note",
+                "post",
                 "--text-file",
                 "-",
             ],

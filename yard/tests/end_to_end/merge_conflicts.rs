@@ -34,7 +34,7 @@ fn a_repair_that_commits_no_merge_parks_with_the_worktree_as_it_was() {
 /// is accepted, and the main it merged is the one recorded (D-399-1).
 #[test]
 fn a_repair_that_merges_a_newer_main_is_accepted_and_records_the_main_it_merged() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
     world.git.set_repair(FakeRepair::NewerMain);
@@ -636,6 +636,8 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -654,7 +656,7 @@ fn a_restart_while_the_retry_of_a_refused_merge_repair_runs_waits_on_the_retry()
 
 #[test]
 fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_second() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     conflict_in_widget(&world);
     let started = |kind| match kind {
@@ -668,6 +670,8 @@ fn a_pass_that_died_while_the_merge_repair_ran_waits_on_that_job_and_starts_no_s
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -746,6 +750,8 @@ impl FullHost {
             queue: Duration::from_millis(1),
             retry: Duration::from_secs(30),
             spend_factor: yard::config::Limits::DEFAULT.spend_factor,
+            paused: &|| None,
+            host_check: None,
         };
         world.conductor_over("lane-a", &gate).run(ticket)
     }
@@ -864,7 +870,7 @@ fn a_merge_of_main_that_conflicts_three_times_gets_three_repairs_and_no_park() {
 
 #[test]
 fn a_conflict_after_two_clean_merges_of_main_is_still_repaired() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = conflicting_at_ci_wait(&world);
     for (merge, head) in [("m1", "m1"), ("m2", "m2")] {
         world.git.set_merge_main(MergeMain::Merged(sha(merge)));
@@ -955,6 +961,8 @@ pub(super) fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -963,7 +971,7 @@ pub(super) fn conflicting_at_merge(world: &World, merge: MergeMain) -> (TicketId
 
 #[test]
 fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new_review() {
-    let world = World::new();
+    let world = World::publish_first();
     let (ticket, report) = conflicting_at_merge(&world, MergeMain::Merged(sha("m1")));
 
     // GitHub still shows c2 after the push of the merge: a wait.
@@ -1014,7 +1022,7 @@ fn a_pr_that_conflicts_at_the_merge_step_gets_main_merged_and_merges_with_no_new
 
 #[test]
 fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution() {
-    let world = World::new();
+    let world = World::publish_first();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
@@ -1068,7 +1076,7 @@ fn a_conflict_at_the_merge_step_is_repaired_and_one_review_reads_the_resolution(
 #[test]
 fn a_repair_at_the_merge_step_that_leaves_markers_parks_and_a_resolution_in_the_worktree_is_adopted()
  {
-    let world = World::new();
+    let world = World::publish_first();
     let conflict = MergeMain::Conflict {
         main: sha("main1"),
         paths: vec!["src/widget.rs".to_string()],
@@ -1202,52 +1210,11 @@ fn try_run_with_deep_paths(
     ticket: TicketId,
     deep_paths: &[&str],
 ) -> Result<Report, ConductorError> {
-    let conductor = Conductor {
-        fresh: None,
-        store: &world.store,
-        github: &world.github,
-        jobs: &world.jobs,
-        git: &world.git,
-        config: Config {
-            merge_check: None,
-            merge_method: Default::default(),
-            migrations: None,
-            generated: Vec::new(),
-            quota: Default::default(),
-            models: Default::default(),
-            holder: "lane-a".to_string(),
-            host: "test-host".to_string(),
-            lease: LEASE,
-            passes: world.passes.clone(),
-            deep_paths: deep_paths.iter().map(|path| path.to_string()).collect(),
-            ci_start: CI_START,
-            required_checks: Vec::new(),
-            main_checks: Vec::new(),
-            waits: Default::default(),
-            environment_hints: Vec::new(),
-            docs: Default::default(),
-            merge: Default::default(),
-            receipt_days: 0,
-            merge_lock_lease: std::time::Duration::from_secs(60),
-            rerun_failed_checks: true,
-            pull_requests: Default::default(),
-            check_timeout: std::time::Duration::from_secs(1800),
-            pipelines: Default::default(),
-            pr_template: Default::default(),
-            briefs: std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("briefs")
-                .into(),
-            title_max: 80,
-            dispatch_stop_after: 5,
-            failed_test_pattern: None,
-            second_review: None,
-            flake: Default::default(),
-            file_flake_tickets: true,
-            ci_verdict: None,
-            close_issue: Default::default(),
-            limits: Default::default(),
-        },
-    };
+    let mut conductor = world.conductor("lane-a");
+    use_pipelines(&mut conductor, Default::default());
+    let repo = conductor.repo_mut();
+    repo.receipt_days = 0;
+    repo.deep_paths = deep_paths.iter().map(|path| path.to_string()).collect();
     conductor.run(ticket)
 }
 
@@ -1414,6 +1381,8 @@ fn a_tier_set_while_the_build_runs_is_the_tier_of_the_reviews_after_it() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

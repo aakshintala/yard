@@ -1,4 +1,6 @@
 //! Slots: how many lanes and how many builds a host may run at once.
+//!
+//! Edit it for: Slot accounting.
 
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
@@ -31,6 +33,19 @@ pub struct SlotHold {
     pub claim_by_ms: Option<i64>,
     /// The process id of the guard that claimed the hold.
     pub guard_pid: Option<i64>,
+    /// When its build started, in ms since the epoch: a check's as its slot
+    /// was taken, a `yard slot run`'s at its guard's latest claim; `None`
+    /// before a claim. Read only: keeping a hold sets it.
+    pub started_ms: Option<i64>,
+}
+
+impl SlotHold {
+    /// The job whose `yard slot run` holds it: its key without the tag.
+    pub fn job(&self) -> &str {
+        self.key
+            .split_once(".slot.")
+            .map_or(self.key.as_str(), |(job, _)| job)
+    }
 }
 
 impl Store {
@@ -141,11 +156,80 @@ impl Store {
         Ok(())
     }
 
+    /// Drop `hold`, freed at its deadline (repos.md, The command), and record
+    /// `slot.expired` on its ticket. `survivors` are the pids of its command's
+    /// group still alive, `None` when the host cannot be asked from here;
+    /// `set_aside` is where its build directory went. Any survivor, or none
+    /// known, raises an alert to the first role of `[alerts] host` naming
+    /// the host and the pids.
+    pub fn slot_expired(
+        &self,
+        hold: &SlotHold,
+        survivors: Option<&[i64]>,
+        set_aside: Option<&str>,
+    ) -> Result<(), StoreError> {
+        // One transaction: a failure after the drop would lose the event or
+        // the alert, and the hold, which the next tick retries from, with it.
+        self.joined(|| self.record_slot_expired(hold, survivors, set_aside))
+    }
+
+    fn record_slot_expired(
+        &self,
+        hold: &SlotHold,
+        survivors: Option<&[i64]>,
+        set_aside: Option<&str>,
+    ) -> Result<(), StoreError> {
+        let job = hold.job();
+        self.drop_slot_hold(&hold.key)?;
+        if let Some(ticket) = hold.ticket {
+            self.append_event(
+                crate::types::TicketId(ticket),
+                "slot.expired",
+                &serde_json::json!({
+                    "host": hold.host, "repo": hold.repo, "slot": hold.slot, "job": job,
+                    "key": hold.key, "survivors": survivors, "set_aside": set_aside,
+                }),
+            )?;
+        }
+        if survivors.is_some_and(<[i64]>::is_empty) {
+            return Ok(());
+        }
+        let pids = match survivors {
+            Some(pids) => pids
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+            None => "unknown (its host could not be asked)".to_string(),
+        };
+        let aside = set_aside.map_or(String::new(), |path| {
+            format!(" Its build directory was set aside at {path} and is removed once they exit.")
+        });
+        let body = format!(
+            "Slot expired: slot {} of {} on {}, held by {job}, passed check_timeout_secs plus \
+             the kill grace and was freed. Processes of its command still alive: {pids}.{aside}",
+            hold.slot, hold.repo, hold.host
+        );
+        // The body names the host, which the post redactor's host mask would
+        // hide.
+        self.keep_hosts.set(true);
+        let _reset = super::conditions::ResetFlag(&self.keep_hosts);
+        self.new_post(&super::NewPost {
+            sender: super::YARDD.to_string(),
+            addressee: Some(self.routing.alerts.host.first().to_string()),
+            kind: super::PostKind::Alert,
+            ticket: hold.ticket.map(crate::types::TicketId),
+            reply_to: None,
+            body,
+        })?;
+        Ok(())
+    }
+
     /// The holds kept for `host`, in the order they were taken.
     pub fn slot_holds(&self, host: &str) -> Result<Vec<SlotHold>, StoreError> {
         let mut statement = self.conn.prepare(
             "SELECT key, host, ticket, repo, slot, builds, mem_mb, disk_gb, until_ms, claim_by_ms,
-                    guard_pid
+                    guard_pid, started_ms
              FROM slot_holds WHERE host = ?1 ORDER BY rowid",
         )?;
         let holds = statement
@@ -162,6 +246,7 @@ impl Store {
                     until_ms: row.get(8)?,
                     claim_by_ms: row.get(9)?,
                     guard_pid: row.get(10)?,
+                    started_ms: row.get(11)?,
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -239,6 +324,7 @@ mod tests {
             until_ms: Some(i64::MAX),
             claim_by_ms: None,
             guard_pid: None,
+            started_ms: None,
         };
         store.keep_slot_hold(&hold).unwrap();
         let at = store.latest_slot_start("test-host").unwrap();
@@ -316,5 +402,91 @@ mod tests {
         // A host with lanes set and no job cap has none.
         store.set_caps("other-host", caps).unwrap();
         assert_eq!(store.job_cap("other-host").unwrap(), None);
+    }
+
+    /// An expired hold is dropped with a `slot.expired` event naming its
+    /// job, and an alert to the coordinator naming the host and the pids
+    /// still alive (D-848-1); with none alive, no alert.
+    #[test]
+    fn an_expired_hold_records_its_job_and_alerts_with_the_survivors() {
+        let (store, _) = store();
+        let id = crate::store::testing::ticket(&store, "t", &[]).id;
+        let hold = |tag: &str| SlotHold {
+            key: format!("t-{}-build-1.slot.{tag}", id.0),
+            host: "test-host".to_string(),
+            ticket: Some(id.0),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: Some(77),
+            started_ms: Some(1),
+        };
+        let (quiet, stuck) = (hold("quiet"), hold("stuck"));
+        store.keep_slot_hold(&quiet).unwrap();
+        store.keep_slot_hold(&stuck).unwrap();
+        let before = store.posts_since(crate::types::Timestamp(0)).unwrap().len();
+
+        store.slot_expired(&quiet, Some(&[]), None).unwrap();
+        assert_eq!(
+            store.posts_since(crate::types::Timestamp(0)).unwrap().len(),
+            before
+        );
+        store
+            .slot_expired(&stuck, Some(&[77, 78]), Some("/c/slot-1.expired-x-77"))
+            .unwrap();
+
+        assert!(store.slot_holds("test-host").unwrap().is_empty());
+        let events: Vec<_> = store
+            .events(id)
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.name == "slot.expired")
+            .collect();
+        assert_eq!(events.len(), 2);
+        let last = &events[1].payload;
+        assert_eq!(last["job"], format!("t-{}-build-1", id.0));
+        assert_eq!(last["host"], "test-host");
+        assert_eq!(last["survivors"], serde_json::json!([77, 78]));
+        assert_eq!(last["set_aside"], "/c/slot-1.expired-x-77");
+        let posts = store.posts_since(crate::types::Timestamp(0)).unwrap();
+        let alert = posts.last().unwrap();
+        assert_eq!(alert.kind, crate::store::PostKind::Alert);
+        assert!(alert.body.contains("test-host"), "{}", alert.body);
+        assert!(alert.body.contains("77, 78"), "{}", alert.body);
+    }
+
+    /// A failure after the drop rolls it back: the hold stays kept, so the
+    /// next tick retries the event and the alert rather than losing them.
+    #[test]
+    fn an_expiry_that_cannot_be_recorded_keeps_the_hold() {
+        let (store, _) = store();
+        let hold = SlotHold {
+            key: "t-99999-build-1.slot.x".to_string(),
+            host: "test-host".to_string(),
+            // No such ticket: the event's write fails.
+            ticket: Some(99_999),
+            repo: "example/widgets".to_string(),
+            slot: 1,
+            builds: None,
+            mem_mb: 0,
+            disk_gb: 0,
+            until_ms: Some(1),
+            claim_by_ms: None,
+            guard_pid: Some(77),
+            started_ms: Some(1),
+        };
+        store.keep_slot_hold(&hold).unwrap();
+        assert!(store.slot_expired(&hold, Some(&[77]), None).is_err());
+        assert_eq!(store.slot_holds("test-host").unwrap().len(), 1);
+        assert!(
+            store
+                .posts_since(crate::types::Timestamp(0))
+                .unwrap()
+                .is_empty()
+        );
     }
 }

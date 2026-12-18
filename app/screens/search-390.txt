@@ -1,7 +1,6 @@
 search "" 0 0 390 778 bg=#e0e0e0 ink=#202020
-back "" 16 12 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 28 14 31 20 bg=#e0e0e0 ink=#202020
-- "Search" 79 14 295 21 bg=#e0e0e0 ink=#202020
+back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
+- "Search" 68 14 306 21 bg=#e0e0e0 ink=#202020
 search-capsule "" 16 48 358 36 bg=#e0e0e0 ink=#202020
 search-field "" 28 50 334 32 bg=#e0e0e0 ink=#202020
 - "box" 40 56 310 21 bg=#e0e0e0 ink=#202020 label="Search"

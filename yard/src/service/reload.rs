@@ -1,6 +1,12 @@
 //! `yard config reload` (`docs/design/settings.md`, "`yard config
 //! reload`"): `yardd` reads its config file again and puts it in force in
 //! one step, with no restart.
+//!
+//! Holds: The config in force (`Live`), which every component of `yardd` reads
+//! at each use; `yard config reload` and its `config.reloaded` record
+//! (`docs/design/settings.md`).
+//!
+//! Edit it for: What a reload checks, refuses or records.
 
 use std::sync::{Mutex, MutexGuard};
 
@@ -323,13 +329,8 @@ pub(crate) mod tests {
         let live = live(&path);
         let server = server(&live);
         let pass = |live: &Live| {
-            super::super::pass::conductor_config(
-                &live.get(),
-                "example/widgets",
-                "test-host",
-                "lane-a",
-            )
-            .rerun_failed_checks
+            crate::conductor::settings::Settings::new(live.get(), "example/widgets")
+                .rerun_failed_checks()
         };
         assert!(pass(&live));
         write(&dir, |text| {

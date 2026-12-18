@@ -1,5 +1,12 @@
 //! The `yard` command surface. Every command builds one JSON value and a
 //! plain-text rendering of it; `--json` prints the value.
+//!
+//! Holds: The `yard` command; one JSON value per command. `yard ticket mark <t>
+//! run` and `run --clear` set and clear the `run` mark (`docs/design/parks.md`,
+//! section 3, "Tickets no lane works"); `ticket show` prints `run: closed by
+//! hand, no lane`.
+//!
+//! Edit it for: A new subcommand.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::Read;
@@ -57,6 +64,7 @@ mod finding;
 mod live;
 mod park;
 mod roles;
+mod stats;
 mod stop;
 mod thread_export;
 mod ticket_args;
@@ -70,6 +78,7 @@ pub use finding::FindingCommand;
 pub use live::*;
 pub use park::*;
 pub use roles::*;
+pub use stats::StatsCommand;
 pub use stop::*;
 pub use thread_export::export_topic;
 pub use ticket_args::*;
@@ -221,6 +230,11 @@ pub enum Command {
     Approve(ApproveArgs),
 
     /// Let yardd launch a ticket whose last record is a park or a spend stop.
+    ///
+    /// An unpark of a `job_failed` park at the check runs the check again
+    /// with no repair job: the repair's park limit is spent. To get a
+    /// repair after a ruling, run `yard ticket place <ticket> repair
+    /// --decision <id>` first, then unpark.
     Unpark(UnparkArgs),
     /// Leave guidance for a ticket's next job: a `ticket` decision, which
     /// every later brief on the ticket carries. It goes to the park's taker
@@ -276,8 +290,10 @@ pub enum Command {
     /// Print the posts for a name, or for `all`, oldest first: one tab-separated
     /// line each. With `--id`, print one post's body unescaped instead.
     Read(ReadArgs),
-    /// Close the topic a post is in, appending a post of kind `closed`.
-    Close(CloseArgs),
+    /// Resolve an alert sent to you when its cause ends, or, as its chair,
+    /// a stand-up: `yardd` writes the resolving line in the thread
+    /// (console-api.md, The board). A thread never closes.
+    Resolve(ResolveArgs),
 
     /// React to a post in a thread with one emoji, or `+1` to agree
     /// (console-api.md Amendment 22): the post's author gets one item for
@@ -512,6 +528,11 @@ pub enum Command {
         #[command(subcommand)]
         command: FlakeCommand,
     },
+    /// Measures read from the store (`docs/design/pipeline.md`, section 6).
+    Stats {
+        #[command(subcommand)]
+        command: StatsCommand,
+    },
 }
 
 /// A ticket id, written `t-<n>` or `<n>`.
@@ -705,7 +726,8 @@ fn reads_only(command: &Command) -> bool {
         | Command::Waits(_)
         | Command::Query(_)
         | Command::Search { .. }
-        | Command::Pipeline { .. } => true,
+        | Command::Pipeline { .. }
+        | Command::Stats { .. } => true,
         Command::Status(StatusArgs { role, .. }) => role.is_none(),
         Command::Ticket { command } => {
             matches!(command, TicketCommand::Show(_) | TicketCommand::List(_))
@@ -947,7 +969,14 @@ fn send_within(
     request: &Request,
     within: Option<Duration>,
 ) -> Result<Output, CliError> {
-    send_to_within(config, request, std::env::var("YARD_URL").ok(), within)
+    // A test names its own address, by `config` or `send_to`: the `YARD_URL`
+    // it inherited is a lane's, which names the live `yardd` (t-905).
+    let inherited = if cfg!(test) {
+        None
+    } else {
+        std::env::var("YARD_URL").ok()
+    };
+    send_to_within(config, request, inherited, within)
 }
 
 /// [`send`], with `env` standing for `YARD_URL`.
@@ -1333,7 +1362,10 @@ fn run_live(cli: &Cli, yard: &Path) -> Result<Output, CliError> {
     let config = Config::load(config_path(cli)?)?;
     let store = Store::open_configured(&config, Arc::new(SystemClock))?;
     let repo = live_repo(&cli.command, &store)?;
-    let live = live_ports(&config, yard, repo.as_deref(), &TokenCache::default())?;
+    // The ports read the config in force, as yardd's do: a `yard set` value
+    // is the file's here too.
+    let in_force = crate::settings::in_force(&config, &store)?;
+    let live = live_ports(&in_force, yard, repo.as_deref(), &TokenCache::default())?;
     let env = Env {
         store: &store,
         config: &config,
@@ -1692,6 +1724,7 @@ pub fn execute_store_on(
         Command::Pipeline { command } => pipeline_command(command, Some(store), Some(config)),
         Command::Card(CardArgs { command }) => card_command(command),
         Command::Waits(WaitsArgs { days }) => waits(store, *days),
+        Command::Stats { command } => stats::stats_command(command, store, config),
         Command::Flake {
             command: FlakeCommand::List,
         } => flake_list(store),
@@ -1723,14 +1756,14 @@ pub fn execute_store_on(
                 format!("{word} {emoji} on {post}"),
             )
         }
-        Command::Close(CloseArgs { id, by, text, seen }) => {
-            let post = match store.close_topic_seen(*id, by, text.as_deref(), *seen) {
+        Command::Resolve(ResolveArgs { id, by, text, seen }) => {
+            let post = match store.resolve_topic_seen(*id, by, text.as_deref(), *seen) {
                 Err(StoreError::Stale {
                     seen,
                     newest,
                     newer,
                 }) => return stale_output(store, seen, newest, &newer),
-                closed => closed?,
+                resolved => resolved?,
             };
             let text = post.id.to_string();
             Output::new(post, text)
@@ -1897,11 +1930,24 @@ pub fn execute_store_on(
             )
         }
         Command::Topic {
-            command: TopicCommand::Reopen { topic, why, by },
+            command: TopicCommand::Subscribe { topic, by },
         } => {
-            let event = store.reopen_topic(*topic, named(by)?, Some(why))?;
-            let text = event.body.clone();
-            Output::new(event, text)
+            let by = named(by)?;
+            let root = store.subscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": true }),
+                format!("{by} subscribed to topic {root}"),
+            )
+        }
+        Command::Topic {
+            command: TopicCommand::Unsubscribe { topic, by },
+        } => {
+            let by = named(by)?;
+            let root = store.unsubscribe_topic(*topic, by)?;
+            Output::new(
+                json!({ "topic": root, "name": by, "subscribed": false }),
+                format!("{by} unsubscribed from topic {root}"),
+            )
         }
         Command::Topic {
             command: TopicCommand::Detach { topic, by },

@@ -1,3 +1,9 @@
+//! The fake job runner: jobs that end as a test scripts them, with the specs
+//! they were started with kept for the test to read.
+//!
+//! Edit it for: A change to the `JobRunner` port, in the same PR as `mod.rs`, or
+//! a new ending a test needs to stage.
+
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 
@@ -29,6 +35,11 @@ pub struct FakeJobRunner {
     /// `scripted`, and the handles of the jobs that were.
     cuts: RefCell<HashMap<JobKind, VecDeque<bool>>>,
     cut: RefCell<std::collections::HashSet<String>>,
+    /// Kinds whose scripted cut jobs the runner records `lost`, and the jobs.
+    lost_kinds: RefCell<std::collections::HashSet<JobKind>>,
+    lost_cuts: RefCell<std::collections::HashSet<String>>,
+    /// An error the next `result` fails with, losing its job.
+    lose_result: RefCell<Option<String>>,
     jobs: RefCell<Vec<(JobSpec, Scripted)>>,
     keys: RefCell<Vec<String>>,
     stopped: RefCell<Vec<String>>,
@@ -37,6 +48,13 @@ pub struct FakeJobRunner {
     /// What runs, once, when the next `wait_for` fails: a host that lost the
     /// job answers the wait with an error, after yardd has ended the job.
     fail_wait: RefCell<Option<Box<dyn FnOnce() + Send>>>,
+    /// Run at each `stop`, before it answers.
+    on_stop: RefCell<Option<Box<dyn Fn() + Send>>>,
+    /// The error the next `wait_for` fails with, as a host whose job dir or
+    /// `exit` is gone answers, and the handles of the jobs so lost: `find`
+    /// no longer finds them.
+    lose_wait: RefCell<Option<String>>,
+    lost: RefCell<std::collections::HashSet<String>>,
     /// Whether the next `start` fails, and whether its job launched first.
     fail_start: std::cell::Cell<Option<bool>>,
     models: RefCell<HashMap<JobKind, JobModel>>,
@@ -65,6 +83,8 @@ pub struct FakeJobRunner {
     confirmed: std::cell::Cell<Option<u32>>,
     pending: std::cell::Cell<u32>,
     held: std::cell::Cell<bool>,
+    /// How many more waits give "not finished" before the job's end shows.
+    slow_waits: std::cell::Cell<u32>,
     tools: RefCell<HashMap<String, crate::worker::protocol::JobTools>>,
     on_start: RefCell<HashMap<JobKind, VecDeque<OnStart>>>,
     check_command: RefCell<Option<Vec<String>>>,
@@ -110,12 +130,18 @@ impl FakeJobRunner {
             error_files: RefCell::new(HashMap::new()),
             cuts: RefCell::new(HashMap::new()),
             cut: RefCell::new(std::collections::HashSet::new()),
+            lost_kinds: RefCell::new(std::collections::HashSet::new()),
+            lost_cuts: RefCell::new(std::collections::HashSet::new()),
+            lose_result: RefCell::new(None),
             jobs: RefCell::new(Vec::new()),
             keys: RefCell::new(Vec::new()),
             stopped: RefCell::new(Vec::new()),
             fail_stop: std::cell::Cell::new(false),
             fail_result: std::cell::Cell::new(false),
             fail_wait: RefCell::new(None),
+            on_stop: RefCell::new(None),
+            lose_wait: RefCell::new(None),
+            lost: RefCell::new(std::collections::HashSet::new()),
             fail_start: std::cell::Cell::new(None),
             models: RefCell::new(HashMap::new()),
             lists: RefCell::new(HashMap::new()),
@@ -133,6 +159,7 @@ impl FakeJobRunner {
             confirmed: std::cell::Cell::new(None),
             pending: std::cell::Cell::new(0),
             held: std::cell::Cell::new(false),
+            slow_waits: std::cell::Cell::new(0),
             tools: RefCell::new(HashMap::new()),
             on_start: RefCell::new(HashMap::new()),
             check_command: RefCell::new(None),
@@ -165,6 +192,12 @@ impl FakeJobRunner {
 
     /// Hold every job running: [`JobRunner::wait_for`] says it still runs
     /// until `hold(false)`.
+    /// Make the next `waits` calls of `wait_for` give `None`, as a job whose
+    /// supervisor runs and has written no `exit` does; `find` still gives it.
+    pub fn slow_waits(&self, waits: u32) {
+        self.slow_waits.set(waits);
+    }
+
     pub fn hold(&self, held: bool) {
         self.held.set(held);
     }
@@ -237,6 +270,19 @@ impl FakeJobRunner {
         {
             *last = true;
         }
+    }
+
+    /// Cut the next unscripted job of `kind` short as a supervisor that died
+    /// with no `exit` does: the runner records it `lost` (D-883-1).
+    pub fn script_lost(&self, kind: JobKind) {
+        self.script_cut(kind);
+        self.lost_kinds.borrow_mut().insert(kind);
+    }
+
+    /// Make the next `result` fail with `error` and lose its job: `find`
+    /// returns none for it from then on.
+    pub fn lose_next_result(&self, error: &str) {
+        *self.lose_result.borrow_mut() = Some(error.to_string());
     }
 
     /// [`FakeJobRunner::script`] with the job's final text: its log is a file
@@ -329,15 +375,32 @@ impl FakeJobRunner {
         self.sessions.borrow().get(handle).cloned()
     }
 
+    /// Make the host know a job under `key` that never started here, as a
+    /// job a restart left: `find` gives it.
+    pub fn know(&self, key: &str) {
+        self.keys.borrow_mut().push(key.to_string());
+    }
+
     /// Make the next `stop` fail, as a job that will not end would.
     pub fn fail_next_stop(&self) {
         self.fail_stop.set(true);
+    }
+
+    /// Run `hook` at each `stop`, so a test can see what came after it.
+    pub fn on_stop(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_stop.borrow_mut() = Some(Box::new(hook));
     }
 
     /// Make the next `wait_for` run `ended`, then fail, as a host that lost
     /// the job does once yardd has ended it.
     pub fn fail_next_wait(&self, ended: impl FnOnce() + Send + 'static) {
         *self.fail_wait.borrow_mut() = Some(Box::new(ended));
+    }
+
+    /// Make the next `wait_for` fail with `error` and lose its job: no
+    /// supervisor runs it, so `find` returns none for it from then on.
+    pub fn lose_next_wait(&self, error: &str) {
+        *self.lose_wait.borrow_mut() = Some(error.to_string());
     }
 
     /// Make the next `result` fail, as a worker that dropped would.
@@ -401,6 +464,9 @@ impl FakeJobRunner {
         let handle = format!("job-{}", jobs.len());
         if cut {
             self.cut.borrow_mut().insert(handle.clone());
+            if self.lost_kinds.borrow().contains(&spec.kind) {
+                self.lost_cuts.borrow_mut().insert(handle.clone());
+            }
         }
         let session = match from {
             Some(from) => self.sessions.borrow().get(&from.0).cloned(),
@@ -536,6 +602,8 @@ fn default_output(kind: JobKind) -> JobOutput {
             questions: Vec::new(),
             description: Default::default(),
             warning: None,
+            estimate: None,
+            split: Vec::new(),
         },
         JobKind::Diagnose => JobOutput::Diagnosis(super::Diagnosis::Confirmed {
             file: "src/lib.rs".to_string(),
@@ -544,6 +612,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         }),
@@ -614,6 +683,10 @@ impl JobRunner for FakeJobRunner {
         self.resumable.get() && self.job(job).is_ok()
     }
 
+    fn recorded_lost(&self, job: &JobHandle) -> bool {
+        self.lost_cuts.borrow().contains(&job.0)
+    }
+
     fn same_harness(&self, _job: &JobHandle, _model: &str) -> bool {
         !self.harness_changed.get()
     }
@@ -642,10 +715,14 @@ impl JobRunner for FakeJobRunner {
     fn find(&self, key: &str) -> Result<Option<JobHandle>, PortError> {
         let keys = self.keys.borrow();
         let index = keys.iter().position(|known| known == key);
-        Ok(index.map(|index| JobHandle(format!("job-{}", index + 1))))
+        let found = index.map(|index| JobHandle(format!("job-{}", index + 1)));
+        Ok(found.filter(|handle| !self.lost.borrow().contains(&handle.0)))
     }
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
+        if let Some(hook) = self.on_stop.borrow().as_ref() {
+            hook();
+        }
         if self.fail_stop.replace(false) {
             return Err(PortError::Failed {
                 port: "job_runner",
@@ -674,6 +751,17 @@ impl JobRunner for FakeJobRunner {
                 port: "job_runner",
                 message: "no such file or directory".to_string(),
             });
+        }
+        if let Some(message) = self.lose_wait.borrow_mut().take() {
+            self.lost.borrow_mut().insert(job.0.clone());
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message,
+            });
+        }
+        if self.slow_waits.get() > 0 {
+            self.slow_waits.set(self.slow_waits.get() - 1);
+            return Ok(None);
         }
         match self.held.get() {
             true => Ok(None),
@@ -709,6 +797,13 @@ impl JobRunner for FakeJobRunner {
             return Err(PortError::Failed {
                 port: "job_runner",
                 message: "the worker dropped".to_string(),
+            });
+        }
+        if let Some(message) = self.lose_result.borrow_mut().take() {
+            self.lost.borrow_mut().insert(job.0.clone());
+            return Err(PortError::Failed {
+                port: "job_runner",
+                message,
             });
         }
         let (_, output, log) = self.job(job)?;

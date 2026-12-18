@@ -1,4 +1,10 @@
 //! Claims: who is working a ticket, and until when.
+//!
+//! Holds: `claim`, `claim_for_close` (the same claim, ignoring open blockers;
+//! the conductor uses it only for a requested close), `renew_claim`,
+//! `release_claim`, `Held` (the claim a write is made under).
+//!
+//! Edit it for: Leases, sweep path claims.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -49,6 +55,17 @@ impl Store {
         self
     }
 
+    /// [`Store::while_held`] for a caller outside the store: `write`, under
+    /// the claim, in one transaction (a conductor's mark and move of a
+    /// ticket, review-rounds.md section 2c).
+    pub fn write_held<T>(
+        &self,
+        held: Held<'_>,
+        write: impl FnOnce() -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        self.while_held(held, write)
+    }
+
     /// Run `write` under the claim, as one transaction: renew `held`, then
     /// write. When the holder has no live claim the transaction fails with
     /// [`StoreError::ClaimLost`] before `write` runs, and nothing is written.
@@ -61,6 +78,8 @@ impl Store {
         write: impl FnOnce() -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
         let tx = self.transaction()?;
+        // A job end an earlier write wrote and rolled back is unwritten.
+        self.ending.borrow_mut().written = false;
         // A ticket the owner stopped from the console takes no write from a
         // pass that began before the stop: it ends as one that lost its
         // claim, which no error count includes.
@@ -78,6 +97,7 @@ impl Store {
         if ending {
             self.ending.borrow_mut().end = None;
         }
+        self.ending.borrow_mut().written = false;
         Ok(written)
     }
 

@@ -108,22 +108,13 @@ fn the_shipped_pr_body_carries_no_decision_and_no_note() {
 fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
     use crate::types::PrNumber;
 
-    let world = listing_decisions(parked_on_failed("unpark-note-open", JobKind::Review));
+    let world = listing_decisions(parked_after_the_pr_opens("unpark-note-open"));
     assert_eq!(world.github.opened().len(), 1);
     assert!(!world.github.opened()[0].body.contains(NOTE));
     assert!(world.github.bodies().is_empty());
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
 
-    // The review finds one thing; its fix is pushed.
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("off by one".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
     let bodies = world.github.bodies();
@@ -144,21 +135,13 @@ fn an_unpark_note_reaches_an_open_pr_body_at_the_next_push() {
 fn an_owner_note_reaches_an_open_pr_body_as_owner() {
     use crate::store::DecisionKind;
 
-    let world = listing_decisions(parked_on_failed("owner-note-open", JobKind::Review));
+    let world = listing_decisions(parked_after_the_pr_opens("owner-note-open"));
     let owner = Some("owner");
     let store = &world.store;
     store
         .record_decision(TicketId(1), DecisionKind::Owner, NOTE, None, owner, None)
         .unwrap();
     store.unpark(TicketId(1), "owner", || Ok(())).unwrap();
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("off by one".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
     let done = drive(&world);
     assert_eq!(done.code, EXIT_DONE, "{}", done.text);
     let bodies = world.github.bodies();
@@ -174,7 +157,7 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
         .jobs
         .started()
         .into_iter()
-        .filter(|spec| spec.kind == JobKind::Review)
+        .filter(|spec| spec.kind == JobKind::Fix)
         .collect();
     let brief = &builds.last().unwrap().brief;
     assert!(
@@ -187,17 +170,9 @@ fn an_owner_note_reaches_an_open_pr_body_as_owner() {
 /// would show the PR read a head the record lacks and park the lane.
 #[test]
 fn a_failed_pr_body_update_leaves_nothing_pushed_to_retry() {
-    let world = listing_decisions(parked_on_failed("unpark-note-body-fails", JobKind::Review));
+    let world = listing_decisions(parked_after_the_pr_opens("unpark-note-body-fails"));
     let unpark = ["unpark", "t-1", "--by", "flywheel", "--note", NOTE];
     world.yard(&unpark).unwrap();
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![("off by one".to_string(), Cause::Implementation)],
-        notes: Vec::new(),
-    };
-    world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
     let pushes = world.git.pushed().len();
     let pushed_events = |world: &World| {
         let record = world.store.events(TicketId(1)).unwrap();
@@ -1337,6 +1312,8 @@ fn a_close_while_a_pass_runs_ends_that_pass_with_the_claim_lost() {
     let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
+        into: None,
+        split: None,
         by: Some("surveyor".to_string()),
     });
     let jobs = During {
@@ -1517,6 +1494,8 @@ fn a_closing_pass_waits_while_another_pass_holds_the_ticket() {
     let close = TicketCommand::Close(TicketCloseArgs {
         ticket: TicketId(1),
         note: "Abandoned.".to_string(),
+        into: None,
+        split: None,
         by: Some("surveyor".to_string()),
     });
     let second = std::cell::RefCell::new(None);
@@ -1564,7 +1543,7 @@ done = "check"
 
 [pipeline.default.check]
 type = "check"
-pass = "publish"
+pass = "review"
 fail = "repair"
 
 [pipeline.default.repair]
@@ -1573,18 +1552,10 @@ brief = "repair"
 limit = { park = 2, reason = "job_failed" }
 done = "check"
 
-[pipeline.default.publish]
-type = "publish"
-done = "wait_ci"
-
-[pipeline.default.wait_ci]
-type = "wait_ci"
-pass = "review"
-
 [pipeline.default.review]
 type = "review"
 kind = "code"
-approved = "merge"
+approved = "publish"
 findings = "fix"
 
 [pipeline.default.fix]
@@ -1592,6 +1563,14 @@ type = "job"
 brief = "fix"
 limit = { alert = 4, park = 6, reason = "round_limit" }
 done = "check"
+
+[pipeline.default.publish]
+type = "publish"
+done = "wait_ci"
+
+[pipeline.default.wait_ci]
+type = "wait_ci"
+pass = "merge"
 
 [pipeline.default.merge]
 type = "merge"
@@ -1653,15 +1632,14 @@ fn pipeline_check_refuses_a_file_and_lists_the_tickets_it_would_park() {
         .split("[pipeline.default.review]")
         .next()
         .unwrap()
-        .replace("pass = \"review\"", "pass = \"merge\"")
-        + "[pipeline.default.merge]\ntype = \"merge\"\n";
+        .replace("pass = \"review\"", "pass = \"publish\"")
+        + &ONE_REVIEW[ONE_REVIEW.find("[pipeline.default.publish]").unwrap()..];
     std::fs::write(&file, no_review).unwrap();
     let refused = world
         .yard(&["pipeline", "check", path])
         .unwrap_err()
         .to_string();
     assert!(refused.contains("no review node"), "{refused}");
-    assert!(refused.contains("wait_ci `pass` → merge"), "{refused}");
 }
 
 /// t-530: a file that renames the build node, its brief kept, would park
@@ -2024,24 +2002,17 @@ fn a_direct_run_stops_before_a_review_and_leaves_the_ticket_for_yardd() {
 fn run_prints_a_wait_and_exits_ten() {
     let world = World::new("run-wait");
     world.new_ticket("Work", &[]);
-    let review = JobOutput::Review {
-        blocks_main: Vec::new(),
-        findings: vec![(
-            "The widget drops its fourth item.".to_string(),
-            Cause::Implementation,
-        )],
-        notes: Vec::new(),
-    };
     world
-        .jobs
-        .script(JobKind::Review, JobState::Succeeded, review);
+        .github
+        .open_with(crate::ports::github::CheckState::Pending);
     let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
     let wait = world.yard(&args).unwrap();
     assert_eq!(wait.code, EXIT_WAIT);
     assert_eq!(wait.value["outcome"], "wait");
     assert_eq!(wait.value["step"], "wait_ci");
     assert!(
-        wait.text.starts_with("wait at wait_ci: GitHub shows head "),
+        wait.text
+            .starts_with("wait at wait_ci: checks are still running"),
         "{}",
         wait.text
     );
@@ -2164,4 +2135,254 @@ fn a_lane_wired_by_yardd_asks_the_yard_beside_it_for_credentials() {
     assert_eq!(wired("yardd"), Some(bin.join("yard")));
     assert_eq!(wired("yard"), Some(bin.join("yard")));
     let _ = std::fs::remove_file(&key);
+}
+
+/// `ticket close --into` through the command: the flake ticket's test is
+/// tracked on the target, so two later sightings file nothing and are noted
+/// there, and the close records the target as `into`.
+#[test]
+fn closing_a_flake_ticket_into_another_files_nothing_on_later_sightings() {
+    use crate::store::Held;
+    use std::time::Duration;
+
+    let world = World::new("close-into-flake");
+    world.new_ticket("Work", &[]);
+    world.new_ticket("Flaky test: a", &[]);
+    world.new_ticket("Covers it", &[]);
+    let lease = Duration::from_secs(60);
+    world.store.claim(TicketId(1), "lane-a", lease).unwrap();
+
+    let closed = world
+        .yard(&[
+            "ticket", "close", "t-2", "--into", "t-3", "--note", "Covered.", "--by", "surveyor",
+        ])
+        .unwrap();
+    assert_eq!(closed.text, "t-2 closed");
+    let events = world.store.events(TicketId(2)).unwrap();
+    let asked = events.iter().find(|e| e.name == "close.requested").unwrap();
+    assert_eq!(asked.payload["into"], json!(TicketId(3)));
+
+    for commit in ["c1", "c2"] {
+        let held = Held {
+            ticket: TicketId(1),
+            holder: "lane-a",
+            lease,
+        };
+        let new = crate::store::NewTicket {
+            github_issue: None,
+            repo: "example/widgets".to_string(),
+            title: "Flaky test: a".to_string(),
+            body: String::new(),
+            kind: crate::store::TicketKind::Task,
+            internal: false,
+            tier: crate::types::Tier::Normal,
+            blocked_by: vec![],
+        };
+        let file = [("a".to_string(), new)];
+        let seen = [(
+            "flake.seen".to_string(),
+            json!({"test": "a", "commit": commit}),
+        )];
+        let filed = world
+            .store
+            .file_seen_before(held, "flake.seen", "flake.filed", &file, &seen)
+            .unwrap();
+        assert!(filed.is_empty());
+    }
+    let noted = world.store.events(TicketId(3)).unwrap();
+    let noted = noted.iter().filter(|e| e.name == "flake.sighted").count();
+    assert_eq!(noted, 2);
+    assert!(world.store.ticket(TicketId(4)).is_err());
+}
+
+/// `--direct run` reads the limits in force, `yard set` values over the
+/// file: two refused merges park the ticket under a stored
+/// `limits.merge_refusals` of 2, where the file's own limit still merges.
+#[test]
+fn a_direct_run_reads_a_set_limit_not_the_files() {
+    use crate::conductor::Event;
+    use crate::ports::github::CheckState;
+    use crate::types::{CommitSha, PrNumber};
+
+    let refused = |count| Event::MergeRefused {
+        commit: CommitSha("c".to_string()),
+        message: "Base branch was modified".to_string(),
+        count,
+    };
+    let at_merge = |name: &str, set: bool| {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        world.github.open_with(CheckState::Pending);
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        let waiting = world.yard(&args).unwrap();
+        assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
+        let events = world.store.events(TicketId(1)).unwrap();
+        let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+        let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+        for count in 1..=2 {
+            let (event, payload) = refused(count).to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &event, &payload)
+                .unwrap();
+        }
+        if set {
+            assert!(world.config.limits.merge_refusals > 2);
+            crate::settings::set(
+                &world.config,
+                &world.store,
+                "limits.merge_refusals",
+                Some("2"),
+                "flywheel",
+                "fewer refused merges before a park",
+            )
+            .unwrap();
+        }
+        world.yard(&args).unwrap()
+    };
+
+    let file = at_merge("direct-limit-file", false);
+    assert_eq!(file.code, EXIT_DONE, "{}", file.text);
+    let set = at_merge("direct-limit-set", true);
+    assert_eq!(set.code, EXIT_PARK, "{}", set.text);
+    assert_eq!(set.value["report"]["reason"], "merge_refused");
+}
+
+/// yardd's pass start reads the same limits: `LiveLanes::pass_through`, the
+/// path `LiveLanes::pass` takes, over fake git and GitHub. A stored
+/// `limits.merge_refusals` of 2 parks the ticket at its merge after two
+/// refusals; the file's own limit still merges it.
+#[test]
+fn a_yardd_pass_reads_a_set_limit_not_the_files() {
+    use crate::conductor::{Event, Outcome, ParkReason};
+    use crate::ports::github::CheckState;
+    use crate::service::{LiveLanes, Shared};
+    use crate::types::{CommitSha, PrNumber};
+
+    let at_merge = |name: &str, set: bool| {
+        let world = World::new(name);
+        world.new_ticket("Work", &[]);
+        world.github.open_with(CheckState::Pending);
+        let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+        let waiting = world.yard(&args).unwrap();
+        assert_eq!(waiting.value["step"], "wait_ci", "{}", waiting.text);
+        let events = world.store.events(TicketId(1)).unwrap();
+        let pushed = events.iter().rev().find(|e| e.name == "push.done").unwrap();
+        let commit = CommitSha(pushed.payload["commit"].as_str().unwrap().to_string());
+        let green = FakeGitHub::snapshot(&commit, CheckState::Passed);
+        world.github.set_pr(PrNumber(1), green).unwrap();
+        for count in 1..=2 {
+            let refused = Event::MergeRefused {
+                commit: commit.clone(),
+                message: "Base branch was modified".to_string(),
+                count,
+            };
+            let (event, payload) = refused.to_row().unwrap();
+            world
+                .store
+                .append_event(TicketId(1), &event, &payload)
+                .unwrap();
+        }
+        if set {
+            assert!(world.config.limits.merge_refusals > 2);
+            crate::settings::set(
+                &world.config,
+                &world.store,
+                "limits.merge_refusals",
+                Some("2"),
+                "flywheel",
+                "fewer refused merges before a park",
+            )
+            .unwrap();
+        }
+        let lanes = LiveLanes {
+            config: world.config.clone().into(),
+            yard: std::path::PathBuf::from("yard"),
+            workers: Default::default(),
+            tokens: Default::default(),
+            lane_tokens: Default::default(),
+        };
+        let shared = Shared::new(1);
+        lanes
+            .pass_through(
+                TicketId(1),
+                &shared,
+                Some((&world.github, &world.git)),
+                &|jobs| Box::new(jobs),
+            )
+            .unwrap()
+    };
+
+    let file = at_merge("yardd-limit-file", false);
+    assert_eq!(file.outcome, Outcome::Done, "{file:?}");
+    let set = at_merge("yardd-limit-set", true);
+    match &set.outcome {
+        Outcome::Park(report) => assert_eq!(report.reason, ParkReason::MergeRefused),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// `--direct run` and yardd's pass start hand the conductor the same
+/// settings for the same config and store: every key the conductor reads,
+/// on a config that sets each, with a `yard set` limit over it. Each path
+/// is run as production runs it, and the config its conductor holds is read.
+#[test]
+fn both_production_paths_hand_the_conductor_the_same_settings() {
+    use crate::conductor::settings::testing::seen;
+    use crate::conductor::settings_tests::{every_key_text, read};
+    use crate::service::{LiveLanes, Shared};
+
+    let repo = "example/widgets";
+    let started = |name: &str, yardd: bool| {
+        let world = World::on(name, &every_key_text());
+        world.new_ticket("Work", &[]);
+        assert_eq!(world.config.limits.pass_errors, 4);
+        crate::settings::set(
+            &world.config,
+            &world.store,
+            "limits.pass_errors",
+            Some("2"),
+            "flywheel",
+            "fewer failed passes before a park",
+        )
+        .unwrap();
+        let _ = seen();
+        if yardd {
+            let lanes = LiveLanes {
+                config: world.config.clone().into(),
+                yard: std::path::PathBuf::from("yard"),
+                workers: Default::default(),
+                tokens: Default::default(),
+                lane_tokens: Default::default(),
+            };
+            let shared = Shared::new(1);
+            let ports = Some((&world.github as &dyn GitHub, &world.git as &dyn Git));
+            let _ = lanes.pass_through(TicketId(1), &shared, ports, &|jobs| Box::new(jobs));
+        } else {
+            let args = ["run", "t-1", "--host", "lane-host", "--holder", "lane-a"];
+            let _ = world.yard(&args);
+        }
+        let config = seen().expect("the pass ran a conductor");
+        let expected = crate::conductor::settings::in_force(&world.config, &world.store).unwrap();
+        (read(&config, repo), read(&expected, repo))
+    };
+    let (direct, direct_expected) = started("parity-direct", false);
+    let (yardd, yardd_expected) = started("parity-yardd", true);
+    assert_eq!(direct, direct_expected);
+    assert_eq!(yardd, yardd_expected);
+    // The brief folders sit under each world's own directory; every other
+    // value is the same for the same config and store.
+    let (mut direct, mut yardd) = (direct, yardd);
+    let same = crate::briefs::Briefs::new(std::path::Path::new("/same"), None);
+    direct.briefs = same.clone();
+    yardd.briefs = same;
+    assert_eq!(direct, yardd);
+    // Not the fallbacks: the file's values and the stored limit.
+    assert_eq!(
+        direct_expected.check_timeout,
+        std::time::Duration::from_secs(900)
+    );
+    assert_eq!(direct_expected.limits.pass_errors, 2);
 }

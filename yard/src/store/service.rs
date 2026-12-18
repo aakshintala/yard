@@ -779,6 +779,7 @@ mod tests {
                 until_ms: None,
                 claim_by_ms: None,
                 guard_pid: None,
+                started_ms: None,
             })
             .unwrap();
         clock.advance(std::time::Duration::from_secs(60));

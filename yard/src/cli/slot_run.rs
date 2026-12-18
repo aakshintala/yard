@@ -31,7 +31,10 @@ use serde_json::Value;
 use super::{BuildCommand, CliError, Command, Output, SlotCommand};
 use crate::ports::job_runner::live::SLOT_RUN_DROPPED_ENV;
 use crate::ports::job_runner::peak_mem::Sampler;
-use crate::ports::job_runner::slots::{SlotPaths, fill_check_env, mark_guard, unmark_guard};
+use crate::ports::job_runner::slots::{
+    self, SlotPaths, fill_check_env, mark_group, mark_guard, mark_guard_copying, unmark_group,
+    unmark_guard,
+};
 use crate::service::gate::CPU_HELD;
 
 /// The exit code when the command was killed at the timeout, as
@@ -248,12 +251,17 @@ fn run_with(
     })
 }
 
+/// What [`slot_env`] made: the command's environment, its copy of the
+/// worktree under `slot_copy`, and the slot's paths, whose directory is the
+/// one the build runs in (a set-aside gave it a new name).
+type SlotEnv = (Vec<String>, Option<SlotCopy>, Option<SlotPaths>);
+
 /// The `check_env` entries for the slot yardd answered with: filled for
 /// it under `job_build_dir = "slot"`, after making `{cache}` and
 /// `{slot_dir}` in the lane's host; under `worktree`, the entries with no
 /// placeholder; under `slot_copy`, filled, with the slot's copy made ready.
 /// Run by the guard once it holds the slot.
-fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>), CliError> {
+fn slot_env(taken: &Value, top: &Path) -> Result<SlotEnv, CliError> {
     let entries: Vec<String> = taken["check_env"]
         .as_array()
         .into_iter()
@@ -261,7 +269,7 @@ fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>)
         .filter_map(|entry| entry.as_str().map(str::to_string))
         .collect();
     if taken["job_build_dir"].as_str() == Some("worktree") {
-        return Ok((fill_check_env(&entries, None), None));
+        return Ok((fill_check_env(&entries, None), None, None));
     }
     let repo = taken["repo"].as_str().unwrap_or_default();
     let slot = taken["slot"]
@@ -269,19 +277,64 @@ fn slot_env(taken: &Value, top: &Path) -> Result<(Vec<String>, Option<SlotCopy>)
         .and_then(|slot| u32::try_from(slot).ok())
         .ok_or_else(|| CliError::Service("yardd's slot answer holds no slot".to_string()))?;
     let worktrees = worktrees_root_of(top, repo)?;
-    let paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
+    let mut paths = SlotPaths::new(&worktrees, Path::new(repo), slot);
     paths
         .make(taken["cache_max_gb"].as_u64())
         .map_err(|error| CliError::Usage(format!("making the slot's directory: {error}")))?;
     let mut env = fill_check_env(&entries, Some(&paths));
     if taken["job_build_dir"].as_str() != Some("slot_copy") {
-        return Ok((env, None));
+        return Ok((env, None, Some(paths)));
     }
     let copy_back = taken["copy_back"].as_bool().unwrap_or(true);
     let copy = SlotCopy::prepare(top, &paths.slot_dir, copy_back)
         .map_err(|error| CliError::Usage(format!("making the slot's copy: {error}")))?;
     env.push(copy::NO_GIT_LOCKS.to_string());
-    Ok((env, Some(copy)))
+    Ok((env, Some(copy), Some(paths)))
+}
+
+/// How long the guard waits for the slot's lock to copy back: the slot's
+/// next build holds it only while it makes the directory.
+const COPY_LOCK_WAIT: Duration = Duration::from_secs(60);
+
+/// Enter the guard's copy back: take the slot's lock, which keeps its next
+/// build out until the copy is done (its expiry does not wait: at the hold's
+/// deadline the guard is stopped and the job ends failed), and check the slot's group
+/// file still names this command. It does not when yardd expired the hold and
+/// set the directory aside or a later build took the slot: the guard's copy
+/// then points at a directory that is not its build's (repos.md section 3).
+fn enter_copy_back(
+    paths: &SlotPaths,
+    group: Option<u32>,
+    job: &str,
+) -> Result<slots::SlotLock, String> {
+    enter_copy_back_naming(paths, group, job, |lock| {
+        lock.note_holder(&paths.cache, paths.slot)
+    })
+}
+
+/// [`enter_copy_back`], with `name` as the way the guard names itself.
+fn enter_copy_back_naming(
+    paths: &SlotPaths,
+    group: Option<u32>,
+    job: &str,
+    name: impl FnOnce(&mut slots::SlotLock) -> std::io::Result<()>,
+) -> Result<slots::SlotLock, String> {
+    let group = group.ok_or("the command never started")?;
+    let mut lock = slots::lock_slot(&paths.cache, paths.slot, COPY_LOCK_WAIT)
+        .map_err(|error| format!("locking the slot: {error}"))?
+        .ok_or("the slot stayed locked")?;
+    // Named in the lock file: yardd stops this guard, and the copy with it,
+    // at the hold's deadline instead of waiting for it (D-848-5).
+    // A guard that cannot name itself does not copy back: nothing could stop
+    // its copy at the deadline, which sets the directory aside under it.
+    name(&mut lock).map_err(|error| format!("naming the copy-back in the slot's lock: {error}"))?;
+    if !slots::marked_by(&paths.slot_dir, group, job) {
+        return Err(format!(
+            "the slot's hold was expired and {} is not this build's",
+            paths.slot_dir.display()
+        ));
+    }
+    Ok(lock)
 }
 
 /// The top of the git worktree the caller runs in.
@@ -348,6 +401,22 @@ pub fn guard(
     started: impl FnOnce(libc::pid_t) -> bool,
     free: impl FnOnce(),
 ) -> std::io::Result<Ended> {
+    guard_with(command, timeout, caller_gone, started, || {}, free)
+}
+
+/// As [`guard`], and calls `over` once the command's run is over, before its
+/// group is killed and waited for, so the guard can publish that it is
+/// copying back while its command still counts as running: a tick that found
+/// the group empty and the guard not yet copying would free the slot under
+/// the copy (t-848).
+pub fn guard_with(
+    command: &mut Process,
+    timeout: Option<Duration>,
+    caller_gone: &Receiver<()>,
+    started: impl FnOnce(libc::pid_t) -> bool,
+    over: impl FnOnce(),
+    free: impl FnOnce(),
+) -> std::io::Result<Ended> {
     // Its stdin is the caller's, unless the caller of `guard` set another.
     let mut child = command.process_group(0).spawn();
     let child = match child.as_mut() {
@@ -366,9 +435,26 @@ pub fn guard(
         ));
     }
     let deadline = timeout.map(|timeout| Instant::now() + timeout);
+    let mut over = Some(over);
     let ended = loop {
-        if let Some(status) = child.try_wait()? {
-            break Ended::Exited(status.code().unwrap_or(1));
+        // A leader that has exited but is not reaped is still in its group:
+        // say the run is over before the reap can empty the group. The exit is
+        // seen by this look and nothing else, so no reap comes first.
+        match leader_exited(group) {
+            Ok(true) => {
+                if let Some(over) = over.take() {
+                    over();
+                }
+                break Ended::Exited(child.wait()?.code().unwrap_or(1));
+            }
+            Ok(false) => {}
+            // The look failed: the leader's exit is seen by reaping it, which
+            // can come before `over` (a window of microseconds, t-848).
+            Err(_) => {
+                if let Some(status) = child.try_wait()? {
+                    break Ended::Exited(status.code().unwrap_or(1));
+                }
+            }
         }
         if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             break Ended::TimedOut;
@@ -378,9 +464,37 @@ pub fn guard(
             Err(RecvTimeoutError::Timeout) => {}
         }
     };
+    if let Some(over) = over {
+        over();
+    }
     end_group(group, child);
     free();
     Ok(ended)
+}
+
+/// Whether child `pid` has exited and is not yet reaped: it is looked at
+/// without being waited for.
+fn leader_exited(pid: libc::pid_t) -> std::io::Result<bool> {
+    // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    // SAFETY: waitid with WNOHANG | WNOWAIT only reports the child's state.
+    let looked = unsafe {
+        libc::waitid(
+            libc::P_PID,
+            pid as libc::id_t,
+            &mut info,
+            libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+        )
+    };
+    if looked != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: the field is read after waitid filled the struct in.
+    #[cfg(target_os = "linux")]
+    let who = unsafe { info.si_pid() };
+    #[cfg(not(target_os = "linux"))]
+    let who = info.si_pid;
+    Ok(who != 0)
 }
 
 /// Kill every process of `group`, reap `child`, its leader, and wait until
@@ -671,6 +785,16 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             worktrees_root(&repo).map_err(|error| error.to_string())
         });
     let record = |pids: &[u32]| record_guard(&worktrees, &key, pids);
+    // The slot's paths, under `job_build_dir` "slot" or "slot_copy", once the
+    // environment step has made them: its group file names the command's
+    // group, so a build after one left running past its deadline sets the
+    // directory aside (D-848-1).
+    let slot_paths = std::cell::RefCell::new(None::<SlotPaths>);
+    let job = key
+        .split_once(crate::service::slot::MARK)
+        .map_or(key.as_str(), |(job, _)| job)
+        .to_string();
+    let group_of = std::cell::Cell::new(None::<u32>);
     // The command's peak memory, sampled from its start until its slot is
     // freed (repos.md section 6).
     let sampler = std::cell::RefCell::new(None::<Sampler>);
@@ -721,10 +845,11 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
             },
             late: &|| out_of_time(taken, "the slot's directory was not ready in time"),
             env: &|| {
-                let (env, made) = serde_json::from_str::<Value>(&taken.to_string_lossy())
+                let (env, made, paths) = serde_json::from_str::<Value>(&taken.to_string_lossy())
                     .map_err(|error| CliError::Usage(format!("the slot's answer: {error}")))
                     .and_then(|taken| slot_env(&taken, &worktree_top()?))?;
                 slot_copy.set(made);
+                slot_paths.replace(paths);
                 Ok(env)
             },
             dir: &|| {
@@ -743,19 +868,62 @@ pub fn guard_main(args: &[std::ffi::OsString]) -> i32 {
                 if !record(&[std::process::id(), group]) {
                     return false;
                 }
+                group_of.set(Some(group));
+                if let Some(paths) = slot_paths.borrow().as_ref()
+                    && let Err(error) = mark_group(&paths.slot_dir, group, &job)
+                {
+                    // Without the marker a survivor of this group could not be
+                    // told from a slot a later build may enter: stop the command.
+                    eprintln!("yard slot-guard: recording the group of {key}: {error}");
+                    return false;
+                }
                 sampler.replace(Some(Sampler::watch(group)));
                 let (config, key) = (config.to_os_string(), key.clone());
-                within(GROUP_RECORD_WAIT, move || {
+                let recorded = within(GROUP_RECORD_WAIT, move || {
                     let group = vec!["--pid".to_string(), group.to_string()];
                     retried(3, Duration::from_secs(1), || {
                         slot_call(&config, "claim", &key, &group)
                     })
-                })
+                });
+                // The restart suite's signal (t-934): yardd's answer to the
+                // group's record has reached the guard, so a kill of yardd
+                // from here on is one the guard has heard the claim go
+                // through before.
+                if recorded && let Some(mark) = std::env::var_os(ACKED_MARK_ENV) {
+                    let _ = std::fs::write(mark, "");
+                }
+                recorded
+            },
+            // The command is over and its group may be empty before `free`
+            // runs: publish the copy-back now, while the group still counts,
+            // so no tick frees the hold, and no next build replaces the
+            // group marker, before the copy is entered.
+            ended: &|| {
+                if slot_copy.copies_back()
+                    && let (Ok(worktrees), Some(group)) = (&worktrees, group_of.get())
+                {
+                    let _ = mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
+                }
             },
             free: &|| {
                 // Before the slot is freed: another build may take its copy.
-                slot_copy.copy_back();
+                // The slot's lock is held for it: the slot's expiry waits.
+                slot_copy.copy_back(|| match slot_paths.borrow().as_ref() {
+                    Some(paths) => {
+                        // From here the guard, not the command, keeps the
+                        // hold: its command's group is empty (D-848-4).
+                        if let (Ok(worktrees), Some(group)) = (&worktrees, group_of.get()) {
+                            let _ =
+                                mark_guard_copying(worktrees, &key, &[std::process::id(), group]);
+                        }
+                        enter_copy_back(paths, group_of.get(), &job)
+                    }
+                    None => Err("the slot's directory was never made".to_string()),
+                });
                 unmark();
+                if let (Some(paths), Some(group)) = (slot_paths.borrow().as_ref(), group_of.get()) {
+                    unmark_group(&paths.slot_dir, group);
+                }
                 let peak = sampler.take().and_then(Sampler::stop);
                 free_slot(&key, config, peak);
             },
@@ -778,6 +946,10 @@ fn record_guard(worktrees: &Result<PathBuf, String>, key: &str, pids: &[u32]) ->
     }
     written.is_ok()
 }
+
+/// The path the guard writes once yardd has answered its record of the
+/// command's group; set only by the restart suite (tests/restarts.rs).
+const ACKED_MARK_ENV: &str = "YARD_TEST_GUARD_ACKED";
 
 /// How long yardd has to take the command's group: the request has no
 /// timeout of its own, and a yardd that accepts it and never answers must not
@@ -809,6 +981,10 @@ struct Steps<'a> {
     /// The command's process group is running: its id. Whether it was
     /// recorded.
     started: &'a dyn Fn(libc::pid_t) -> bool,
+    /// The command's run is over, its group not yet gone: the guard says it
+    /// is copying back, so no tick finds the group empty and the guard not
+    /// copying (t-848).
+    ended: &'a dyn Fn(),
     free: &'a dyn Fn(),
     /// The cap has passed: asked after the environment is made, before the
     /// command starts.
@@ -874,7 +1050,14 @@ fn run_guarded(
     for name in SLOT_RUN_DROPPED_ENV {
         command.env_remove(name);
     }
-    match guard(command, timeout, caller_gone, steps.started, steps.free) {
+    match guard_with(
+        command,
+        timeout,
+        caller_gone,
+        steps.started,
+        steps.ended,
+        steps.free,
+    ) {
         Ok(Ended::TimedOut) => {
             eprintln!("yard: the command ran past the repo's check timeout and was killed");
             EXIT_TIMEOUT
@@ -1145,6 +1328,7 @@ mod tests {
                     note("started");
                     true
                 },
+                ended: &|| {},
                 free: &|| note("free"),
                 late: &|| true,
                 dir: &|| None,
@@ -1423,6 +1607,7 @@ mod tests {
                     note("started");
                     true
                 },
+                ended: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1475,6 +1660,39 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_back_that_cannot_name_itself_fails_the_build_and_frees_the_slot() {
+        let root = crate::testing::TempDir::new("slot", "unnamed-copy");
+        let lane = copy_lane(&root);
+        let worktrees = root.join("worktrees");
+        let mut paths = SlotPaths::new(&worktrees, Path::new("o/r"), 1);
+        paths.make(None).unwrap();
+        let copy = copy::SlotCopy::prepare(&lane, &paths.slot_dir, true).unwrap();
+        std::fs::write(paths.slot_dir.join("src/sub/f.txt"), "built\n").unwrap();
+        std::fs::write(paths.slot_dir.join("src/sub/new.txt"), "new\n").unwrap();
+        slots::mark_group(&paths.slot_dir, 4242, "j").unwrap();
+        let hold = copy::Hold::default();
+        hold.set(Some(copy));
+
+        hold.copy_back(|| {
+            enter_copy_back_naming(&paths, Some(4242), "j", |_| {
+                Err(std::io::Error::other("no identity"))
+            })
+        });
+
+        assert_eq!(hold.code(0), 1);
+        assert_eq!(
+            std::fs::read_to_string(lane.join("sub/f.txt")).unwrap(),
+            "plain\n"
+        );
+        assert!(!lane.join("sub/new.txt").exists());
+        assert!(
+            slots::lock_slot(&paths.cache, 1, Duration::ZERO)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
     fn a_guard_that_cannot_be_recorded_claims_nothing_runs_nothing_and_frees() {
         let events = std::cell::RefCell::new(Vec::new());
         let note = |event: &str| events.borrow_mut().push(event.to_string());
@@ -1504,6 +1722,7 @@ mod tests {
                     note("started");
                     true
                 },
+                ended: &|| {},
                 free: &|| note("free"),
                 late: &|| false,
                 dir: &|| None,
@@ -1558,14 +1777,15 @@ mod tests {
                 record: &|| true,
                 claim: &|| Claimed::Taken,
                 env: &|| {
-                    let (env, made) = slot_env(&taken, lane)?;
+                    let (env, made, _) = slot_env(&taken, lane)?;
                     hold.set(made);
                     Ok(env)
                 },
                 dir: &|| hold.dir(&lane.join("sub")),
                 started: &|_| true,
+                ended: &|| {},
                 free: &|| {
-                    hold.copy_back();
+                    hold.copy_back(|| Ok::<_, String>(()));
                     let seen = std::fs::read_to_string(lane.join("sub/f.txt")).unwrap_or_default();
                     events.borrow_mut().push(format!("free {}", seen.trim()));
                 },
@@ -1686,6 +1906,52 @@ mod tests {
         )
         .unwrap();
         assert_eq!(*told.lock().unwrap(), ["group true", "free"]);
+    }
+
+    /// The run's end is told while the command's group still has a member (its
+    /// exited leader, not yet reaped, or a killed one), and before the slot
+    /// frees: the guard publishes its copy-back then, so no tick finds the
+    /// group empty and the guard not yet copying (t-848).
+    #[test]
+    fn the_end_of_the_run_is_told_before_the_group_is_gone_and_before_the_slot_frees() {
+        for (script, timeout) in [
+            ("exit 0", None),
+            ("sleep 300", Some(Duration::from_millis(100))),
+        ] {
+            let (_gone, caller_gone) = mpsc::channel::<()>();
+            let mut command = Process::new("sh");
+            command.args(["-c", script]);
+            let group = Arc::new(std::sync::atomic::AtomicI32::new(0));
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let (at_start, at_end, at_free) = (group.clone(), told.clone(), told.clone());
+            let seen = group.clone();
+            guard_with(
+                &mut command,
+                timeout,
+                &caller_gone,
+                |id| {
+                    at_start.store(id, std::sync::atomic::Ordering::SeqCst);
+                    true
+                },
+                || {
+                    let id = seen.load(std::sync::atomic::Ordering::SeqCst);
+                    // An exited leader that is not reaped still counts: macOS
+                    // does not show it to kill(2), waitid(2) does.
+                    let counts = alive(id) || leader_exited(id).unwrap_or(false);
+                    at_end
+                        .lock()
+                        .unwrap()
+                        .push(format!("ended, command counted {counts}"));
+                },
+                || at_free.lock().unwrap().push("free".to_string()),
+            )
+            .unwrap();
+            assert_eq!(
+                *told.lock().unwrap(),
+                ["ended, command counted true", "free"],
+                "{script}"
+            );
+        }
     }
 
     #[test]

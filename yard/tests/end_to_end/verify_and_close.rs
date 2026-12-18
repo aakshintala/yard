@@ -169,6 +169,8 @@ pub(super) fn outlasted(
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -215,7 +217,7 @@ fn a_step_that_outlasts_its_lease_appends_nothing_once_another_lane_holds_the_ti
 
 #[test]
 fn a_review_whose_claim_is_lost_leaves_no_findings_behind() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
 
@@ -229,7 +231,7 @@ fn a_review_whose_claim_is_lost_leaves_no_findings_behind() {
 
 #[test]
 fn a_verify_whose_claim_is_lost_closes_no_finding() {
-    let world = World::new();
+    let world = World::publish_first();
     let ticket = world.ticket(TicketKind::Task, &[]);
     one_finding(&world);
     assert!(matches!(world.run(ticket).outcome, Outcome::Wait { .. }));
@@ -277,6 +279,8 @@ fn a_pass_that_dies_with_a_job_running_does_not_start_that_job_twice() {
         };
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
+            others: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };
@@ -346,7 +350,7 @@ fn a_pass_that_dies_after_opening_the_pr_finds_that_pr_again() {
 #[test]
 fn a_pr_merged_or_closed_outside_is_seen_even_at_a_head_that_was_not_pushed() {
     for state in [PrState::Merged, PrState::Closed] {
-        let world = World::new();
+        let world = World::publish_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         one_finding(&world);
         // The fix is pushed as c2 while GitHub still shows the PR at c1.
@@ -539,6 +543,8 @@ fn a_refused_merge_ends_the_pass_as_a_wait_and_the_next_pass_merges() {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         github: &github,
         ..world.conductor("lane-a")
     };
@@ -570,7 +576,7 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
         // The PR opens; the read after it is limited.
         (false, Step::WaitCi, 6),
     ] {
-        let world = World::new();
+        let world = World::publish_first();
         let ticket = world.ticket(TicketKind::Task, &[]);
         let github = Limited {
             inner: &world.github,
@@ -584,6 +590,8 @@ fn a_rate_limited_call_ends_the_pass_as_a_wait_and_the_next_pass_goes_on() {
         };
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
+            others: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -630,6 +638,8 @@ fn a_behind_read_after_a_refusal_neither_parks_on_a_stale_read_nor_on_the_confli
         };
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
+            others: None,
             github: &github,
             ..world.conductor("lane-a")
         };
@@ -686,6 +696,8 @@ fn a_behind_read_after_a_refusal_with_a_failed_check_reruns_and_does_not_merge()
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
+        others: None,
         github: &github,
         ..world.conductor("lane-a")
     };

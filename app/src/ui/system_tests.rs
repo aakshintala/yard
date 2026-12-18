@@ -33,7 +33,7 @@ fn home_on(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
 }
 
 /// System opened over `body`, drawn.
-fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
+pub(crate) fn system(body: &str, size: (f32, f32)) -> (Arc<Fake>, Runtime<State>) {
     let fake = Arc::new(Fake::console());
     fake.serve("/api/system", body);
     let rt = home_on(&fake, size);
@@ -1021,7 +1021,16 @@ fn each_stuck_ticket_has_its_trouble_row_that_opens_it_and_counts() {
 /// Whether Machines is drawn as a table (a header row above the hosts) in a window of `size`, and
 /// the right edge of the widest text drawn.
 fn machines_table(size: (f32, f32)) -> (bool, f32) {
+    machines_table_at(size, None)
+}
+
+/// As `machines_table`, with the app's text size at `step` percent when given.
+fn machines_table_at(size: (f32, f32), step: Option<u32>) -> (bool, f32) {
     let (_, mut rt) = system(SYSTEM, size);
+    if let Some(step) = step {
+        rt.update(move |st, _| st.text_size = step);
+        rt.frame(1.0 / 60.0);
+    }
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
     rt.frame(1.0 / 60.0);
     let row = rect(&rt, "machine-box")[1];
@@ -1053,8 +1062,17 @@ fn machines_is_a_table_only_when_the_content_column_holds_all_its_columns() {
     // Without the left column the phone's whole width is what there is.
     let (table, _) = machines_table(PHONE);
     assert!(!table);
-    assert!(super::system_page::content(900.0) < super::system_page::table());
-    assert!(super::system_page::content(1200.0) >= super::system_page::table());
+}
+
+#[test]
+fn machines_is_a_table_while_its_columns_fit_at_the_text_size() {
+    // The Mac's 115% still fits 828 points; 200% widens the columns past it.
+    let (table, right) = machines_table_at(WIDE, Some(115));
+    assert!(table, "no table at 115%");
+    assert!(right <= 1200.5, "{right}");
+    let (table, right) = machines_table_at(WIDE, Some(200));
+    assert!(!table, "a table at 200%");
+    assert!(right <= 1200.5, "{right}");
 }
 
 /// The frames of mac's Machines rows on a phone, each from the top of mac's block, and the
@@ -1185,10 +1203,16 @@ fn a_watch_mark_is_a_triangle_holding_an_exclamation_mark() {
 }
 
 /// A pause or resume whose reply is lost, then the read that follows it.
-fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake>, Runtime<State>) {
+fn lost_write(
+    body: &str,
+    write: &str,
+    then: &str,
+    stored: bool,
+    press: &[&str],
+) -> (Arc<Fake>, Runtime<State>) {
     let (fake, mut rt) = system(body, WIDE);
     fake.lose_writes(stored);
-    fake.after_write("/api/system", then);
+    fake.after_write(write, "/api/system", then);
     for key in press {
         click(&mut rt, key);
     }
@@ -1203,6 +1227,7 @@ fn lost_write(body: &str, then: &str, stored: bool, press: &[&str]) -> (Arc<Fake
 fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet() {
     let (_, mut rt) = lost_write(
         SYSTEM,
+        "POST /api/actions/pause",
         PAUSED,
         true,
         &["system-more", "system-menu-pause", "pause-go"],
@@ -1219,7 +1244,13 @@ fn a_pause_whose_reply_was_lost_but_was_taken_shows_paused_and_closes_the_sheet(
 
 #[test]
 fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
-    let (_, mut rt) = lost_write(PAUSED, SYSTEM, true, &["system-resume"]);
+    let (_, mut rt) = lost_write(
+        PAUSED,
+        "POST /api/actions/resume",
+        SYSTEM,
+        true,
+        &["system-resume"],
+    );
     assert!(!has(&rt, "system-resume"), "{:?}", texts(&rt));
     assert!(!texts(&rt).iter().any(|t| t.starts_with("Not sent")));
     assert!(read(&mut rt, |st| find_ref(st).is_some_and(|s| s.note.is_none())));
@@ -1229,6 +1260,7 @@ fn a_resume_whose_reply_was_lost_but_was_taken_shows_running() {
 fn a_pause_that_never_arrived_says_so_once_the_read_shows_yard_still_running() {
     let (_, rt) = lost_write(
         SYSTEM,
+        "POST /api/actions/pause",
         SYSTEM,
         false,
         &["system-more", "system-menu-pause", "pause-go"],

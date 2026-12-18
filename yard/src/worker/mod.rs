@@ -11,6 +11,10 @@
 //! once the connection that carried it is gone. The runner takes the
 //! ticket's lock and checks the fences of section 5; the worker keeps the
 //! lease, which the runner and each job read and cannot write.
+//!
+//! Holds: `yard worker` and its messages with `yardd` (`protocol.rs`).
+//!
+//! Edit it for: The worker protocol; `docs/design/worker.md`.
 
 mod logs;
 pub mod protocol;
@@ -75,9 +79,10 @@ pub const LOG_ANSWER: Duration = Duration::from_secs(30);
 pub const BACKOFF_MIN: Duration = Duration::from_secs(1);
 pub const BACKOFF_MAX: Duration = Duration::from_secs(30);
 
-/// The pause after `last`, which a connection that registered resets.
-pub fn backoff(last: Option<Duration>) -> Duration {
-    last.map_or(BACKOFF_MIN, |last| (last * 2).min(BACKOFF_MAX))
+/// The pause after `last`, from `min` doubling to `max`: a connection
+/// that registered resets it.
+pub fn backoff(last: Option<Duration>, min: Duration, max: Duration) -> Duration {
+    last.map_or(min, |last| (last * 2).min(max))
 }
 
 /// Milliseconds since the epoch at `at`.
@@ -224,6 +229,9 @@ pub struct Worker {
     /// How long after a rotate that ended in `registered` the worker
     /// rotates no more; a day but in tests.
     pub rotate_rest: Duration,
+    /// The first pause after a rotate that failed, doubled after each that
+    /// fails again up to [`BACKOFF_MAX`]; [`BACKOFF_MIN`] but in tests.
+    pub rotate_pause: Duration,
     /// Tests: what asks yardd for the new token, and the steps made to fail.
     #[cfg(test)]
     pub(crate) rotate_with: Mutex<Option<RotateWith>>,
@@ -285,6 +293,11 @@ pub struct Worker {
     /// waited for; [`HEARTBEAT`] and [`SILENCE`] but in tests.
     pub heartbeat: Duration,
     pub silence: Duration,
+    /// The first pause before a reconnect or a rotate tried again, and
+    /// the most it doubles to; [`BACKOFF_MIN`] and [`BACKOFF_MAX`] but in
+    /// tests.
+    pub backoff_min: Duration,
+    pub backoff_max: Duration,
     /// Whether this one-user host has said, once, that its jobs can change
     /// their tools.
     warned: AtomicBool,
@@ -326,7 +339,7 @@ struct Rotation {
     /// When a register with a rotated token was last answered `registered`.
     succeeded: Option<Instant>,
     /// When the last rotate that did not get that far failed, and the pause
-    /// before the next: [`backoff`]'s.
+    /// before the next, from [`Worker::rotate_pause`].
     failed: Option<(Instant, Duration)>,
     busy: bool,
     /// A rotate got its new token and is writing `.next` or has hung up, and

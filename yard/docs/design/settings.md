@@ -46,7 +46,7 @@ Operating settings, the whole list:
 | `roles.<name>.model` | The file's | As above |
 | `jobs.job_timeout_secs`, `jobs.check_timeout_secs` | The file's | 60 to 86400 |
 | `waits.alert_after_minutes`, `waits.ci_minutes`, `parks.absent_minutes`, `service.host_alert_secs`, `repos.<name>.ci_start_minutes` | The file's | At least 1 |
-| `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane on its host before `yardd` moves it to a host with a free one (parks.md section 3, Moved after a lane wait) |
+| `service.lane_wait_move_secs` | 1800 | 0, which turns the move off, or 300 to 86400. How long a placed ticket waits for a lane, or for a job slot under a full job cap, on its host before `yardd` moves it to a host with a free lane and job slot (parks.md section 3, Moved after a lane wait) |
 | `limits.pass_errors` | 3 | 1 to 20. Errors in a row before `pass_failed`. A role may only lower it |
 | `limits.no_progress` | 3 | 2 to 20. Equal events in a row before `no_progress`. A `fix.done` with the same head and claims as the one before is equal, whatever its job and round, and the verify and review events between two fixes do not break the run (t-803). That many check results in a row on one head with only wip saves and job bookkeeping between them park too (t-762). A role may only lower it |
 | `limits.merge_refusals` | 5 | 1 to 50. A role may only lower it |
@@ -69,6 +69,7 @@ Operating settings, the whole list:
 | `console.file_max_bytes` | 10 MB | 1 KiB to 100 MiB. The largest file a post carries (console-api.md (Files on a post)) |
 | `console.files_max_total_bytes` | 5 GB | From `console.file_max_bytes` in force up to 10 GiB; a value below the largest file is refused. The most `files/` holds |
 | `console.file_kinds` | Every kind | A non-empty list of the kinds of file the console knows, each once. The kinds a post takes |
+| `repos.<name>.fix_cancel_after_secs` | 60 | At least 1. Seconds a red main's fix's required check waits for a runner before yard cancels other tickets' runs (ci-throughput.md section 6; repos.md section 4). `fix_cancel_max_fraction` is the file's alone |
 
 `[limits]` and `console.stuck_minutes` are new keys; today their values are constants. A key joins this list by a change to this page.
 
@@ -141,6 +142,21 @@ A worker's file (`worker.toml`) holds what is true of one host: where `yardd` is
 
 `yard pause` is held in memory, so a restarted `yardd` launches again with no one having said so. The pause, its reason, who and since are stored, and a start reads them. This is a fault found by the same read of the source, fixed here because a restart is what this page makes rarer and never impossible.
 
+## A pause for one repo
+
+`yard pause --repo <owner/name> --reason <text>` pauses launching for one repo, and `yard resume --repo <owner/name>` lifts it, so one repo can back out (move.md) while yard's other repos go on.
+
+- A repo's pause holds what the global pause holds, for that repo only: new job launches for its tickets (build, fix, review, verify, check) and its issue import. A job already running finishes, and the next job of a pass already admitted (a check after its build) is held at its launch until the resume. Role activations are not per repo and are not held.
+- The two pauses are independent. `yard resume` with no `--repo` lifts only the global pause; `yard resume --repo X` lifts X's pause whether or not the global one holds, and the global one still holds after it.
+- Pausing a repo already paused replaces its reason and actor and keeps its since.
+- `--repo` must name a configured repo; anything else is refused with an error naming the configured repos.
+- It is stored like the global pause (`repo_pauses`: repo, who, reason, since), so it outlives a restart.
+- `yard status` lists each paused repo with actor, age and reason, and its JSON has `paused_repos[]`. The `action` post names the repo: "Paused launching for <repo>: <reason>" and "Resumed launching for <repo>".
+- `GET /api/system` gains a read-only `paused_repos[]` (`repo`, `by`, `since`, `reason`). The console and app have no control for it; their pause, health dot and Resume button stay global.
+- A held ticket's wait row reads `paused`, and its refusal names the repo and the `yard resume --repo` that lifts it.
+
+Rejected: a repo's resume that also lifts the global pause, or a global resume that lifts every repo's. Backing one repo out and pausing all of yard are separate decisions by possibly different people; neither should undo the other.
+
 ## The other program's list
 
 Yard starts every harness itself (harness.md (The harness layer)), and which harness serves which model is `[harness.<name>]` in the file. No lane host needs a wrapper that names a ruling for each model.
@@ -166,6 +182,6 @@ Rejected: a key that carries a ruling per model, passed by `yardd`. It is code f
 |---|---|
 | contracts.md Rules | The rule's paragraph and the four classes |
 | contracts.md Config | `[[models.pool]]`; `[limits]` (`pass_errors`, `no_progress`, `merge_refusals`, `spend_factor`, `saved_work_days`, `git_timeout_secs`, `github_timeout_secs`); `[console] stuck_minutes`; a key in force is the set value, else the file's |
-| contracts.md Events | `setting.changed`, `setting.ignored`, `config.reloaded` |
+| `src/conductor/event.rs` | `setting.changed`, `setting.ignored`, `config.reloaded` |
 | contracts.md CLI | `yard set`, `yard settings`, `yard config reload` |
 | identities.md section 1 | Rows: `set`, `settings` for roles and admin; `config reload` for admin |
