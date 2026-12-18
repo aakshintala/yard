@@ -56,6 +56,7 @@ Yard has too few tickets for shares to mean much. What yard lacks is the record 
 |---|---|---|
 | `implementation` | The change is wrong | Reviewer proposes; verify confirms or changes |
 | `regression` | A fix round broke it | Verify, on each new finding it adds |
+| `branch` | On a line the ticket's branch adds or changes against its merge-base with main, outside this fix round's diff: a review miss, which this fix did not cause (t-1034, D-1034-1) | `yardd`, on each `elsewhere` string of a verify that cites such a line (section 1h) |
 | `spec_gap` | The ticket or a design document does not settle it | Reviewer proposes; verify confirms or changes |
 | `test_gap` | The code is right; a test is missing or would pass on broken code | Reviewer proposes; verify confirms or changes |
 | `environment` | The host or a tool failed, not the change: a loaded host, a missing setup step, a refused command. It needs a failed command, a host reading or a tool's error; a file and line of the change with a case that fails there is the change's | Verify. A fix or build job reports the same through its result (parks.md section 2) |
@@ -72,9 +73,9 @@ Storage:
 
 | Where | What | Written by |
 |---|---|---|
-| `findings.cause` | The current cause: one of the seven, or NULL for a finding recorded before this column | Migration `<stamp>_finding_causes.sql`: `ALTER TABLE findings ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause IN ('implementation', 'regression', 'spec_gap', 'test_gap', 'environment', 'older', 'disputed'))` |
+| `findings.cause` | The current cause: one of the eight, or NULL for a finding recorded before this column | Migration `<stamp>_finding_causes.sql`: `ALTER TABLE findings ADD COLUMN cause TEXT CHECK (cause IS NULL OR cause IN ('implementation', 'regression', 'spec_gap', 'test_gap', 'environment', 'older', 'disputed'))`; `202612181400_branch_cause.sql` rebuilds the table to add `branch` |
 | `review.done` | New field `causes`: one cause per id of `findings`, in the same order | `Store::record_review`, in its transaction |
-| `verify.done` | New field `causes`: an object from finding id to cause, for every finding whose cause the verify set: those it changed, every id of `preexisting` (`older`) and every id it added (`regression`). Absent or empty when it changed none | `Store::record_verify`, in its transaction, with the column updates |
+| `verify.done` | New field `causes`: an object from finding id to cause, for every finding whose cause the verify set: those it changed, every id of `preexisting` (`older`), every id it added (`regression`) and every id `yardd` added from an `elsewhere` string on the branch's own lines (`branch`). Absent or empty when it changed none | `Store::record_verify`, in its transaction, with the column updates |
 | `findings.settled` | New field `cause`: `disputed` | `Store::settle_findings` and `settle_findings_with_ruling`, with the column update |
 
 The column is the current cause, for queries. The events are the history, and they are what `position` reads, since it reads no table (contracts.md rule 4). Both are written in one transaction, so they never disagree. A finding with cause NULL is read as `implementation` everywhere.
@@ -109,7 +110,7 @@ A verify on the Mac host could not start Chrome under the job sandbox and parked
 
 On new findings it says:
 
-> You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) on a line the fix diff added or changed. Its cause is `regression`. A defect you see anywhere else is not a finding: put it in `elsewhere`, one string each, and it becomes a ticket.
+> You may add a new finding only when it is a P1 (wrong results, a crash, lost data or a security hole) on a line the fix diff added or changed. Its cause is `regression`. A defect you see anywhere else is not a finding of yours: put it in `elsewhere`, one string each, citing its `<path>:<line>`. On a line this ticket's branch adds or changes against its merge-base with main, yard keeps it on this ticket as an open finding with cause `branch`, for the next fix round; only one in code main already has becomes a ticket.
 
 Its example block:
 
@@ -236,10 +237,11 @@ A ruling that changes what the ticket asks changes the ticket. Rulings left besi
 |---|---|
 | Answer each finding it was sent: closed, `open`, `preexisting`, held for surveyor (old records only), and change its cause (section 1c) | As given |
 | Add a P1 on a line the fix diff added or changed | `regression` |
+| Name, in `elsewhere`, a defect on a line the ticket's branch adds or changes against its merge-base, outside the fix diff | `branch`: `yardd` adds it as an open, blocking finding on this ticket, files no ticket, and it goes to the next fix round under `round_limit` like any open finding. It counts as a review miss. On a red-main fix (section 1d) it is deferred as a follow-up ticket like any finding without `blocks_main` |
 
 | A scoped verify may not | Where it goes |
 |---|---|
-| Add a finding in code the fix did not touch | `elsewhere`; `yardd` files each entry as a ticket with `Store::file_once` and appends the new event `sighting.filed` {`text`, `ticket`}, in the verify's transaction. It joins no round |
+| Add a finding in code the fix did not touch | `elsewhere`; `yardd` files each entry in code main already has as a ticket with `Store::file_once` and appends the new event `sighting.filed` {`text`, `ticket`}, in the verify's transaction. It joins no round |
 | Add a finding below P1 in the fix diff | Not reported, by the P1 rule of contracts.md Reviews |
 | Re-raise a sent finding under a new line | Answers the existing id |
 
@@ -476,6 +478,8 @@ Each line of `contracts.md` or `spec.md` this design changes:
 | spec 4.4 step 2 | "one diagnosis job whose report the build reads" | Adds: "It ends with `CAUSE CONFIRMED` or `CAUSE NOT FOUND`; not found parks" |
 | `src/conductor/event.rs` | new | `finding.deferred` {`finding`, `ticket`} |
 | contracts.md Store | `findings` | Adds `follow_up`, the ticket a deferred finding was filed as |
+| contracts.md Reviews | Branch-added `elsewhere` strings | Adds: such a string is an open finding with cause `branch` (t-1034) |
+| console-api.md | `findings[].cause` | Adds `branch` (t-1034) |
 | contracts.md Reviews | "Every finding blocks." | Each finding carries a severity (section 1j); only a blocking finding goes to a fix and holds the merge; a note is posted on the PR |
 | `src/conductor/event.rs` | `review.done` `findings` | The blocking findings' ids only |
 | contracts.md Store, yard query | Tables `yard query` reads | Adds `reviews` and `findings` |

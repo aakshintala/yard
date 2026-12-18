@@ -840,7 +840,9 @@ pub enum Event {
         /// names no pre-existing finding and no `elsewhere` string, and a
         /// pre-existing finding or `elsewhere` string not found on main as
         /// cited or on code the merge-base lacks (that finding is in `open`,
-        /// t-1024), with the `elsewhere` text: no ticket filed. Else absent.
+        /// t-1024, as is the `elsewhere` string's new finding with the cause
+        /// `branch`, t-1034), with the `elsewhere` text: no ticket filed.
+        /// Else absent.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         warning: Option<String>,
     },
