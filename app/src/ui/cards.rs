@@ -2120,7 +2120,7 @@ mod tests {
         walk(&mut body, &input, &mut hit);
         assert_eq!(hit, 1);
         let fake = Arc::new(Fake::console());
-        fake.serve("/api/topics/1", &body.to_string());
+        fake.serve("/api/topics/1", body.to_string());
         let mut rt = opened(&fake, TALL, 1);
         assert!(has(&rt, "show-all-1"), "a client-cut input offers Show all");
         click(&mut rt, "show-all-1");
