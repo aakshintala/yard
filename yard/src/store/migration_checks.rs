@@ -55,7 +55,7 @@ const MEMBERS: &str = "a thread's members became its subscribers, muted ones dro
 
 /// Tables a migration deletes rows from on purpose: `(migration, table, why)`.
 const DELETED_ROWS: &[(&str, &str, &str)] = &[(
-    "202612172300_park_threads",
+    "202612181201_park_threads",
     "subscriptions",
     "a park opens no thread: nobody stays subscribed to the park threads of old (t-697)",
 )];

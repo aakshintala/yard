@@ -2007,6 +2007,8 @@
 # t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2238 -> 2261 lines
 # t-999: the Direct count is held while the open conversation is at its foot: a `held` field and a call after a page lands: grew 2261 -> 2268 lines
 2268 app/src/ui/channel.rs
+# t-1007: a Direct message's actions need the standing topic and the box's quote; the role-page drawing waits for the messages: grew 2268 -> 2277 lines
+2277 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs
@@ -2238,3 +2240,9 @@
 1992 yard/tests/position_fold.rs
 # t-697: a held close's hand push records its sha on the unpark
 1507 yard/src/store/decisions.rs
+# t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
+1804 yard/src/ports/github/fake.rs
+# t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
+1621 yard/src/ports/github/mod.rs
+# t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
+1729 yard/src/store/mod.rs

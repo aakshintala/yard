@@ -17,6 +17,10 @@ struct Moves {
     service: String,
     ran_on: Mutex<Vec<(TicketId, String)>>,
     removed: Mutex<Vec<(String, TicketId)>>,
+    /// Tickets whose pass takes a job slot on its host, or waits for one.
+    job_cap: Mutex<Vec<TicketId>>,
+    /// The jobs that got a slot, with the host.
+    started: Mutex<Vec<(TicketId, String)>>,
 }
 
 impl Lanes for Moves {
@@ -29,6 +33,43 @@ impl Lanes for Moves {
             store
                 .claim(id, &holder(&host), Duration::from_secs(3600))
                 .unwrap();
+        }
+        // A job of a ticket that waits for a slot asks the host's real job
+        // slots, as the gate does; the slot it takes stays taken.
+        if self.job_cap.lock().unwrap().contains(&id) {
+            let ask = crate::service::gate::JobAsk {
+                ticket: Some(id),
+                repo: store.ticket(id).unwrap().repo,
+                fix: false,
+            };
+            let rank = crate::service::gate::Rank {
+                level: store.ticket(id).unwrap().priority,
+                not_fix: true,
+                fixes_main_at: None,
+                urgent_at: None,
+                unclaimed: false,
+                claimed_at: store.claimed_at(id).unwrap(),
+                ticket: id,
+            };
+            let key = format!("job-{id}");
+            if let Err(full) = shared
+                .slots(&host)
+                .take_job(&key, &ask, rank, &HashMap::new())
+            {
+                let held = crate::ports::HeldBy::JobCap {
+                    ahead: full.ahead,
+                    placed: true,
+                    host,
+                };
+                return Ok(Report {
+                    outcome: Outcome::Wait {
+                        step: Step::Build,
+                        on: Wait::Held(Duration::from_secs(1), held),
+                    },
+                    alerts: Vec::new(),
+                });
+            }
+            self.started.lock().unwrap().push((id, host));
         }
         Ok(Report {
             outcome: Outcome::Done,
@@ -88,6 +129,8 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
         service: config.service.host.clone(),
         ran_on: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
+        job_cap: Mutex::new(Vec::new()),
+        started: Mutex::new(Vec::new()),
     });
     let shared = Arc::new(Shared::new(4));
     let dispatcher = Dispatcher::new(config, clock.clone(), lanes.clone(), shared.clone()).unwrap();
@@ -834,4 +877,119 @@ fn serves_none_counts_a_repo_whose_only_ticket_is_marked_for_another_host() {
     s.capacity(vec![s.repo.clone()], false);
     s.rig.tick();
     assert!(s.condition().is_none());
+}
+
+impl Rig {
+    /// A ticket placed on the first host whose pass ends waiting for a job
+    /// slot there, its `job_cap` row open from the first tick.
+    fn job_cap_waiting(&mut self) -> TicketId {
+        self.fill_job_slots(&self.from.clone());
+        let id = ticket(&self.store, "waits", &[]).id;
+        self.lanes.job_cap.lock().unwrap().push(id);
+        self.unparked_on(id, &self.from.clone());
+        self.tick();
+        let open = self.store.open_wait(id).unwrap().expect("a wait row");
+        assert_eq!(open.reason, "job_cap", "{open:?}");
+        assert_eq!(open.cause.as_deref(), Some("placed"), "{open:?}");
+        id
+    }
+}
+
+/// t-1009: under `lane_wait_move_secs`, a ticket waiting for a job slot
+/// stays on its host.
+#[test]
+fn a_job_cap_wait_under_the_threshold_stays() {
+    let mut rig = rig("move-job-cap-early", |_| {});
+    let id = rig.job_cap_waiting();
+    rig.advance(WAIT - 1);
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+}
+
+/// t-1009: a marked ticket waiting for a job slot is never moved.
+#[test]
+fn a_marked_ticket_waiting_on_a_job_cap_stays() {
+    let mut rig = rig("move-job-cap-marked", |_| {});
+    let id = rig.job_cap_waiting();
+    let from = rig.from.clone();
+    rig.store
+        .set_host_mark(id, Some(&from), "surveyor")
+        .unwrap();
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+}
+
+/// t-1009: a host with a free lane but every job slot taken is no target.
+#[test]
+fn a_host_with_no_free_job_slot_is_not_chosen() {
+    let mut rig = rig("move-job-cap-full-target", |_| {});
+    let id = rig.job_cap_waiting();
+    let to = rig.to.clone();
+    rig.store.set_job_cap(&to, 1).unwrap();
+    let ask = crate::service::gate::JobAsk {
+        ticket: None,
+        repo: "other".to_string(),
+        fix: false,
+    };
+    rig.shared.slots(&to).reserve_job("held", None, ask);
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(id), Vec::<serde_json::Value>::new());
+    assert_eq!(
+        rig.shared.slots(&to).jobs_in_use(),
+        1,
+        "the slot stayed taken"
+    );
+}
+
+impl Rig {
+    /// Every job slot of `host` taken, its job cap one.
+    fn fill_job_slots(&self, host: &str) {
+        self.store.set_job_cap(host, 1).unwrap();
+        let ask = crate::service::gate::JobAsk {
+            ticket: None,
+            repo: "other".to_string(),
+            fix: false,
+        };
+        self.shared.slots(host).reserve_job("held", None, ask);
+    }
+}
+
+/// t-1009: a placed ticket whose next job waits for a job slot on a full
+/// host, past `lane_wait_move_secs`, moves to a host with a free lane and
+/// job slot, and its next job starts there.
+#[test]
+fn a_ticket_waiting_on_a_full_job_cap_moves_to_a_free_host() {
+    let mut rig = rig("move-job-cap", |_| {});
+    let from = rig.from.clone();
+    let id = rig.job_cap_waiting();
+    rig.advance(WAIT);
+    rig.tick();
+    assert_eq!(rig.moves(id).len(), 1, "moved to the idle host");
+    let started = rig.lanes.started.lock().unwrap().clone();
+    assert_eq!(started, [(id, rig.to.clone())], "its job took a slot there");
+    assert_eq!(rig.shared.slots(&rig.to).jobs_in_use(), 1);
+    assert_eq!(rig.shared.slots(&from).jobs_in_use(), 1, "only the filler");
+}
+
+/// t-1009: two due tickets and one free job slot on the target: the first
+/// takes the slot, the second stays though the target has a lane for it.
+#[test]
+fn moves_stop_when_the_target_job_slots_are_taken() {
+    let mut rig = rig("move-job-slots", |config| {
+        config.hosts.get_mut("fit-host").unwrap().lanes = 2;
+    });
+    let to = rig.to.clone();
+    rig.store.set_job_cap(&to, 1).unwrap();
+    let first = rig.job_cap_waiting();
+    let second = rig.job_cap_waiting();
+    rig.advance(WAIT);
+    rig.tick();
+    let moved = [first, second]
+        .iter()
+        .filter(|id| !rig.moves(**id).is_empty())
+        .count();
+    assert_eq!(moved, 1, "one job slot, one move");
+    assert_eq!(rig.moves(first).len(), 1, "the one that waited longest");
 }

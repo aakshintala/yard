@@ -1,5 +1,5 @@
-//! Moving a placed ticket to a free host after a long wait for a lane
-//! (parks.md section 3, "Moved after a lane wait").
+//! Moving a placed ticket to a free host after a long wait for a lane or
+//! a job slot (parks.md section 3, "Moved after a lane wait").
 
 use super::*;
 use crate::store::LaneMove;
@@ -18,6 +18,8 @@ pub(super) struct Plan {
     reserved: BTreeMap<String, Vec<Ticket>>,
     /// What stops a ticket starting this tick.
     gate: Gate,
+    /// Per host, the job slots this pass's moves will take there.
+    jobs_taken: HashMap<String, usize>,
 }
 
 /// The state that keeps a ticket from starting this tick, read once.
@@ -31,7 +33,8 @@ struct Gate {
 
 impl Dispatcher {
     /// Move every placed ticket that has waited `service.lane_wait_move_secs`
-    /// for a lane on its host to the host with the most free lanes. Runs
+    /// for a lane or a job slot on its host to the host with the most free
+    /// lanes. Runs
     /// before the tick's launch, so the moved ticket is placed on its new
     /// host, claimed and started in the same tick.
     pub(super) fn move_waited(&mut self) -> Result<(), StoreError> {
@@ -47,7 +50,12 @@ impl Dispatcher {
             .store
             .open_waits()?
             .into_iter()
-            .filter(|wait| wait.reason == "lane_cap" && wait.cause.as_deref() == Some("placed"))
+            // Waiting for a lane or a job slot on its host: one wait to an
+            // operator, one setting for both (D-1009-1).
+            .filter(|wait| {
+                matches!(wait.reason.as_str(), "lane_cap" | "job_cap")
+                    && wait.cause.as_deref() == Some("placed")
+            })
             .filter(|wait| now.0 - wait.since.0 >= long)
             .collect();
         if due.is_empty() {
@@ -95,6 +103,7 @@ impl Dispatcher {
                     plan.reserved.entry(from.to_string()).and_modify(|held| {
                         held.retain(|other| other.id != id);
                     });
+                    *plan.jobs_taken.entry(to.clone()).or_default() += 1;
                     plan.in_flight.push((to, ticket.clone()));
                     if connected(&self.config, &self.shared, from)
                         && let Err(err) = self.lanes.remove_worktree(from, &ticket.repo, id)
@@ -174,6 +183,7 @@ impl Dispatcher {
             in_flight,
             reserved,
             gate,
+            jobs_taken: HashMap::new(),
         })
     }
 
@@ -198,7 +208,7 @@ impl Dispatcher {
     }
 
     /// The host the "Where it goes" row sends `ticket` to from `from`: a
-    /// connected host that lists its repo, takes it under the host marks,
+    /// connected host that lists its repo, has a job slot free, takes it under the host marks,
     /// fits its pipeline, is of the kind `host_for_label` keeps it on, is not refusing on a gauge or on tools, and where
     /// admission would give it a lane once the tickets placed there that can
     /// start have theirs: under the host's lanes, the repo's ceiling and a
@@ -237,7 +247,15 @@ impl Dispatcher {
             {
                 continue;
             }
-            let lanes = caps(store, config, shared, host)?.lanes as usize;
+            let lanes = caps(store, config, shared, host)?.lanes;
+            // A job slot free there, counting the moves this pass made.
+            let jobs = job_caps(store, config, shared, host, lanes)?.cap;
+            let jobs_used =
+                shared.slots(host).jobs_in_use() + plan.jobs_taken.get(host).copied().unwrap_or(0);
+            if jobs.is_some_and(|cap| jobs_used >= cap as usize) {
+                continue;
+            }
+            let lanes = lanes as usize;
             let mut taking = plan.in_flight.clone();
             for own in plan.reserved.get(host).into_iter().flatten() {
                 if self.takes_lane(&taking, own, host, lanes) {

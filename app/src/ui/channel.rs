@@ -29,6 +29,7 @@ pub(super) mod direct;
 mod entry;
 mod head;
 mod unread;
+pub(in crate::ui) use direct::add_quote;
 pub(in crate::ui) use entry::mark_of;
 pub(super) use head::head;
 
@@ -238,7 +239,7 @@ pub struct Channel {
     /// The console its rows were read from: the root's images are read from there.
     origin: String,
     /// On a role's page, its standing topic with the owner, whose row is not in `rows`.
-    standing: Option<u64>,
+    pub(in crate::ui) standing: Option<u64>,
     /// The standing topic's posts after its root, oldest first: the conversation's messages.
     pub messages: Vec<Post>,
     /// The newest standing post `yardd` was told the owner has seen.
@@ -914,7 +915,9 @@ fn list(c: &Channel, k: &Kit) -> El {
                     direct::Item::Thread(r) => entry(r, &c.origin, nav, k),
                     direct::Item::Message(p) => {
                         let newest = c.messages.last().is_some_and(|n| n.id == p.id);
-                        direct::message(p, newest, &c.origin, nav, k)
+                        // Messages are read only from a standing topic, so it is set.
+                        let standing = c.standing.unwrap_or_default();
+                        direct::message(p, standing, newest, &c.origin, nav, k)
                     }
                 });
             }
@@ -1203,6 +1206,12 @@ pub(crate) mod tests {
         assert!(has(&rt, "message-91"));
         assert!(texts(&rt).contains(&"Coordinator".to_owned()));
         assert_eq!(channel(&mut rt, |c| c.draft.empty_text()), "Message Coordinator");
+        // A message's row draws its swipe's hidden Reply a frame after the messages land, so
+        // the drawing waits for them and one more frame, as direct_tests' `opened` does.
+        until(&mut rt, |st| {
+            st.screens.iter().any(|(_, s)| matches!(s, Screen::Channel(c) if !c.messages.is_empty()))
+        });
+        rt.frame(1.0 / 60.0);
         compare(&mut rt, "role-phone");
     }
 

@@ -542,3 +542,21 @@ fn a_passed_job_vouches_for_binaries_it_did_not_report() {
         Verdict::Success { forgiven: vec![] }
     );
 }
+
+#[test]
+fn a_docs_only_run_uploads_an_empty_report_and_passes() {
+    // A docs-only PR skips the Rust steps; the workflow uploads the empty
+    // report below in their place, so the test job still has an artifact.
+    // The report and listing are the exact text of that step.
+    let empty_junit = r#"<?xml version="1.0" encoding="UTF-8"?><testsuites name="nextest-run" tests="0" failures="0" errors="0"></testsuites>"#;
+    let empty_list = r#"{"rust-build-meta": {}, "test-count": 0, "rust-suites": {}}"#;
+    let head = run(
+        "success",
+        "success",
+        Some((empty_junit.to_string(), empty_list.to_string())),
+    );
+    assert_eq!(
+        verdict(&[head], &[], &[]),
+        Verdict::Success { forgiven: vec![] }
+    );
+}
