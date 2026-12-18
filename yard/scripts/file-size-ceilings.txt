@@ -2145,7 +2145,8 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1873 yard/src/store/standup.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
-2816 yard/src/store/tickets.rs
+# t-1045: grew 2816 -> 2818 lines
+2818 yard/src/store/tickets.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 # t-955: grew 1504 -> 1505 lines
 1224 yard/tests/end_to_end.rs
@@ -2228,7 +2229,8 @@
 # t-315: grew 1855 -> 1885 lines
 # t-315: grew 1885 -> 1893 lines
 # t-1036: grew 1893 -> 1897 lines
-1897 yard/src/service/console.rs
+# t-1045: grew 1897 -> 1909 lines
+1909 yard/src/service/console.rs
 # t-928: the conductor config literal in this test gate gains the paused field
 1457 yard/tests/end_to_end/merge_conflicts.rs
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
@@ -2501,7 +2503,8 @@
 # t-697: a notice to a role is drawn whole on the ticket
 # t-697: grew 1516 -> 1522 lines
 # t-1036: grew 1522 -> 1548 lines
-1548 yard/src/service/console/tickets.rs
+# t-1045: grew 1548 -> 1550 lines
+1550 yard/src/service/console/tickets.rs
 # t-874: the remote runner's test hand-off calls (awaits_test, test_slot_of, start_test) for worker hosts (D-874-1)
 1654 yard/src/ports/job_runner/remote.rs
 # t-874: the worker protocol's test call and its round-trip test (D-874-1)
@@ -2542,9 +2545,12 @@
 # t-1036: grew 2219 -> 2221 lines
 2221 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
-2006 yard/src/service/console/topics.rs
+# t-1045: grew 2006 -> 2008 lines
+2008 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
-1740 yard/src/store/mod.rs
+# t-1045: grew 1740 -> 1742 lines
+# t-1045: grew 1742 -> 1747 lines
+1747 yard/src/store/mod.rs
 # t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
 2604 app/src/ui/cards.rs
 # t-1031 cards measure fix: settled waits for the thread Send

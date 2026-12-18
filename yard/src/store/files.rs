@@ -687,6 +687,9 @@ impl Store {
                 FILE_ADDED,
                 json!({ "post": post, "file": id, "name": row.name, "kind": row.kind, "size": row.size }),
             )?;
+            // On the shelf of the post's channel (console-api.md, The
+            // channel's shelf).
+            self.shelve_file(post, *id, &row.name, by)?;
         }
         Ok(())
     }
