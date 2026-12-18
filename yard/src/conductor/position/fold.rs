@@ -1118,6 +1118,8 @@ impl Facts {
                     recheck,
                     ..
                 } => {
+                    // A plain reason is no decision the repair answers.
+                    let ruling = &ruling.clone().filter(|r| crate::conductor::names_decision(r));
                     facts.lost.clear();
                     facts.token_lost.clear();
                     facts.ci_fix = None;

@@ -452,7 +452,9 @@ fn an_exported_park_names_its_current_taker() {
     let w = world();
     let four = w.id(4);
     w.store
-        .move_park(four, "owner", "flywheel", "the owner decides", || Ok(()))
+        .move_park(four, "owner", "flywheel", Some("the owner decides"), || {
+            Ok(())
+        })
         .unwrap();
     w.export().unwrap();
     let parked = &w.comments(4)[0];

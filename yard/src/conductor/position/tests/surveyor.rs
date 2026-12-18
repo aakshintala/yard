@@ -67,6 +67,7 @@ fn an_undecided_finding_held_for_surveyor_parks_until_settled() {
         findings: vec![FindingId(2)],
         by: "surveyor".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
     let green = pr_read("c2", PrState::Open, &[CheckState::Passed]);
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
@@ -180,6 +181,7 @@ fn a_settlement_is_final_whatever_a_verify_says_after_it() {
         findings: vec![FindingId(1)],
         by: "surveyor".to_string(),
         cause: Some(Cause::Disputed),
+        ruling: None,
     });
     events.push(Event::Verified {
         unquoted: Vec::new(),

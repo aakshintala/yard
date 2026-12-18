@@ -178,7 +178,7 @@ What a role does with a park, all of it existing commands:
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
 | Give up | `yard ticket close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
-| Hand it to another role | `yard park move <ticket> --to <role> --why <text>`: appends `park.moved`, recorded on the ticket's Activity with the new taker and the reason, and writes a new notice to that role |
+| Hand it to another role | `yard park move <ticket> --to <role> --ruling <text>` (`--why` is its older name; a role must give it, console-api.md "A ruling"): appends `park.moved`, recorded on the ticket's Activity with the new taker and the reason, and writes a new notice to that role |
 
 Rules for every taker:
 

@@ -82,6 +82,11 @@ pub struct FakeGit {
     deleted: RefCell<Vec<String>>,
     unchanged: Cell<u32>,
     changed_paths: RefCell<Vec<String>>,
+    /// A worktree path the host-check reads (`pushed_paths`, `merge_base`,
+    /// `tree`) refuse, as a path another host recorded.
+    barred: RefCell<Option<std::path::PathBuf>>,
+    /// The worktree path each of those reads was given, in order.
+    read_paths: RefCell<Vec<std::path::PathBuf>>,
     /// What `branch_lines` returns.
     branch_lines: RefCell<Vec<FileLines>>,
     /// `pushed_paths` for one commit, over the list above.
@@ -298,6 +303,8 @@ impl FakeGit {
             deleted: RefCell::new(Vec::new()),
             unchanged: Cell::new(0),
             changed_paths: RefCell::new(Vec::new()),
+            barred: RefCell::new(None),
+            read_paths: RefCell::new(Vec::new()),
             branch_lines: RefCell::new(Vec::new()),
             pushed_paths_of: RefCell::new(HashMap::new()),
             workflows: RefCell::new(Vec::new()),
@@ -705,6 +712,27 @@ impl FakeGit {
     /// against main.
     pub fn set_changed_paths(&self, paths: &[&str]) {
         *self.changed_paths.borrow_mut() = paths.iter().map(|path| path.to_string()).collect();
+    }
+
+    /// Make `pushed_paths`, `merge_base` and `tree` fail on `path`.
+    pub fn bar_path(&self, path: &std::path::Path) {
+        *self.barred.borrow_mut() = Some(path.to_path_buf());
+    }
+
+    /// The worktree path each `pushed_paths`, `merge_base` and `tree` call got.
+    pub fn read_paths(&self) -> Vec<std::path::PathBuf> {
+        self.read_paths.borrow().clone()
+    }
+
+    fn read_on(&self, worktree: &Worktree) -> Result<(), PortError> {
+        self.read_paths.borrow_mut().push(worktree.path.clone());
+        if self.barred.borrow().as_deref() == Some(worktree.path.as_path()) {
+            return Err(PortError::Failed {
+                port: "git",
+                message: format!("{} is not a worktree here", worktree.path.display()),
+            });
+        }
+        Ok(())
     }
 
     /// What `pushed_paths` returns for the source `commit` from now on.
@@ -1298,7 +1326,8 @@ impl Git for FakeGit {
         Ok(self.differ_from.borrow().clone())
     }
 
-    fn pushed_paths(&self, _worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+    fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError> {
+        self.read_on(worktree)?;
         if let Some(paths) = self.pushed_paths_of.borrow().get(source) {
             return Ok(paths.clone());
         }
@@ -1734,7 +1763,8 @@ impl Git for FakeGit {
         Ok(found)
     }
 
-    fn tree(&self, _worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+    fn tree(&self, worktree: &Worktree, commit: &CommitSha) -> Result<String, PortError> {
+        self.read_on(worktree)?;
         let trees = self.trees.borrow();
         Ok(trees
             .get(commit)
@@ -1744,9 +1774,10 @@ impl Git for FakeGit {
 
     fn merge_base(
         &self,
-        _worktree: &Worktree,
+        worktree: &Worktree,
         _commit: &CommitSha,
     ) -> Result<Option<CommitSha>, PortError> {
+        self.read_on(worktree)?;
         Ok(self.merge_base.borrow().clone())
     }
 

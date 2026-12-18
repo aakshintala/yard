@@ -519,3 +519,93 @@ fn a_new_base_or_head_runs_the_host_check_again_unless_the_paths_no_longer_match
     let _ = conductor.run(ticket).unwrap();
     assert_eq!(mac.checks().len(), 2, "off the paths it does not run");
 }
+
+/// A ticket moved to this host while its CI is pending has its worktree
+/// made here before the host check runs git on it: the check must not be
+/// handed the old host's recorded path (t-1039).
+#[test]
+fn a_moved_ticket_at_the_ci_wait_makes_its_worktree_before_the_host_check_runs_git() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    world.github.open_with(CheckState::Pending);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    world.run(ticket);
+    let recorded = world.git.worktree(REPO, ticket).unwrap();
+    let host = world
+        .store
+        .events(ticket)
+        .unwrap()
+        .iter()
+        .find(|event| event.name == "placed")
+        .map(|event| event.payload["host"].as_str().unwrap().to_string())
+        .unwrap();
+    let payload =
+        serde_json::json!({ "from": "gone", "to": host, "by": "yardd", "saved": "abc123" });
+    world
+        .store
+        .append_event(ticket, "placement.moved", &payload)
+        .unwrap();
+    // The new host's worktree is another path; the old one is not a worktree
+    // here, as git on the Mac finds it.
+    let new = Worktree {
+        path: std::path::PathBuf::from("destination/worktrees/moved"),
+        branch: recorded.branch.clone(),
+    };
+    world.git.bar_path(&recorded.path);
+    world.git.locate_next(Located::Rerooted {
+        worktree: new.clone(),
+        commit: sha("c1"),
+    });
+    let before = world.git.read_paths().len();
+    let started = world.jobs.started().len();
+
+    // An error here is what yardd counts toward a `pass_failed` park.
+    let conductor = checked_on(&world, &mac, "test-host");
+    let report = conductor.run(ticket);
+    assert!(report.is_ok(), "the pass after the move erred: {report:?}");
+    // The ticket goes on to its next job on the new worktree.
+    let pushed = world.git.pushed().last().unwrap().clone();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot(&pushed, CheckState::Failed),
+        )
+        .unwrap();
+    // CI is rerun once; its second failure starts a fix round.
+    conductor.run(ticket).unwrap();
+    world
+        .github
+        .set_pr(
+            PrNumber(1),
+            FakeGitHub::snapshot_at(&pushed, CheckState::Failed, 2),
+        )
+        .unwrap();
+    let outcome = conductor.run(ticket).unwrap().outcome;
+    assert!(!matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+
+    // The jobs after the move run in the new host's worktree.
+    let next = &world.jobs.started()[started..];
+    assert!(!next.is_empty(), "no job started after the move");
+    assert!(
+        next.iter().all(|job| job.worktree == new.path),
+        "{:?}",
+        next.iter()
+            .map(|job| (job.kind, &job.worktree))
+            .collect::<Vec<_>>()
+    );
+
+    let paths = world.git.read_paths();
+    assert!(
+        paths[before..].iter().all(|path| *path == new.path),
+        "a host-check read used the old path: {paths:?}"
+    );
+    let record = world.record(ticket);
+    let rerooted = record.iter().position(|n| n == "worktree.rerooted");
+    assert!(rerooted.is_some(), "{record:?}");
+    assert!(
+        !record.iter().any(|name| name.contains("pass_failed")),
+        "{record:?}"
+    );
+}

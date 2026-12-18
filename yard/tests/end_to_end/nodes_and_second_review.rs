@@ -630,7 +630,12 @@ fn an_unpark_with_a_ruling_closes_the_undecided_finding_it_rules_on() {
     assert_eq!(tail[0].name, "findings.settled");
     assert_eq!(
         tail[0].payload,
-        serde_json::json!({"findings": [1], "by": "flywheel", "cause": "disputed"})
+        serde_json::json!({
+            "findings": [1],
+            "by": "flywheel",
+            "cause": "disputed",
+            "ruling": "The widget warns; the doc line stands."
+        })
     );
     assert_eq!(tail[1].name, "unparked");
     assert_eq!(tail[1].payload["ruling"], decision.name());

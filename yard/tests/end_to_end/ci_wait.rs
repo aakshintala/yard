@@ -1340,6 +1340,7 @@ fn a_settle_landing_before_a_round_limit_park_is_not_parked_over() {
             findings: open.clone(),
             by: "flywheel".to_string(),
             cause: Some(yard::store::Cause::Disputed),
+            ruling: None,
         };
         let (name, payload) = settled.to_row().unwrap();
         world
@@ -1438,6 +1439,7 @@ fn a_settle_landing_before_a_stuck_park_leaves_the_settled_finding_out_of_seen()
             findings: one.clone(),
             by: "flywheel".to_string(),
             cause: Some(yard::store::Cause::Disputed),
+            ruling: None,
         };
         let (name, payload) = event.to_row().unwrap();
         world

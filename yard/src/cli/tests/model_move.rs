@@ -92,7 +92,9 @@ fn picks(world: &World) -> Vec<(String, Option<String>)> {
 }
 
 fn move_to(world: &World, model: &str) -> Result<Output, String> {
-    let args = ["unpark", "t-1", "--model", model, "--by", "surveyor"];
+    let args = [
+        "unpark", "t-1", "--model", model, "--by", "surveyor", "--why", "go on",
+    ];
     world.yard(&args).map_err(|error| error.to_string())
 }
 
@@ -164,7 +166,9 @@ fn after_a_move_the_next_two_fix_jobs_run_on_the_chosen_entry() {
         "{}",
         park.text
     );
-    world.yard(&["unpark", "t-1", "--by", "surveyor"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
+        .unwrap();
     drive(&world);
     let fixes = world
         .jobs

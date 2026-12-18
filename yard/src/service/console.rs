@@ -1886,6 +1886,10 @@ mod settings;
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
+/// A ticket event's activity line, for the CLI's tests of what a command
+/// records (t-1036).
+#[cfg(test)]
+pub(crate) use tickets::step_text;
 pub(crate) mod topics;
 mod writes;
 

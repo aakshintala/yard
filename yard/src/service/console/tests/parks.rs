@@ -227,7 +227,7 @@ fn a_press_on_a_park_topic_that_is_no_longer_open_is_409_and_writes_nothing() {
     // Another actor moves the park: a new topic opens, the shown one closes.
     world
         .store
-        .move_park(id, "flywheel", "surveyor", "yours now", || Ok(()))
+        .move_park(id, "flywheel", "surveyor", Some("yours now"), || Ok(()))
         .unwrap();
     let current = world.store.open_park(id).unwrap().unwrap();
     assert_ne!(current.id, shown.id);
@@ -263,7 +263,7 @@ fn a_role_taken_ci_failed_park_shows_the_owner_nothing() {
     let id = parked(&world, &[]);
     world
         .store
-        .move_park(id, "surveyor", "flywheel", "yours", || Ok(()))
+        .move_park(id, "surveyor", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     let needs = read("/api/needs-you");
     assert_eq!(needs["topics"], json!([]), "{needs}");
@@ -343,7 +343,7 @@ fn a_moved_parks_stale_alert_leaves_needs_you() {
     stale_alert_leaves_needs_you("stale-moved", |world, id, _| {
         let moved = world
             .store
-            .move_park(id, "surveyor", "flywheel", "a call", || Ok(()));
+            .move_park(id, "surveyor", "flywheel", Some("a call"), || Ok(()));
         moved.unwrap();
     });
 }
@@ -376,7 +376,7 @@ fn a_park_the_owner_takes_is_in_needs_you_with_no_thread() {
         id,
         crate::store::OWNER,
         &taker,
-        "the owner rules",
+        Some("the owner rules"),
         || Ok(()),
     );
     moved.unwrap();
@@ -414,7 +414,7 @@ fn an_unparks_why_is_on_its_activity_entry() {
         })
         .unwrap();
     let unparked = world.store.events(id).unwrap().pop().unwrap();
-    assert_eq!(unparked.payload["why"], "the flake is fixed");
+    assert_eq!(unparked.payload["ruling"], "the flake is fixed");
     // A held workflow commit pushed by hand: its sha is on the entry too
     // (identities.md section 5).
     let hand = parked(&world, &[]);
@@ -431,6 +431,7 @@ fn an_unparks_why_is_on_its_activity_entry() {
         texts.contains(&format!("{id} unparked by flywheel: the flake is fixed").as_str()),
         "{texts:?}"
     );
+    // An older event's `why` still draws.
     let line =
         format!("{hand} unparked by switchyard, c1 pushed by hand: pushed by the grant holder");
     assert!(texts.contains(&line.as_str()), "{texts:?}");

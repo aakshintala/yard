@@ -122,7 +122,11 @@ fn unpark_detail(payload: &Value) -> String {
     if let Some(sha) = payload["pushed"].as_str() {
         text += &format!(", {} pushed by hand", short(sha));
     }
-    if let Some(why) = payload["why"].as_str() {
+    // A plain reason is the `ruling`; an older event kept it as `why`.
+    let plain = payload["ruling"]
+        .as_str()
+        .filter(|ruling| !crate::conductor::names_decision(ruling));
+    if let Some(why) = plain.or(payload["why"].as_str()) {
         text += &format!(": {why}");
     }
     text

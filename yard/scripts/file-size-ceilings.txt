@@ -2034,7 +2034,8 @@
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
 1470 yard/src/store/parks/tests.rs
 # t-989: grew 1583 -> 1610 lines
-1532 yard/src/store/parks/tests.rs
+# t-1036: grew 1532 -> 1538 lines
+1538 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 # t-955: grew 1836 -> 1856 lines
 # t-955: grew 1856 -> 1862 lines
@@ -2129,14 +2130,16 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1989 yard/src/store/commitments.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
-1542 yard/src/store/experiment.rs
+# t-1036: grew 1542 -> 1545 lines
+1545 yard/src/store/experiment.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
 1522 yard/src/store/parks.rs
 # t-955: grew 1532 -> 1543 lines
 # t-955: grew 1543 -> 1552 lines
-1542 yard/src/store/parks.rs
+# t-1036: grew 1542 -> 1550 lines
+1550 yard/src/store/parks.rs
 # t-989: grew 1532 -> 1541 lines
 1531 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
@@ -2224,7 +2227,8 @@
 # t-928: the system read gains paused_repos, after a merge of main
 # t-315: grew 1855 -> 1885 lines
 # t-315: grew 1885 -> 1893 lines
-1893 yard/src/service/console.rs
+# t-1036: grew 1893 -> 1897 lines
+1897 yard/src/service/console.rs
 # t-928: the conductor config literal in this test gate gains the paused field
 1457 yard/tests/end_to_end/merge_conflicts.rs
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
@@ -2370,14 +2374,19 @@
 # t-697: the merge of main: the park row's test opens the Inbox, where Needs you now lives
 2050 app/src/ui_tests.rs
 # t-697: the merge of main with t-697's park tests
-2633 yard/src/cli/tests/parks.rs
+# t-1036: grew 2633 -> 2637 lines
+# t-1036: grew 2637 -> 2639 lines
+2639 yard/src/cli/tests/parks.rs
 # t-697: the merge of main with t-697's unparked fields
 1737 yard/src/conductor/event.rs
 # t-697: the merge of main with t-697's unparked initializers
-1992 yard/tests/position_fold.rs
+# t-1036: grew 1992 -> 1995 lines
+1995 yard/tests/position_fold.rs
 # t-697: a held close's hand push records its sha on the unpark
 # t-697: grew 1507 -> 1527 lines
-1527 yard/src/store/decisions.rs
+# t-1036: grew 1527 -> 1528 lines
+# t-1036: grew 1528 -> 1534 lines
+1534 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2464,7 +2473,8 @@
 # t-1023: grew 2522 -> 2554 lines
 2554 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
-2075 yard/src/ports/git/fake.rs
+# t-1039: grew 2075 -> 2106 lines
+2106 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
 1712 yard/src/ports/git/live/port.rs
 # t-1024: grew 1655 -> 1663 lines: the BaseHolds call crosses the worker protocol
@@ -2488,7 +2498,8 @@
 1505 yard/src/service/console/tickets.rs
 # t-697: a notice to a role is drawn whole on the ticket
 # t-697: grew 1516 -> 1522 lines
-1522 yard/src/service/console/tickets.rs
+# t-1036: grew 1522 -> 1548 lines
+1548 yard/src/service/console/tickets.rs
 # t-874: the remote runner's test hand-off calls (awaits_test, test_slot_of, start_test) for worker hosts (D-874-1)
 1654 yard/src/ports/job_runner/remote.rs
 # t-874: the worker protocol's test call and its round-trip test (D-874-1)
@@ -2523,7 +2534,9 @@
 # t-1031 cards measure fix
 2496 app/src/ui/cards.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
-2215 yard/src/cli.rs
+# t-1036: grew 2215 -> 2219 lines
+# t-1036: grew 2219 -> 2221 lines
+2221 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
 2006 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
@@ -2539,7 +2552,9 @@
 # t-1034: the verify step keeps an `elsewhere` string on the branch's own lines as an open finding with the cause `branch`
 1510 yard/src/conductor/drive/steps.rs
 # t-1034: `verify.done`'s warning doc names the new `branch` finding
-1758 yard/src/conductor/event.rs
+# t-1036: grew 1758 -> 1764 lines
+# t-1036: grew 1764 -> 1784 lines
+1784 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
 # t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
