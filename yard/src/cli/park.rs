@@ -584,11 +584,9 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         return Ok(());
     };
     // A socket request skips clap: `--why` is a bare unpark's alone.
-    if why.is_some() && (*overrides || ruling.is_some() || ruling_file.is_some() || model.is_some())
-    {
+    if why.is_some() && (*overrides || ruling.is_some() || ruling_file.is_some()) {
         return Err(CliError::Usage(
-            "--why takes no --override, --ruling, --ruling-file or --model: a ruling says why"
-                .to_string(),
+            "--why takes no --override, --ruling or --ruling-file: a ruling says why".to_string(),
         ));
     }
     let ruled = ruling.is_some() || ruling_file.is_some();

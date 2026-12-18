@@ -131,3 +131,26 @@ fn an_older_clients_text_and_why_are_read_as_the_ruling() {
     };
     assert_eq!(ruling.as_deref(), Some("W"));
 }
+
+/// A role's `unpark --model` needs a reason too: the `--why` of a bare
+/// unpark. Without one it is refused and writes nothing; with one the
+/// `--model` move succeeds and its line shows the reason.
+#[test]
+fn a_roles_model_move_needs_a_reason() {
+    let world = parked_on_failed("ruling-model", JobKind::Build);
+    let before = world.store.events(TicketId(1)).unwrap().len();
+    let reasonless = ["unpark", "t-1", "--model", "model-a", "--by", "surveyor"];
+    let error = world.yard(&reasonless).unwrap_err().to_string();
+    assert_eq!(
+        error,
+        "a role's unpark needs --ruling: the reason, in one line"
+    );
+    assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
+    let given = [
+        "unpark", "t-1", "--model", "model-a", "--by", "surveyor", "--why", "cheaper",
+    ];
+    world.yard(&given).unwrap();
+    let (row, line) = last_line(&world);
+    assert_eq!(row.payload["why"], "cheaper");
+    assert_eq!(line, "Unparked by surveyor: cheaper");
+}

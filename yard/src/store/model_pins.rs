@@ -28,17 +28,27 @@ impl Store {
         &self,
         ticket: TicketId,
         by: &str,
+        why: Option<&str>,
         choose: impl FnOnce(&ParkReport) -> Result<(JobKind, String), String>,
         guard: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
         let refused = |reason| StoreError::Refused { ticket, reason };
         let tx = self.join()?;
+        if why.is_some_and(|why| why.trim().is_empty()) {
+            return Err(StoreError::BlankWhy);
+        }
         guard().map_err(refused)?;
         let rows = self.events(ticket)?;
         let report =
             open_park_report(&rows).ok_or_else(|| refused(format!("{ticket} is not parked")))?;
         let (step, model) = choose(&report).map_err(refused)?;
-        let row = self.unpark_moving(ticket, by, (false, None), Some((step, &model)), || Ok(()))?;
+        let row = self.unpark_moving(
+            ticket,
+            by,
+            (false, why.map(str::trim)),
+            Some((step, &model)),
+            || Ok(()),
+        )?;
         if let Some(tx) = tx {
             tx.commit()?;
         }

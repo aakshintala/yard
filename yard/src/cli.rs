@@ -2016,6 +2016,8 @@ pub fn execute_store_on(
             ..
         }) => {
             check_unpark_flags(command)?;
+            // The decision it runs under is the reason.
+            ruling_given(config, named(by)?, "unpark", decision.is_some())?;
             // yardd reads the pushed commits before it calls here; a store
             // run alone cannot, and so refuses a push recorded as run.
             let pushed = Err("only yardd reads a worktree's commits".to_string());

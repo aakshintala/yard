@@ -358,7 +358,7 @@ pub struct UnparkArgs {
     #[arg(
         long,
         value_parser = parse_text,
-        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "override", "model"]
+        conflicts_with_all = ["ruling", "ruling_file", "doc", "body", "not_a_gap", "ci_job", "waive_proof", "override"]
     )]
     #[serde(default)]
     pub why: Option<String>,
