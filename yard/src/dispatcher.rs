@@ -86,9 +86,9 @@ use admits::{host_lanes_between, lanes_in_use};
 #[cfg(test)]
 use hosts::resume_with;
 pub use hosts::{
-    Fit, JobCaps, OpenPrs, apply_caps, apply_review_job_cap, caps, connected, in_flight, job_caps,
-    mark_bars, only_marked, only_marked_hosts, open_prs, pinned, place_ready, placement,
-    running_jobs, serves,
+    Fit, JobCaps, OpenPrs, apply_caps, apply_review_job_cap, caps, connected, host_kinds,
+    in_flight, job_caps, mark_bars, mark_refusal, mark_refusals, only_marked, only_marked_hosts,
+    open_prs, pinned, place_ready, placement, running_jobs, serves,
 };
 use hosts::{PIPELINE, Tiers, pipeline_rank, repo_lanes, resume_harness_wait};
 pub use kinds::{KindRule, host_kind, kind_rule};

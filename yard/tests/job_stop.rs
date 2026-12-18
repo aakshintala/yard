@@ -155,6 +155,7 @@ impl World {
     fn run(&self, ticket: TicketId, jobs: &dyn JobRunner) -> Outcome {
         let conductor = Conductor {
             fresh: None,
+            hosts: None,
             store: &self.store,
             github: &self.github,
             jobs,

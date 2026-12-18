@@ -49,6 +49,7 @@ fn drive_split(world: &World, ticket: TicketId, split: &CheckSplit) {
     };
     let conductor = Conductor {
         fresh: None,
+        hosts: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

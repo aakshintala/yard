@@ -525,8 +525,15 @@ pub(super) fn run_pass(
         github: env.github,
         redactor: &redactor,
     };
+    // This path hears no worker: the hosts a diagnosis may name are read
+    // from the config alone.
+    let hosts = || crate::conductor::HostFacts {
+        marks: crate::dispatcher::mark_refusals(env.config, None, &row),
+        kinds: crate::dispatcher::host_kinds(env.config, None),
+    };
     let conductor = Conductor {
         fresh: None,
+        hosts: Some(&hosts),
         store: env.store,
         github: &github,
         jobs: env.jobs,
@@ -608,6 +615,10 @@ pub(super) fn waiting_on(wait: &Wait) -> String {
             "GitHub still reports a conflict with main that is already merged".to_string()
         }
         Wait::MainRed(failed) => format!("main is red, and what fails is main's: {failed}"),
+        Wait::Marked(host) => format!(
+            "the diagnosis found the bug only on {host}'s platform: marked host:{host}, \
+             and it builds there"
+        ),
         Wait::Fenced => "review trust was turned on during the pass: the next pass reads \
                          the record again"
             .to_string(),

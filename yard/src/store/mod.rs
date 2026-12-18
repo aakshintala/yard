@@ -77,6 +77,7 @@ pub use permissions::{Asked, ExpiredWhy, PermissionAsk, PermissionRequest};
 mod fuel;
 mod pickups;
 mod pictures;
+pub mod pipeline_stats;
 mod posts;
 mod push;
 mod question_card;

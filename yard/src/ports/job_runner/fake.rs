@@ -604,6 +604,7 @@ fn default_output(kind: JobKind) -> JobOutput {
             command: None,
             local: true,
             ci_job: None,
+            host: None,
             written: false,
             test_patch: None,
         }),

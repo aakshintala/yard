@@ -5,15 +5,111 @@
 //!
 //! Edit it for: A case for new conductor behaviour.
 
+#[path = "end_to_end/adoption_and_notes.rs"]
+mod adoption_and_notes;
+#[path = "end_to_end/cache_suspect.rs"]
+mod cache_suspect;
+#[path = "end_to_end/ceilings_clamp.rs"]
+mod ceilings_clamp;
+#[path = "end_to_end/ceilings_raise.rs"]
+mod ceilings_raise;
+#[path = "end_to_end/check_failures.rs"]
+mod check_failures;
+#[path = "end_to_end/ci_fix.rs"]
+mod ci_fix;
+#[path = "end_to_end/ci_verdict.rs"]
+mod ci_verdict;
+#[path = "end_to_end/ci_wait.rs"]
+mod ci_wait;
+#[path = "end_to_end/close_and_reruns.rs"]
+mod close_and_reruns;
+#[path = "end_to_end/close_issue.rs"]
+mod close_issue;
+#[path = "end_to_end/diagnose_hosts.rs"]
+mod diagnose_hosts;
+#[path = "end_to_end/fix_cancel.rs"]
+mod fix_cancel;
+#[path = "end_to_end/fix_ci.rs"]
+mod fix_ci;
+#[path = "end_to_end/flake_policy.rs"]
+mod flake_policy;
 #[path = "../src/testing/hermetic.rs"]
 mod hermetic;
+#[path = "end_to_end/job_retries.rs"]
+mod job_retries;
+#[path = "end_to_end/merge_conflicts.rs"]
+mod merge_conflicts;
+#[path = "end_to_end/merge_follow_ups.rs"]
+mod merge_follow_ups;
+#[path = "end_to_end/merge_generated.rs"]
+mod merge_generated;
+#[path = "end_to_end/merge_lock.rs"]
+mod merge_lock;
+#[path = "end_to_end/merge_overlap.rs"]
+mod merge_overlap;
+#[path = "end_to_end/merge_repairs.rs"]
+mod merge_repairs;
+#[path = "end_to_end/models_and_titles.rs"]
+mod models_and_titles;
+#[path = "end_to_end/nodes_and_second_review.rs"]
+mod nodes_and_second_review;
 #[path = "end_to_end/publish_first.rs"]
 mod publish_first;
+#[path = "end_to_end/quarantine.rs"]
+mod quarantine;
+#[path = "end_to_end/receipts.rs"]
+mod receipts;
+#[path = "end_to_end/red_main.rs"]
+mod red_main;
 #[path = "end_to_end/review_first.rs"]
 mod review_first;
-use publish_first::PUBLISH_FIRST;
 #[path = "end_to_end/review_notes.rs"]
 mod review_notes;
+#[path = "end_to_end/rewritten.rs"]
+mod rewritten;
+#[path = "end_to_end/ruled_parks.rs"]
+mod ruled_parks;
+#[path = "end_to_end/saved_work.rs"]
+mod saved_work;
+#[path = "end_to_end/split_receipts.rs"]
+mod split_receipts;
+#[path = "end_to_end/verify_and_close.rs"]
+mod verify_and_close;
+#[path = "end_to_end/world.rs"]
+mod world;
+
+use adoption_and_notes::{description_is, hand_pushed, posts_on};
+use check_failures::{
+    CHECK, RECEIPT_DAYS, check_ended, checks_done, conflict_against, drive_receipts, local_failure,
+    rerun_check, sightings, timed_out, times, with_check_left_running,
+};
+use ci_wait::{no_checks_at_the_pushed_head, open_pr, parked_at_check};
+use close_and_reruns::{
+    ci_failed_after_main_moved, failed_not_actions, from_ci_merge, owner_alerts, rerun_then,
+};
+use job_retries::{LoseClaimOnResult, checked, count, refused, retries, unpark};
+use merge_conflicts::{conflicting_at_merge, restart_yardd};
+use merge_lock::{
+    FORMAT_PIPELINE, MERGE_LOCK, build_named, format_pipelines, gone_at_build, merge_checked,
+    repo_of,
+};
+use merge_repairs::{EditAtPick, file_world};
+use models_and_titles::{
+    conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair,
+};
+use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
+use publish_first::PUBLISH_FIRST;
+use receipts::{
+    append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
+    failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
+    unpark_ruling, unparked_after_a_repair_that_changed_nothing,
+};
+use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
+use verify_and_close::{
+    ALL_SUB_STEPS, Hooked, ISSUE, Limited, after_merge, asked_to_close_with_an_open_pr, claim_lost,
+    died, one_finding, outlasted,
+};
+use world::*;
 
 use std::cell::Cell;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -44,425 +140,6 @@ use yard::store::{
     TicketKind, TicketState, command_hash,
 };
 use yard::types::{CommitSha, FindingId, IssueNumber, JobId, PrNumber, TicketId, Tier, Timestamp};
-
-const REPO: &str = "example/widgets";
-const LEASE: Duration = Duration::from_secs(600);
-/// The default window: `ci_start_minutes` of 15.
-const CI_START: Duration = Duration::from_secs(15 * 60);
-
-/// A quote of a line that still shows each of `open`, as a Verifier that
-/// keeps them open gives (D-203-1).
-fn quoted(open: &[FindingId]) -> Vec<(FindingId, yard::ports::job_runner::Quote)> {
-    open.iter()
-        .map(|id| {
-            let quote = yard::ports::job_runner::Quote {
-                file: "src/lib.rs".to_string(),
-                line: format!("still broken {}", id.0),
-                why: "the fix's test does not reach it".to_string(),
-            };
-            (*id, quote)
-        })
-        .collect()
-}
-
-/// A fresh dir for one world's pass locks.
-fn passes_dir(name: &str) -> std::path::PathBuf {
-    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = hermetic::temp_path(&format!("{name}-{n}"));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
-}
-
-impl Drop for World {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.passes);
-    }
-}
-
-/// The default pipeline with no `wait_ci` `fail` edge, as a repo's own: a
-/// CI failure goes to yardd's own CI-fix round, which these tests cover.
-fn parking_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
-    use yard::conductor::pipeline::Pipeline;
-    static PARKING: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
-    let pipeline = PARKING.get_or_init(|| {
-        let mut pipeline = Pipeline::default_pipeline().clone();
-        pipeline.nodes.retain(|node| node.name != "fix_ci");
-        for node in &mut pipeline.nodes {
-            node.edges
-                .retain(|(outcome, _)| node.name != "wait_ci" || outcome != "fail");
-        }
-        Box::leak(Box::new(pipeline))
-    });
-    pipelines_of(pipeline)
-}
-
-/// The default pipeline with the `fix_ci` node and its `wait_ci` edge kept
-/// and its round limit at 0: a CI failure that stands reaches the
-/// `ci_failed` park through the real route.
-fn zero_fix_ci_pipelines() -> yard::conductor::pipeline_load::RepoPipelines {
-    use yard::conductor::pipeline::Pipeline;
-    static ZERO: std::sync::OnceLock<&'static Pipeline> = std::sync::OnceLock::new();
-    let pipeline = ZERO.get_or_init(|| {
-        let mut pipeline = Pipeline::default_pipeline().clone();
-        for node in &mut pipeline.nodes {
-            if node.name == "fix_ci" {
-                let limit = node.limit.as_mut().expect("fix_ci has a limit");
-                limit.alert = None;
-                limit.park = 0;
-            }
-        }
-        Box::leak(Box::new(pipeline))
-    });
-    pipelines_of(pipeline)
-}
-
-fn pipelines_of(
-    pipeline: &'static yard::conductor::pipeline::Pipeline,
-) -> yard::conductor::pipeline_load::RepoPipelines {
-    let mut loaded = yard::conductor::pipeline_load::Loaded::default();
-    loaded.pipelines.insert("default".to_string(), pipeline);
-    yard::conductor::pipeline_load::RepoPipelines {
-        loaded,
-        setting: None,
-    }
-}
-
-struct World {
-    passes: std::path::PathBuf,
-    clock: Arc<FakeClock>,
-    store: Store,
-    github: FakeGitHub,
-    jobs: FakeJobRunner,
-    git: FakeGit,
-    /// The repo's pipelines: the built-in default unless a test pins one.
-    pipelines: yard::conductor::pipeline_load::RepoPipelines,
-}
-
-/// Put `pipelines` on `conductor`: the loaded ones in its config, the
-/// setting on its repo.
-fn use_pipelines(
-    conductor: &mut Conductor<'_>,
-    pipelines: yard::conductor::pipeline_load::RepoPipelines,
-) {
-    conductor.config_mut().pipelines = pipelines.loaded;
-    conductor.repo_mut().pipeline = pipelines.setting;
-}
-
-impl World {
-    fn new() -> World {
-        World::routed(ParkRouting::default())
-    }
-
-    /// A world with `routing` as who takes parks and missing-part notes.
-    fn routed(routing: ParkRouting) -> World {
-        let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-        World {
-            passes: passes_dir("e2e"),
-            store: Store::in_memory(clock.clone())
-                .unwrap()
-                .with_routing(routing),
-            clock,
-            github: FakeGitHub::new(),
-            jobs: FakeJobRunner::new(),
-            git: FakeGit::new(),
-            pipelines: Default::default(),
-        }
-    }
-
-    /// A world whose repo runs the publish-first order (`PUBLISH_FIRST`).
-    fn publish_first() -> World {
-        World::new().publishing_first()
-    }
-
-    /// This world, its repo running the publish-first order.
-    fn publishing_first(mut self) -> World {
-        self.pipelines = yard::conductor::pipeline_load::RepoPipelines {
-            loaded: yard::conductor::pipeline_load::load(PUBLISH_FIRST).unwrap(),
-            setting: Some(yard::conductor::pipeline_load::PipelineSetting::One(
-                "publish_first".into(),
-            )),
-        };
-        self
-    }
-
-    /// This world with the default pipeline less its `wait_ci` `fail` edge
-    /// and `fix_ci` node, the pipeline a repo writes to park a CI failure
-    /// with a role (ci-throughput.md, section 3).
-    fn zero_fix_ci(mut self) -> World {
-        self.pipelines = zero_fix_ci_pipelines();
-        self
-    }
-
-    fn parking_ci(mut self) -> World {
-        self.pipelines = parking_ci_pipelines();
-        self
-    }
-
-    fn conductor(&self, holder: &str) -> Conductor<'_> {
-        self.conductor_over(holder, &self.jobs)
-    }
-
-    /// A conductor whose jobs start through `jobs`.
-    fn conductor_over<'a>(&'a self, holder: &str, jobs: &'a dyn JobRunner) -> Conductor<'a> {
-        let mut config = yard::conductor::settings::testing::config_leased(REPO, LEASE);
-        config.pipelines = self.pipelines.loaded.clone();
-        config.repos.get_mut(REPO).unwrap().pipeline = self.pipelines.setting.clone();
-        Conductor {
-            fresh: None,
-            store: &self.store,
-            github: &self.github,
-            jobs,
-            git: &self.git,
-            holder: holder.to_string(),
-            host: "test-host".to_string(),
-            passes: self.passes.clone(),
-            repo: REPO.to_string(),
-            config: Arc::new(config),
-        }
-    }
-
-    fn run(&self, ticket: TicketId) -> Report {
-        self.conductor("lane-a").run(ticket).unwrap()
-    }
-
-    /// Run `ticket` with the conductor's repo's settings changed by `change`.
-    fn run_with(&self, ticket: TicketId, change: impl FnOnce(&mut yard::config::Repo)) -> Report {
-        let mut conductor = self.conductor("lane-a");
-        change(conductor.repo_mut());
-        conductor.run(ticket).unwrap()
-    }
-
-    fn ticket(&self, kind: TicketKind, blocked_by: &[TicketId]) -> TicketId {
-        let new = NewTicket {
-            github_issue: None,
-            repo: REPO.to_string(),
-            title: "Add the widget".to_string(),
-            body: "It should hold three items.".to_string(),
-            kind,
-            internal: false,
-            blocked_by: blocked_by.to_vec(),
-            tier: Tier::Normal,
-        };
-        self.store.new_ticket(&new).unwrap().id
-    }
-
-    /// A task moved onto yard, carrying `moved`.
-    fn moved(&self, moved: Moved) -> TicketId {
-        let new = NewTicket {
-            github_issue: None,
-            repo: REPO.to_string(),
-            title: "Add the widget".to_string(),
-            body: "It should hold three items.".to_string(),
-            kind: TicketKind::Task,
-            internal: false,
-            blocked_by: Vec::new(),
-            tier: Tier::Normal,
-        };
-        self.store.new_ticket_moved(&new, &moved).unwrap().id
-    }
-
-    /// The names in the ticket's record, oldest first.
-    /// The ticket's record, less its `placed`, which says where it runs, and
-    /// the queue sightings, which time a wait: neither says how far it got.
-    /// The first test checks `placed`.
-    fn record(&self, ticket: TicketId) -> Vec<String> {
-        let events = self.store.events(ticket).unwrap();
-        let names = events.into_iter().map(|event| event.name);
-        // The fake runner picks no model for most kinds, so each of their
-        // starts is a `job.started`; production appends one only for a check.
-        names
-            .filter(|name| {
-                name != "placed" && name != "job.started" && !name.starts_with("ci.queued_")
-            })
-            // A wip save follows every job; `wip_saves` reads them.
-            .filter(|name| !name.starts_with("wip."))
-            .collect()
-    }
-
-    fn job_kinds(&self) -> Vec<JobKind> {
-        self.jobs.started().iter().map(|spec| spec.kind).collect()
-    }
-}
-
-/// A clock that appends `unparked` on its `at`-th read, through a second
-/// connection to the same file. The read is the one a CI window check makes
-/// after it has read the record, so the unpark lands between the two.
-struct UnparkOnRead {
-    clock: Arc<FakeClock>,
-    reads: AtomicUsize,
-    at: usize,
-    armed: AtomicBool,
-    other: Mutex<Store>,
-    ticket: OnceLock<TicketId>,
-}
-
-impl Clock for UnparkOnRead {
-    fn now(&self) -> Timestamp {
-        let armed = self.armed.load(Ordering::SeqCst);
-        if armed && self.reads.fetch_add(1, Ordering::SeqCst) + 1 == self.at {
-            let ticket = *self.ticket.get().unwrap();
-            self.other
-                .lock()
-                .unwrap()
-                .append_event(ticket, "unparked", &serde_json::json!({"by": "test"}))
-                .unwrap();
-        }
-        self.clock.now()
-    }
-}
-
-/// A world whose record is a file, so a second connection can write to it
-/// while the conductor is between its read and its write.
-fn racing_world(at: usize) -> (World, Arc<UnparkOnRead>) {
-    let dir = passes_dir("race");
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("yard.db");
-    let clock = Arc::new(FakeClock::new(Timestamp(1_000)));
-    let other = Store::open(&path, clock.clone()).unwrap();
-    let hook = Arc::new(UnparkOnRead {
-        clock: clock.clone(),
-        reads: AtomicUsize::new(0),
-        at,
-        armed: AtomicBool::new(false),
-        other: Mutex::new(other),
-        ticket: OnceLock::new(),
-    });
-    let store = Store::open(&path, hook.clone()).unwrap();
-    let world = World {
-        passes: dir,
-        clock,
-        store,
-        github: FakeGitHub::new(),
-        jobs: FakeJobRunner::new(),
-        git: FakeGit::new(),
-        pipelines: Default::default(),
-    };
-    (world, hook)
-}
-
-fn sha(text: &str) -> CommitSha {
-    CommitSha(text.to_string())
-}
-
-fn done() -> Report {
-    Report {
-        outcome: Outcome::Done,
-        alerts: Vec::new(),
-    }
-}
-
-#[path = "end_to_end/rewritten.rs"]
-mod rewritten;
-
-#[path = "end_to_end/ceilings_clamp.rs"]
-mod ceilings_clamp;
-
-#[path = "end_to_end/saved_work.rs"]
-mod saved_work;
-
-#[path = "end_to_end/ceilings_raise.rs"]
-mod ceilings_raise;
-
-#[path = "end_to_end/ci_wait.rs"]
-mod ci_wait;
-use ci_wait::{no_checks_at_the_pushed_head, open_pr, parked_at_check};
-
-#[path = "end_to_end/verify_and_close.rs"]
-mod verify_and_close;
-use verify_and_close::{
-    ALL_SUB_STEPS, Hooked, ISSUE, Limited, after_merge, asked_to_close_with_an_open_pr, claim_lost,
-    died, one_finding, outlasted,
-};
-
-#[path = "end_to_end/close_issue.rs"]
-mod close_issue;
-
-#[path = "end_to_end/close_and_reruns.rs"]
-mod close_and_reruns;
-use close_and_reruns::{
-    ci_failed_after_main_moved, failed_not_actions, from_ci_merge, owner_alerts, rerun_then,
-};
-
-#[path = "end_to_end/cache_suspect.rs"]
-mod cache_suspect;
-#[path = "end_to_end/ci_fix.rs"]
-mod ci_fix;
-#[path = "end_to_end/flake_policy.rs"]
-mod flake_policy;
-#[path = "end_to_end/quarantine.rs"]
-mod quarantine;
-
-#[path = "end_to_end/check_failures.rs"]
-mod check_failures;
-use check_failures::{
-    CHECK, RECEIPT_DAYS, check_ended, checks_done, conflict_against, drive_receipts, local_failure,
-    rerun_check, sightings, timed_out, times, with_check_left_running,
-};
-
-#[path = "end_to_end/receipts.rs"]
-mod receipts;
-use receipts::{
-    append, check_key_command, drive, drive_with, earlier_receipt, empty_report,
-    failed_check_awaiting_repair, from_failure, jobs_of, last_park_seq, main_moves_after_the_claim,
-    unpark_ruling, unparked_after_a_repair_that_changed_nothing,
-};
-
-#[path = "end_to_end/split_receipts.rs"]
-mod split_receipts;
-
-#[path = "end_to_end/ruled_parks.rs"]
-mod ruled_parks;
-
-#[path = "end_to_end/models_and_titles.rs"]
-mod models_and_titles;
-use models_and_titles::{
-    conflict_in_widget, conflict_on, conflicting_at_ci_wait, entry, from_repair,
-};
-
-#[path = "end_to_end/merge_conflicts.rs"]
-mod merge_conflicts;
-use merge_conflicts::{conflicting_at_merge, restart_yardd};
-
-#[path = "end_to_end/job_retries.rs"]
-mod job_retries;
-use job_retries::{LoseClaimOnResult, checked, count, refused, retries, unpark};
-
-#[path = "end_to_end/adoption_and_notes.rs"]
-mod adoption_and_notes;
-use adoption_and_notes::{description_is, hand_pushed, posts_on};
-
-#[path = "end_to_end/merge_repairs.rs"]
-mod merge_repairs;
-use merge_repairs::{EditAtPick, file_world};
-
-#[path = "end_to_end/fix_cancel.rs"]
-mod fix_cancel;
-#[path = "end_to_end/merge_follow_ups.rs"]
-mod merge_follow_ups;
-#[path = "end_to_end/merge_generated.rs"]
-mod merge_generated;
-#[path = "end_to_end/merge_overlap.rs"]
-mod merge_overlap;
-#[path = "end_to_end/red_main.rs"]
-mod red_main;
-use red_main::{holders_of, review_worker_runs, trust_on_at, with_limits, world_on_file};
-
-#[path = "end_to_end/fix_ci.rs"]
-mod fix_ci;
-
-#[path = "end_to_end/ci_verdict.rs"]
-mod ci_verdict;
-#[path = "end_to_end/merge_lock.rs"]
-mod merge_lock;
-use merge_lock::{
-    FORMAT_PIPELINE, MERGE_LOCK, build_named, format_pipelines, gone_at_build, merge_checked,
-    repo_of,
-};
-
-#[path = "end_to_end/nodes_and_second_review.rs"]
-mod nodes_and_second_review;
-use nodes_and_second_review::{drive_on, second_review_conductor, second_review_world};
 
 /// t-161, D-161-1: a push that edits a workflow parks for the holder of the
 /// `workflows` grant, and its unpark records the role's push.

@@ -1,9 +1,9 @@
 //! A post's own link (app.md, Links in a post): a thread opened at a post by its `#<n>`,
-//! scrolled to it and marked for 2 seconds, and Copy link, which copies `#<post id>` from the
-//! post's menu: a right-click on the Mac, a long press on iPhone.
+//! scrolled to it and marked for 2 seconds. Copy link, in the post's menu (`post_actions`), copies
+//! `#<post id>`.
 
-use rune::{El, PointerKind, PointerPress, Tx};
-use rune_kit::{Kit, Menu, MenuItem};
+use rune::{El, Tx};
+use rune_kit::Kit;
 
 use super::{Read, Thread};
 use crate::ui::{Screen, State};
@@ -46,40 +46,12 @@ pub(in crate::ui) fn fade(st: &mut State, now: f64) -> bool {
     changed
 }
 
-/// A post's row: tinted while it is marked, and opening its menu.
+/// A post's row: tinted while it is marked. Its menu is `post_actions`'.
 pub(super) fn dress(t: &Thread, id: u64, row: El, k: &Kit) -> El {
-    let row = match t.lit {
+    match t.lit {
         Some((p, _)) if p == id => row.fill(k.c.bg_accent.alpha(0.18)),
         _ => row,
-    };
-    row.on_secondary_press(move |st: &mut State, at: PointerPress, _: &mut Tx| {
-        st.post_menu = Some((id, at));
-    })
-    .on_long_press(move |st: &mut State, at: rune::PointerEvent, _: &mut Tx| {
-        st.post_menu = Some((id, at.window()));
-    })
-    // A long press is iPhone's; a mouse held down on the Mac selects text.
-    .long_press_pointer_kinds([PointerKind::Touch])
-}
-
-/// The post's menu, over the thread: Copy link.
-pub(in crate::ui) fn layer(st: &State, k: &Kit, layer: &mut Vec<El>) {
-    let Some((id, at)) = st.post_menu else {
-        return;
-    };
-    Menu::new("post-menu")
-        .open(true)
-        .at(at.x, at.y)
-        .on_close(|st: &mut State| st.post_menu = None)
-        .item(
-            MenuItem::new("Copy link")
-                .key("post-copy-link")
-                .on_select_tx(move |st: &mut State, tx: &mut Tx| {
-                    st.post_menu = None;
-                    tx.copy(format!("#{id}"));
-                }),
-        )
-        .build_overlay(k, layer);
+    }
 }
 
 #[cfg(test)]

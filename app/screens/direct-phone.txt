@@ -12,6 +12,7 @@ mark-owner "" 16 506 28 28 bg=#e0e0e0 ink=#202020
 - "You" 54 506 24 20 bg=#e0e0e0 ink=#202020
 - "12:22" 86 510 28 12 bg=#e0e0e0 ink=#808080
 - "Thanks. Tell me when it starts." 54 530 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 23 595 29 12 bg=#e0e0e0 ink=#e0e0e0
 mark-owner "" 16 569 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 577 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 569 24 20 bg=#e0e0e0 ink=#202020

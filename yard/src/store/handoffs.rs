@@ -541,7 +541,7 @@ fn evidence_faults(value: &Value) -> Vec<String> {
 fn reproduce_faults(value: &Value) -> Vec<String> {
     let Some(map) = value.as_object() else {
         return vec![
-            "`reproduce`: must be an object with `test`, `command`, `local` and `ci_job`"
+            "`reproduce`: must be an object with `test`, `command`, `local`, `ci_job` and `host`"
                 .to_string(),
         ];
     };
@@ -551,7 +551,7 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
             .and_then(Value::as_str)
             .is_some_and(|text| !text.trim().is_empty())
     };
-    for key in ["test", "command", "ci_job"] {
+    for key in ["test", "command", "ci_job", "host"] {
         if !matches!(
             map.get(key),
             None | Some(Value::Null) | Some(Value::String(_))
@@ -569,6 +569,11 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
             "`reproduce.local`: required, true or false: whether it fails where the local check runs"
                 .to_string(),
         );
+    }
+    // A host's local check proves a fix in place of a CI job, for a cause
+    // that fails elsewhere only (review-rounds.md, section 2c).
+    if given("host") && (given("ci_job") || map.get("local") == Some(&Value::Bool(true))) {
+        faults.push("`reproduce.host`: only with `local: false` and no `ci_job`".to_string());
     }
     // A test the diagnosis wrote (review-rounds.md, section 2e): named in
     // `test`, and the only reproduction.
@@ -590,7 +595,7 @@ fn reproduce_faults(value: &Value) -> Vec<String> {
         Some(_) => faults.push("`reproduce.written`: true, or absent".to_string()),
     }
     for key in map.keys() {
-        if !["test", "command", "local", "ci_job", "written"].contains(&key.as_str()) {
+        if !["test", "command", "local", "ci_job", "host", "written"].contains(&key.as_str()) {
             faults.push(format!("`reproduce.{key}`: not a field of `reproduce`"));
         }
     }
@@ -918,7 +923,11 @@ impl Store {
             Some(shape) => validate_against(shape, node, outcome, form_text),
             None => validate(node, outcome, form_text),
         }
-        .map_err(|faults| refuse(faults.join("\n")))?;
+        .map_err(|faults| faults.join("\n"));
+        let form = match form {
+            Ok(form) => form,
+            Err(faults) => return self.refused_form(tx, lane, job, node, faults),
+        };
         // A reviewer's findings, and its outcome against them. A verify was
         // sent every open finding of the ticket.
         let sent: Vec<_> = match node {
@@ -939,7 +948,7 @@ impl Store {
             ));
         }
         if !faults.is_empty() {
-            return Err(refuse(faults.join("\n")));
+            return self.refused_form(tx, lane, job, node, faults.join("\n"));
         }
         let handoff = self.insert_handoff(JobId(job), ticket, node, outcome, &form)?;
         self.append_event(
@@ -949,6 +958,25 @@ impl Store {
         )?;
         tx.commit()?;
         Ok(handoff)
+    }
+
+    /// Refuse a form: the refusal is kept as a `job.form_refused` event, which
+    /// the pipeline measures count (pipeline.md section 6), and is returned.
+    fn refused_form<T>(
+        &self,
+        tx: impl Drop,
+        lane: TicketId,
+        job: i64,
+        node: &str,
+        reason: String,
+    ) -> Result<T, StoreError> {
+        // The refusal rolls back what the transaction did; the event is kept.
+        drop(tx);
+        self.append_event(lane, "job.form_refused", &json!({"job": job, "node": node}))?;
+        Err(StoreError::Refused {
+            ticket: lane,
+            reason,
+        })
     }
 
     /// Whether the job started under `key` exists and has not ended: what
@@ -1540,6 +1568,18 @@ mod tests {
         let mut written = confirmed.clone();
         written["reproduce"]["written"] = json!(true);
         assert!(validate("diagnose", "done", &written.to_string()).is_ok());
+        let mut on_host = confirmed.clone();
+        on_host["reproduce"]["local"] = json!(false);
+        on_host["reproduce"]["host"] = json!("mac");
+        assert!(validate("diagnose", "done", &on_host.to_string()).is_ok());
+        let host_fault = "`reproduce.host`: only with `local: false` and no `ci_job`";
+        let mut with_ci_job = on_host.clone();
+        with_ci_job["reproduce"]["ci_job"] = json!("check-macos");
+        let mut here = on_host.clone();
+        here["reproduce"]["local"] = json!(true);
+        for form in [with_ci_job, here] {
+            assert!(faults("diagnose", "done", &form).contains(&host_fault.to_string()));
+        }
         let without = |key: &str| {
             let mut form = confirmed.clone();
             form.as_object_mut().unwrap().remove(key);

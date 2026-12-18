@@ -622,8 +622,10 @@ pub trait Git {
 
     /// The paths each commit a push of `source` would send changes: those
     /// of `source` that `origin/<main>` (as last fetched) lacks, each
-    /// against every parent, so an edit a later commit reverts is seen. An
-    /// error when `source` is not a commit the worktree can read.
+    /// against every parent, so an edit a later commit reverts is seen. A
+    /// full sha the worktree lacks is fetched from origin first: it may be
+    /// another ticket's push. An error when `source` is still not a commit
+    /// the worktree can read.
     fn pushed_paths(&self, worktree: &Worktree, source: &str) -> Result<Vec<String>, PortError>;
 
     /// The text of each file under `.github/workflows/` at the worktree's

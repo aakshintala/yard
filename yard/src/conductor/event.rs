@@ -104,6 +104,13 @@ pub enum Event {
         report: String,
         #[serde(flatten)]
         verdict: Option<Diagnosis>,
+        /// Why the host the verdict names was not marked for the ticket:
+        /// `yard ticket mark`'s refusal, or a hand mark naming another
+        /// host. The ticket parks `no_ci_job` at `diagnose` with it
+        /// (review-rounds.md, section 2c). Absent when it was marked, or
+        /// names no host.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        host_refused: Option<String>,
         /// The `job` node this was the result of. Absent in records from
         /// before job nodes were named, and when it is the default
         /// pipeline's node of its brief, which is what a record with none
@@ -443,14 +450,19 @@ pub enum Event {
     },
     /// Yard is about to ask GitHub to rerun the failed jobs on `commit` for
     /// a suspected flake (`declined` false), or GitHub answered it did not
-    /// take the request (`declined` true). Written before the request, so a
-    /// stop between GitHub taking it and `wait_ci.rerun` landing is seen on
-    /// replay and the request is not sent twice.
+    /// take the request (`declined` true). Written before the request, with
+    /// `runs` the runs past their first attempt then, so a stop between
+    /// GitHub taking it and `wait_ci.rerun` landing is seen on replay: only
+    /// a newer attempt is the rerun, and the request is not sent twice. `None`
+    /// is a record written before `runs` existed: its baseline is unknown, so
+    /// replay takes no attempt as the rerun and parks.
     #[serde(rename = "fix_ci.rerun_asked")]
     FlakeRerunAsked {
         commit: CommitSha,
         #[serde(default)]
         declined: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        runs: Option<Vec<RunAttempt>>,
     },
     /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
     /// `flake`): the ticket parks for its taker, and the round counts.
