@@ -492,15 +492,35 @@ mod tests {
             until(&mut rt, |st| {
                 matches!(st.measure.as_ref().unwrap().step, Step::Settling { .. })
             });
-            // Not in the frame the read lands in, nor before the window has been still for SETTLE.
-            frames(&mut rt, (SETTLE * 60.0) as usize - 30);
-            assert!(
-                rec.asked.borrow().is_empty(),
-                "{state:?} asked before settled"
-            );
-            until(&mut rt, |st| {
-                st.measure.as_ref().unwrap().step == Step::Asked
+            // Not in the frame the read lands in, nor before the window has been still for SETTLE:
+            // nothing is asked while the runtime's clock is short of the deadline, and the frame
+            // that reaches it asks.
+            let (at, clock) = read(&mut rt, |st| match st.measure.as_ref().unwrap().step {
+                Step::Settling { at } => (at, st.clock),
+                other => panic!("not settling: {other:?}"),
             });
+            assert!(
+                at - clock > SETTLE - 1.0,
+                "{state:?} deadline {at} from {clock}"
+            );
+            loop {
+                rt.frame(1.0 / 60.0);
+                let clock = read(&mut rt, |st| st.clock);
+                if clock < at {
+                    assert!(
+                        rec.asked.borrow().is_empty(),
+                        "{state:?} asked at {clock}, before {at}"
+                    );
+                } else {
+                    break;
+                }
+            }
+            assert_eq!(
+                rec.asked.borrow().len(),
+                1,
+                "{state:?} not asked in the frame that reaches {at}"
+            );
+            assert_eq!(step_of(&mut rt), Step::Asked);
             frames(&mut rt, 30);
             let op = if state == Measure::Hidden {
                 "hide"
