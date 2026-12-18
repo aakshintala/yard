@@ -2304,3 +2304,5 @@
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
 1505 yard/src/service/console/tickets.rs
+# t-697: a notice to a role is drawn whole on the ticket
+1516 yard/src/service/console/tickets.rs

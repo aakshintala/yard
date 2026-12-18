@@ -92,7 +92,7 @@ impl Store {
             self.append_event(
                 ticket,
                 NOTICE_SENT,
-                &serde_json::json!({"to": to, "post": post.id, "headline": headline}),
+                &serde_json::json!({"to": to, "post": post.id, "headline": headline, "body": post.body}),
             )?;
         }
         self.fire_on_post(&post)?;

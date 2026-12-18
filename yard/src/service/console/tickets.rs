@@ -1171,11 +1171,21 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         }
         Event::Other { name, payload } => match name.as_str() {
             SPEND_STOPPED => "Stopped by the spend brake".to_string(),
-            "notice.sent" => format!(
-                "Notice to {}: {}",
-                payload["to"].as_str().unwrap_or("?"),
-                payload["headline"].as_str().unwrap_or("")
-            ),
+            "notice.sent" => {
+                // The whole notice, not its headline alone: the repairs and
+                // files, or the outside comments, are the point of it.
+                let body = payload["body"].as_str().unwrap_or("");
+                let rest = body.split_once('\n').map_or("", |(_, rest)| rest.trim());
+                let mut text = format!(
+                    "Notice to {}: {}",
+                    payload["to"].as_str().unwrap_or("?"),
+                    payload["headline"].as_str().unwrap_or("")
+                );
+                if !rest.is_empty() {
+                    text += &format!("\n\n{rest}");
+                }
+                text
+            }
             "tier.set" => format!(
                 "Review tier set to {}",
                 payload["tier"].as_str().unwrap_or("?")
@@ -1360,11 +1370,12 @@ mod tests {
         );
         let notice = row(
             "notice.sent",
-            json!({"to": "coordinator", "post": 3, "headline": "t-1 has had 3 conflicts"}),
+            json!({"to": "coordinator", "post": 3, "headline": "t-1 has had 3 conflicts",
+                   "body": "t-1 has had 3 conflicts\n\n1. main abc: a.rs, b.rs"}),
         );
         assert_eq!(
             step_text(&notice).unwrap(),
-            "Notice to coordinator: t-1 has had 3 conflicts"
+            "Notice to coordinator: t-1 has had 3 conflicts\n\n1. main abc: a.rs, b.rs"
         );
         let unused = row(
             "after_merge.save_unused",

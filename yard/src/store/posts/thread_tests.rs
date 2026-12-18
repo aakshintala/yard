@@ -494,4 +494,5 @@ fn a_yardd_notice_about_a_ticket_records_an_activity_event() {
     assert_eq!(row.payload["to"], "coordinator");
     assert_eq!(row.payload["headline"], "Repeated conflicts");
     assert_eq!(row.payload["post"], notice.id);
+    assert_eq!(row.payload["body"], "Repeated conflicts\n\nthe files");
 }
