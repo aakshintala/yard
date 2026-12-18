@@ -325,7 +325,10 @@ fn stale_alert_leaves_needs_you(name: &str, end: impl FnOnce(&World, TicketId, i
 #[test]
 fn an_unparked_tickets_stale_alert_leaves_needs_you() {
     stale_alert_leaves_needs_you("stale-unparked", |world, id, _| {
-        world.store.unpark(id, "flywheel", || Ok(())).unwrap();
+        world
+            .store
+            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
+            .unwrap();
     });
 }
 

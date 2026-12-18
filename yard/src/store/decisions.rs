@@ -305,7 +305,9 @@ impl Store {
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
         if open_park(&rows) == Some(ParkReason::PipelineChanged) {
-            written.push(self.unpark(ticket, by, || Ok(()))?);
+            // The placement is the reason the park is released.
+            let why = format!("placed at {node}");
+            written.push(self.unpark_why(ticket, by, false, Some(&why), || Ok(()))?);
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -375,6 +377,15 @@ impl Store {
         moved: Option<(JobKind, &str)>,
         check: impl FnOnce() -> Result<(), String>,
     ) -> Result<EventRow, StoreError> {
+        // A role's unpark is audited: it gives a reason, `--ruling` or
+        // `--why` (console-api.md, "Notices live on the ticket"). A move to
+        // another model is its own reason.
+        if why.is_none() && moved.is_none() && self.is_role(by) {
+            return Err(StoreError::Refused {
+                ticket,
+                reason: "a role's unpark needs --ruling: the reason, in one line".to_string(),
+            });
+        }
         let tx = self.join()?;
         check().map_err(|reason| StoreError::Refused { ticket, reason })?;
         let rows = self.events(ticket)?;
@@ -716,7 +727,7 @@ impl Store {
             },
             waive_proof: proof == Some(Proof::Waived),
             recheck,
-            why: None,
+            why: Some(ruling.trim().to_string()),
             pushed: None,
         };
         let (name, payload) = unparked.to_row()?;
@@ -965,7 +976,7 @@ mod tests {
                 other => panic!("expected a refusal, got {other:?}"),
             }
         }
-        let bare = |store: &Store| store.unpark_rechecking(id, "flywheel", true, || Ok(()));
+        let bare = |store: &Store| store.unpark_why(id, "flywheel", true, Some("r"), || Ok(()));
         let ruled = |store: &Store| {
             let ruled = Ruled {
                 kind: DecisionKind::Role,
@@ -1005,7 +1016,9 @@ mod tests {
         assert_eq!(unparked.payload["ruling"], decision.name());
         // A plain unpark carries no `recheck`.
         park(ParkReason::JobFailed, Step::Check);
-        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        let row = store
+            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
+            .unwrap();
         assert!(row.payload.get("recheck").is_none());
     }
 
@@ -1070,11 +1083,15 @@ mod tests {
         };
         store.append_event(id, "parked", &park).unwrap();
         team(None);
-        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        let row = store
+            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
+            .unwrap();
         assert_eq!(row.payload.get("ruling"), None);
         store.append_event(id, "parked", &park).unwrap();
         team(Some("flywheel"));
-        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
+        let row = store
+            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
+            .unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
     }
 
@@ -1524,5 +1541,52 @@ mod tests {
             findings[1].0.to_string(): "implementation",
         });
         assert_eq!(unparked["causes"], causes);
+    }
+    /// A role's unpark with no reason is refused by the store, writing
+    /// nothing; with `why`, or from the owner, it goes through, and a ruling's
+    /// text is on the `unparked` event as `why`, which the activity draws.
+    #[test]
+    fn a_role_unpark_needs_a_reason_and_a_ruling_text_rides_the_event() {
+        let (store, _) = crate::store::testing::store();
+        let id = crate::store::testing::ticket(&store, "A", &[]).id;
+        let park = |store: &Store| {
+            let report = crate::conductor::ParkReport {
+                step: crate::conductor::Step::Check,
+                reason: ParkReason::JobFailed,
+                seen: "the check job failed".to_string(),
+                logs: Vec::new(),
+            };
+            let (name, payload) = Event::Parked(report).to_row().unwrap();
+            store.append_event(id, &name, &payload).unwrap();
+        };
+        park(&store);
+        let before = store.events(id).unwrap().len();
+        let error = store.unpark(id, "flywheel", || Ok(())).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("a role's unpark needs --ruling: the reason, in one line"),
+            "{error}"
+        );
+        assert_eq!(store.events(id).unwrap().len(), before);
+        store.unpark(id, crate::store::OWNER, || Ok(())).unwrap();
+        park(&store);
+        store
+            .unpark_why(id, "flywheel", false, Some("fixed"), || Ok(()))
+            .unwrap();
+        park(&store);
+        let ruled = Ruled {
+            kind: DecisionKind::Role,
+            ruling: " the host is fixed ",
+            doc: None,
+            body: None,
+            not_a_gap: false,
+            proof: None,
+        };
+        store
+            .unpark_with_ruling_rechecking(id, "flywheel", ruled, false, || Ok(()))
+            .unwrap();
+        let last = store.events(id).unwrap().pop().unwrap();
+        assert_eq!(last.payload["why"], "the host is fixed");
     }
 }

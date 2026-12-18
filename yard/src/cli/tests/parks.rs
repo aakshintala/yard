@@ -468,7 +468,7 @@ fn unparking_a_round_limit_park_acknowledges_the_round() {
                 "--note",
                 "Fix the loop bound.",
             ],
-            json!({ "by": "flywheel", "ruling": "D-1-1" }),
+            json!({ "by": "flywheel", "ruling": "D-1-1", "why": "Fix the loop bound." }),
         ),
     ];
     for (n, (unpark, unparked)) in cases.into_iter().enumerate() {

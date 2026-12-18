@@ -619,7 +619,9 @@ mod tests {
             store.open_card(&key).unwrap().is_some(),
             "the alert is open"
         );
-        store.unpark(id, "flywheel", || Ok(())).unwrap();
+        store
+            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
+            .unwrap();
         alerts(&store);
         assert!(
             store.open_card(&key).unwrap().is_none(),

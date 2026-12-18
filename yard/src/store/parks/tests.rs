@@ -662,7 +662,7 @@ fn a_park_move_tells_the_new_taker_in_no_thread() {
         .unwrap();
     assert_eq!(
         row.payload,
-        json!({"from": "flywheel", "to": "surveyor", "by": "flywheel", "why": "is the ticket still wanted"})
+        json!({"from": "flywheel", "to": "surveyor", "by": "flywheel", "why": "is the ticket still wanted", "ruling": "is the ticket still wanted"})
     );
     let new = store.open_park(id).unwrap().unwrap();
     assert_ne!(new.id, old.id);
