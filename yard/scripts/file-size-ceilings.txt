@@ -2428,9 +2428,11 @@
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
 2431 app/src/ui/cards.rs
 # t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
-2063 app/src/ui/search.rs
+# t-1004: grew 2063 -> 2075 lines
+2075 app/src/ui/search.rs
 # t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
-1514 app/src/ui/settings.rs
+# t-1004: grew 1514 -> 1522 lines
+1522 app/src/ui/settings.rs
 # t-788: the Inbox tab's diagnosis test and the Settings foot's origin key; the merge of main adds its own lines
 2140 app/src/ui_tests.rs
 # t-788: Show all is judged at the narrowest width and the opened command is cut at 2,000 bytes, with their tests
