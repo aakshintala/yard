@@ -1215,12 +1215,13 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .w_full()
                     .key(format!("input-{post}"))
                     .on_layout_tx(move |st: &mut State, [_, _, w, _]: [f32; 4], tx| {
-                        // Only a new width runs the view again, not a scroll that moves it.
+                        // Only a new width runs the view again, not a scroll that moves it. Any
+                        // change counts: a word can cross a wrap boundary by a fraction of a point.
                         match cards(st, id) {
                             Some(c)
                                 if c.widths
                                     .get(&post)
-                                    .is_none_or(|&was| (was - w).abs() >= 0.5) =>
+                                    .is_none_or(|&was| was != w) =>
                             {
                                 c.widths.insert(post, w);
                             }
@@ -1238,7 +1239,9 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
     // pressed on a command the owner could not read.
     let width = t.cards.widths.get(&post).copied().unwrap_or(NARROWEST);
-    if perm.input_more || cut.is_some() || over_shown(&perm.input, k, width) {
+    // An open command keeps its Show less at any width, so a column widened past the point where
+    // the command fits cannot leave it open with no way to close it.
+    if perm.input_more || cut.is_some() || open || over_shown(&perm.input, k, width) {
         let (perm_id, more) = (perm.key(), perm.input_more);
         out = out.child(row().key(format!("show-all-row-{post}")).child(ghost(
             if open { "Show less" } else { "Show all" },
@@ -1918,6 +1921,39 @@ mod tests {
             shows_all(narrow),
             "wraps past four lines on the narrow column"
         );
+        // Read from the drawn text, not from `over_shown`: opened, the command's height on the
+        // narrow column is more than four lines of the one-line command's, and on the wide column
+        // (closed, where it is capped at four) it is more than one line and no more than four.
+        let height = |size, input: &str, open: bool| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let mut rt = opened(&fake, size, 10);
+            if open {
+                click(&mut rt, "show-all-19");
+            }
+            still(&mut rt);
+            rect(&rt, "input-19")[3]
+        };
+        let one = height(wide, "ab", false);
+        let lines = |h: f32| (h / one).round() as usize;
+        assert!(lines(height(narrow, &input, true)) > 4);
+        let broad_lines = lines(height(wide, &input, false));
+        assert!((2..=4).contains(&broad_lines), "{broad_lines} lines");
+    }
+
+    #[test]
+    fn an_open_command_keeps_show_less_when_the_column_fits_it() {
+        let fake = Arc::new(Fake::console());
+        permission_with(&fake, "waiting", "cargo test");
+        let mut rt = opened(&fake, (900.0, 2400.0), 10);
+        assert!(!has(&rt, "show-all-19"));
+        rt.update(|st, _| {
+            cards(st, 10).unwrap().all.insert(19);
+        });
+        still(&mut rt);
+        assert!(has(&rt, "show-all-19") && shows(&rt, "Show less"));
+        click(&mut rt, "show-all-19");
+        assert!(!has(&rt, "show-all-19"));
     }
 
     #[test]
