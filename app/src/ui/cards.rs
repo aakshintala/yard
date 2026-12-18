@@ -553,6 +553,15 @@ fn show_all(st: &mut State, id: u64, post: u64, perm: &str, more: bool) {
     }
 }
 
+/// The first `INPUT` bytes of a permission's input, ended on a character.
+fn first(input: &str) -> &str {
+    let mut end = input.len().min(INPUT);
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
 fn failed(c: &mut Cards, post: u64) {
     c.all.remove(&post);
     c.whole.insert(post, Whole::Failed);
@@ -1194,7 +1203,7 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
         super::thread::cut_at(s, INPUT).unwrap_or(s)
     }
     let input = match (open, whole) {
-        (true, Some(Whole::Ready(all))) => all.as_str(),
+        (true, Some(Whole::Ready(all))) => first(all),
         (false, _) => cut.unwrap_or(&perm.input),
         _ => capped(&perm.input),
     };
@@ -1419,8 +1428,12 @@ mod tests {
         }
     }
 
+    /// Nothing is out for the thread: its read, a card's answer, nor its Send. An option picked
+    /// on a question goes out through the thread's Send (`t.sending`), not `cards.sending`.
     fn settled(st: &State) -> bool {
-        shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending)
+        shown(st).is_some_and(|t| {
+            !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending && !t.sending
+        })
     }
 
     fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
@@ -2346,11 +2359,61 @@ mod tests {
                 Some(Whole::Ready(_))
             )
         });
-        assert_eq!(input_of(&rt, 1), whole);
-        assert!(whole.len() > 2000 && whole.ends_with("git push origin v1.2"));
+        // Open, it shows the first 2,000 bytes of the whole input, never more (D-788-1).
+        assert!(whole.len() > 2000);
+        assert_eq!(input_of(&rt, 1), whole[..2000]);
         assert!(shows(&rt, "Show less") && !shows(&rt, "Show all"));
         click(&mut rt, "show-all-1");
         assert_eq!(input_of(&rt, 1).len(), 2000, "Show less puts the cut back");
+    }
+
+    #[test]
+    fn show_all_never_shows_more_than_2000_bytes_of_an_input_read_whole() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", SERVER_LONG);
+        fake.serve("/api/permissions/1", SERVER_WHOLE);
+        let mut rt = opened(&fake, TALL, 1);
+        click(&mut rt, "show-all-1");
+        until(&mut rt, |st| {
+            matches!(
+                shown(st).unwrap().cards.whole.get(&1),
+                Some(Whole::Ready(_))
+            )
+        });
+        assert!(input_of(&rt, 1).len() <= 2000, "{}", input_of(&rt, 1).len());
+    }
+
+    #[test]
+    fn show_all_caps_an_input_the_thread_read_gave_whole_on_a_character() {
+        // 1,999 ASCII bytes then 3-byte characters: byte 2,000 falls inside one.
+        let mut body: Value = serde_json::from_str(SERVER_LONG).unwrap();
+        let input = format!("{}{}", "a".repeat(1999), "€".repeat(300));
+        let mut hit = 0;
+        fn walk(v: &mut Value, input: &str, hit: &mut u32) {
+            match v {
+                Value::Object(m) => {
+                    if m.contains_key("input_more") {
+                        m.insert("input".into(), input.into());
+                        m.insert("input_more".into(), false.into());
+                        *hit += 1;
+                    }
+                    m.values_mut().for_each(|x| walk(x, input, hit));
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| walk(x, input, hit)),
+                _ => {}
+            }
+        }
+        walk(&mut body, &input, &mut hit);
+        assert_eq!(hit, 1);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", body.to_string());
+        let mut rt = opened(&fake, TALL, 1);
+        assert!(has(&rt, "show-all-1"), "a client-cut input offers Show all");
+        click(&mut rt, "show-all-1");
+        assert!(shows(&rt, "Show less"));
+        let shown = input_of(&rt, 1);
+        assert!(shown.len() <= 2000 && !shown.is_empty(), "{}", shown.len());
+        assert!(input.starts_with(&shown));
     }
 
     #[test]
@@ -2377,7 +2440,8 @@ mod tests {
                 Some(Whole::Ready(_))
             )
         });
-        assert!(input_of(&rt, 1).len() > 2000);
+        assert!(!shows(&rt, "Could not read the rest of the command"));
+        assert!(shows(&rt, "Show less"));
     }
 
     /// Thread 10 with question 18 answered, by the owner, in the words an option answer with a
