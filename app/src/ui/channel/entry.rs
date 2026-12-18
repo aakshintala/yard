@@ -138,6 +138,7 @@ pub(super) fn entry(r: &Row, origin: &str, nav: Option<&Nav>, k: &Kit) -> El {
         post: r.id,
         entry: true,
         root: false,
+        direct: false,
     };
     if let Some(chips) = crate::ui::post_actions::chips(at, &r.reactions, k) {
         body = body.child(chips);
