@@ -800,6 +800,104 @@ pub(crate) mod tests {
         assert_eq!(placeholder(&rt, "reply").unwrap_or_default(), "");
     }
 
+    /// Starts a list and a quote mark in the focused box keyed `key` with no text, then a pill
+    /// by `pill`: the placeholder is not painted with each, and is back once the box is emptied.
+    fn marks_and_pill(
+        rt: &mut Runtime<State>,
+        key: &str,
+        edit: fn(&mut State) -> &mut rune::TextEdit,
+        pill: fn(&mut Runtime<State>),
+    ) {
+        use super::super::rich::Format;
+        rt.click(key);
+        frame(rt);
+        frame(rt);
+        let ink = placeholder_ink(rt, key);
+        // The focused caret blinks over the field and is the furthest ink for half a period, so
+        // the placeholder is painted when it shows in any frame of one.
+        let shown = |rt: &mut Runtime<State>| {
+            (0..40).any(|_| {
+                frame(rt);
+                drawn(rt, key, &ink)
+            })
+        };
+        for format in [Format::Bulleted, Format::Quote] {
+            rt.update(move |st, _| format.apply(edit(st)));
+            frame(rt);
+            assert!(!shown(rt), "{format:?} mark with no text");
+            rt.update(move |st, _| format.apply(edit(st)));
+            frame(rt);
+            assert!(shown(rt), "back with {format:?} taken off");
+        }
+        pill(rt);
+        assert!(!edit(&mut rt.state).text.is_empty(), "a pill is in the box");
+        assert!(!shown(rt), "an inserted pill");
+        rt.update(|st, _| {
+            let e = edit(st);
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(rt, Key::Backspace);
+        frame(rt);
+        assert!(shown(rt), "back once emptied");
+    }
+
+    /// The iPhone reply box keeps no pills (`rich::restore_pills`): a role named in it is text.
+    fn reply_pill(rt: &mut Runtime<State>) {
+        for c in "@surveyor ".chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+    }
+
+    fn new_thread_pill(rt: &mut Runtime<State>) {
+        for c in "@sur".chars() {
+            press(rt, Key::Text(c.to_string()));
+        }
+        rt.click("choice-surveyor");
+        frame(rt);
+    }
+
+    #[test]
+    fn the_iphone_reply_box_hides_its_placeholder_with_a_list_a_quote_or_a_pill() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        frame(&mut rt);
+        fn reply(st: &mut State) -> &mut rune::TextEdit {
+            super::super::thread::draft(st, 10)
+        }
+        marks_and_pill(&mut rt, "reply", reply, reply_pill);
+    }
+
+    #[test]
+    fn the_iphone_new_thread_box_hides_its_placeholder_with_a_list_a_quote_or_a_pill() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = crate::ui::channel::tests::opened(&fake, PHONE, "channel-identities");
+        fn draft(st: &mut State) -> &mut rune::TextEdit {
+            super::super::channel::draft(st).unwrap()
+        }
+        marks_and_pill(&mut rt, "compose-text", draft, new_thread_pill);
+    }
+
+    #[test]
+    fn a_direct_iphone_reply_box_hides_its_placeholder_with_marks_a_pill_and_a_send() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = direct(&fake, PHONE);
+        frame(&mut rt);
+        fn reply(st: &mut State) -> &mut rune::TextEdit {
+            super::super::thread::draft(st, 500)
+        }
+        marks_and_pill(&mut rt, "reply", reply, reply_pill);
+        let ink = placeholder_ink(&mut rt, "reply");
+        press(&mut rt, Key::Text("x".into()));
+        frame(&mut rt);
+        assert!(!drawn(&mut rt, "reply", &ink), "a typed character");
+        fake.answer_writes(200, r#"{"ok":true,"text":"Sent","post":99}"#);
+        rt.click("send");
+        until(&mut rt, sent);
+        frame(&mut rt);
+        assert!(drawn(&mut rt, "reply", &ink), "back after a send");
+    }
+
     #[test]
     fn the_mac_keeps_its_box() {
         let fake = Arc::new(Fake::console());
