@@ -606,7 +606,7 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
     if unread.is_empty() {
         rows = rows.child(quiet("All read.", k).key("all-read"));
     }
-    finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))))
+    finish(rows.children(unread.iter().map(|u| unread_entry(u, k))))
 }
 
 fn finish(rows: El) -> El {
