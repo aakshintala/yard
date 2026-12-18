@@ -18,9 +18,9 @@ Every step runs from a terminal on the Mac with no extra permission, against the
    ```sh
    D=$(mktemp -d); cp ~/Library/Application\ Support/dev.yard.app/prefs.json "$D/"
    /Applications/Yard.app/Contents/MacOS/yard-app --data-dir "$D" --measure-state hidden 2> "$TMPDIR/state.log" &
-   P=$!
+   P=$!; trap 'kill $P 2>/dev/null' EXIT
    ```
-   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. Do the same with `minimised` and `scrolling`. `hidden` is a window hide, not Command-H, until Rune has a whole-app hide (`app.md`, The toolkit), so it does not measure the state a user's Command-H leaves. `scrolling` exits 3 with `measuring scrolling: unavailable, no list scrolls` when no channel's list scrolls: measure against a console with a long channel. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
+   Wait for `yard-app: measuring hidden` in `$TMPDIR/state.log`, then run step 3 with the `$P` you captured at launch (skip its `pgrep`), and `kill $P` when done. The `trap` stops the copy if the shell or script ends first, so no measuring copy is left running. Do the same with `minimised` and `scrolling`. `hidden` is a window hide, not Command-H, until Rune has a whole-app hide (`app.md`, The toolkit), so it does not measure the state a user's Command-H leaves. `scrolling` exits 3 with `measuring scrolling: unavailable, no list scrolls` when no channel's list scrolls: measure against a console with a long channel. Energy is `top`'s power column, which needs no sudo. The hour of normal use still needs a person.
 
 For where malloc memory goes by caller, quit the app and start it with stack logging on: `MallocStackLogging=full /Applications/Yard.app/Contents/MacOS/yard-app &`. Then, with `P=$(pgrep -x yard-app)`:
 
