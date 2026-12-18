@@ -447,3 +447,120 @@ fn a_check_with_no_failed_test_whose_log_has_another_failure_takes_the_repair() 
     );
     assert!(raises(&world).is_empty());
 }
+
+/// t-1037: a ticket run to its push and its reviews passed, waiting on
+/// CI, placed at `node` under a decision recorded on it, and run again.
+/// The decision's words.
+fn placed_after_push(world: &World, ticket: TicketId, node: &str) -> &'static str {
+    placed_after_push_with(world, ticket, node, None)
+}
+
+/// As `placed_after_push`, with main moving on before the placement: the
+/// merge of main the conductor owes first makes the head.
+fn placed_after_push_with(
+    world: &World,
+    ticket: TicketId,
+    node: &str,
+    merged: Option<&str>,
+) -> &'static str {
+    use yard::store::DecisionKind;
+    world.github.open_with(CheckState::Pending);
+    let waits = Outcome::Wait {
+        step: Step::WaitCi,
+        on: Wait::ChecksPending,
+    };
+    assert_eq!(world.run(ticket).outcome, waits);
+    let ruling = "Rename `count` to `total` everywhere it is read.";
+    world
+        .store
+        .record_decision(
+            ticket,
+            DecisionKind::Role,
+            ruling,
+            None,
+            Some("coordinator"),
+            None,
+        )
+        .unwrap();
+    world.append(
+        ticket,
+        &Event::TicketPlaced {
+            node: node.to_string(),
+            by: "coordinator".to_string(),
+            decision: "D-1-1".to_string(),
+        },
+    );
+    if let Some(merged) = merged {
+        world.git.merge_main_by_hand(sha(merged));
+        world.append(
+            ticket,
+            &Event::MainMerged {
+                commit: sha(merged),
+            },
+        );
+    }
+    world.run(ticket);
+    ruling
+}
+
+/// t-1037: a pushed ticket placed at the fix, with no open finding, runs
+/// the fix job once, told the placing decision.
+#[test]
+fn a_pushed_ticket_placed_at_fix_runs_the_fix_with_the_decision() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let ruling = placed_after_push(&world, ticket, "fix");
+    let record = world.record(ticket);
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{record:?}");
+    assert!(fixes[0].brief.contains(ruling), "{}", fixes[0].brief);
+    assert!(fixes[0].brief.contains("D-1-1"), "{}", fixes[0].brief);
+}
+
+/// t-1037: a pushed ticket placed at the build runs a second build job,
+/// told the placing decision.
+#[test]
+fn a_pushed_ticket_placed_at_build_runs_the_build_with_the_decision() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let ruling = placed_after_push(&world, ticket, "build");
+    let record = world.record(ticket);
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2, "{record:?}");
+    assert!(builds[1].brief.contains(ruling), "{}", builds[1].brief);
+}
+
+/// t-1037: a pushed ticket placed at the repair, with no failed check,
+/// sends the head's job back once, told the placing decision.
+#[test]
+fn a_pushed_ticket_placed_at_repair_runs_the_repair_with_the_decision() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let ruling = placed_after_push(&world, ticket, "repair");
+    let record = world.record(ticket);
+    let builds = jobs_of(&world, JobKind::Build);
+    assert_eq!(builds.len(), 2, "{record:?}");
+    assert!(builds[1].brief.contains(ruling), "{}", builds[1].brief);
+    assert!(builds[1].repair.is_some(), "{record:?}");
+    let count = |name: &str| record.iter().filter(|n| *n == name).count();
+    assert_eq!(
+        count("check.repaired") + count("check.unchanged"),
+        1,
+        "{record:?}"
+    );
+}
+
+/// t-1037: a pushed ticket placed at the repair, with main moved on, merges
+/// main first; the head that merge made has no job, and the repair still
+/// runs on the placing decision rather than parking.
+#[test]
+fn a_pushed_ticket_placed_at_repair_after_a_merge_of_main_runs_the_repair() {
+    let world = World::new();
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let ruling = placed_after_push_with(&world, ticket, "repair", Some("m1"));
+    let record = world.record(ticket);
+    assert!(!record.contains(&"park.parked".to_string()), "{record:?}");
+    let fixes = jobs_of(&world, JobKind::Fix);
+    assert_eq!(fixes.len(), 1, "{record:?}");
+    assert!(fixes[0].brief.contains(ruling), "{}", fixes[0].brief);
+}

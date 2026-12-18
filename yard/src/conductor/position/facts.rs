@@ -363,6 +363,12 @@ pub struct Facts {
     /// The node a role last put the ticket at (`yard ticket place`): the
     /// walk starts there.
     pub placed: Option<String>,
+    /// The decision the last placement was made under: a job the placement
+    /// runs is told it (t-1037).
+    pub placed_decision: Option<String>,
+    /// A build ended since the last placement: a walk placed at a build
+    /// node runs the build until then, whatever the head (t-1037).
+    pub placed_built: bool,
     /// A repair (or a repair that changed nothing) ended since the last
     /// placement: a walk placed at a repair node finds it done.
     pub placed_repaired: bool,
