@@ -4,7 +4,7 @@ Read the root: each role's report, each proposed lesson change `LC-<n>` with its
 
 Reply in this topic only when you have something:
 
-- `OBJECTION LC-<n>` as the first line, the reason below, to a change you think is wrong. An objected change is dropped at the close.
+- `OBJECTION LC-<n>` as the first line, the reason below, to a change you think is wrong. An objected change is dropped when the topic is resolved.
 - A pattern you also saw, naming the ids.
 - A proposal for another role's area: a decision post under section 2b, addressed to its ratifier.
 
@@ -25,7 +25,7 @@ The chair runs last. It:
 1. Names in one reply what spans roles, if anything does.
 2. Sets a measure on the ledger entries worth one: `yard ledger measure LE-<n> --figure <name> [--check-after <n>d]`, with `--repo` and `--reason` for a repo's figures. The names are in the root.
 3. Records the outcome of each entry due: `yard ledger outcome LE-<n> --helped|--no-change|--worse|--too-few --text <s>`. Fewer than 5 events in the period is `--too-few`, and the entry comes due again.
-4. Posts the summary: one report to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing:
+4. Posts the summary: one post to `owner`, at most 600 bytes: what changed, what was objected to, what the ledger showed. It asks nothing:
 
    ```
    yard post --from flywheel --to owner --kind post --text-file summary.md
