@@ -1416,7 +1416,7 @@ impl Runner {
     /// A job that ended, with the nonce and head of its order beside the
     /// fields of [`Ended`] when the review runner holds it: `yardd` writes a
     /// receipt from it for a job that ended while it was down.
-    fn result(&self, key: &str) -> Result<Answer, PortError> {
+    pub(crate) fn result(&self, key: &str) -> Result<Answer, PortError> {
         // A check whose shell ended but whose wait fails answers failed here
         // too, as `watch` sends it: yardd that missed the `ended` (down, or
         // the worker restarted) still gets the outcome (t-1032).
