@@ -175,6 +175,12 @@ pub struct Need {
     /// ahead of every build and check waiting, since it is short and its
     /// result ends a ticket (worker.md section 6, DECISION-mergerecheck-1).
     pub first: bool,
+    /// Available memory a split check's `check_test` needs before it takes
+    /// a test slot, in MB: the repo's `test_mem_gb`.
+    pub test_mem_mb: u64,
+    /// Free space it needs on the lanes disk, in GB: the repo's
+    /// `test_free_gb`.
+    pub test_disk_gb: u64,
 }
 
 impl Need {
@@ -191,6 +197,8 @@ impl Need {
             claim_within: None,
             fix: false,
             first: false,
+            test_mem_mb: settings.map_or(0, |repo| repo.test_mem_gb.saturating_mul(1000)),
+            test_disk_gb: settings.map_or(0, |repo| repo.test_free_gb),
         }
     }
 
@@ -325,6 +333,12 @@ pub enum HeldBack {
     /// the holds kept from before the restart are not yet restored: a slot
     /// given now could be one a running build still holds (t-922).
     Restoring,
+    /// Every test slot of the host is taken (ci-throughput.md section 5).
+    TestsFull { cap: u32 },
+    /// A guard holds a split check's tests from a free test slot: the host
+    /// is unread, past its CPU ceiling, or short of the repo's
+    /// `test_mem_gb` or `test_free_gb`.
+    Test { why: Box<HeldBack> },
 }
 
 impl HeldBack {
@@ -352,6 +366,14 @@ impl HeldBack {
             HeldBack::MainFix { .. } => "main_fix",
             HeldBack::Spacing { .. } => "spacing",
             HeldBack::Restoring => "restoring",
+            HeldBack::TestsFull { .. } => "test_full",
+            HeldBack::Test { why } => match why.as_ref() {
+                HeldBack::Unread => "test_unread",
+                HeldBack::Guard { .. } => "test_guard_cpu",
+                HeldBack::Memory { .. } => "test_memory",
+                HeldBack::Disk { .. } => "test_disk",
+                _ => "test_other",
+            },
         }
     }
 }
@@ -399,6 +421,8 @@ impl std::fmt::Display for HeldBack {
                 f,
                 "yardd restarted and the host's worker has not registered since, so its running builds' slots are not yet restored"
             ),
+            HeldBack::TestsFull { cap } => write!(f, "all {cap} test slots are taken"),
+            HeldBack::Test { why } => write!(f, "for a test slot: {why}"),
         }
     }
 }

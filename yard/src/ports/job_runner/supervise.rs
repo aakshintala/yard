@@ -52,6 +52,9 @@
 //!   memory and run time (repos.md section 6), written before `exit`. The
 //!   memory is sampled every second, or every `--sample-every-ms <ms>` when
 //!   given (tests shorten it).
+//!   A job dir with a `checkout` file (a split check's test job) also
+//!   samples the size of the directory it names, and `measure` gives the
+//!   largest as `test_disk_mb`, taken once more as the command ends.
 //! - `timeout`: with `--job-timeout-ms`, for a model job that ran past its
 //!   limit: the note the job's log ends with (see [`super::builtin`]).
 //!
@@ -96,6 +99,14 @@ pub const DIE_AFTER_SPAWN: &str = "YARD_TEST_DIE_AFTER_SPAWN";
 /// The file in the job dir that holds what a command's build measured, a
 /// [`super::BuildMeasure`] as JSON.
 pub const MEASURE: &str = "measure";
+
+/// A test job's file naming its test slot's checkout. With it, the
+/// supervisor samples the checkout's size and `measure` gives its peak as
+/// `test_disk_mb` (ci-throughput.md section 7, measure 7).
+pub const CHECKOUT: &str = "checkout";
+
+/// How often that checkout is walked, unless `--sample-every-ms` says.
+const DISK_EVERY: Duration = Duration::from_secs(5);
 
 /// The exit code when another supervisor already holds the job dir.
 pub const LOCKED: i32 = 3;
@@ -439,13 +450,29 @@ fn run(args: &Args) -> io::Result<String> {
     let began = now(args);
     let overall = args.total.map(|total| began + total);
     let mut peak = None;
-    let mut result = spawn_wait(args, &args.command, &stdout, &stderr, &mut peak, overall);
+    let mut disk = None;
+    let mut result = spawn_wait(
+        args,
+        &args.command,
+        &stdout,
+        &stderr,
+        (&mut peak, &mut disk),
+        overall,
+    );
     if let (Some(then), Ok("0")) = (&args.then, result.as_deref()) {
         let script = [OsString::from("/bin/sh"), "-c".into(), then.clone()];
-        result = spawn_wait(args, &script, &stdout, &stderr, &mut peak, overall);
+        result = spawn_wait(
+            args,
+            &script,
+            &stdout,
+            &stderr,
+            (&mut peak, &mut disk),
+            overall,
+        );
     }
     let measure = super::BuildMeasure {
         peak_mem_mb: peak,
+        test_disk_mb: disk,
         run_ms: u32::try_from(began.elapsed().as_millis()).ok(),
         ..Default::default()
     };
@@ -463,7 +490,7 @@ fn spawn_wait(
     command: &[OsString],
     stdout: &File,
     stderr: &File,
-    peak: &mut Option<u32>,
+    (peak, disk): (&mut Option<u32>, &mut Option<u32>),
     overall: Option<Instant>,
 ) -> io::Result<String> {
     let mut spawn = Command::new(&command[0]);
@@ -505,9 +532,24 @@ fn spawn_wait(
         Some(every) => super::peak_mem::Sampler::watch_every(child.id(), every),
         None => super::peak_mem::Sampler::watch(child.id()),
     };
+    // A test job (its dir names the test slot's checkout) also has the
+    // checkout's size sampled, so the peak of what its tests left there at
+    // once counts, not only what is left at the end.
+    let checkout = fs::read_to_string(args.dir.join(CHECKOUT))
+        .ok()
+        .map(|path| PathBuf::from(path.trim()));
+    let disk_sampler = checkout.as_ref().map(|path| {
+        let every = args.sample_every.unwrap_or(DISK_EVERY);
+        super::peak_mem::Sampler::watch_dir_every(path.clone(), every)
+    });
     let began = Instant::now();
     let result = wait_child(args, &mut child, overall);
     let mb = sampler.stop();
+    if let (Some(sampler), Some(path)) = (disk_sampler, &checkout) {
+        let last = u32::try_from(super::peak_mem::dir_kb(path).div_ceil(1024)).unwrap_or(u32::MAX);
+        let mb = sampler.stop().unwrap_or(0).max(last);
+        *disk = Some(disk.map_or(mb, |disk| disk.max(mb)));
+    }
     if owns_tree(args) {
         end_all(args, child.id(), began.elapsed(), cgroup.as_ref());
     }
@@ -907,6 +949,59 @@ mod tests {
         let took = began.elapsed();
         let log = fs::read_to_string(dir.join("stdout")).unwrap();
         (result, log, took, dir)
+    }
+
+    /// A job dir naming a checkout gets that checkout's peak size in its
+    /// `measure`, not its size at the end: the command fills 5 MB there,
+    /// holds it until the sampler has read the checkout twice since it was
+    /// filled (the first read may have begun before) and removes it before it
+    /// exits.
+    #[test]
+    fn a_test_jobs_measure_gives_its_checkouts_peak_size() {
+        let dir = crate::testing::temp_path("disk-peak");
+        let _ = fs::remove_dir_all(&dir);
+        let checkout = dir.join("test-1");
+        fs::create_dir_all(&checkout).unwrap();
+        fs::write(dir.join(CHECKOUT), checkout.to_str().unwrap()).unwrap();
+        advance(&dir, Duration::ZERO);
+        let script = format!(
+            "dd if=/dev/zero of='{0}/scratch' bs=1048576 count=5 2>/dev/null; \
+             touch '{1}/filled'; while [ ! -e '{1}/seen' ]; do sleep 0.01; done; rm '{0}/scratch'",
+            checkout.display(),
+            dir.display()
+        );
+        let argv = [
+            "--dir",
+            dir.to_str().unwrap(),
+            "--sample-every-ms",
+            "50",
+            "--",
+            "/bin/sh",
+            "-c",
+            &script,
+        ];
+        let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let watcher = {
+            let (dir, checkout) = (dir.clone(), checkout.clone());
+            std::thread::spawn(move || {
+                let reads = || super::super::peak_mem::probed::reads(&checkout);
+                while !dir.join("filled").exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let filled = reads();
+                while reads() < filled + 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                fs::write(dir.join("seen"), "").unwrap();
+            })
+        };
+        assert_eq!(run(&args).unwrap(), "0");
+        watcher.join().unwrap();
+        assert_eq!(super::super::peak_mem::dir_kb(&checkout), 0);
+        let measure: super::super::BuildMeasure =
+            serde_json::from_str(&fs::read_to_string(dir.join(MEASURE)).unwrap()).unwrap();
+        assert_eq!(measure.test_disk_mb, Some(5));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     /// `--total-timeout-ms` runs across the boundary: the build takes 0.9 s of

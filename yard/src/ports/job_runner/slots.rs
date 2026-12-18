@@ -49,6 +49,22 @@ impl SlotPaths {
         }
     }
 
+    /// The paths of test slot `slot` for the repo `repo`: a checkout of its
+    /// own, `<worktrees>/.slots/<owner>/<name>/test-<slot>`, kept and reset
+    /// for each check's tests like a build slot's, and `{slot_dir}`
+    /// `{cache}/test-<slot>` (ci-throughput.md section 5). A test slot
+    /// builds nothing, so no size cap or copy-back guards it.
+    pub fn test(worktrees: &Path, repo: &Path, slot: u32) -> SlotPaths {
+        let cache = cache_of(worktrees, repo);
+        let name = format!("test-{slot}");
+        SlotPaths {
+            slot,
+            checkout: worktrees.join(".slots").join(repo).join(&name),
+            slot_dir: cache.join(&name),
+            cache,
+        }
+    }
+
     /// Make `{cache}` and `{slot_dir}`, first removing a `{slot_dir}` whose
     /// size is over `cap_gb`, so the build that follows starts cold in an
     /// empty one. Returns whether it was removed.

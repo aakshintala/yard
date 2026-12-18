@@ -534,6 +534,8 @@ fn start(
             permission_wait_secs: Some(config.owner.permission_wait_secs),
         }),
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     // A resume that fails starts fresh, from the full brief.
     let resumed = match resume {
@@ -782,6 +784,8 @@ pub fn run_helper(
             compact_window_tokens: 0,
             permission_wait_secs: None,
         }),
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let handle = match jobs.start(&helper.key, &spec) {
         Ok(handle) => handle,

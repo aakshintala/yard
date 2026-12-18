@@ -21,6 +21,7 @@ mod panics;
 mod quota;
 mod quota_feed;
 mod stops;
+mod test_slots;
 mod wait_rows;
 
 use super::*;
