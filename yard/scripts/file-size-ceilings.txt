@@ -2208,7 +2208,8 @@
 2002 yard/docs/design/console-api.md
 # t-928: the system read gains paused_repos, after a merge of main
 # t-315: grew 1855 -> 1885 lines
-1885 yard/src/service/console.rs
+# t-315: grew 1885 -> 1893 lines
+1893 yard/src/service/console.rs
 # t-928: the conductor config literal in this test gate gains the paused field
 1457 yard/tests/end_to_end/merge_conflicts.rs
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
@@ -2414,7 +2415,8 @@
 # t-697: grew 1961 -> 1991 lines
 # t-315: grew 1991 -> 1992 lines
 # t-485: grew 1991 -> 1992 lines
-1992 yard/src/service/console/topics.rs
+# t-315: grew 1992 -> 1993 lines
+1993 yard/src/service/console/topics.rs
 # t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
 2813 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
