@@ -540,12 +540,18 @@ pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
         mac::shown(st, visible, tx);
     }
     st.hidden = !visible;
+    if visible {
+        notify::refresh(st);
+    }
     channel::direct::check(st);
 }
 
 /// The app went behind another, or came to the front.
 fn front(st: &mut State, focused: bool, _: &mut Tx) {
     st.behind = !focused;
+    if focused {
+        notify::refresh(st);
+    }
     channel::direct::check(st);
 }
 

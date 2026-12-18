@@ -146,10 +146,19 @@ pub fn prepare() {
     rune_notify::prepare();
 }
 
-/// Whether this device can not get a push address yet: the Mac, until a pin of Rune carries the
-/// hooks Rune issue #9619 asks for. Remove it, and the line it shows, when one does.
+/// Whether the pinned Rune calls the push-address hook on the Mac (Rune PR 9663, with t-943). The
+/// pin that carries it flips this to `true`, and that is the whole change: the permission press,
+/// the address and its sending are the iPhone's, behind no `cfg`.
+const MAC_HOOKS: bool = false;
+
+/// Whether this device can not get a push address yet: the Mac, until [`MAC_HOOKS`].
 pub const fn push_waits() -> bool {
-    cfg!(all(target_os = "macos", not(test)))
+    waits(cfg!(all(target_os = "macos", not(test))), MAC_HOOKS)
+}
+
+/// [`push_waits`] for a Mac (`mac`) whose Rune does or does not (`hooks`) carry the hook.
+pub(crate) const fn waits(mac: bool, hooks: bool) -> bool {
+    mac && !hooks
 }
 
 /// The line the Mac's Notifications sheet shows while [`push_waits`].
@@ -255,6 +264,18 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_mac_waits_only_until_rune_carries_the_hook() {
+        assert!(waits(true, false), "a Mac on today's pin waits");
+        assert!(
+            !waits(true, true),
+            "a Mac on a pin with the hook asks and registers"
+        );
+        assert!(!waits(false, false), "the iPhone never waits");
+        assert!(!waits(false, true));
+        assert!(!push_waits(), "tests run as the iPhone path");
+    }
 
     #[test]
     fn a_press_opens_the_thread_named_by_its_id_or_its_info() {

@@ -10,7 +10,11 @@
 //! console says it is gone, so a device turned off in system settings stops getting them. The
 //! system shows its prompt once, from "Turn on notifications"; after a refusal only "Open
 //! settings" turns them on. An id that can not be saved is taken back at once, since no later
-//! launch could, and the sheet does not say on. The Mac waits on Rune for its address (`platform::notify::WAITS`).
+//! launch could, and the sheet does not say on. The app comes back to the front: it reads the
+//! permission again, so what the owner changed in system settings takes effect at once. Every
+//! device the console keeps for this one is remembered, not only the last: a new address or a new
+//! console takes the earlier ones back, and one the console can not be reached for stays kept until
+//! it is. The Mac waits on Rune for its address (`platform::notify::WAITS`).
 
 use rune::{AppHandle, Tx};
 use serde::{Deserialize, Serialize};
@@ -20,8 +24,8 @@ use crate::client::picture::WriteError;
 use crate::client::push;
 use crate::platform::notify::{self as system, Allowed};
 
-/// Where the device the console keeps for this one is remembered: `{origin, id}`.
-const KEPT: &str = "push-device";
+/// Where the devices the console keeps for this one are remembered: a list of `{origin, id}`.
+const KEPT: &str = "push-devices";
 
 /// The line once the console keeps this device, as `yardd` words it.
 pub const ON: &str = "Notifications are on for this device";
@@ -39,10 +43,13 @@ pub struct Status {
     pub token: Option<String>,
     /// [`ON`], or why the address was not sent.
     pub line: Option<String>,
+    /// Test only: how many removals the console has answered, whatever it said.
+    #[cfg(test)]
+    pub removals: u32,
 }
 
-/// The device the console keeps for this one.
-#[derive(Serialize, Deserialize)]
+/// A device the console keeps for this one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Kept {
     origin: String,
     id: u64,
@@ -53,6 +60,14 @@ pub(super) fn start(st: &mut State) {
     st.notify.waits = system::push_waits();
     let handle = st.handle.clone();
     system::permission(move |a| land(handle, a));
+}
+
+/// The app came back to the front: the owner may have changed the permission in system settings.
+/// Nothing is read before the saved session is (`start` has not run).
+pub(super) fn refresh(st: &mut State) {
+    if st.notify.allowed.is_some() && !st.notify.asking {
+        start(st);
+    }
 }
 
 /// "Turn on notifications": the system's prompt, shown once.
@@ -128,30 +143,29 @@ fn send(st: &mut State) {
 
 fn sent(st: &mut State, origin: String, got: Result<Option<u64>, WriteError>) {
     let line = match got {
-        Ok(Some(id)) => match st.prefs.set(
-            KEPT,
-            &Kept {
-                origin: origin.clone(),
-                id,
-            },
-        ) {
-            Ok(_) => ON.into(),
-            Err(e) => {
-                // An id that is not kept can never be taken back at a later launch: take the
-                // device back now, and do not say it is on.
-                let _ = st.prefs.remove(KEPT);
-                super::run(
-                    st,
-                    move |fetch| {
-                        let _ = push::remove(fetch, &origin, id);
-                    },
-                    |_, (), _| {},
-                );
-                format!(
-                    "Notifications could not be turned on: this device could not be remembered ({e})"
-                )
+        Ok(Some(id)) => {
+            let new = Kept { origin, id };
+            // Every earlier device of this one is taken back: another console, or another address
+            // on this one, would go on sending to it.
+            let stale: Vec<Kept> = kept(st).into_iter().filter(|k| *k != new).collect();
+            let mut all = stale.clone();
+            all.push(new.clone());
+            match st.prefs.set(KEPT, &all) {
+                Ok(_) => {
+                    take_back(st, stale);
+                    ON.into()
+                }
+                Err(e) => {
+                    // An id that is not kept can never be taken back at a later launch: take the
+                    // device back now, and do not say it is on.
+                    let _ = save(st, &stale);
+                    take_back_unkept(st, new);
+                    format!(
+                        "Notifications could not be turned on: this device could not be remembered ({e})"
+                    )
+                }
             }
-        },
+        }
         Ok(None) => ON.into(),
         Err(e) => e.line(),
     };
@@ -159,22 +173,57 @@ fn sent(st: &mut State, origin: String, got: Result<Option<u64>, WriteError>) {
     sync(st);
 }
 
-/// Off in system settings: the device the console keeps for this one is taken back. Kept for the
-/// next launch until the console says it is gone: while it can not be reached, wants a sign-in or
-/// refuses.
-fn forget(st: &mut State) {
-    let Some(kept) = st.prefs.get::<Kept>(KEPT) else {
-        return;
-    };
+/// The devices the console keeps for this one.
+fn kept(st: &State) -> Vec<Kept> {
+    st.prefs.get(KEPT).unwrap_or_default()
+}
+
+fn save(st: &mut State, all: &[Kept]) -> Result<(), rune::prefs::PrefsError> {
+    if all.is_empty() {
+        st.prefs.remove(KEPT)
+    } else {
+        st.prefs.set(KEPT, &all.to_vec())
+    }
+}
+
+/// Asks each console to take its device back. A device stays kept until the console says it is
+/// gone (or never had it): while it can not be reached, wants a sign-in or refuses, the next
+/// launch, or the next return to the app, tries again.
+fn take_back(st: &mut State, devices: Vec<Kept>) {
+    for device in devices {
+        let gone = device.clone();
+        super::run(
+            st,
+            move |fetch| push::remove(fetch, &device.origin, device.id),
+            move |st, got, _| {
+                #[cfg(test)]
+                {
+                    st.notify.removals += 1;
+                }
+                if got.is_ok() {
+                    let rest: Vec<Kept> = kept(st).into_iter().filter(|k| *k != gone).collect();
+                    let _ = save(st, &rest);
+                }
+            },
+        );
+    }
+}
+
+/// A device that could not be written down: one try, since nothing remembers it.
+fn take_back_unkept(st: &mut State, device: Kept) {
     super::run(
         st,
-        move |fetch| push::remove(fetch, &kept.origin, kept.id),
-        |st, got, _| {
-            if got.is_ok() {
-                let _ = st.prefs.remove(KEPT);
-            }
+        move |fetch| {
+            let _ = push::remove(fetch, &device.origin, device.id);
         },
+        |_, (), _| {},
     );
+}
+
+/// Off in system settings: every device the console keeps for this one is taken back.
+fn forget(st: &mut State) {
+    let all = kept(st);
+    take_back(st, all);
 }
 
 /// A press on a notification: its thread, or Home when it names none.
@@ -217,6 +266,22 @@ mod tests {
         );
     }
 
+    /// The devices the console keeps for this one, as the app remembers them.
+    fn remembered(rt: &mut Runtime<State>) -> Vec<(String, u64)> {
+        read(rt, |st| {
+            kept(st).into_iter().map(|k| (k.origin, k.id)).collect()
+        })
+    }
+
+    fn remember(st: &mut State, origin: &str, id: u64) {
+        let mut all = kept(st);
+        all.push(Kept {
+            origin: origin.into(),
+            id,
+        });
+        st.prefs.set(KEPT, &all).unwrap();
+    }
+
     fn sheet(fake: &Arc<Fake>) -> Runtime<State> {
         let mut rt = settings(fake);
         reach(&mut rt, "settings-notifications");
@@ -252,10 +317,7 @@ mod tests {
         assert_eq!(body["kind"], "apns");
         assert!(texts(&rt).contains(&ON.to_owned()), "{:?}", texts(&rt));
         assert!(!texts(&rt).contains(&"Turn on notifications".to_owned()));
-        let kept = read(&mut rt, |st| {
-            st.prefs.get::<Kept>(KEPT).map(|k| (k.origin, k.id))
-        });
-        assert_eq!(kept, Some((ORIGIN.to_owned(), 7)));
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 7)]);
     }
 
     #[test]
@@ -293,16 +355,10 @@ mod tests {
         let mut rt = settings(&fake);
         set_permission(Allowed::Off);
         rt.update(|st, _| {
-            let _ = st.prefs.set(
-                KEPT,
-                &Kept {
-                    origin: ORIGIN.into(),
-                    id: 7,
-                },
-            );
+            remember(st, ORIGIN, 7);
             start(st);
         });
-        until(&mut rt, |st| st.prefs.get::<Kept>(KEPT).is_none());
+        until(&mut rt, |st| kept(st).is_empty());
         let written = fake.written();
         assert_eq!(written.len(), 1, "{written:?}");
         assert_eq!(written[0].0, Method::Delete);
@@ -366,15 +422,13 @@ mod tests {
         assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions"));
         assert_eq!(written[1].0, Method::Delete, "{written:?}");
         assert_eq!(written[1].1, format!("{ORIGIN}/api/push/subscriptions/9"));
-        let (line, kept) = read(&mut rt, |st| {
-            (st.notify.line.clone(), st.prefs.get::<Kept>(KEPT))
-        });
+        let (line, kept) = read(&mut rt, |st| (st.notify.line.clone(), self::kept(st)));
         let line = line.unwrap();
         assert!(
             line.starts_with("Notifications could not be turned on"),
             "{line}"
         );
-        assert!(kept.is_none());
+        assert!(kept.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -386,32 +440,110 @@ mod tests {
         let keep = |rt: &mut Runtime<State>| {
             set_permission(Allowed::Off);
             rt.update(|st, _| {
-                let _ = st.prefs.set(
-                    KEPT,
-                    &Kept {
-                        origin: ORIGIN.into(),
-                        id: 7,
-                    },
-                );
+                if kept(st).is_empty() {
+                    remember(st, ORIGIN, 7);
+                }
                 start(st);
             });
         };
         fake.answer_writes(500, r#"{"error":"store"}"#);
         keep(&mut rt);
-        until(&mut rt, |_| !fake.written().is_empty());
-        for _ in 0..50 {
-            rt.frame(1.0 / 60.0);
-            std::thread::sleep(std::time::Duration::from_millis(5));
-        }
-        let kept = read(&mut rt, |st| st.prefs.get::<Kept>(KEPT).map(|k| k.id));
+        until(&mut rt, |st| st.notify.removals == 1);
         assert_eq!(
-            kept,
-            Some(7),
+            remembered(&mut rt),
+            vec![(ORIGIN.to_owned(), 7)],
             "a refused removal is tried again next launch"
         );
         fake.answer_writes(404, r#"{"error":"not_found"}"#);
         keep(&mut rt);
-        until(&mut rt, |st| st.prefs.get::<Kept>(KEPT).is_none());
+        until(&mut rt, |st| st.notify.removals == 2);
+        assert!(remembered(&mut rt).is_empty(), "the console has none");
+    }
+
+    #[test]
+    fn a_new_address_or_console_takes_the_earlier_device_back_and_keeps_it_until_gone() {
+        set_permission(Allowed::Yes);
+        let other = "https://other.example";
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        let mut rt = settings(&fake);
+        rt.update(|st, _| remember(st, other, 7));
+        // The earlier console can not be reached: its device stays kept beside the new one.
+        fake.answer_writes(500, r#"{"error":"store"}"#);
+        rt.update(|st, _| sent(st, ORIGIN.into(), Ok(Some(9))));
+        until(&mut rt, |st| st.notify.removals == 1);
+        let written = fake.written();
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0].0, Method::Delete);
+        assert_eq!(written[0].1, format!("{other}/api/push/subscriptions/7"));
+        assert_eq!(
+            remembered(&mut rt),
+            vec![(other.to_owned(), 7), (ORIGIN.to_owned(), 9)]
+        );
+        // Turned off later: both are taken back, the one this console lost too.
+        fake.answer_writes(404, r#"{"error":"not_found"}"#);
+        set_permission(Allowed::Off);
+        rt.update(|st, _| start(st));
+        until(&mut rt, |st| st.notify.removals == 3);
+        assert!(remembered(&mut rt).is_empty());
+        let urls: Vec<String> = fake.written().into_iter().map(|w| w.1).collect();
+        assert!(
+            urls.contains(&format!("{ORIGIN}/api/push/subscriptions/9")),
+            "{urls:?}"
+        );
+    }
+
+    #[test]
+    fn a_rotated_address_on_the_same_console_takes_the_old_id_back() {
+        set_permission(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(200, r#"{"ok":true}"#);
+        let mut rt = settings(&fake);
+        rt.update(|st, _| remember(st, ORIGIN, 7));
+        rt.update(|st, _| sent(st, ORIGIN.into(), Ok(Some(8))));
+        until(&mut rt, |st| st.notify.removals == 1);
+        let written = fake.written();
+        assert_eq!(written[0].1, format!("{ORIGIN}/api/push/subscriptions/7"));
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 8)]);
+        // The same id again is not taken back.
+        rt.update(|st, _| sent(st, ORIGIN.into(), Ok(Some(8))));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(fake.written().len(), 1);
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 8)]);
+    }
+
+    #[test]
+    fn coming_back_from_system_settings_reads_the_permission_again() {
+        set_permission(Allowed::Off);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(200, r#"{"ok":true,"id":7,"text":"on"}"#);
+        let mut rt = sheet(&fake);
+        rt.update(|st, _| start(st));
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Off));
+        // The owner turns them on in system settings and returns to the app.
+        set_permission(Allowed::Yes);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0x0a])));
+        until(&mut rt, |st| st.notify.line.is_some());
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 7)]);
+        // And turns them off again.
+        set_permission(Allowed::Off);
+        rt.update(|st, _| refresh(st));
+        until(&mut rt, |st| st.notify.removals == 1);
+        assert!(remembered(&mut rt).is_empty());
+    }
+
+    #[test]
+    fn a_return_before_the_session_is_back_reads_nothing() {
+        set_permission(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, Prefs::memory(), PHONE);
+        rt.update(|st, _| refresh(st));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(read(&mut rt, |st| st.notify.allowed), None);
     }
 
     #[test]
@@ -431,6 +563,32 @@ mod tests {
             !shown.contains(&"Turn on notifications".to_owned()),
             "{shown:?}"
         );
+    }
+
+    #[test]
+    fn a_mac_on_a_pin_with_the_hook_turns_notifications_on_like_the_iphone() {
+        set_permission(Allowed::NotAsked);
+        answer(Allowed::Yes);
+        let fake = Arc::new(Fake::console());
+        push_on(&fake);
+        fake.answer_writes(200, r#"{"ok":true,"id":5,"text":"on"}"#);
+        let mut rt = sheet(&fake);
+        rt.update(|st, _| {
+            st.notify.waits = system::waits(true, true);
+            sync(st);
+        });
+        rt.frame(1.0 / 60.0);
+        let shown = texts(&rt);
+        assert!(
+            shown.contains(&"Turn on notifications".to_owned()),
+            "{shown:?}"
+        );
+        assert!(!shown.contains(&system::WAITS.to_owned()), "{shown:?}");
+        click(&mut rt, "notifications-turn-on");
+        until(&mut rt, |st| st.notify.allowed == Some(Allowed::Yes));
+        rt.update(|st, _| token(st, Ok(vec![0x0b])));
+        until(&mut rt, |st| st.notify.line.is_some());
+        assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 5)]);
     }
 
     #[test]
