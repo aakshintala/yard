@@ -155,7 +155,7 @@ Against `app.md`, Budget:
 
 - OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: sizes by owner after use. At launch every part is measured (t-753); after 3 h only the totals are. Which callers own the 128 KB+ heap nodes, and how many image pages the GPU holds, needs the same launch-time trace and malloc history taken after channels with pictures are opened.
-- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound.
+- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound. D-826-1 asked for it, and the 2026-12-18 run on issue #1684 has no number for it (D-826-2 lists hidden, minimised and scrolling only), so `app.md`'s 200 MB row stays provisional. A job cannot take it: the app needs the owner's Mac. When the coordinator posts it on #1684, record it here and judge it against that row; a number over 200 MB gets its own ticket.
 
 Each is step 4 above, taken by the owner or by a job once a script may press keys. The largest cause found then gets a ticket with a target, as the swap chain does below.
 
