@@ -1992,6 +1992,8 @@
 # t-1007: a Direct message's actions need the standing topic and the box's quote; the role-page drawing waits for the messages: grew 2268 -> 2277 lines
 # t-997: grew 2277 -> 2291 lines
 2291 app/src/ui/channel.rs
+# t-998: a Direct message with a thread is drawn as an entry with its fold, and its thread reads and moves like a split one: grew 2291 -> 2300 lines
+2300 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs
