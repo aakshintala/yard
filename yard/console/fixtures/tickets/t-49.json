@@ -104,6 +104,7 @@
   "revision": 1,
   "round_causes": [],
   "rounds": 0,
+  "shelves": [],
   "spend": {
     "cost_jobs": 0,
     "cost_usd": 0.0,

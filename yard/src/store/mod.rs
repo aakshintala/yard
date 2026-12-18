@@ -102,6 +102,8 @@ mod sends;
 mod service;
 mod session_log;
 mod session_read;
+mod shelf;
+pub use shelf::{ShelfItem, ShelfKind};
 mod severity;
 mod supersede;
 #[cfg(test)]
@@ -1144,6 +1146,11 @@ pub(crate) mod testing {
     /// Makes every later read of the stored settings fail.
     pub(crate) fn break_settings(store: &Store) {
         store.conn.execute_batch("DROP TABLE settings").unwrap();
+    }
+
+    /// Makes every later read of a piece of work fail with a database error.
+    pub(crate) fn break_works(store: &Store) {
+        store.conn.execute_batch("DROP TABLE works").unwrap();
     }
 
     /// Make post `post` name `replaces` as the post it replaces, past the

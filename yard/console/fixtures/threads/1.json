@@ -157,6 +157,7 @@
   "park_offer": null,
   "continued_in": [],
   "reading": [],
+  "shelf": [],
   "refs": [
     {"id": "t-12", "title": "Eval repos", "state": "ready", "made_here": true, "waits_on_owner": false, "ref": "#12"}
   ],

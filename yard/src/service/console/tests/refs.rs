@@ -13,7 +13,7 @@ fn filed_from(world: &World, topic: i64, title: &str) -> TicketId {
 }
 
 /// A ticket titled `title` filed by a flywheel activation of `subject`.
-fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
+pub(super) fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
     let mut routing = crate::store::ParkRouting::default();
     let on = crate::store::Activating {
         wake_on: Vec::new(),
@@ -44,7 +44,7 @@ fn filed_by(world: &World, subject: &str, title: &str) -> TicketId {
     };
     store
         .with_activation(id, "flywheel")
-        .new_ticket(&new)
+        .new_ticket_by(Some("flywheel"), &new)
         .unwrap()
         .id
 }
