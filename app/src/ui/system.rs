@@ -243,6 +243,12 @@ pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
     )
 }
 
+/// What the tests wait on: the System on top has its read.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    matches!(st.top(), Screen::System(s) if !matches!(s.read, Read::Loading))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
