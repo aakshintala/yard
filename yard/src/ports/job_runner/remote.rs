@@ -444,6 +444,12 @@ impl Connection {
         {
             return Ok(Some(ended.clone()));
         }
+        self.asked_ended(key)
+    }
+
+    /// How the job ended, asked of its worker now: the files it has now,
+    /// not those its `finished` listed.
+    fn asked_ended(&self, key: &str) -> Result<Option<Ended>, PortError> {
         let key = key.to_string();
         match self.call(|id| Message::Result { id, key })? {
             Message::Reply { ok, .. } if ok.is_null() => Ok(None),
@@ -1425,8 +1431,59 @@ impl JobRunner for RemoteJobRunner {
         let key = job.0.as_str();
         check_key(key)?;
         let connection = self.connection()?;
-        let ended = connection.ended(key)?;
-        let ended = ended.ok_or_else(|| failed(format!("job {key} has not ended")))?;
+        let unended = || failed(format!("job {key} has not ended"));
+        let ended = connection.ended(key)?.ok_or_else(unended)?;
+        let ended = match self.collect(&connection, key, &ended) {
+            Ok(()) => ended,
+            // `finished` listed the files the job had as it ended; one gone
+            // since, as a job dir emptied while yardd was down, fails every
+            // copy of that list (t-1003). The worker's list now copies, but
+            // only a list that dropped files: a file that is still there with
+            // another size was cut short, and that stays an error. The rest
+            // of `finished` (its output, tokens, cut) is kept as it was.
+            Err(error) => {
+                let now = connection.asked_ended(key)?.ok_or_else(unended)?;
+                let only_dropped = now.files.len() < ended.files.len()
+                    && now.files.iter().all(|file| ended.files.contains(file));
+                if !only_dropped {
+                    return Err(error);
+                }
+                let kept = Ended {
+                    files: now.files,
+                    ..ended
+                };
+                self.collect(&connection, key, &kept)?;
+                kept
+            }
+        };
+        // A worker that predates the check's `exit` still sends it here.
+        let dir = self.policy.state().join(key);
+        let mut output = ended.output;
+        if let JobOutput::Check { exit, .. } = &mut output
+            && exit.is_empty()
+        {
+            exit.clone_from(&ended.exit);
+        }
+        let errors = ended
+            .files
+            .iter()
+            .any(|file| file.name == "stderr")
+            .then(|| dir.join("stderr").display().to_string());
+        Ok(JobResult {
+            log: dir.join(&ended.log).display().to_string(),
+            tokens: ended.tokens,
+            usage: ended.usage,
+            output,
+            errors,
+            cut: ended.cut || ended.exit.trim() == super::supervise::LOST,
+        })
+    }
+}
+
+impl RemoteJobRunner {
+    /// Copy the files `ended` lists from the worker into this side's job
+    /// dir, then write its `exit`.
+    fn collect(&self, connection: &Connection, key: &str, ended: &Ended) -> Result<(), PortError> {
         let named = |name: &str| FILES.contains(&name);
         if let Some(bad) = ended
             .files
@@ -1449,7 +1506,7 @@ impl JobRunner for RemoteJobRunner {
         // and every stop the same way.
         let dir = self.policy.state().join(key);
         for file in &ended.files {
-            copy(&connection, key, file, &dir)?;
+            copy(connection, key, file, &dir)?;
         }
         // Last, so a copy made in part is not taken as whole: the mark that
         // the job ended, as its own dir has one, which the tick's removal of
@@ -1464,27 +1521,7 @@ impl JobRunner for RemoteJobRunner {
                     self.host,
                     exit.display()
                 ))
-            })?;
-        // A worker that predates the check's `exit` still sends it here.
-        let mut output = ended.output;
-        if let JobOutput::Check { exit, .. } = &mut output
-            && exit.is_empty()
-        {
-            exit.clone_from(&ended.exit);
-        }
-        let errors = ended
-            .files
-            .iter()
-            .any(|file| file.name == "stderr")
-            .then(|| dir.join("stderr").display().to_string());
-        Ok(JobResult {
-            log: dir.join(&ended.log).display().to_string(),
-            tokens: ended.tokens,
-            usage: ended.usage,
-            output,
-            errors,
-            cut: ended.cut || ended.exit.trim() == super::supervise::LOST,
-        })
+            })
     }
 }
 

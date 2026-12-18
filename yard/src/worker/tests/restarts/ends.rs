@@ -113,6 +113,21 @@ fn t920_a_build_its_worker_ended_stopped_with_no_files_is_collected() {
     );
 }
 
+/// Wait until the worker, cut off after `connections` connections, is on a
+/// new one held at the relay, with the runner linked to it: a job that ends
+/// now has its `finished` queued for the yardd the worker will reach next.
+fn linked_again(lane: &Lane, connections: u64) {
+    wait_until("the worker to connect again", || {
+        lane.worker
+            .connections
+            .load(std::sync::atomic::Ordering::SeqCst)
+            > connections
+    });
+    let link = lane.worker.current_link.lock().unwrap().clone().unwrap();
+    // The runner holds a link's peer before it answers a call on it.
+    link.value(Message::Repos { id: 0 }).unwrap();
+}
+
 /// How a build ends while yardd is down.
 #[derive(Clone, Copy)]
 enum End {
@@ -137,6 +152,10 @@ fn ends_while_yardd_is_down(
     let lane = Held::Build.lane(name, &gate, true);
     super::kit::pass_dying(&lane, Some(JobKind::Build), None);
     let key = running(&lane.store, lane.ticket, JobKind::Build).expect("the build runs");
+    let connections = lane
+        .worker
+        .connections
+        .load(std::sync::atomic::Ordering::SeqCst);
     // yardd is down: the worker reaches no yardd until the new one is up.
     lane.relay.as_ref().unwrap().cut(None);
     wait_until("the old yardd to see the worker gone", || {
@@ -144,6 +163,9 @@ fn ends_while_yardd_is_down(
     });
     let dir = lane.state.join(&key);
     let harness = harness(&gate);
+    if !files {
+        linked_again(&lane, connections);
+    }
     match end {
         End::Done => gate.open(),
         End::Stopped => {
@@ -166,6 +188,15 @@ fn ends_while_yardd_is_down(
         _ => dir.join("exit").exists(),
     });
     if !files {
+        // The worker's `finished`, queued for the yardd that is down, lists
+        // the files the job had as it ended. Removed after, as here, they
+        // are gone when the new yardd copies them (t-1003): the order that
+        // raced the removal, made certain.
+        wait_until("the worker to queue the build's finished", || {
+            lane.worker.lock_unsent().iter().any(
+                |sent| matches!(sent, Message::Finished { key: done, ended } if *done == key && !ended.files.is_empty()),
+            )
+        });
         for name in super::super::protocol::FILES {
             let _ = fs::remove_file(dir.join(name));
         }
@@ -235,4 +266,43 @@ fn a_build_lost_with_its_files_while_yardd_is_down_ends_lost_and_runs_again() {
 fn a_build_lost_with_no_files_while_yardd_is_down_ends_lost_and_runs_again() {
     let (lane, job, marker) = ends_while_yardd_is_down("down-lost-bare", End::Lost, false);
     assert_lost_and_rerun(&lane, &job, &marker);
+}
+
+/// D-1003-1: yardd killed as it starts the build, after its row is written
+/// and before any runner, lock or exit exists. The restarted yardd ends the
+/// row as not started and the next pass builds again.
+#[test]
+fn a_build_row_with_no_runner_when_yardd_dies_ends_and_runs_again() {
+    let gate = Gate::new("died-at-start");
+    let lane = Held::Build.lane("died-at-start", &gate, true);
+    gate.open();
+    super::kit::pass_dying(&lane, None, Some(JobKind::Build));
+    let jobs = lane.store.jobs(lane.ticket).unwrap();
+    let row = jobs
+        .iter()
+        .find(|job| job.kind == JobKind::Build)
+        .expect("the build's row is written");
+    let key = row.key.clone();
+    assert!(row.state.is_none() && row.handle.is_none(), "{row:?}");
+    assert!(
+        !lane.state.join(&key).join("lock").exists()
+            && !lane.state.join(&key).join("exit").exists(),
+        "a runner started"
+    );
+    let yardd = Yardd::start(&lane);
+    let (lane, passes) = in_thread(move || {
+        let passes = yardd.settle(&lane, false);
+        (lane, passes)
+    })
+    .end("the passes after the restart");
+    assert_settled(&lane, &passes);
+    let first = job(&lane, &key);
+    assert_eq!(first.state, Some(JobState::Failed), "{first:?}");
+    assert!(
+        lane.store.jobs(lane.ticket).unwrap().iter().any(|b| {
+            b.kind == JobKind::Build && b.key != key && b.state == Some(JobState::Succeeded)
+        }),
+        "no build ran again: {:?}",
+        lane.names()
+    );
 }

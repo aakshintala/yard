@@ -21,7 +21,7 @@ fn gate() -> CiVerdictGate {
     }
 }
 
-fn verdict_conductor(world: &World) -> Conductor<'_> {
+pub(super) fn verdict_conductor(world: &World) -> Conductor<'_> {
     let mut conductor = world.conductor("lane-a");
     let gate = gate();
     conductor.repo_mut().ci_verdict = Some(gate.mode);
@@ -31,7 +31,7 @@ fn verdict_conductor(world: &World) -> Conductor<'_> {
 
 /// Run `run` on `commit`, completed as `conclusion`, its test job's artifact
 /// failing the tests in `failed` and passing `widget::holds_three`.
-fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
+pub(super) fn put_run(world: &World, commit: &str, run: i64, event: &str, failed: &[&str]) {
     put_run_at(
         &world.github,
         commit,
@@ -97,7 +97,7 @@ fn put_run_at(
 }
 
 /// main at `head`, decided, failing `failed`.
-fn main_at(world: &World, head: &str, run: i64, failed: &[&str]) {
+pub(super) fn main_at(world: &World, head: &str, run: i64, failed: &[&str]) {
     let ci = if failed.is_empty() {
         CommitCi::Green
     } else {
@@ -125,7 +125,7 @@ fn pr_failing(world: &World, failed: &[&str]) -> TicketId {
     ticket
 }
 
-fn statuses(world: &World) -> Vec<(String, String)> {
+pub(super) fn statuses(world: &World) -> Vec<(String, String)> {
     world
         .github
         .ci_statuses()
