@@ -163,6 +163,8 @@ fn a_worker_never_gets_a_file_it_names_read_back_in_a_prompt() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     runner.start("t-1-build-1001-2", &spec).unwrap();
     let prompt = prompt.recv_timeout(wait::bound()).unwrap();
@@ -539,6 +541,8 @@ fn a_worker_with_no_builds_that_connects_as_a_build_starts_launches_nothing() {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let case = format!("reconnect: {reconnect}");
         let before = gate.start("t-1-check-1000-1", &spec);

@@ -136,6 +136,7 @@ impl Worker {
             | Message::Tokens { .. }
             | Message::Fetch { .. }
             | Message::Cancel { .. }
+            | Message::Test { .. }
             | Message::Cache { .. }
             | Message::Git { .. }) => self.forward(link, call),
             Message::HeartbeatAck { .. } | Message::Capacity { .. } => return,
