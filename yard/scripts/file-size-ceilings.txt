@@ -2434,7 +2434,8 @@
 # t-788: the 320-point post column test for Show all
 2486 app/src/ui/cards.rs
 # t-697: the last merge of main with t-697's tests
-2153 app/src/ui_tests.rs
+# t-788: grew 2153 -> 2165 lines
+2165 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
