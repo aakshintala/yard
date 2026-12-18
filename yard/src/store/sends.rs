@@ -535,12 +535,13 @@ impl Store {
         self.send_decision_post(post)?;
         // A ratification brings the decision it ratifies into force.
         if let (PostKind::Post, Some(root)) = (post.kind, post.topic)
-            && matches!(
-                super::major::verdict_line(&post.body),
-                Some(Ok((super::major::DecisionVerdict::Ratified, id))) if id == root
-            )
+            && let Some(Ok((super::major::DecisionVerdict::Ratified, id))) =
+                super::major::verdict_line(&post.body)
         {
-            self.send_decision_post(&self.post(root)?)?;
+            let root = self.post(root)?;
+            if id.names(&root) {
+                self.send_decision_post(&root)?;
+            }
         }
         self.activate_on_post(post)?;
         for (send, activation, was) in sent {
