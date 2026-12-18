@@ -511,3 +511,53 @@ fn a_builtin_job_stops_through_ctl() {
     );
     assert!(!dir.join("ctl").exists());
 }
+
+/// An activation has no ticket: its spec carries `TicketId(0)` and its key
+/// is `t-0-activation-<ms>-<id>`. The order the runner writes must read back,
+/// as the job's own runner reads it.
+#[test]
+fn a_ticketless_activation_order_reads_back() {
+    let setup = Setup::new("ticketless");
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let mut spec = setup.spec(JobKind::Build);
+    spec.ticket = TicketId(0);
+    let order = runner.prepare(&spec).unwrap();
+    let key = "t-0-activation-1-1";
+    runner.launch(key, &order).unwrap();
+    let text = std::fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap();
+    let read: Result<Order, _> = serde_json::from_str(&text);
+    assert!(read.is_ok(), "{}", read.unwrap_err());
+}
+
+/// A ticketless activation runs through `yard supervise`, which reads its
+/// order back, to its end. Its order says `"ticket":null`.
+#[test]
+fn a_ticketless_activation_runs_to_its_end() {
+    let setup = Setup::new("ticketless-run");
+    fs::write(setup.bin("claude.stdout"), recorded("clean-end.stdout")).unwrap();
+    let runner = LiveJobRunner::new(setup.harnessed(&[]));
+    let mut spec = setup.spec(JobKind::Build);
+    spec.ticket = TicketId(0);
+    let key = "t-0-activation-1-1";
+    let job = runner.start(key, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, wait::bound()).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(setup.runs(), 1);
+    let text = fs::read_to_string(setup.job_dir(key).join(ORDER)).unwrap();
+    assert!(text.contains("\"ticket\":null"), "{text}");
+}
+
+/// An order written before `ticket` could be null still reads.
+#[test]
+fn an_order_with_a_ticket_still_reads() {
+    let setup = Setup::new("old-order");
+    let order = LiveJobRunner::new(setup.harnessed(&[]))
+        .prepare(&setup.spec(JobKind::Build))
+        .unwrap();
+    let text = serde_json::to_string(&order).unwrap();
+    assert!(text.contains("\"ticket\":\"t-3\""), "{text}");
+    let read: Order = serde_json::from_str(&text).unwrap();
+    assert_eq!(read.ticket, Some(TicketId(3)));
+}
