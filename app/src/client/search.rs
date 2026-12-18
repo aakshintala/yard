@@ -92,7 +92,9 @@ pub struct Topic {
     pub id: u64,
     pub title: String,
     pub place: Place,
-    /// `open` or `closed`: a closed thread is drawn as Done.
+    /// `open` or `closed`: a closed thread is drawn as Done. Search no
+    /// longer sends it (threads never close), so it is empty.
+    #[serde(default)]
     pub state: String,
     #[serde(default)]
     pub muted: bool,
