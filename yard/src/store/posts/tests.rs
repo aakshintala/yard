@@ -1086,13 +1086,13 @@ fn a_reply_in_a_taken_park_after_the_roles_last_act_is_owed() {
             &serde_json::json!({"step": "build", "reason": "job_failed", "seen": "x", "logs": []}),
         )
         .unwrap();
-    let taker = store.open_topics("flywheel").unwrap();
-    let root = taker[0].root.clone();
+    // A park thread of old: a park opens none now (t-697).
+    let root = store.old_park_root(id).unwrap();
     store
         .new_post(&post("flywheel", "owner", PostKind::Post, "elsewhere"))
         .unwrap();
     let more = store
-        .new_post(&reply("owner", root.id, "and another"))
+        .new_post(&reply("owner", root, "and another"))
         .unwrap();
     clock.advance(minute * 200);
     assert_eq!(

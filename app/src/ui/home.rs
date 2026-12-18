@@ -484,6 +484,9 @@ fn heading(words: &str, k: &Kit) -> El {
 /// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
 /// thread.
 pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
+    if t.park() {
+        return park_row(t, k);
+    }
     owed_row_with(t, nav, None, k)
 }
 
@@ -545,6 +548,41 @@ pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &K
             .font(k.ty.small)
             .color(k.c.text_faint),
     ]
+}
+
+/// A park the owner takes: no asker, no thread. The title, why it stopped and
+/// when; it opens the ticket's page.
+fn park_row(t: &Owed, k: &Kit) -> El {
+    let ticket = t.ticket.clone().unwrap_or_default();
+    let key = format!("owed-park-{ticket}");
+    let open_ticket = ticket.clone();
+    let open = move |st: &mut State| super::ticket::open(st, open_ticket.clone());
+    let reason = t.reason.clone().unwrap_or_default();
+    press_row(key, t.title.clone(), open)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(t.title.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .fit(k),
+                )
+                .child(
+                    text(format!("{ticket} parked: {reason}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .fit(k),
+                ),
+        )
+        .child(
+            text(super::when(t.since.unwrap_or(0)))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        )
 }
 
 pub(crate) fn open_needs(st: &mut State) {

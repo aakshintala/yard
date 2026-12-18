@@ -14,6 +14,8 @@ pub struct BuildSlots {
 /// How long a take's first wait is kept for its retry.
 const WAIT_KEPT: Duration = Duration::from_secs(24 * 3600);
 
+mod test_slots;
+
 #[derive(Default)]
 pub(super) struct Taken {
     /// The keys of the builds holding a slot, each with what it was
@@ -103,6 +105,11 @@ pub(super) struct Taken {
     /// How often a waiting build asks again who is a red main's fix;
     /// [`REFRESH_EVERY`] when none is set. A test sets a shorter one.
     refresh_every: Option<Duration>,
+    /// The host's test slots (`slots/test_slots.rs`).
+    tests: test_slots::TestPool,
+    /// The build slot each ticket's last build took, which its next prefers
+    /// (ci-throughput.md section 5). In memory only.
+    last_slot: HashMap<TicketId, u32>,
 }
 
 /// How often a waiting build asks again who is a red main's fix, when no
@@ -269,7 +276,8 @@ impl Taken {
         if need.mem_mb > 0
             && let Some(memory) = gauges.memory
         {
-            let promised: u64 = self.keys.values().map(|held| held.mem_mb).sum();
+            let promised: u64 =
+                self.keys.values().map(|held| held.mem_mb).sum::<u64>() + self.tests.promised().0;
             let have_mb = memory.avail_mb.saturating_sub(promised);
             let need_mb = need.mem_mb + gauges.floor_mb();
             if have_mb < need_mb {
@@ -282,7 +290,8 @@ impl Taken {
         if need.disk_gb > 0
             && let Some(disk) = gauges.lanes_disk()
         {
-            let promised: u64 = self.keys.values().map(|held| held.disk_gb).sum();
+            let promised: u64 =
+                self.keys.values().map(|held| held.disk_gb).sum::<u64>() + self.tests.promised().1;
             let have_gb = disk.free_gb.saturating_sub(promised);
             let need_gb = need.disk_gb + disk.min_free_gb;
             if have_gb < need_gb {
@@ -932,7 +941,7 @@ impl BuildSlots {
                 None => {
                     // The slot is given only once its hold is kept, so a
                     // restart finds every slot in use.
-                    let number = taken.lowest_free();
+                    let number = taken.preferred_free(&need);
                     match self.keep(key, number, &need) {
                         Ok(()) => {
                             taken.wait_began.remove(key);
@@ -978,6 +987,9 @@ impl BuildSlots {
             }
             taken.keys.insert(key.to_string(), need.clone());
             taken.numbers.insert(key.to_string(), number);
+            if let Some(ticket) = need.ticket {
+                taken.last_slot.insert(ticket, number);
+            }
             if let Some(within) = need.claim_within {
                 taken
                     .unclaimed

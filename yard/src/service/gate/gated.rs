@@ -318,6 +318,7 @@ impl JobRunner for Gated<'_> {
 
     fn stop(&self, key: &str) -> Result<(), PortError> {
         self.slots.stop(self.jobs, key)?;
+        self.slots.free_test(key);
         if let Some(review) = self.review_slots {
             review.free_key(key);
         }
@@ -326,16 +327,33 @@ impl JobRunner for Gated<'_> {
 
     fn wait(&self, job: &JobHandle) -> Result<JobState, PortError> {
         let state = self.jobs.wait(job)?;
-        self.free_handle(job);
-        Ok(state)
+        if !self.built_alone(job, state) {
+            self.free_handle(job);
+            self.slots.end_split(job);
+            return Ok(state);
+        }
+        loop {
+            if let Some(state) = self.wait_for(job, Duration::from_secs(3600))? {
+                return Ok(state);
+            }
+        }
     }
 
+    /// A split check's build that passed frees its build slot here, and its
+    /// tests start in a test slot once one is free to them, within
+    /// `timeout`; the wait goes on to their end (ci-throughput.md section 5).
     fn wait_for(&self, job: &JobHandle, timeout: Duration) -> Result<Option<JobState>, PortError> {
-        let state = self.jobs.wait_for(job, timeout)?;
-        if state.is_some() {
-            self.free_handle(job);
+        let begun = Instant::now();
+        let Some(state) = self.jobs.wait_for(job, timeout)? else {
+            return Ok(None);
+        };
+        self.free_handle(job);
+        if !self.built_alone(job, state) {
+            self.slots.end_split(job);
+            return Ok(Some(state));
         }
-        Ok(state)
+        self.start_tests(job, timeout.saturating_sub(begun.elapsed()))?;
+        Ok(None)
     }
 
     fn result(&self, job: &JobHandle) -> Result<JobResult, PortError> {
@@ -344,6 +362,46 @@ impl JobRunner for Gated<'_> {
 }
 
 impl Gated<'_> {
+    /// Whether `job` ended in `state` as a split check's build that passed,
+    /// whose tests have not started.
+    fn built_alone(&self, job: &JobHandle, state: JobState) -> bool {
+        state == JobState::Succeeded && self.jobs.awaits_test(job)
+    }
+
+    /// Take a test slot for the split check `job` within `bound` and start
+    /// its tests there. While a full pool or a guard holds it the ticket's
+    /// wait row names the cause, as a build slot's wait does; at the bound
+    /// nothing starts, and the next wait asks again.
+    fn start_tests(&self, job: &JobHandle, bound: Duration) -> Result<(), PortError> {
+        let (key, need) = self.slots.split_of(job);
+        let waited = std::cell::Cell::new(false);
+        let noted = |why: &HeldBack| {
+            if let Some(ticket) = need.ticket {
+                waited.set(true);
+                self.note_build_wait(ticket, why);
+            }
+        };
+        let Ok(number) = self.slots.take_test(&key, &need, bound, &noted) else {
+            return Ok(());
+        };
+        if waited.get()
+            && let Some(ticket) = need.ticket
+            && let Err(error) = self.store.wait_end(ticket)
+        {
+            eprintln!("yardd: ending {ticket}'s wait: {error}");
+        }
+        // The check may have been stopped while it waited for the slot.
+        if !self.jobs.awaits_test(job) {
+            self.slots.free_test(&key);
+            return Ok(());
+        }
+        let started = self.jobs.start_test(job, number, self.slots.test_threads());
+        if started.is_err() {
+            self.slots.free_test(&key);
+        }
+        started
+    }
+
     /// Free the slots the job `job` held, on the host and on the review
     /// worker.
     fn free_handle(&self, job: &JobHandle) {
@@ -431,6 +489,14 @@ impl Gated<'_> {
             self.note_build_wait(spec.ticket, why);
         };
         let mut number = None;
+        // A split check builds alone in its build slot and tests in a test
+        // slot once the build passes, on a host with test slots
+        // (ci-throughput.md section 5); the merge step's check runs whole.
+        let build_only = slot
+            && spec.kind == JobKind::Check
+            && spec.command.is_none()
+            && self.slots.test_cap() > 0
+            && self.jobs.splits_checks();
         if slot {
             (self.clear)();
             // The merge step's check goes ahead of builds waiting.
@@ -537,6 +603,7 @@ impl Gated<'_> {
                         // The cap `apply_caps` set above, as placement reads
                         // it: a check divides its host's cores by it.
                         builds: slot.then(|| self.slots.cap()),
+                        build_only,
                         ..spec.clone()
                     },
                     route,
@@ -547,6 +614,10 @@ impl Gated<'_> {
             Ok(handle) => {
                 self.slots.bind(key, &handle);
                 job_slots.bind(key, &handle);
+                if build_only {
+                    self.slots
+                        .mark_split(&handle, key, (self.need)(spec.ticket));
+                }
                 // A job runs: the ticket waits on nothing.
                 if let Err(error) = self.store.wait_end(spec.ticket) {
                     eprintln!("yardd: ending {}'s wait: {error}", spec.ticket);
