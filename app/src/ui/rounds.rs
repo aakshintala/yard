@@ -545,13 +545,22 @@ mod tests {
 
     #[test]
     fn a_failed_report_read_shows_stale_or_unavailable() {
-        // Later: the report read fails after one landed -> drawn as of its read.
-        let mut rt = opened(ROUNDS, PHONE);
-        rt.update(|st, _| {
-            if let Screen::System(s) = st.top_mut() {
-                s.rounds_failed = true;
-            }
-        });
+        // Later: the report read fails after one landed while /api/system still answers.
+        let fake = Arc::new(Fake::console());
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| super::super::system::open(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
+        );
+        fake.serve("/api/rounds", "not json");
+        rt.update(|st, _| super::super::system::refresh(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds_failed && !s.busy()),
+        );
         rt.frame(1.0 / 60.0);
         to(&mut rt, "rounds-causes");
         assert!(
