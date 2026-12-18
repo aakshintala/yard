@@ -10,6 +10,7 @@ mod drive;
 mod event;
 mod evidence;
 mod fix_quotes;
+mod hand_verdict;
 mod measure;
 mod path_filter;
 pub mod pipeline;
@@ -37,6 +38,7 @@ pub use event::{
     CI_CANCELLED_FOR_FIX, CI_REQUEUED, Event, OverlapDone, TICKET_EVICTED, default_review_node,
     is_fix_first_note,
 };
+pub use hand_verdict::{HandVerdict, hand_verdicts};
 pub use measure::{Full, Measured, measure};
 pub use pipeline::Pipeline;
 pub use position::{Derived, Facts, MergeRepair, Position, Shape, place, position};
