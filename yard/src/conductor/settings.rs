@@ -50,6 +50,11 @@ impl<'a> Settings<'a> {
         Settings { config, repo }
     }
 
+    /// The config these settings read.
+    pub fn config(&self) -> Arc<Config> {
+        self.config.clone()
+    }
+
     /// The repo's own table, `None` for a repo the config does not name.
     fn repo(&self) -> Option<&Repo> {
         self.config.repos.get(self.repo)
@@ -152,6 +157,15 @@ impl<'a> Settings<'a> {
     /// pushed head merged with main before it merges. `None`: none runs.
     pub fn merge_check(&self) -> Option<String> {
         self.repo()?.merge_check.clone()
+    }
+
+    /// The repo's `host_checks`: checks that run on a named host before the
+    /// merge, for a head whose diff touches their paths (repos.md section
+    /// 2, t-917). Empty: none.
+    pub fn host_checks(&self) -> Vec<crate::config::HostCheck> {
+        self.repo()
+            .map(|repo| repo.host_checks.clone())
+            .unwrap_or_default()
     }
 
     /// The repo's `merge_method`: how the merge step merges the PR.
@@ -284,6 +298,11 @@ impl<'a> Settings<'a> {
     /// head's CI and posts it as `yard/ci` (ci-throughput.md section 1).
     pub fn ci_verdict(&self) -> Option<CiVerdictGate> {
         self.repo()?.ci_verdict_gate()
+    }
+
+    /// The repo's `base_branch`, `None` for a repo the config does not name.
+    pub fn base_branch(&self) -> Option<&str> {
+        self.repo().map(|repo| repo.base_branch.as_str())
     }
 }
 

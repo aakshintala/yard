@@ -16,6 +16,7 @@ use crate::types::Tier;
 pub mod authority;
 mod console;
 pub mod glob;
+mod host_checks;
 mod hosts;
 pub mod limits;
 pub mod live;
@@ -28,6 +29,7 @@ mod sections;
 
 pub use console::*;
 pub use glob::Glob;
+pub use host_checks::HostCheck;
 pub use hosts::*;
 pub use limits::{DEFAULT_STUCK_MINUTES, Limits};
 pub use live::Live;

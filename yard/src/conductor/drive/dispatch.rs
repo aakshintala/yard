@@ -361,6 +361,9 @@ impl Conductor<'_> {
                 if self.check_second_review(ticket.id, facts)? {
                     return Ok(());
                 }
+                // A host check the head's diff calls for has passed on its
+                // host before the merge (repos.md section 2, t-917).
+                self.host_checks(ticket, run, facts, Step::Merge)?;
                 let pr = *need(&facts.pr, "a pull request")?;
                 let head = need(&facts.pushed, "a pushed commit")?;
                 let github = self.github.for_ticket(ticket.id);
@@ -697,9 +700,25 @@ impl Conductor<'_> {
         host: &str,
         diagnosed: impl Fn(Option<String>) -> Event,
     ) -> Result<(), Halt> {
+        let names = format!("the diagnosis names host {host}");
+        self.mark_placed(ticket, host, &names, |refusal| Some(diagnosed(refusal)))
+            .map(drop)
+    }
+
+    /// [`Self::mark_diagnosed`]'s mark and move, for any `event` that is
+    /// written with it: `names` opens a refusal's text, and an `event` that
+    /// is `None` on a refusal writes nothing, the refusal returned for the
+    /// caller to park on (a host check's failure, t-917).
+    pub(super) fn mark_placed(
+        &self,
+        ticket: &Ticket,
+        host: &str,
+        names: &str,
+        diagnosed: impl Fn(Option<String>) -> Option<Event>,
+    ) -> Result<Option<String>, Halt> {
         let refused = |why: String| {
             Some(format!(
-                "the diagnosis names host {host}, and {} was not marked for it: {why}",
+                "{names}, and {} was not marked for it: {why}",
                 ticket.id
             ))
         };
@@ -712,9 +731,15 @@ impl Conductor<'_> {
             Some(None) => None,
         };
         if refusal.is_some() {
-            return Ok(self.append(ticket.id, &diagnosed(refusal))?);
+            if let Some(event) = diagnosed(refusal.clone()) {
+                self.append(ticket.id, &event)?;
+            }
+            return Ok(refusal);
         }
-        let record = diagnosed(None).to_record().map_err(StoreError::Json)?;
+        let Some(event) = diagnosed(None) else {
+            return Ok(None);
+        };
+        let record = event.to_record().map_err(StoreError::Json)?;
         let from = std::cell::RefCell::new(None::<String>);
         // One transaction under the claim: the diagnosis, then the mark or
         // the move, which releases the claim.
@@ -768,10 +793,14 @@ impl Conductor<'_> {
         let from = from.into_inner();
         match marked {
             Err(StoreError::Refused { reason, .. }) => {
-                Ok(self.append(ticket.id, &diagnosed(refused(reason)))?)
+                let refusal = refused(reason);
+                if let Some(event) = diagnosed(refusal.clone()) {
+                    self.append(ticket.id, &event)?;
+                }
+                Ok(refusal)
             }
             Err(error) => Err(Halt::Error(error.into())),
-            Ok(()) if from.as_deref().is_none_or(|from| from == host) => Ok(()),
+            Ok(()) if from.as_deref().is_none_or(|from| from == host) => Ok(None),
             Ok(()) => Err(Halt::Wait(Step::Build, Wait::Marked(host.to_string()))),
         }
     }

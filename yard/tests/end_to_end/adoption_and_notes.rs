@@ -12,6 +12,7 @@ fn lose_claim_after(world: &World, ticket: TicketId, kind: JobKind) {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -836,6 +837,7 @@ fn a_rate_limited_pr_read_after_the_unpark_does_not_block_recording_the_new_head
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         github: &github,
         ..world.conductor("lane-a")
     };

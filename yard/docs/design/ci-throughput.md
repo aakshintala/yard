@@ -74,6 +74,14 @@ main's own red state is read as today, by `main_checks`, which names the real jo
 
 The ruleset requires `yard/ci` and `yard/review`, in place of the workflow jobs.
 
+### Which PRs get `yard/ci`
+
+In a repo with `ci_verdict` set, yardd posts `yard/ci` on every open PR against the repo's base branch whose head branch is in the repo itself, ticket or not: a design docs PR, a workflow PR pushed by hand, a coordinator's PR. Without it, the ruleset above would block every PR no ticket made, and merging one would take the owner's admin merge (t-1013).
+
+- A ticket's PR (its head branch is an open ticket's) gets its verdict from the ticket's pass, as below.
+- Any other PR gets the same verdict from its head's runs, decided by the dispatcher once a minute per repo, and posted when the head's runs have all ended. While a run goes on, or when a read fails, nothing is posted, so a PR whose CI never ran gets no status, and is read again next minute without an error or an alert. A verdict is posted again only when its state, its description or the head's runs change. The last one on each PR is kept in the store (`hand_verdicts`), dropped once the PR closes, so a later read on the same runs downloads no artifact again.
+- A PR from a fork gets no `yard/ci`, and yardd reads none of its runs or artifacts: it is triaged first and merged by hand if wanted.
+
 ### Settings
 
 `[repos.<name>] ci_verdict`: unset, yard reads the checks as today. `"known_failing"`: the verdict above. `"strict"`: yardd still computes and posts `yard/ci`, and any failed test fails it, which is the fallback if forgiving turns out to cost too much (section 7) or the verdict itself is wrong. Changed with `yard config reload`.
@@ -102,6 +110,7 @@ How yardd holds it (as built):
 - yardd decides on every pass that reads an open, mergeable PR of a `ci_verdict` repo, lays the verdict over the checks it read (a success passes the failed Actions jobs, no verdict while a run goes on holds them pending, a failure keeps them failed and adds a failed `yard/ci` when none failed), and posts `yard/ci` once the pass holds the claim, only when the state, its description or the head's runs changed. Each post records `verdict.posted`, with the failures it read and main's list, so a later pass on the same runs reads no artifact again.
 - Because every read decides again, the pass that would merge judges against main's list at that moment; a forgiven failure main no longer has is then a failed check, and `wait_ci` merges main in before a rerun as it does for any failure.
 - main's list is read from its newest decided head among its 30 newest commits: the newest commit whose push runs all completed and none was cancelled.
+- The PRs no ticket owns are listed with `open_prs` (the open PRs against the base branch, each with its head, head branch and whether it is a fork); their verdicts go through the same decision as a ticket's, with no `fixes_main` targets, and record no event.
 - The two held files join the second review's paths (`check_paths`) for a repo with `ci_verdict`, so a push that changes either is held as the workflow files are.
 
 ## 2. Review before the first push
@@ -327,6 +336,7 @@ For section 1:
 - A test that passed on nextest's retry records `flake.seen` (source `ci`) once per head. Tests the verdict forgave are written to the PR body under "Known failing on main" (descriptions.md, `{forgiven}`).
 - `verdict.posted` also carries `main_failing` (main's failing tests), `main_red` (whether main's decided head had any run that did not succeed, on any job, which `main_failing` cannot say; measure 1 reads red or green from it and, in an older record without it, from `main_failing`), `main_runs` and `runner_seconds` (each run's job seconds, `[run, attempt, seconds]`); measure 2's runner-hours are the sum over a merged ticket's distinct runs.
 - The ruleset requires `yard/ci` and `yard/review` in place of the workflow jobs.
+- contracts.md, GitHub: the port lists a repo's open PRs against its base branch (`open_prs`), for the PRs no ticket owns.
 
 ## Open
 

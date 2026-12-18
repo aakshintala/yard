@@ -71,6 +71,7 @@
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
 # t-685: the launch count check, the one-task double-write check and the probe on the shared Chrome
 # t-993: grew 2120 -> 2123 lines
+2120 yard/console/browser.test.js
 2123 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3629 yard/console/app.js
@@ -311,8 +312,6 @@
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here; t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-6861 yard/src/ports/job_runner/live/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 # t-255: question cards (post, check, answer, reads, console) grew this file; the card code is its own module where it can be
 1058 yard/src/service/authz.rs
@@ -349,11 +348,6 @@
 1102 yard/src/ports/job_runner/live.rs
 # t-667 (repos.md S7): a check's build_threads sit in its order and the runner's thread share
 1102 yard/src/ports/job_runner/live.rs
-# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-# t-649: briefs per repo; raised to the size after the change
-# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
-# t-667 (repos.md S7): the new tests live in tests/threads.rs; the merge with main adds its mod line
-7024 yard/src/ports/job_runner/live/tests.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-232 pipelines load from config: grew again after main moved under the branch
 1099 yard/src/ports/job_runner/live.rs
@@ -382,28 +376,11 @@
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-# t-649: briefs per repo; raised to the size after the change
-# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
-# t-645: a check is told its worktree (test) and the hermetic-env list names YARD_WORKTREE
-7010 yard/src/ports/job_runner/live/tests.rs
-# t-633: sccache survival and readiness tests, after merging main
-7015 yard/src/ports/job_runner/live/tests.rs
 # t-184: a refused entry after the one chosen is no fallback
 # t-232 pipelines load from config: grew again after main moved under the branch
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
-# t-649: briefs per repo; raised to the size after the change
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-232 pipelines load from config: grew again after main moved under the branch
-# t-638: test_report: None in its check fixtures and one `mod test_report;` line; the tests live in live/tests/test_report.rs
-7024 yard/src/ports/job_runner/live/tests.rs
-# t-608: the sccache guard test also checks a non-executable lookup hit, a symlink and a climbing path
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-232 pipelines load from config: grew again after main moved under the branch
-7024 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-643: the slot-run command env drops the Fiber session variables (5 lines in the runner's env setup)
 # t-529: the sccache aggregate test asserts its child run reached the summary line, with a unit test of that check
@@ -417,27 +394,14 @@
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-232 pipelines load from config: grew again after main moved under the branch
-7024 yard/src/ports/job_runner/live/tests.rs
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 1058 yard/src/service/authz.rs
 # t-555: `deploy pick` is every role's and admin's, always applied, with its table test row
 1058 yard/src/service/authz.rs
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 1058 yard/src/service/authz.rs
 1683 yard/src/service/console.rs
-# t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-# t-633: tests that a stopped check or model job leaves the shared sccache server running
-6965 yard/src/ports/job_runner/live/tests.rs
-# t-184: test for the refused entry after the one chosen
-6983 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1058 yard/src/service/authz.rs
-6959 yard/src/ports/job_runner/live/tests.rs
-# t-535: a builtin job is stopped at its token limit, with its test
-6994 yard/src/ports/job_runner/live/tests.rs
-# t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
-7024 yard/src/ports/job_runner/live/tests.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 1058 yard/src/service/authz.rs
 # `yard work hide` and `show` are always-applied rows (t-313)
@@ -657,8 +621,8 @@
 1229 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-860: grew 1499 -> 1502 lines: the fix_ci node's end-to-end world (parking_ci) and the merges of main
-1502 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 1228 yard/src/worker/tests.rs
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
 # t-548: the dispatch stop (models.md, amendment 2026-12-11) adds its config field, wait reason, command and test plumbing here
@@ -744,8 +708,8 @@
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 # t-638: test_report fields in its check orders and results (one line each)
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 # t-232 pipelines load from config: this file grew with the pipeline loader, command node, placement and their tests
 # t-649: briefs per repo; raised to the size after the change
@@ -757,32 +721,32 @@
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-232 pipelines load from config: grew with the merge of main and its review fixes
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-644: plus this ticket's lines (the merge call's new squash argument in the end-to-end fakes)
 # t-644: review fix: two title writes in two tests, and the base-read order test
 # t-644: after merging main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-644: after merging main (D-644-4)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
-1499 yard/tests/end_to_end.rs
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-535: each JobSpec literal names the new token_limit field (a summary job's hard token limit)
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-660 (D7): tests that a closed ticket's decisions, console posts and close reason reach neither the issue nor the PR
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-535: merged with main; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-640: the wip-save-after-every-job test skips reviewers, which save nothing
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-618: a ruling on a held head already pushed is refused, and the tests for it
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-535: merged with main again; the summary token limit and stop retry add these lines on top of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-596: the PR mergeable state is three-valued (UNKNOWN names itself in a ci_missing park), with tests
 # t-644: after merging main (D-644-4)
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
@@ -863,8 +827,8 @@
 # t-640: a move after a review needs only the save after the build
 516 yard/tests/service.rs
 # t-565: tests that a merge call which times out is read back before the merge lock goes (merged, third try, never, open, closed); they need this file's World and merge helpers
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-565: after merging main (main grew it after this ticket's read-back change)
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
@@ -872,8 +836,8 @@
 1162 yard/src/conductor/drive.rs
 1158 yard/src/conductor/drive.rs
 # t-565: after merging main (main grew it after this ticket's read-back change)
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 516 yard/tests/service.rs
 # t-565: after merging main (main grew it again after this ticket's read-back change)
@@ -885,8 +849,8 @@
 # t-565: after merging main (main grew it again after this ticket's read-back change)
 1589 yard/src/store/mod.rs
 # t-565: after merging main (main's new tests joined this ticket's read-back tests)
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-535: merged with main again; the JobSpec token_limit field and the summary stop retry add lines on top of main
 # t-232 pipelines load from config: this file grew with the pipeline work and merges of main
 516 yard/tests/service.rs
@@ -905,8 +869,6 @@
 1162 yard/src/conductor/drive.rs
 1162 yard/src/conductor/drive.rs
 1158 yard/src/conductor/drive.rs
-# t-535: names the new token_limit field in JobSpec literals, and merges of main
-7024 yard/src/ports/job_runner/live/tests.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
 # t-265: its Gated literal names spend_factor
 2182 yard/src/service/console/tests/writes.rs
@@ -927,8 +889,8 @@
 1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field
 516 yard/tests/service.rs
 # t-535: names the new token_limit field in JobSpec literals, and merges of main
@@ -936,8 +898,8 @@
 # t-304: GET /api/system serves running[].stuck beside the ticket row it already builds
 1711 yard/src/service/console.rs
 # t-304: the park cause tests drive real server-written stops, one end-to-end test for the cause order
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-682: the conflict-repair report ends with the ticket's whole title, and the main_red brief note asks for a summary
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
@@ -954,8 +916,8 @@
 # t-682: declares the stop_notice module
 1585 yard/src/store/mod.rs
 # t-682: the conflict-repair report test checks the news-first line and the whole title last
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-682: blocked and question forms in these tests carry the now-required summary
 2786 yard/tests/job_end.rs
 # t-565: the merge lock is kept a day when the unknown-outcome park cannot be recorded
@@ -982,8 +944,8 @@
 # t-711: a failed check on a merge-made head records check.failed and parks, so a ruling starts a fix; the arm sits in check_failed's match
 1158 yard/src/conductor/drive.rs
 # t-711: the reproduction test of a ruling on a failed check after the CI wait merged main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-638: test_report setting and its fields, on top of merges of main
 # t-548: merge of main; set to the size after the merge (the dispatch stop adds its field, reason, command and tests here)
 2184 yard/src/cli.rs
@@ -996,8 +958,6 @@
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
 # t-638: test_report setting and its fields, on top of merges of main
-7024 yard/src/ports/job_runner/live/tests.rs
-# t-638: test_report setting and its fields, on top of merges of main
 3030 yard/src/service/workers.rs
 # t-638: test_report setting and its fields, on top of merges of main
 1230 yard/src/worker/tests.rs
@@ -1005,17 +965,17 @@
 1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of merges of main
 # t-265: the spend brake takes the factor; its tests name the default limits
 516 yard/tests/service.rs
 # t-638: test_report setting and its fields, on top of merges of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-659: Repo gains park_clean and park_clean_after and load checks the paths, as merged with main
 347 yard/src/config.rs
 # t-659: clear_build takes the park_clean paths and its test covers skipped paths, as merged with main (D-659-2)
@@ -1038,8 +998,8 @@
 # t-682: merged with main; the stop_notice module declaration adds this line on top of main
 1587 yard/src/store/mod.rs
 # t-682: merged with main; the conflict-repair report test's first-line and title checks add these lines on top of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-682: merged with main; the required summary in these tests' blocked and question forms adds these lines on top of main
 2791 yard/tests/job_end.rs
 # t-565: after merging main, this ticket's read-back changes sit on top of main's growth; t-682 raised to the head count (D-682-3)
@@ -1055,18 +1015,18 @@
 1591 yard/src/store/mod.rs
 # t-565: after merging main, the read-back tests sit on top of main's new tests
 # t-548: tests of a stop under a renamed review node, of a verify under it, and of a build cut before a model turn
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 1162 yard/src/conductor/drive.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 1162 yard/src/conductor/drive.rs
 # t-683: each JobOutput::Verify literal names the new blocks_main field, on top of main's read-back tests
 1162 yard/src/conductor/drive.rs
@@ -1079,8 +1039,6 @@
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-714: the diagnosis's reproduction test for a root behind a link sits beside the_check_is_told_its_worktree, which it mirrors
-7024 yard/src/ports/job_runner/live/tests.rs
 # t-659: park_clean keys and the boxed read_config, as merged with main again
 347 yard/src/config.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main again
@@ -1183,19 +1141,16 @@
 1594 yard/src/store/mod.rs
 # t-554: each JobOutput::Review literal names the new notes field (a reviewer's non-blocking notes)
 516 yard/tests/service.rs
-# t-554: the merge review brief's example form now holds a blocking finding and a note
-7024 yard/src/ports/job_runner/live/tests.rs
-7024 yard/src/ports/job_runner/live/tests.rs
 # t-639: after merging main's split of cli.rs, the rewritten flag and the adopted() line sit on top of it
 2184 yard/src/cli.rs
 2191 yard/src/cli.rs
 # t-639: after merging main, the head count of the file
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main once more (D-659-8)
 755 yard/src/service/mod.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main once more (D-659-8)
 755 yard/src/service/mod.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
@@ -1204,8 +1159,8 @@
 664 yard/src/conductor/position.rs
 638 yard/src/conductor/position.rs
 # t-702: includes the tests of yard's own ceiling raise (end_to_end/ceilings_raise.rs)
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-726: the surveyor park needs an open finding (one more guard line after rustfmt); its tests live in conductor/position/tests/empty_surveyor.rs
 640 yard/src/conductor/position.rs
 664 yard/src/conductor/position.rs
@@ -1215,8 +1170,8 @@
 # t-659: Lanes::clear_build takes the park_clean paths, as merged with main (D-659-9)
 755 yard/src/service/mod.rs
 # t-304: the park cause tests drive real server-written stops, and one end-to-end test covers the cause order
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-181: the System tab's builds table for each repo and host
 3899 yard/console/app.js
 # t-181: the test for the System tab's builds table sits with the other System tests
@@ -1255,8 +1210,6 @@
 1114 yard/src/ports/job_runner/live.rs
 1102 yard/src/ports/job_runner/live.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
-7024 yard/src/ports/job_runner/live/tests.rs
-# t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 755 yard/src/service/mod.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 1613 yard/src/store/conditions.rs
@@ -1268,8 +1221,8 @@
 1228 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key, the merge of main and the review fixes (a node-list quota test; F-3290's first-job-waits test)
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-183: models M3 (readings from a feed): the feed reader, quota_key and the merge of main
 2831 yard/tests/job_end.rs
 # t-185: the `unpark --model` dispatch arm; the command itself lives in cli/park/model.rs
@@ -1284,13 +1237,12 @@
 # t-730 (harness.md S1): prepare_refusing puts every-job.md in the order, and its brief name and the order's field sit with the others
 1099 yard/src/ports/job_runner/live.rs
 1114 yard/src/ports/job_runner/live.rs
-# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
-7024 yard/src/ports/job_runner/live/tests.rs
 # t-730: the test order literal gains the new `every_job` field
 1229 yard/src/worker/tests.rs
 1102 yard/src/ports/job_runner/live.rs
-# t-730 (harness.md S1): one line, the mod line of the new tests in tests/every_job.rs
-7024 yard/src/ports/job_runner/live/tests.rs
+# t-730: the test order literal gains the new `every_job` field
+1229 yard/src/worker/tests.rs
+1102 yard/src/ports/job_runner/live.rs
 # t-730: the test order literal gains the new `every_job` field
 1230 yard/src/worker/tests.rs
 1228 yard/src/worker/tests.rs
@@ -1318,8 +1270,8 @@
 664 yard/src/conductor/position.rs
 638 yard/src/conductor/position.rs
 # t-530: job result event literals gain their `node` field
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-530: job result event literals gain their `node` field
 1964 yard/tests/position_fold.rs
 # t-530: the conductor writes the job node's name into each job result and records a build's node when it is sent and reads it back on a reattached job, with the merge of main
@@ -1329,8 +1281,8 @@
 1162 yard/src/conductor/drive.rs
 1158 yard/src/conductor/drive.rs
 # t-530: job result event literals gain their `node` field, and the tests of a build's recorded node, taken and reattached, with the merge of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-255: merge of main; cards 1 adds the --card flag, `card check` and their dispatch on top of main
 2184 yard/src/cli.rs
 2191 yard/src/cli.rs
@@ -1372,18 +1324,18 @@
 664 yard/src/conductor/position.rs
 638 yard/src/conductor/position.rs
 # t-702: the ceiling-raise end-to-end tests, on top of the merges of main
-1499 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-744: the hand-commit test asserts check.failed then parked, as t-711 built it
 # t-718: a worker's register frees its dead holds each time it names its guards, and a test drives it over a real connection
 3131 yard/src/service/workers.rs
 # t-304: after merging main, this branch's system tests sit on top of main's new drawing-walk lines
 1730 app/src/ui_tests.rs
 # t-304: after merging main, the park cause tests sit on top of main's new tests
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-745: Store::bare, so a read-only open builds a Store without migrating
 1652 yard/src/store/mod.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
@@ -1418,8 +1370,8 @@
 # t-446: merge of main; set to the size after the merge (1229 lines)
 1229 yard/src/worker/tests.rs
 # t-265: the limits leave the code (settings 2) and the merge of main
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-703: tests for `yard session reset t-<n>` on a lane, and a closed ticket's refusal
 2874 yard/tests/job_end.rs
 # t-265: the limits leave the code (settings 2) and the merge of main; a test that a set limits.spend_factor is the admission brake's factor
@@ -1433,15 +1385,12 @@
 1162 yard/src/conductor/drive.rs
 1158 yard/src/conductor/drive.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
-7024 yard/src/ports/job_runner/live/tests.rs
-7024 yard/src/ports/job_runner/live/tests.rs
-# t-554: after merging main, the notes field and module sit on top of main's growth
 3132 yard/src/service/workers.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 1647 yard/src/store/mod.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-554: after merging main, the notes field and module sit on top of main's growth
 516 yard/tests/service.rs
 # t-659: park_clean keys, the boxed read_config and the repark and low-disk retry fixes, as merged with main (D-659-10)
@@ -1471,8 +1420,8 @@
 # t-304: after merging main, this branch's system tests sit on top of main's growth
 1751 app/src/ui_tests.rs
 # t-304: after merging main, the park cause tests sit on top of main's new tests
-1499 yard/tests/end_to_end.rs
-1462 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-745: the quick_check guard at start (the merge of main grew the file by 2 more)
 755 yard/src/service/mod.rs
 # t-745: Store::bare for the read-only open (the merge of main grew the file by 2 more)
@@ -1690,7 +1639,8 @@
 # t-858: declares the verdicts module and re-exports its records
 1723 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
-2878 yard/tests/job_end.rs
+# t-917: grew 2878 -> 2879 lines
+2879 yard/tests/job_end.rs
 # t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks and, after main's flake fields, two lines more
 2878 yard/tests/job_end.rs
 # t-823: the Diagnosed literals carry host_refused
@@ -1738,6 +1688,9 @@
 # t-858: its conductor Config literal names ci_verdict
 2874 yard/tests/job_end.rs
 # t-838: its conductor Config literal names generated
+2878 yard/tests/job_end.rs
+# t-796: Reports's drawn names and the Tickets names merged into the one list of names every kept drawing is checked against; the list stays with the shared test helpers
+1890 app/src/ui_tests.rs
 2875 yard/tests/job_end.rs
 # t-848: slot run's guard records its command's group beside the slot directory, so a survivor past the deadline has the directory set aside
 1790 yard/src/cli/slot_run.rs
@@ -1991,13 +1944,13 @@
 # t-922: a slot take on the review worker waits until it registers, with its test and a connection helper
 1885 yard/src/service/slot.rs
 # t-823: the host-diagnosis end-to-end tests add module wiring and helpers here
-1504 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-862: grew 1462 -> 1503 lines: the split_receipts module line, on top of main's own growth
-1502 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-860: the fix_ci node sits in the default pipeline text and its tests, on top of main's review-first order
 1553 yard/src/conductor/pipeline_load.rs
 # t-860: the fix_ci node's end-to-end world (parking_ci_pipelines, and zero_fix_ci_pipelines for the rewritten-head tests, D-860-9) and the merges of main
-1544 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-914: grew 1892 -> 1895 lines: the worker runs the new reset-keep git call, after main's growth
 1895 yard/src/worker/runner.rs
 # t-911: the merge of main brought ui_tests.rs to 1925 lines with the screenshot path
@@ -2037,7 +1990,13 @@
 2993 app/src/ui/thread.rs
 # t-938: the new-thread box is the Mac's rich box, its edit and paste hook reach the channel's field (D-938-2)
 # t-786: the Needs you opening and the Yard rows in the left column and Home: grew 2238 -> 2261 lines
-2261 app/src/ui/channel.rs
+# t-997: Mark all read clears at the press, and a read landing before its answer keeps it clear (newest page, older page, nav): grew 2261 -> 2275 lines
+2275 app/src/ui/channel.rs
+# t-999: the Direct count is held while the open conversation is at its foot: a `held` field and a call after a page lands: grew 2261 -> 2268 lines
+2268 app/src/ui/channel.rs
+# t-1007: a Direct message's actions need the standing topic and the box's quote; the role-page drawing waits for the messages: grew 2268 -> 2277 lines
+# t-997: grew 2277 -> 2291 lines
+2291 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
 1926 app/src/ui_tests.rs
 2874 yard/tests/job_end.rs
@@ -2105,7 +2064,7 @@
 # t-961: event docs moved in from the events table of docs/contracts.md
 2838 yard/src/store/tickets.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
-1478 yard/tests/end_to_end.rs
+1218 yard/tests/end_to_end.rs
 # t-967: the remote copy lets a job that ended `stopped` with no files through, like `lost`
 1543 yard/src/ports/job_runner/remote.rs
 # t-937: the slug general is reserved for General (D-937-2), after merging main
@@ -2117,16 +2076,18 @@
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
-1544 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-860: merged with main again; the owed-rerun rule sits on top of main's growth
 673 yard/src/conductor/position.rs
 # t-938: the merge of main added lines to thread.rs beside the Mac box's; the draft's list hands its `@` to the typed conversion (D-938-2)
 2998 app/src/ui/thread.rs
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
-2025 app/src/ui_tests.rs
+# t-949: grew 2025 -> 2100 lines
+# t-796: grew 2100 -> 2128 lines
+2128 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
-1623 app/src/ui/rich.rs
+1617 app/src/ui/rich.rs
 # t-963: a yardd pass start reads a yard set limit, through LiveLanes::pass_through
 2323 yard/src/cli/tests/tickets.rs
 # t-914 adopt from another clone
@@ -2146,15 +2107,18 @@
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
 1768 yard/src/cli/slot_run.rs
 # t-978: grew 1500 -> 1502 lines
-1480 yard/tests/end_to_end.rs
+1218 yard/tests/end_to_end.rs
 # t-978: grew 1546 -> 1584 lines: the git port reads a directory of main (`files_in`)
 1584 yard/src/ports/git/live/plumbing.rs
 # t-978: grew 1504 -> 1506 lines
-1480 yard/tests/end_to_end.rs
+1218 yard/tests/end_to_end.rs
 # t-864 merge with main
 1594 yard/src/worker/protocol.rs
+# t-949: a test that the drawing's colour count by runs matches a count of each pixel
+# t-949: grew 2002 -> 2003 lines
+2003 app/src/ui_tests.rs
 # t-860: grew 1568 -> 1570 lines: main's two added lines on top of the fix_ci end-to-end world
-1544 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-860: grew 2003 -> 2004 lines: main's added line on top of the fix_ci console rows
 # t-786: the console rows for the Needs you opening and the Yard rows: grew 2004 -> 2008 lines
 # t-874: grew 2008 -> 2009 lines
@@ -2187,7 +2151,8 @@
 # t-233: the Stats command, its dispatch and its read-only arm (yard stats pipeline), on top of main's growth
 2210 yard/src/cli.rs
 # t-233: the pipeline_stats module line (yard stats pipeline), on top of main's growth
-1728 yard/src/store/mod.rs
+# t-1010: grew 1728 -> 1730 lines
+1730 yard/src/store/mod.rs
 # t-233: a refused job-end form is recorded as a job.form_refused event (pipeline.md section 6 counts them)
 1797 yard/src/store/handoffs.rs
 # t-971: fix_ci.rerun_asked records the runs it saw, grew 1714 -> 1717 lines
@@ -2199,7 +2164,7 @@
 # t-862: merge of main (t-860's fix_ci and the protocol number's removal); the split field of the order on top of main's growth
 1637 yard/src/worker/protocol.rs
 # t-862: merge of main; the split_receipts module line on top of main's growth
-1547 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-984: the copy-back guard fails its build when it cannot name itself in the slot's lock
 1978 yard/src/cli/slot_run.rs
 # t-984: expiry at the deadline proceeds without the lock against an unnamed holder; its diagnosis test and the reworked lock tests stay beside expire_slot
@@ -2214,7 +2179,7 @@
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 5353 yard/src/activations.rs
 # t-874: the test_phase tests' module line and CheckOrder's phase and failed_first fields
-7029 yard/src/ports/job_runner/live/tests.rs
+64 yard/src/ports/job_runner/live/tests.rs
 # t-874: the remote runner forwards the split check calls (splits_checks, awaits_test, start_test)
 # t-874: grew 1561 -> 1565 lines
 1565 yard/src/ports/job_runner/remote.rs
@@ -2234,13 +2199,13 @@
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 1551 yard/tests/end_to_end/red_main.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
-3060 app/src/ui/thread.rs
+3052 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 1721 yard/src/conductor/event.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
-1551 yard/tests/end_to_end.rs
+1224 yard/tests/end_to_end.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 1593 yard/tests/end_to_end/adoption_and_notes.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
@@ -2253,3 +2218,35 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-917: merge of main; the Gated literal of the console write tests names the host_check field
+2452 yard/src/service/console/tests/writes.rs
+# t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
+1226 yard/tests/end_to_end.rs
+# t-917: merge of main; each Conductor literal names the others field
+1595 yard/tests/end_to_end/adoption_and_notes.rs
+# t-917: the host check's scratch checkout is a Git port call, so the fake records it
+2024 yard/src/ports/git/fake.rs
+# t-917: the scratch checkout's path and branch beside the ticket's
+1597 yard/src/ports/git/live/plumbing.rs
+# t-917: the live scratch checkout, and its removal with the ticket's worktree
+1650 yard/src/ports/git/live/port.rs
+# t-917: the ScratchCheckout call of the worker wire
+1650 yard/src/worker/protocol.rs
+# t-917: the worker's handler of the ScratchCheckout call
+1948 yard/src/worker/runner.rs
+# t-917: a validated scratch check launches past a removal tombstone
+1956 yard/src/worker/runner.rs
+# t-917: the fake git can run a hook at a scratch checkout
+2035 yard/src/ports/git/fake.rs
+# t-1000: the reply box tests for ending a list or quote with the new-line key and Backspace (the rules are in lines.rs); the iPhone keys (phone_key) join it
+1561 app/src/ui/mac_box.rs
+# t-1003: a failed copy of a job's files asks the worker for its list again
+1571 yard/src/ports/job_runner/remote.rs
+# t-1003: the ask again takes only a list that dropped files, and keeps what finished said
+1580 yard/src/ports/job_runner/remote.rs
+# t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
+1804 yard/src/ports/github/fake.rs
+# t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
+1621 yard/src/ports/github/mod.rs
+# t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
+1729 yard/src/store/mod.rs

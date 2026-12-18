@@ -57,6 +57,29 @@ pub fn run_pass_on(
     host: &str,
     ticket: TicketId,
 ) -> Result<Report, ConductorError> {
+    run_pass_reaching(ports, config, live, shared, host, ticket, None)
+}
+
+/// `host`'s git and job runner, for a host check run there from a pass on
+/// another host; an error when `host` is not in the fleet or its worker
+/// does not answer.
+pub type HostPorts<'a> = &'a dyn Fn(&str) -> Result<OnHost, PortError>;
+
+/// A host's git and job runner, as [`HostPorts`] gives them.
+pub type OnHost = (Box<dyn Git>, Box<dyn JobRunner>);
+
+/// [`run_pass_on`], with `hosts` the other hosts its repo's host checks
+/// run on (repos.md section 2); `None` where the pass reaches none, and a
+/// ticket a host check is due on waits for yardd.
+pub fn run_pass_reaching(
+    ports: Ports<'_>,
+    config: &Config,
+    live: Option<&crate::config::Live>,
+    shared: &Shared,
+    host: &str,
+    ticket: TicketId,
+    hosts: Option<HostPorts<'_>>,
+) -> Result<Report, ConductorError> {
     let host = &host.to_string();
     let held_by = holder(host);
     let slots = shared.slots(host);
@@ -130,7 +153,18 @@ pub fn run_pass_on(
         retry: Duration::from_secs(config.service.wait_secs),
         spend_factor: config.limits.spend_factor,
         paused: &paused,
+        host_check: None,
     };
+    let others = hosts.map(|ports_of| Others {
+        store: ports.store,
+        config,
+        live,
+        shared,
+        held_by: &held_by,
+        need: &need,
+        ports_of,
+        paused: &paused,
+    });
     // The hosts this ticket may be marked for, as `yard ticket mark` reads
     // them, for a diagnosis that names one (review-rounds.md, section 2c).
     // They depend on which workers are connected and what each lists, which
@@ -157,8 +191,70 @@ pub fn run_pass_on(
         config: started.clone(),
         fresh: live.is_some().then_some(&fresh),
         hosts: Some(&read_hosts),
+        others: others
+            .as_ref()
+            .map(|others| others as &dyn crate::conductor::OtherHosts),
     };
     conductor.run(ticket)
+}
+
+/// The hosts a pass reaches for its host checks, each check job under that
+/// host's build slots and caps, ahead of builds (worker.md section 6).
+struct Others<'a> {
+    store: &'a Store,
+    config: &'a Config,
+    live: Option<&'a crate::config::Live>,
+    shared: &'a Shared,
+    held_by: &'a str,
+    need: &'a dyn Fn(TicketId) -> gate::Need,
+    ports_of: HostPorts<'a>,
+    paused: &'a dyn Fn() -> Option<String>,
+}
+
+impl crate::conductor::OtherHosts for Others<'_> {
+    fn on_host(
+        &self,
+        host: &str,
+        check: &str,
+        run: &mut dyn FnMut(&dyn Git, &dyn JobRunner),
+    ) -> Result<(), PortError> {
+        let (git, jobs) = (self.ports_of)(host)?;
+        let slots = self.shared.slots(host);
+        let apply_caps = || admit_caps(self.store, self.live, self.config, self.shared, host);
+        let clear_one = |ticket: TicketId, paths: Option<&[String]>| {
+            let repo = self.store.ticket(ticket).map_err(|e| e.to_string())?.repo;
+            git.clear_build(&repo, ticket, paths)
+                .map_err(|e| e.to_string())
+        };
+        let clear = || {
+            dispatcher::builds::Clearing {
+                store: self.store,
+                config: self.config,
+                shared: self.shared,
+                clear: &clear_one,
+            }
+            .low_disk(host);
+        };
+        let gated = Gated {
+            jobs: &*jobs,
+            slots: &slots,
+            review_slots: None,
+            starts: &self.shared.starts,
+            apply_caps: &apply_caps,
+            clear: &clear,
+            need: self.need,
+            store: self.store,
+            holder: self.held_by,
+            lease: self.config.lease(),
+            queue: self.config.lease() / 2,
+            retry: Duration::from_secs(self.config.service.wait_secs),
+            spend_factor: self.config.limits.spend_factor,
+            paused: self.paused,
+            host_check: Some((check, host)),
+        };
+        run(&*git, &gated);
+        Ok(())
+    }
 }
 
 /// The config in force now, for a pass that reads it fresh: the file as

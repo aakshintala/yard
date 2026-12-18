@@ -533,3 +533,59 @@ fn close_issue_patches_the_state_and_its_reason() {
     );
     assert_eq!(sent[1]["state_reason"], "not_planned");
 }
+
+/// One open PR of the list, with its head repo as `repo` (a full name, or
+/// `null`).
+fn listed_pull(number: i64, branch: &str, repo: &str) -> String {
+    format!(
+        r#"{{"number": {number}, "head": {{"sha": "sha{number}", "ref": "{branch}",
+            "repo": {repo}}}}}"#
+    )
+}
+
+#[test]
+fn open_prs_lists_every_page_and_marks_a_head_outside_the_repo_a_fork() {
+    let local = r#"{"full_name": "Example/Widgets"}"#;
+    let fork = r#"{"full_name": "stranger/widgets"}"#;
+    let mut first: Vec<String> = (1..=99).map(|n| listed_pull(n, "docs", local)).collect();
+    first.push(listed_pull(100, "patch-1", fork));
+    let list = "GET /repos/example/widgets/pulls?state=open&base=main&per_page=100";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        reply(
+            &format!("{list}&page=1"),
+            200,
+            &format!("[{}]", first.join(",")),
+        ),
+        reply(
+            &format!("{list}&page=2"),
+            200,
+            &format!(
+                "[{},{}]",
+                listed_pull(101, "gone", "null"),
+                listed_pull(102, "late", local)
+            ),
+        ),
+    ]);
+    let h = harness(&stub, "open-prs");
+
+    let pulls = h.github.open_prs(REPO, "main").unwrap();
+
+    assert_eq!(pulls.len(), 102);
+    let by = |n: i64| {
+        pulls
+            .iter()
+            .find(|pull| pull.number == PrNumber(n))
+            .unwrap()
+    };
+    // Same repo, whatever the case of its name.
+    assert!(!by(1).fork);
+    assert_eq!(by(1).branch, "docs");
+    assert_eq!(by(1).head, CommitSha("sha1".to_string()));
+    // Another repo; a head repo GitHub no longer shows; a later page.
+    assert!(by(100).fork);
+    assert!(by(101).fork);
+    assert!(!by(102).fork);
+    assert_eq!(by(102).branch, "late");
+}

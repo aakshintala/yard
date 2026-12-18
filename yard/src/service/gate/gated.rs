@@ -42,6 +42,10 @@ pub struct Gated<'a> {
     pub retry: Duration,
     /// `limits.spend_factor` as the pass began with it (D-265-1).
     pub spend_factor: u32,
+    /// The host check (its name, then its host) these jobs run for, when
+    /// the pass runs one on another host (repos.md section 2): its jobs
+    /// count on that host, and a wait for its slot reads as the check's.
+    pub host_check: Option<(&'a str, &'a str)>,
     /// The repo this pass runs for, when launching is paused for it alone:
     /// a job already running finishes, but no job starts after the pause
     /// (settings.md, "A pause for one repo").
@@ -658,17 +662,26 @@ impl Gated<'_> {
 
     /// The host the pass runs on, named by its holder.
     fn host(&self) -> &str {
-        self.holder.strip_prefix("run@").unwrap_or(self.holder)
+        match self.host_check {
+            Some((_, host)) => host,
+            None => self.holder.strip_prefix("run@").unwrap_or(self.holder),
+        }
     }
 
     /// Record that `ticket`'s job waits for a build slot, held by `why`, on
     /// the pass's host. A failed write is logged: it never holds the job.
     pub(super) fn note_build_wait(&self, ticket: TicketId, why: &HeldBack) {
-        let waiting = Waiting::new(Reason::BuildSlot)
-            .on(self.host())
-            .cause(why.cause())
-            .detail(why.to_string())
-            .holding(true);
+        let waiting = match self.host_check {
+            Some((check, host)) => Waiting::new(Reason::Merge)
+                .on(host)
+                .cause("host_check")
+                .detail(format!("{check}: {why}")),
+            None => Waiting::new(Reason::BuildSlot)
+                .on(self.host())
+                .cause(why.cause())
+                .detail(why.to_string()),
+        }
+        .holding(true);
         if let Err(error) = crate::dispatcher::write_wait(self.store, ticket, Some(&waiting)) {
             eprintln!("yardd: recording {ticket}'s wait for a build slot: {error}");
         }

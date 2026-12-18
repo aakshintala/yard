@@ -60,6 +60,8 @@ screens! {
     Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
+    Report: report,
+    Reports: reports,
     Search: search,
     Section: section,
     Setting: setting,
@@ -83,6 +85,7 @@ mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
+mod lines;
 pub mod links;
 pub mod mac;
 mod mac_box;
@@ -252,6 +255,11 @@ pub struct State {
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
     closed: bool,
+    /// The window is off screen: minimised or hidden on the Mac, the app in the background on
+    /// iPhone. A post drawn meanwhile is not seen (app.md, Direct).
+    pub(crate) hidden: bool,
+    /// The app is not in front: another app is active on the Mac, or iPhone's app is inactive.
+    pub(crate) behind: bool,
     /// The count on the Dock icon.
     badge: Option<u32>,
     /// The window's place, kept when it closes.
@@ -315,6 +323,8 @@ impl State {
             width: Cell::new(0.0),
             menu: None,
             closed: false,
+            hidden: false,
+            behind: false,
             badge: None,
             placed: None,
             unsaved: false,
@@ -444,7 +454,7 @@ pub fn reset(st: &mut State, screen: Screen) {
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
 /// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
 fn rail_covers(st: &State) -> bool {
-    thread(st.top()) && !st.widths.beside(st.width.get())
+    rail(st.top()) && !st.widths.beside(st.width.get())
 }
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
@@ -470,6 +480,12 @@ fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
 }
 
+/// Whether `screen` opens in the rail on a wide window: a thread, or a report beside Reports'
+/// list (app.md, "Reports").
+fn rail(screen: &Screen) -> bool {
+    matches!(screen, Screen::Thread(_) | Screen::Report(_))
+}
+
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
@@ -478,6 +494,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
     if st.depth() == 1 {
         return push(st, screen);
     }
+    // Only a thread stays: a report belongs beside its list, so another place closes it.
     let rail = thread(st.top()).then(|| *st.nav.top());
     let view = channel::view_of(st);
     drop(st.nav.pop_to_root());
@@ -495,9 +512,9 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
 }
 
-/// Opens a thread: in place of one already open, else over what is drawn.
+/// Opens a thread or a report: in place of one already open, else over what is drawn.
 pub fn open_thread(st: &mut State, screen: Screen) {
-    if thread(st.top()) {
+    if rail(st.top()) {
         let id = st.next;
         st.next += 1;
         st.screens.push((id, screen));
@@ -506,6 +523,21 @@ pub fn open_thread(st: &mut State, screen: Screen) {
     } else {
         push(st, screen);
     }
+}
+
+/// The window went off screen or came back.
+pub(crate) fn shown(st: &mut State, visible: bool, tx: &mut Tx) {
+    if cfg!(target_os = "macos") {
+        mac::shown(st, visible, tx);
+    }
+    st.hidden = !visible;
+    channel::direct::check(st);
+}
+
+/// The app went behind another, or came to the front.
+fn front(st: &mut State, focused: bool, _: &mut Tx) {
+    st.behind = !focused;
+    channel::direct::check(st);
 }
 
 /// Runs at the start of each frame: ends a slide that is over, and starts Home's reads when
@@ -545,6 +577,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= system::tick(st);
             changed |= answers::tick(st);
             changed |= ticket::tick(st);
+            changed |= reports::tick(st);
             changed |= tickets::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
@@ -892,11 +925,13 @@ fn wide(
     device: &Device,
 ) -> (El, Option<attach::Target>) {
     let above: Vec<&Screen> = st.open().skip(1).collect();
-    let rail = above.last().copied().filter(|s| thread(s));
+    let rail = above.last().copied().filter(|s| self::rail(s));
     // A ticket opened from the Tickets list is a second card beside it, until it is opened as a
     // page; a thread in the rail takes its place.
     let card = above.last().copied().filter(|s| ticket_card(s));
-    let at = above.iter().rposition(|s| !thread(s) && !ticket_card(s));
+    let at = above
+        .iter()
+        .rposition(|s| !self::rail(s) && !ticket_card(s));
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
@@ -958,7 +993,17 @@ fn wide(
             };
             draw(t, k, false, &own)
         } else {
-            draw(t, k, true, device)
+            // A report's chart fits its labels to the width it gets, not the window's: the
+            // rail's, or the main column's when it covers it. A thread reads the window's pane.
+            if matches!(t, Screen::Report(_)) {
+                let own = Device {
+                    pane: [if w > 0.0 { w } else { width - left }, device.pane[1]],
+                    ..device.clone()
+                };
+                draw(t, k, true, &own)
+            } else {
+                draw(t, k, true, device)
+            }
         };
         let drawn = el()
             .key(if is_card { "card" } else { "rail" })
@@ -1042,7 +1087,11 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
         poll: Some(poll),
         ..AppSpec::new("Yard", (1100.0, 720.0), launch, view)
     };
-    let mut app = App::new(spec).on_key_capture(keys);
+    // Whether the owner can see the window decides whether a post drawn is seen (app.md, Direct).
+    let mut app = App::new(spec)
+        .on_key_capture(keys)
+        .on_visibility(shown)
+        .on_focus(front);
     if cfg!(target_os = "macos") {
         for item in mac::items(mac::Enabled::default()) {
             app = app.menu_item(item);
@@ -1052,7 +1101,6 @@ pub fn app_with(fetch: Arc<dyn Fetch>, prefs: Prefs, device: Device, flags: Flag
             .keep_running()
             .on_close(mac::closed)
             .on_quit(mac::quit)
-            .on_visibility(mac::shown)
             .on_reopen(mac::reopened)
             .on_placement(mac::placed);
         if let Some(placed) = mac::kept_place(&prefs) {
