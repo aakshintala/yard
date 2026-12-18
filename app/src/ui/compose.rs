@@ -12,10 +12,11 @@
 use crate::ui::Fit as _;
 use std::ops::Range;
 
-use rune::{ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
+use rune::{Block, ClipboardContent, El, Key, KeyEvent, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 use serde::{Deserialize, Serialize};
 
+use super::attach::Attached;
 use super::rich;
 use crate::client::nav::Nav;
 use crate::client::topics::{NewThread, To};
@@ -186,6 +187,11 @@ impl Draft {
                 format!("Message {}", crate::ui::home::name(role))
             }
         }
+    }
+
+    /// The box's placeholder: its empty text while it holds nothing, else none.
+    pub fn placeholder(&self, files: &[Attached]) -> String {
+        placeholder(&self.edit, !files.is_empty(), self.empty_text())
     }
 
     /// What the draft keeps: its text and the picks whose names are whole in it.
@@ -769,6 +775,16 @@ pub struct Hooks<S> {
     pub send: fn(&mut S),
     /// A paste the box hands over first: it returns whether it took it.
     pub paste: fn(&mut S, &ClipboardContent, &mut Tx) -> bool,
+}
+
+/// What a box draws as its placeholder: `words` while it holds nothing, and nothing once it holds
+/// text, a file, or a list, quote or code block mark started with no text yet. Rune draws the
+/// placeholder whenever the edit's text is empty, and a mark is not text (t-1001).
+pub fn placeholder(edit: &TextEdit, files: bool, words: String) -> String {
+    match edit.text.is_empty() && edit.active_block() == Block::Paragraph && !files {
+        true => words,
+        false => String::new(),
+    }
 }
 
 /// The text box, named "New thread", with `placeholder` while empty; the caller sizes it.

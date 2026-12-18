@@ -1136,6 +1136,8 @@ pub(super) fn description_is(world: &World, description: Description, warning: O
         questions: Vec::new(),
         description,
         warning: warning.map(String::from),
+        estimate: None,
+        split: Vec::new(),
     };
     world
         .jobs
@@ -1433,6 +1435,8 @@ fn a_pass_with_questions_parks_and_still_sends_the_note() {
         questions: vec!["Refuse or drop a fifth item?".to_string()],
         description: Description::Problem,
         warning: None,
+        estimate: None,
+        split: Vec::new(),
     };
     world
         .jobs
@@ -1460,6 +1464,8 @@ fn a_retracted_owner_answer_is_absent_from_the_next_brief() {
         questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
         description: Description::Ok,
         warning: None,
+        estimate: None,
+        split: Vec::new(),
     };
     world
         .jobs
@@ -1535,6 +1541,8 @@ fn a_later_console_answer_is_carried_in_the_brief_in_place_of_the_session_answer
         questions: vec!["Does the widget refuse a fifth item or drop it?".to_string()],
         description: Description::Ok,
         warning: None,
+        estimate: None,
+        split: Vec::new(),
     };
     world
         .jobs

@@ -585,6 +585,22 @@ impl Store {
             _ => {}
         }
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
+        // Only the triage role rules a `too_big` ticket whole, and only at
+        // that park (pipeline.md, "Splitting a big ticket", D-955-4).
+        let too_big = open_park(&rows) == Some(ParkReason::TooBig);
+        if too_big {
+            let repo = self.ticket(ticket)?.repo;
+            let taker = self.routing.taker_in("too_big", None, Some(&repo));
+            if by != taker {
+                return Err(StoreError::Refused {
+                    ticket,
+                    reason: format!(
+                        "{ticket} is parked too_big: only {taker}, the repo's triage role, \
+                         rules that it stays whole"
+                    ),
+                });
+            }
+        }
         let events = rows
             .iter()
             .map(Event::from_row)
@@ -633,6 +649,10 @@ impl Store {
         }
         for (name, payload) in pushed.iter().chain(&acknowledged) {
             self.append_event(ticket, name, payload)?;
+        }
+        if too_big {
+            let whole = serde_json::json!({"by": by, "ruling": ruling});
+            self.append_event(ticket, super::TICKET_WHOLE, &whole)?;
         }
         let causes: super::Causes = match not_a_gap {
             true => findings

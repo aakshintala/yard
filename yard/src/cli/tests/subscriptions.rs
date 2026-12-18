@@ -110,3 +110,23 @@ fn open_topics_lists_the_subscribed_threads_with_the_unread_first() {
     assert_eq!(rows[0][4], "unread");
     assert_eq!(rows[1][4], "-");
 }
+
+#[test]
+fn open_topics_shows_an_owners_long_first_line_fitted() {
+    let world = World::new("open-topics-fit");
+    let long = "x".repeat(300);
+    let root = post(
+        &world,
+        &[
+            "--from", "owner", "--to", "flywheel", "--kind", "post", "--text", &long,
+        ],
+    );
+    let open = world
+        .yard(&["read", "--for", "flywheel", "--open-topics"])
+        .unwrap()
+        .text;
+    let row: Vec<&str> = open.lines().next().unwrap().split('\t').collect();
+    assert_eq!(row[0], root);
+    assert!(row[5].len() <= 140, "{open}");
+    assert!(row[5].ends_with('…'), "{open}");
+}

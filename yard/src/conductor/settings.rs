@@ -198,6 +198,14 @@ impl<'a> Settings<'a> {
             .unwrap_or_default()
     }
 
+    /// The repo's `split_lines`: a questions job expecting more lines than
+    /// this splits the ticket, and a built branch over twice it parks
+    /// `too_big` (pipeline.md, "Splitting a big ticket").
+    pub fn split_lines(&self) -> u32 {
+        self.repo()
+            .map_or(crate::config::DEFAULT_SPLIT_LINES, |repo| repo.split_lines)
+    }
+
     /// The repo's `rerun_failed_checks`: `false`, a failed check parks
     /// `ci_failed` once main is in the branch, with no rerun asked for. A
     /// repo the config does not name reruns them.

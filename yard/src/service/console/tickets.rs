@@ -852,6 +852,7 @@ pub(super) fn park_reason(reason: ParkReason) -> &'static str {
         ParkReason::Question => "waiting on the answer to a job's question",
         ParkReason::PipelineChanged => "its pipeline changed: a role places it at a node",
         ParkReason::Evicted => "its lane went to the fix of a red main",
+        ParkReason::TooBig => "its change is too big: split it or rule it whole",
     }
 }
 
@@ -1137,6 +1138,11 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
             format!("Migration {from} renumbered to {to}")
         }
         Event::CloseRequested { reason, by } => format!("Close asked by {by}: {reason}"),
+        Event::TicketSplit { parent, slices, .. } => {
+            let slices: Vec<String> = slices.iter().map(ToString::to_string).collect();
+            format!("{parent} split into {}", slices.join(", "))
+        }
+        Event::TicketWhole { by, ruling } => format!("Ruled whole by {by}: {ruling}"),
         Event::AfterMerge { .. } => "Closed".to_string(),
         Event::CloseSaved { reference, .. } => format!("Work saved to {reference}"),
         Event::CloseSavedDeleted { reference } => format!("Saved work {reference} deleted"),

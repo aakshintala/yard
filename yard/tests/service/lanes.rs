@@ -683,6 +683,8 @@ fn an_answer_unparks_a_ticket_parked_on_questions() {
             questions: vec!["Fade or cut?".to_string()],
             description: Default::default(),
             warning: None,
+            estimate: None,
+            split: Vec::new(),
         };
         jobs.script(JobKind::Questions, JobState::Succeeded, questions);
     }

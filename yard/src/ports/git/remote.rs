@@ -10,8 +10,8 @@ use serde::de::DeserializeOwned;
 use super::live::LiveGit;
 use super::live::bundle::{Bundled, Outgoing};
 use super::{
-    ClosedWorkflows, DirFile, FollowUp, Git, Located, MergeMain, MergeTree, Migrations, Renumbered,
-    Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
+    ClosedWorkflows, DirFile, FileLines, FollowUp, Git, Located, MergeMain, MergeTree, Migrations,
+    Renumbered, Resolution, Start, WorkflowFiles, Worktree, WorktreeState,
 };
 use crate::ports::PortError;
 use crate::ports::job_runner::remote::{LaneToken, Workers};
@@ -389,6 +389,10 @@ impl Git for RemoteGit {
 
     fn diff_stat(&self, worktree: &Worktree) -> Result<String, PortError> {
         self.in_worktree(worktree, |worktree| GitCall::DiffStat { worktree })
+    }
+
+    fn branch_lines(&self, worktree: &Worktree) -> Result<Vec<FileLines>, PortError> {
+        self.in_worktree(worktree, |worktree| GitCall::BranchLines { worktree })
     }
 
     fn restore_saved(&self, worktree: &Worktree) -> Result<Option<CommitSha>, PortError> {
