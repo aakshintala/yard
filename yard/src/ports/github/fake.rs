@@ -9,8 +9,8 @@ use std::cell::{Cell, RefCell};
 use super::{
     ActiveRun, ArtifactFiles, BaseCi, Check, CheckState, CommentWrite, CommitRun, FailedLog,
     FailedRuns, GitHub, Issue, IssueClose, IssueComment, IssueState, IssueWrite, Mergeable,
-    NewIssue, OpenPr, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus, RunAttempt,
-    RunJob, Squash, WorkflowRun,
+    NewIssue, OpenPr, OpenPull, PolledIssue, PrSnapshot, PrState, Rerun, Reruns, ReviewStatus,
+    RunAttempt, RunJob, Squash, WorkflowRun,
 };
 use crate::ports::PortError;
 use crate::types::{CommitSha, IssueNumber, PrNumber, Timestamp};
@@ -139,6 +139,8 @@ pub struct FakeGitHub {
     artifact_reads: Cell<u32>,
     /// Each `yard/ci` status posted: commit, state, description.
     ci_statuses: RefCell<Vec<(CommitSha, String, String)>>,
+    /// The PRs [`GitHub::open_prs`] lists, by base branch.
+    open_pulls: RefCell<Vec<(String, OpenPull)>>,
 }
 
 /// How [`FakeGitHub::fail_next_ready`] makes a `mark_ready` call fail.
@@ -234,7 +236,16 @@ impl FakeGitHub {
             artifacts: RefCell::new(Vec::new()),
             artifact_reads: Cell::new(0),
             ci_statuses: RefCell::new(Vec::new()),
+            open_pulls: RefCell::new(Vec::new()),
         }
+    }
+
+    /// List `pull` among the open PRs against `base`, replacing one with
+    /// its number.
+    pub fn put_open_pull(&self, base: &str, pull: OpenPull) {
+        let mut pulls = self.open_pulls.borrow_mut();
+        pulls.retain(|(_, listed)| listed.number != pull.number);
+        pulls.push((base.to_string(), pull));
     }
 
     /// Add a run on `commit`, or replace the one with its run id.
@@ -1475,6 +1486,19 @@ impl GitHub for FakeGitHub {
             .iter()
             .filter(|(on, _)| on == commit)
             .map(|(_, run)| run.clone())
+            .collect())
+    }
+
+    fn open_prs(&self, _repo: &str, base: &str) -> Result<Vec<OpenPull>, PortError> {
+        if self.fail_workflow_reads.get() {
+            return Err(failed("GitHub did not answer".to_string()));
+        }
+        Ok(self
+            .open_pulls
+            .borrow()
+            .iter()
+            .filter(|(on, _)| on == base)
+            .map(|(_, pull)| pull.clone())
             .collect())
     }
 

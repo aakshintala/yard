@@ -137,6 +137,7 @@ impl World {
         let conductor = Conductor {
             fresh: None,
             hosts: None,
+            others: None,
             store: &self.store,
             github: &self.github,
             jobs,

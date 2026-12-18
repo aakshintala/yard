@@ -712,6 +712,14 @@ impl GitHub for Redacting<'_> {
         self.github.commit_runs(repo, commit)
     }
 
+    fn open_prs(
+        &self,
+        repo: &str,
+        base: &str,
+    ) -> Result<Vec<crate::ports::github::OpenPull>, PortError> {
+        self.github.open_prs(repo, base)
+    }
+
     fn run_artifact(
         &self,
         repo: &str,

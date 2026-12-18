@@ -195,6 +195,19 @@ pub struct CommitRun {
     pub conclusion: Option<String>,
 }
 
+/// One open PR against a base branch, as [`GitHub::open_prs`] lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenPull {
+    pub number: PrNumber,
+    /// The PR's head commit.
+    pub head: CommitSha,
+    /// The head branch's name, in the repo it lives in.
+    pub branch: String,
+    /// The head branch lives in another repo (a fork), or in one GitHub no
+    /// longer shows.
+    pub fork: bool,
+}
+
 /// The files of one artifact, by name, as [`GitHub::run_artifact`] reads
 /// them: only the text files a verdict reads.
 pub type ArtifactFiles = std::collections::BTreeMap<String, String>;
@@ -962,6 +975,16 @@ pub trait GitHub {
         })
     }
 
+    /// Every open PR whose base is `base`, with its head and whether that
+    /// head is a fork's (ci-throughput.md section 1, "Which PRs get
+    /// `yard/ci`").
+    fn open_prs(&self, _repo: &str, _base: &str) -> Result<Vec<OpenPull>, PortError> {
+        Err(PortError::NotImplemented {
+            port: "github",
+            operation: "open_prs",
+        })
+    }
+
     /// The artifact named `name` that attempt `run` of a run uploaded, its
     /// `junit.xml` and `binaries.json` read; `None` when that attempt
     /// uploaded none of that name (an earlier attempt's upload is not it).
@@ -1285,6 +1308,10 @@ impl GitHub for ForTicket<'_> {
 
     fn commit_runs(&self, repo: &str, commit: &str) -> Result<Vec<CommitRun>, PortError> {
         self.scoped(|github| github.commit_runs(repo, commit))
+    }
+
+    fn open_prs(&self, repo: &str, base: &str) -> Result<Vec<OpenPull>, PortError> {
+        self.scoped(|github| github.open_prs(repo, base))
     }
 
     fn run_artifact(

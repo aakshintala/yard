@@ -60,6 +60,8 @@ screens! {
     Notifications: notifications,
     Passkey: passkey,
     Picture: picture,
+    Report: report,
+    Reports: reports,
     Search: search,
     Section: section,
     Setting: setting,
@@ -83,6 +85,7 @@ mod emoji;
 pub mod enrol;
 mod hide;
 pub mod icons;
+mod lines;
 pub mod links;
 pub mod mac;
 mod mac_box;
@@ -451,7 +454,7 @@ pub fn reset(st: &mut State, screen: Screen) {
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
 /// narrow for it beside ([`split::Widths::beside`]), or alone, as under [`WIDE`].
 fn rail_covers(st: &State) -> bool {
-    thread(st.top()) && !st.widths.beside(st.width.get())
+    rail(st.top()) && !st.widths.beside(st.width.get())
 }
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
@@ -477,6 +480,12 @@ fn thread(screen: &Screen) -> bool {
     matches!(screen, Screen::Thread(_))
 }
 
+/// Whether `screen` opens in the rail on a wide window: a thread, or a report beside Reports'
+/// list (app.md, "Reports").
+fn rail(screen: &Screen) -> bool {
+    matches!(screen, Screen::Thread(_) | Screen::Report(_))
+}
+
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
 /// the main column and an open thread stays in the rail.
@@ -485,6 +494,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
     if st.depth() == 1 {
         return push(st, screen);
     }
+    // Only a thread stays: a report belongs beside its list, so another place closes it.
     let rail = thread(st.top()).then(|| *st.nav.top());
     let view = channel::view_of(st);
     drop(st.nav.pop_to_root());
@@ -502,9 +512,9 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
 }
 
-/// Opens a thread: in place of one already open, else over what is drawn.
+/// Opens a thread or a report: in place of one already open, else over what is drawn.
 pub fn open_thread(st: &mut State, screen: Screen) {
-    if thread(st.top()) {
+    if rail(st.top()) {
         let id = st.next;
         st.next += 1;
         st.screens.push((id, screen));
@@ -567,6 +577,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             changed |= system::tick(st);
             changed |= answers::tick(st);
             changed |= ticket::tick(st);
+            changed |= reports::tick(st);
             changed |= tickets::tick(st);
         }
         None => st.due = Some(now + home::EVERY),
@@ -914,11 +925,13 @@ fn wide(
     device: &Device,
 ) -> (El, Option<attach::Target>) {
     let above: Vec<&Screen> = st.open().skip(1).collect();
-    let rail = above.last().copied().filter(|s| thread(s));
+    let rail = above.last().copied().filter(|s| self::rail(s));
     // A ticket opened from the Tickets list is a second card beside it, until it is opened as a
     // page; a thread in the rail takes its place.
     let card = above.last().copied().filter(|s| ticket_card(s));
-    let at = above.iter().rposition(|s| !thread(s) && !ticket_card(s));
+    let at = above
+        .iter()
+        .rposition(|s| !self::rail(s) && !ticket_card(s));
     let place = at.map(|i| above[i]);
     let side = rail.or(card);
     let left = st.widths.left();
@@ -980,7 +993,17 @@ fn wide(
             };
             draw(t, k, false, &own)
         } else {
-            draw(t, k, true, device)
+            // A report's chart fits its labels to the width it gets, not the window's: the
+            // rail's, or the main column's when it covers it. A thread reads the window's pane.
+            if matches!(t, Screen::Report(_)) {
+                let own = Device {
+                    pane: [if w > 0.0 { w } else { width - left }, device.pane[1]],
+                    ..device.clone()
+                };
+                draw(t, k, true, &own)
+            } else {
+                draw(t, k, true, device)
+            }
         };
         let drawn = el()
             .key(if is_card { "card" } else { "rail" })

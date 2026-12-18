@@ -3,13 +3,13 @@
 //! and the link popover (D-938-1). The text is `rich`'s; iPhone keeps its own box (`phone_box`).
 
 use rune::prefs::Prefs;
-use rune::{Cx, El, Icon, Key, KeyEvent, Mods, TextEdit, Tx, col, el, icon, row};
+use rune::{Cx, El, Icon, Key, KeyEvent, TextEdit, Tx, col, el, icon, row};
 use rune_kit::{Button, ButtonVariant, IconButton, IconButtonVariant, Kit, Placement, TextArea};
 use rune_kit::{Popover, TextInput};
 
 use super::attach::{self, Target};
 use super::rich::{self, Format, LinkForm, Tab};
-use super::{Device, State, channel, icons, thread};
+use super::{Device, State, channel, icons, lines, thread};
 
 /// The prefs key that keeps whether the formatting row is shown.
 const FORMATTING: &str = "box:formatting";
@@ -331,10 +331,11 @@ fn mention(st: &mut State, to: Target, tx: &mut Tx) {
     tx.focus(field_key(to), true);
 }
 
-/// The box's keys, read before the field's: the formatting shortcuts, Tab, and Return.
+/// The box's keys, read before the field's: the formatting shortcuts, Tab, Return, and Backspace
+/// at a list or quote mark.
 pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
     if st.device.phone {
-        return false;
+        return phone_key(st, to, ev);
     }
     // Command-Shift-V is not Rune's paste: the field never sees it. The box reads the clipboard
     // itself, once per press, and puts its text in as it stands: no Markdown, link or style is
@@ -388,28 +389,42 @@ pub fn key(st: &mut State, to: Target, ev: &KeyEvent, tx: &mut Tx) -> bool {
         None => {}
     }
     let m = ev.mods;
-    if ev.key != Key::Enter || m.cmd || m.alt || m.ctrl {
+    if m.cmd || m.alt || m.ctrl {
         return false;
     }
-    if !m.shift {
-        send(st, to);
-        return true;
+    match ev.key {
+        Key::Backspace if lines::backspace(edit) => {}
+        Key::Enter if !m.shift => {
+            send(st, to);
+            return true;
+        }
+        // Shift-Return, the new-line key: continues or ends a list or quote (app.md).
+        Key::Enter => lines::new_line(edit, m),
+        _ => return false,
     }
-    // Shift-Return: a new item inside a list, where the field's own Return makes one, and a
-    // new line in the same block elsewhere.
-    let mods = match edit.selection_in_list() {
-        true => Mods::default(),
-        false => m,
-    };
-    edit.key(
-        &KeyEvent {
-            key: Key::Enter,
-            mods,
-        },
-        None,
-    );
     changed(st, to);
     true
+}
+
+/// The iPhone box's keys: the keyboard's Return and Backspace on a list or quote line of the
+/// plain text (app.md, Lists and quotes). Send is the button, so Return is the new-line key.
+fn phone_key(st: &mut State, to: Target, ev: &KeyEvent) -> bool {
+    let m = ev.mods;
+    if m.cmd || m.alt || m.ctrl || m.shift {
+        return false;
+    }
+    let Some(edit) = edit(st, to) else {
+        return false;
+    };
+    let done = match ev.key {
+        Key::Enter => lines::plain_new_line(edit),
+        Key::Backspace => lines::plain_backspace(edit),
+        _ => false,
+    };
+    if done {
+        changed(st, to);
+    }
+    done
 }
 
 /// A paste into the box on the Mac: a URL over a selection links it, and Markdown copied as
@@ -692,6 +707,60 @@ mod tests {
         rt.click("reply-at");
         frame(&mut rt);
         assert_eq!(markdown(&mut rt), "@");
+    }
+
+    /// D-1000-1: the new-line key ends a quote on its empty line, and Backspace right after a
+    /// continued quote's mark removes the mark and keeps the text.
+    #[test]
+    fn new_line_and_backspace_end_a_quote_at_its_mark() {
+        use rune::Block;
+        for (keys, what) in [(1, "Backspace"), (2, "new-line on the empty quote line")] {
+            let fake = Arc::new(Fake::console());
+            let mut rt = opened(&fake, MAC, 10);
+            type_reply(&mut rt, "> a");
+            chord(&mut rt, Key::Enter, shift());
+            match keys {
+                1 => press(&mut rt, Key::Backspace),
+                _ => chord(&mut rt, Key::Enter, shift()),
+            }
+            let (text, block, lines) = {
+                let mut out = None;
+                rt.update(|st, _| {
+                    let e = thread::draft(st, 10);
+                    out = Some((
+                        e.text.clone(),
+                        e.active_block(),
+                        e.line_of_byte(e.range().0),
+                    ));
+                });
+                out.unwrap()
+            };
+            assert_eq!(
+                (text.as_str(), block, lines),
+                ("a\n", Block::Paragraph, 1),
+                "{what}: the prefix goes, the text stays, the caret is on a plain line"
+            );
+        }
+    }
+
+    /// `1. ` right under a text line starts an item of its own, drawn with its mark: not a
+    /// continuation of the text line, which Rune draws indented with no mark.
+    #[test]
+    fn a_numbered_mark_under_a_text_line_starts_its_own_item() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, MAC, 10);
+        type_reply(&mut rt, "a");
+        chord(&mut rt, Key::Enter, shift());
+        for c in "1. b".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        assert_eq!(markdown(&mut rt), "a\n1. b");
+        let e = thread::draft(&mut rt.state, 10);
+        assert_eq!(
+            e.blocks(),
+            &[rune::Block::Paragraph, rune::Block::Numbered(0)]
+        );
+        assert!(e.soft_breaks().is_empty(), "{:?}", e.soft_breaks());
     }
 
     #[test]

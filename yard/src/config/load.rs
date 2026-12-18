@@ -683,6 +683,9 @@ impl Config {
             repo.pull_requests.check().map_err(|error| {
                 serde::de::Error::custom(format!("[repos.{name:?}.pull_requests] {error}"))
             })?;
+            crate::config::HostCheck::check_all(&repo.host_checks).map_err(|error| {
+                serde::de::Error::custom(format!("[repos.{name:?}.host_checks] {error}"))
+            })?;
             if repo.ci_verdict.is_some() {
                 repo.check_ci_verdict().map_err(|error| {
                     serde::de::Error::custom(format!("[repos.{name:?}] {error}"))

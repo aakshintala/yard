@@ -62,6 +62,7 @@ mod amend;
 mod checks;
 mod ci_fix;
 mod ci_verdict;
+pub(crate) use ci_verdict::{Decider, Posted};
 mod close;
 mod conditions;
 mod dispatch;
@@ -70,6 +71,7 @@ mod fix_cancel;
 mod fix_ci;
 mod forms;
 mod generated;
+mod host_checks;
 mod merging;
 mod pick;
 mod pr;
@@ -84,6 +86,7 @@ use filing::*;
 pub use fix_ci::FIX_CI_BRIEF;
 use forms::*;
 pub use forms::{ends_by_form, ends_only_through_tool, is_reviewer};
+pub use host_checks::OtherHosts;
 
 /// The hosts a ticket may be marked for and the OS each reports: what the
 /// diagnose step reads when a diagnosis names a host (review-rounds.md,
@@ -125,6 +128,10 @@ pub struct Conductor<'a> {
     /// The hosts the ticket may be marked for, read again on each use;
     /// `None` where no host is known (a direct run, most tests).
     pub hosts: Option<&'a dyn Fn() -> HostFacts>,
+    /// The other hosts a host check runs on; `None` where the pass reaches
+    /// no host but its own, and a ticket a host check is due on waits there
+    /// for `yardd`.
+    pub others: Option<&'a dyn OtherHosts>,
 }
 
 impl Conductor<'_> {
@@ -746,6 +753,28 @@ impl Conductor<'_> {
             };
             let outcome = match position {
                 Position::Finished => Outcome::Done,
+                // A host check runs while CI does, so the merge waits for the
+                // slower of the two only (repos.md section 2, t-917).
+                Position::Wait {
+                    step: Step::WaitCi,
+                    on: Wait::ChecksPending,
+                } if self.others.is_some() => {
+                    match self.host_checks(ticket, run, &facts, Step::WaitCi) {
+                        Ok(()) => Outcome::Wait {
+                            step: Step::WaitCi,
+                            on: Wait::ChecksPending,
+                        },
+                        Err(Halt::Park(report)) => Outcome::Park(report),
+                        Err(Halt::Parked(report)) => {
+                            return Ok(Report {
+                                outcome: Outcome::Park(report),
+                                alerts,
+                            });
+                        }
+                        Err(Halt::Wait(step, on)) => Outcome::Wait { step, on },
+                        Err(Halt::Error(error)) => return Err(error),
+                    }
+                }
                 Position::Wait { step, on } => Outcome::Wait { step, on },
                 Position::Park(report) if report.reason == ParkReason::FindingStuck => {
                     Outcome::Park(ParkReport {
