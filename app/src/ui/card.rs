@@ -29,6 +29,8 @@ pub struct Card {
     /// Which of the pane's scrolling areas are scrolled, one bit each ([`follow`] and
     /// [`follow_beside`]): the line shows while any is.
     scrolled: Arc<AtomicU8>,
+    /// Which of those areas the view being built draws; [`Card::settle`] reads and clears it.
+    seen: Arc<AtomicU8>,
 }
 
 impl Card {
@@ -37,7 +39,18 @@ impl Card {
             key,
             line: Live::new(0.0),
             scrolled: Arc::default(),
+            seen: Arc::default(),
         }
+    }
+
+    /// Called once the pane's view is built: an area it did not draw (the facts rail a narrower
+    /// page folds inline, a pane replaced by another) is no longer scrolled, so its bit is
+    /// dropped and the line follows what is drawn. An area that is drawn reports its own offset
+    /// in the frame that draws it.
+    pub fn settle(&self) {
+        let seen = self.seen.swap(0, Ordering::Relaxed);
+        let now = self.scrolled.fetch_and(seen, Ordering::Relaxed) & seen;
+        self.line.set(if now != 0 { 1.0 } else { 0.0 });
     }
 }
 
@@ -120,6 +133,7 @@ fn track(scroll: El, device: &Device, bit: u8) -> El {
         Some(card) => {
             let line = card.line.clone();
             let held = card.scrolled.clone();
+            card.seen.fetch_or(bit, Ordering::Relaxed);
             scroll.chain_scroll_offset(move |at: ScrollPos| {
                 let now = if at.offset[1] > 0.0 {
                     held.fetch_or(bit, Ordering::Relaxed) | bit

@@ -471,18 +471,18 @@ fn rail_covers(st: &State) -> bool {
 
 /// The second card's width beside the Tickets list, at first (console-api.md, "Two cards").
 const CARD: f32 = 560.0;
-/// The Tickets list keeps this much beside the card, and the card is never under `CARD_MIN`
-/// (console-api.md, "Two cards"). In a window too narrow for both, with the cards' two gaps
-/// taken, the card covers the list as a thread covers its channel (app.md, Tickets in the app).
+/// The Tickets list keeps this much beside the card while the card is wider than `CARD_MIN`
+/// (console-api.md, "Two cards"); under that the card holds at `CARD_MIN` and the list takes
+/// what is left, as it folds by its own width. A ticket never covers its list from 900 points
+/// (Tickets, "A press"); only a thread covers its channel.
 const LIST_MIN: f32 = 320.0;
 const CARD_MIN: f32 = 460.0;
 
 /// The second card's width when the left column leaves `room` points for the list's card, the
-/// second card and the room around both (`CARD_GAP` twice); 0 when the card does not fit
-/// beside the list at `CARD_MIN` and covers it instead.
+/// second card and the room around both (`CARD_GAP` twice): `CARD` at first, narrowing as the
+/// window does so the list keeps `LIST_MIN`, and never under `CARD_MIN`.
 fn card_width(room: f32) -> f32 {
-    let w = CARD.min(room - LIST_MIN - 2.0 * CARD_GAP);
-    if w >= CARD_MIN { w } else { 0.0 }
+    CARD.min(room - LIST_MIN - 2.0 * CARD_GAP).max(CARD_MIN)
 }
 
 /// Whether `screen` is a ticket in the second card beside the Tickets list.
@@ -952,6 +952,7 @@ fn wide(
     let side = rail.or(card);
     let left = st.widths.left();
     // The side pane is its card and the room right of it (`CARD_GAP`); the widths are the cards'.
+    // A ticket's card is always beside its list; a thread's only while the window has room.
     let side_card = side.map_or(0.0, |s| {
         if ticket_card(s) {
             card_width(width - left)
@@ -1012,14 +1013,7 @@ fn wide(
         let is_card = ticket_card(t);
         let inner = if is_card {
             let own = Device {
-                pane: [
-                    if side_card > 0.0 {
-                        side_card
-                    } else {
-                        drawn_width
-                    },
-                    device.pane[1],
-                ],
+                pane: [side_card, device.pane[1]],
                 ..side_device
             };
             draw(t, k, false, &own)
@@ -1057,6 +1051,9 @@ fn wide(
         }
     }
     out = out.child(middle);
+    // Both panes are built: a scrolling area one did not draw no longer holds its line.
+    st.cards[0].settle();
+    st.cards[1].settle();
     let mut handles = vec![split::left_handle(k, &st.widths, width, left)];
     if let Some((drawn, x)) = beside {
         out = out.child(drawn);

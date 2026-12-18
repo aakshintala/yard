@@ -342,40 +342,56 @@ fn quiet_in_header(pane: &Pane) -> Vec<String> {
 /// the line quieter than the title and in the header, at the title's right.
 #[test]
 fn each_header_holds_its_title_and_one_quiet_line_after_it() {
-    for pane in cards(WIDE) {
-        let card = info(&pane.rt, pane.card);
-        let rule = info(&pane.rt, pane.rule);
-        let titles: Vec<_> = pane
-            .rt
-            .elements()
-            .into_iter()
-            .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
-            .filter(|e| e.text_style.as_ref().is_some_and(|s| s.size == 17.0))
-            .collect();
-        assert!(!titles.is_empty(), "{}: a title at 17", pane.name);
-        if pane.name == "system" {
-            continue; // System keeps its own head, with no line.
+    for mut pane in cards(WIDE) {
+        for dark in [false, true] {
+            pane.rt.set_system_dark(dark);
+            frames(&mut pane.rt, 3);
+            let card = info(&pane.rt, pane.card);
+            let rule = info(&pane.rt, pane.rule);
+            let titles: Vec<_> = pane
+                .rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
+                .filter(|e| e.text_style.as_ref().is_some_and(|s| s.size == 17.0))
+                .collect();
+            assert!(!titles.is_empty(), "{} ({dark}): a title at 17", pane.name);
+            let quiet: Vec<_> = pane
+                .rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
+                .filter(|e| {
+                    e.text_style
+                        .as_ref()
+                        .is_some_and(|s| s.size < 17.0 && s.size >= 11.0)
+                        && e.text.as_ref().is_some_and(|t| t.chars().count() > 3)
+                        && e.rect[0] >= titles[0].rect[0] + titles[0].rect[2] - 0.5
+                        && e.rect[0] > titles[0].rect[0]
+                })
+                .collect();
+            assert!(
+                !quiet.is_empty(),
+                "{} (dark {dark}): no quiet line after the title in {:?}",
+                pane.name,
+                quiet_in_header(&pane)
+            );
+            // System's quiet line is its state in a word, drawn in the header after "System".
+            if pane.name == "system" {
+                let word = info(&pane.rt, "system-word");
+                assert!(
+                    word.rect[0] >= titles[0].rect[0] + titles[0].rect[2] - 0.5
+                        && word.rect[1] >= card.rect[1]
+                        && word.rect[1] < rule.rect[1]
+                        && word.text.as_deref().is_some_and(|w| !w.is_empty()),
+                    "system: its state after the title: {word:?}"
+                );
+                assert!(
+                    quiet.iter().any(|q| q.text == word.text),
+                    "system: the state is the quiet line: {quiet:?}"
+                );
+            }
         }
-        let quiet: Vec<_> = pane
-            .rt
-            .elements()
-            .into_iter()
-            .filter(|e| !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < rule.rect[1])
-            .filter(|e| {
-                e.text_style
-                    .as_ref()
-                    .is_some_and(|s| s.size < 17.0 && s.size >= 11.0)
-                    && e.text.as_ref().is_some_and(|t| t.chars().count() > 3)
-                    && e.rect[0] >= titles[0].rect[0] + titles[0].rect[2] - 0.5
-                    && e.rect[0] > titles[0].rect[0]
-            })
-            .collect();
-        assert!(
-            !quiet.is_empty(),
-            "{}: no quiet line after the title in {:?}",
-            pane.name,
-            quiet_in_header(&pane)
-        );
     }
 }
 
@@ -493,40 +509,27 @@ fn a_ticket_is_a_second_card_560_wide_at_first() {
     assert!(main[2] >= 320.0, "the list keeps its 320: {main:?}");
 }
 
-/// The ticket's card is at least 460 wide beside the list, which keeps 320: the narrowest
-/// window that holds both (left 300 + 320 + 460 + 16 of gaps) draws exactly that.
+/// From 900 points a ticket's card is beside the list, never covering it (console-api.md,
+/// Tickets "A press"), at least 460 wide: the list keeps 320 where the window allows it and
+/// takes what is left where it does not.
 #[test]
-fn a_ticket_card_is_no_narrower_than_460_and_the_list_no_narrower_than_320() {
-    let pane = ticket((1096.0, 800.0));
-    let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
-    assert_eq!(side[2], 460.0, "{side:?}");
-    assert!(main[2] >= 320.0, "the list: {main:?}");
-    assert!(main[0] + main[2] <= side[0] + 0.5, "{main:?} {side:?}");
-    // Every width up to there, from 900: never a second card under 460 beside a list under 320.
+fn a_ticket_card_is_beside_the_list_from_900_and_no_narrower_than_460() {
     for width in [900.0, 1000.0, 1095.0, 1096.0, 1150.0, 1400.0] {
-        let pane = ticket((width, 800.0));
+        let mut pane = ticket((width, 800.0));
         let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
         assert!(side[2] >= 460.0, "{width}: the ticket's card {side:?}");
-        if main[0] + main[2] <= side[0] + 0.5 {
-            assert!(
-                main[2] >= 320.0,
-                "{width}: the list {main:?} beside the card {side:?}"
-            );
-        } else {
-            assert_eq!(main[0], side[0], "{width}: one card over the other");
+        assert!(
+            main[0] + main[2] <= side[0] + 0.5,
+            "{width}: the list {main:?} beside the card {side:?}"
+        );
+        if width >= 1096.0 {
+            assert!(main[2] >= 320.0, "{width}: the list {main:?}");
         }
+        assert!(has(&pane.rt, "home"), "{width}: the left column stays");
+        is_a_card(&mut pane, false);
     }
-}
-
-/// A ticket that cannot sit beside the list covers it as one card, as a thread covers its
-/// channel, and the card is a card like any other.
-#[test]
-fn between_900_and_the_beside_width_a_ticket_card_covers_the_list() {
-    let mut pane = ticket((1000.0, 800.0));
-    let (main, side) = (rect(&pane.rt, "main-card"), rect(&pane.rt, "side-card"));
-    assert_eq!(main, side, "one card over the other");
-    assert!(has(&pane.rt, "home"), "the left column stays");
-    is_a_card(&mut pane, false);
+    let pane = ticket((1096.0, 800.0));
+    assert_eq!(rect(&pane.rt, "side-card")[2], 460.0);
 }
 
 /// A ticket's page with its facts in a rail beside the text: the rail scrolls apart from the
@@ -573,6 +576,51 @@ fn the_facts_rail_scrolling_shows_the_headers_line() {
         0.0,
         "no line with both at the top"
     );
+}
+
+/// A ticket page open with its facts in a rail, the rail scrolled and the line showing.
+fn rail_scrolled() -> Pane {
+    let mut pane = ticket((1400.0, 800.0));
+    pane.rt.click("ticket-page");
+    pane.rt.set_viewport((1400.0, 200.0), 2.0);
+    frames(&mut pane.rt, 60);
+    assert!(has(&pane.rt, "ticket-rail"), "the page has its rail");
+    let [x, y, w, h] = info(&pane.rt, "ticket-rail").rect;
+    pane.rt.wheel(x + w / 2.0, y + h / 2.0, -60.0);
+    frames(&mut pane.rt, 20);
+    let pane = Pane {
+        card: "main-card",
+        rule: "main-rule",
+        ..pane
+    };
+    assert_eq!(opacity(&pane.rt, pane.rule), 1.0, "the rail is scrolled");
+    pane
+}
+
+/// Back from the page to the Tickets list: the rail is not drawn, so its scroll goes with it
+/// and the list, at its top, has no line.
+#[test]
+fn a_rail_that_goes_with_its_page_no_longer_holds_the_line() {
+    let mut pane = rail_scrolled();
+    pane.rt.click("back");
+    until(&mut pane.rt, |st| matches!(st.top(), Screen::Tickets(_)));
+    frames(&mut pane.rt, 30);
+    assert!(!has(&pane.rt, "ticket-rail"), "the page is gone");
+    assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
+}
+
+/// Another pane in the rail's place does not inherit its scroll.
+#[test]
+fn a_pane_that_replaces_a_scrolled_rail_starts_with_no_line() {
+    let mut pane = rail_scrolled();
+    pane.rt.update(|st, _| crate::ui::settings::open(st));
+    until(
+        &mut pane.rt,
+        |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()),
+    );
+    frames(&mut pane.rt, 30);
+    assert!(!has(&pane.rt, "ticket-rail"));
+    assert_eq!(opacity(&pane.rt, pane.rule), 0.0, "no line at the top");
 }
 
 /// From 900 points a thread that cannot sit beside its channel (left 300 + 320 + 460 + the
