@@ -401,9 +401,8 @@ pub struct Facts {
     /// answer recorded: the request may have been taken, so it is not sent
     /// again.
     pub flake_asked: Option<CommitSha>,
-    /// The runs past their first attempt on `flake_asked` when it was asked:
-    /// only an attempt newer than these is the flake rerun.
-    pub flake_asked_runs: Option<Vec<RunAttempt>>,
+    /// The runs that ask named, each at the attempt it was on before it.
+    pub flake_asked_runs: Vec<RunAttempt>,
 }
 
 /// A CI failure that stood on `commit` after wait_ci's own rerun.
