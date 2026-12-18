@@ -2367,3 +2367,11 @@
 1695 yard/src/worker/protocol.rs
 # t-874: the worker runs the test call, and watches a check's test job again (D-874-1)
 2003 yard/src/worker/runner.rs
+# t-874 (D-874-2): grew 2021 -> 2022 lines on top of main's growth
+2022 yard/docs/design/console-api.md
+# t-874 (D-874-2): the test call's wire shape grew the worker protocol file
+1700 yard/src/worker/protocol.rs
+# t-874 (D-874-2): the runner's test call and re-watch grew the file
+2006 yard/src/worker/runner.rs
+# t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
+1605 yard/tests/end_to_end/adoption_and_notes.rs
