@@ -916,6 +916,22 @@ pub enum Event {
     /// blockers.
     #[serde(rename = "close.requested")]
     CloseRequested { reason: String, by: String },
+    /// A questions job ended with a split (pipeline.md, "Splitting a big
+    /// ticket"): `slices` were filed in order, each blocked by the one
+    /// before, and `parent` closes. Recorded on the parent and on each
+    /// slice; a ticket listed in `slices` is a slice, which no questions
+    /// job splits again. `estimate` is the job's estimate of the lines.
+    #[serde(rename = "ticket.split")]
+    TicketSplit {
+        parent: TicketId,
+        slices: Vec<TicketId>,
+        estimate: u32,
+    },
+    /// The triage role ruled at a `too_big` park that the ticket stays
+    /// whole, saying why in `ruling`: the size backstop passes it from here
+    /// on. Appended with the `unparked` that releases the park.
+    #[serde(rename = "ticket.whole")]
+    TicketWhole { by: String, ruling: String },
     /// After a close request, first sub-step: the PR `pr` is closed, by this
     /// pass with a comment naming the reason, or found closed without a merge
     /// (no comment). A PR merged by hand makes the ticket merged, so this is

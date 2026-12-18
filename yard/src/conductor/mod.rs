@@ -19,6 +19,7 @@ mod position;
 pub mod review_gate;
 pub(crate) mod rounds;
 pub mod settings;
+pub mod split;
 mod step;
 mod supersede;
 mod verdict;

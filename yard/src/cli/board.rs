@@ -514,6 +514,12 @@ pub(super) fn answer_command(
             by: by.to_string(),
             then,
         },
+        // Questions asked beside an estimate over `split_lines` send the
+        // ticket back to the questions pass, which splits or goes on.
+        _ if store.split_pending(*ticket)? => Event::QuestionAnswered {
+            by: by.to_string(),
+            then: Some(store.questions_node(*ticket)?),
+        },
         _ => Event::QuestionsAnswered { by: by.to_string() },
     }
     .to_row()?;

@@ -106,6 +106,8 @@ impl Conductor<'_> {
                     questions,
                     description,
                     warning,
+                    estimate,
+                    split,
                 } = result.output
                 else {
                     return Err(unusable(step, JobKind::Questions, result));
@@ -118,6 +120,28 @@ impl Conductor<'_> {
                     warning,
                     node: self.job_node(ticket, facts, step, Brief::Questions),
                 };
+                // A split files its slices and closes the ticket, all in
+                // one write: the close request moves the position to the
+                // close (pipeline.md, "Splitting a big ticket").
+                if !split.is_empty() {
+                    let rows = vec![asked.to_record().map_err(StoreError::Json)?];
+                    self.store.file_split(
+                        self.held(ticket.id),
+                        &rows,
+                        &split,
+                        estimate.unwrap_or_default(),
+                        |slices| {
+                            let named: Vec<String> =
+                                slices.iter().map(ToString::to_string).collect();
+                            let close = Event::CloseRequested {
+                                reason: format!("split into {}", named.join(", ")),
+                                by: crate::store::YARDD.to_string(),
+                            };
+                            close.to_record().into_iter().collect()
+                        },
+                    )?;
+                    return Ok(());
+                }
                 // Questions park the ticket. `questions.done` and the park go
                 // in together, so an answer cannot land between them and be
                 // parked over. A missing part of the body parks nothing: the
@@ -255,6 +279,12 @@ impl Conductor<'_> {
                 Event::Pushed { commit }
             }
             Step::OpenPr => {
+                // A branch over twice `split_lines` parks `too_big` for the
+                // triage role, unless that role ruled it whole at this park
+                // (pipeline.md, "Splitting a big ticket").
+                if let Some(park) = self.too_big(step, ticket, facts)? {
+                    return Err(park);
+                }
                 let github = self.github.for_ticket(ticket.id);
                 // The ticket as it is now: the pass's copy may be an edit
                 // behind.
@@ -595,6 +625,33 @@ impl Conductor<'_> {
             token_limit: None,
             slot: None,
         })
+    }
+
+    /// The `too_big` park of a branch over twice `split_lines`, with its size
+    /// and biggest paths; `None` when it is within that or ruled whole.
+    fn too_big(&self, step: Step, ticket: &Ticket, facts: &Facts) -> Result<Option<Halt>, Halt> {
+        if self.store.is_whole(ticket.id)? {
+            return Ok(None);
+        }
+        let worktree = need(&facts.worktree, "a worktree")?;
+        let size = crate::conductor::split::size(
+            &self.git.branch_lines(worktree)?,
+            &self.settings().generated(),
+        );
+        let limit = self.settings().split_lines().saturating_mul(2);
+        if size.lines <= limit {
+            return Ok(None);
+        }
+        Ok(Some(Halt::Park(ParkReport {
+            step,
+            reason: ParkReason::TooBig,
+            seen: format!(
+                "the branch changes {} lines, over {limit} (twice split_lines)\npaths: {}",
+                size.lines,
+                size.named_paths(10)
+            ),
+            logs: Vec::new(),
+        })))
     }
 
     /// The `workflow_edit` park of a held push, after keeping its `head` in

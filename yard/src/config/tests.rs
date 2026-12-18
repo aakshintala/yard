@@ -966,6 +966,19 @@ fn a_docs_path_key_is_a_prefix_in_which_a_star_is_one_directory() {
 }
 
 #[test]
+fn split_lines_defaults_to_800_and_is_at_least_1() {
+    let text = testing::text("yard.db");
+    let config = Config::parse(&text, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].split_lines, 800);
+    let set = text.replacen("# split_lines = 800", "split_lines = 500", 1);
+    let config = Config::parse(&set, Path::new("")).unwrap();
+    assert_eq!(config.repos["example/widgets"].split_lines, 500);
+    let zero = text.replacen("# split_lines = 800", "split_lines = 0", 1);
+    let error = Config::parse(&zero, Path::new("")).unwrap_err();
+    assert!(error.to_string().contains("split_lines"), "{error}");
+}
+
+#[test]
 fn the_merge_measure_is_read_per_repo_with_its_defaults() {
     let text = testing::text("yard.db");
     let config = Config::parse(&text, Path::new("")).unwrap();
@@ -1186,6 +1199,7 @@ fn a_deep_path_prefix_matches_whole_components_only() {
         environment_hints: Vec::new(),
         docs: Default::default(),
         merge_full_review_lines: DEFAULT_MERGE_FULL_REVIEW_LINES,
+        split_lines: DEFAULT_SPLIT_LINES,
         merge_uncounted: Vec::new(),
         merge_always_full: Vec::new(),
         labels: Vec::new(),
