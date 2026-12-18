@@ -18,12 +18,9 @@ impl Facts {
         self.second_review.as_ref().is_some_and(|due| {
             Some(&due.head) == self.head.as_ref()
                 && due.check.is_empty()
-                && !self
-                    .approvals
-                    .iter()
-                    .any(|(role, head)| {
-                        (*role == due.role || role == crate::store::ADMIN) && *head == due.head
-                    })
+                && !self.approvals.iter().any(|(role, head)| {
+                    (*role == due.role || role == crate::store::ADMIN) && *head == due.head
+                })
         })
     }
 
