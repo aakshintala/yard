@@ -9,13 +9,20 @@ use crate::client::picture::WriteError;
 use crate::client::topics::{self, Row};
 
 impl Channel {
-    /// The loaded threads that are unread, in the order drawn.
+    /// The loaded threads that are unread, in the order drawn: the rows, and in a Direct
+    /// conversation each message with an unread thread, by its time (D-998-1).
     pub fn unseen(&self) -> Vec<u64> {
-        self.rows
+        let mut ids: Vec<u64> = self
+            .rows
             .iter()
             .filter(|r| r.new_replies())
             .map(|r| r.id)
-            .collect()
+            .chain(self.threads.iter().filter(|t| t.unread > 0).map(|t| t.root))
+            .collect();
+        if !self.threads.is_empty() {
+            ids.sort_unstable();
+        }
+        ids
     }
 
     /// Every unread thread in the channel, loaded or not: it moves only when a thread is read or
@@ -26,6 +33,11 @@ impl Channel {
 
     /// Reads thread `id` here, and takes it from the count. Whether it was unread.
     fn read_row(&mut self, id: u64) -> bool {
+        if let Some(t) = self.threads.iter_mut().find(|t| t.root == id && t.unread > 0) {
+            t.unread = 0;
+            self.count = self.count.saturating_sub(1);
+            return true;
+        }
         let Some(r) = self.rows.iter_mut().find(|r| r.id == id && r.new_replies()) else {
             return false;
         };
@@ -81,9 +93,12 @@ pub(super) fn step(st: &mut State, tx: &mut Tx) {
         return;
     };
     let first = c.rows.first().map(|r| r.id);
+    // The oldest may be a message of a Direct conversation with a thread: loaded, not a page back.
     if let (Some(oldest), Some(first)) = (c.oldest, first)
         && oldest < first
         && c.next_before.is_some()
+        && !c.threads.iter().any(|t| t.root == oldest)
+        && c.standing != Some(oldest)
     {
         c.seek = Some(oldest);
         tx.scroll_into_view("channel-top");

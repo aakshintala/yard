@@ -6,6 +6,7 @@
   "closed_by": null,
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "owner",
   "headline": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
   "id": 100,
@@ -41,6 +42,7 @@
       "sender": "owner",
       "tags": [],
       "text": "Can t-55 go before t-56? It is the smaller change.",
+      "thread": null,
       "to": null
     },
     {
@@ -65,6 +67,7 @@
       "sender": "flywheel",
       "tags": [],
       "text": "Yes. t-55 takes the next free lane; t-56 still waits on t-38. Say if you want t-56 first instead.",
+      "thread": null,
       "to": null
     }
   ],

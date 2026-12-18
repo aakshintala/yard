@@ -1079,6 +1079,8 @@ fn after_a_restart_a_fix_over_the_role_cap_keeps_its_repos_exemption() {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         },
     )
     .unwrap();

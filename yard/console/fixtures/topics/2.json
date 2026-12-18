@@ -6,6 +6,7 @@
   "closed_by": null,
   "continued_in": [],
   "continues": null,
+  "direct_in": null,
   "from": "switchyard",
   "headline": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
   "id": 2,
@@ -78,6 +79,7 @@
       "sender": "switchyard",
       "tags": [],
       "text": "May I install yardd as a systemd service on the box, so it starts at boot with no login?",
+      "thread": null,
       "to": "owner"
     }
   ],

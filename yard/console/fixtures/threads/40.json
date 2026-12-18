@@ -98,6 +98,7 @@
         "recommendation": "Thursday, both machines: the queue is shortest then."
       },
       "quote": null,
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "sender": "coordinator",
@@ -135,6 +136,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "thread": null,
       "reply_to": 40,
       "repo": null,
       "sender": "owner",
@@ -172,5 +174,6 @@
   "title": "Schedule the maintenance window this week?",
   "to": "owner",
   "unread": false,
-  "work": null
+  "work": null,
+  "direct_in": null
 }

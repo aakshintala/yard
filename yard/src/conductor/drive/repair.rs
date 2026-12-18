@@ -126,6 +126,8 @@ impl Conductor<'_> {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let job = match recovered {
             Some(done) => done.id,
@@ -290,6 +292,8 @@ impl Conductor<'_> {
                     lane: Default::default(),
                     token_limit: None,
                     slot: None,
+                    build_only: false,
+                    failed_first: Vec::new(),
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
@@ -492,10 +496,12 @@ impl Conductor<'_> {
         }
     }
 
-    /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the `report` to
-    /// the role that takes `merge_conflict` parks, with the count, the size
-    /// of the branch's diff against main and the files each repair met. It
-    /// stops nothing: whether to split the branch is that role's call.
+    /// A ticket's every [`REPAIRS_REPORTED`]th repaired merge: the notice to
+    /// the role that takes `merge_conflict` parks, written in no thread and
+    /// waking that role like a stop's notice ([`crate::store::Store::yardd_notice`]),
+    /// with the count, the size of the branch's diff against main and the
+    /// files each repair met. It stops nothing: whether to split the branch
+    /// is that role's call.
     pub(super) fn repairs_report(
         &self,
         ticket: &Ticket,

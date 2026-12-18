@@ -14,6 +14,8 @@ pub(super) fn unpark(world: &World, ticket: TicketId) {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
     );
 }
@@ -145,6 +147,8 @@ fn a_check_left_behind_on_an_earlier_commit_is_discarded_and_the_new_head_checke
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();

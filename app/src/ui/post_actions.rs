@@ -29,8 +29,8 @@ pub struct At {
     pub entry: bool,
     /// The root of a thread that is not Direct, which has no Reply (`Thread::is_root`).
     pub root: bool,
-    /// A message of a role's standing topic, drawn on the role's page (app.md, Direct): it has
-    /// no thread screen, so Reply and Quote write into the page's box.
+    /// A message of a role's standing topic, drawn on the role's page (app.md, Direct): Reply
+    /// opens a thread rooted at it (D-998-1), and Quote writes into the page's box.
     pub direct: bool,
 }
 
@@ -374,7 +374,24 @@ fn said(st: &State, at: At) -> Option<Said> {
                     words: p.text.clone(),
                     name: home::name(&p.sender),
                     place: c.place.title(),
-                    title: c.place.title(),
+                    title: super::channel::direct::title(p),
+                    reactions: p.reactions.clone(),
+                    cut: false,
+                });
+            }
+            // A message of a standing topic that has a thread is drawn as an entry (D-998-1).
+            Screen::Channel(c)
+                if at.entry && c.standing.is_some() && !c.rows.iter().any(|r| r.id == at.post) =>
+            {
+                let Some(p) = c.messages.iter().find(|p| p.id == at.post) else {
+                    continue;
+                };
+                return Some(Said {
+                    origin: st.kept()?,
+                    words: p.text.clone(),
+                    name: home::name(&p.sender),
+                    place: c.place.title(),
+                    title: super::channel::direct::title(p),
                     reactions: p.reactions.clone(),
                     cut: false,
                 });
@@ -489,17 +506,14 @@ fn send(st: &mut State, origin: String, at: At, emoji: String, add: bool) {
 }
 
 /// Reply in thread: on an entry it opens the thread with its box in focus; on a post it answers
-/// that post (`reply_to`), keeping what the box holds. On a Direct message the role's box, which
-/// carries no `reply_to`, gets the message as a quote.
+/// that post (`reply_to`), keeping what the box holds. On a Direct message it opens the thread
+/// rooted at it, as on an entry (D-998-1).
 pub(super) fn reply(st: &mut State, at: At, tx: &mut Tx) {
     close(st);
-    if at.direct {
+    if at.entry || at.direct {
         let Some(s) = said(st, at) else { return };
-        return super::channel::add_quote(st, &quote(&s.words), tx);
-    }
-    if at.entry {
-        let Some(s) = said(st, at) else { return };
-        super::thread::open(st, s.origin, at.thread, s.title);
+        let id = if at.direct { at.post } else { at.thread };
+        super::thread::open(st, s.origin, id, s.title);
     } else {
         super::thread::answer(st, at.thread, at.post);
     }

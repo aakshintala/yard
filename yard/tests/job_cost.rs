@@ -599,6 +599,8 @@ fn a_review_and_a_verify_job_on_each_harness_keep_the_picked_harness() {
                 builds: None,
                 lane: LaneJob::default(),
                 token_limit: None,
+                build_only: false,
+                failed_first: Vec::new(),
             };
             let picked = runner.pick(&spec).unwrap().chosen.unwrap();
             let job = store.new_job(run, ticket, kind).unwrap();
