@@ -44,7 +44,7 @@ const DROPPED_COLUMNS: &[(&str, &str, &str, &str)] = &[
         MEMBERS,
     ),
     ("202612161300_post_kinds", "posts", "headline", HEADLINE),
-    ("202612181401_channel_keepers", "works", "kind", KEEPERS),
+    ("202612181859_channel_keepers", "works", "kind", KEEPERS),
 ];
 
 /// Why `works.kind` goes: a stream is a channel with a keeper (t-447).

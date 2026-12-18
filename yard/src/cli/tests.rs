@@ -30,6 +30,7 @@ mod model_move;
 mod parks;
 mod recipients;
 mod red_main_verify;
+mod ruling_reason;
 mod spec_gap_ruling;
 mod split_answer;
 mod subscriptions;

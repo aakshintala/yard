@@ -14,6 +14,7 @@ use std::sync::Arc;
 use rune::{El, GesturePhase, ScrollSpec, Tx, WheelEvent, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, SwipeSide, SwipeState};
 
+use super::card;
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
 use super::{Device, Fit, Screen, State};
@@ -724,6 +725,25 @@ fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) 
     }
 }
 
+/// Inbox's title and its count. In a card (the Mac from 900 points) the title is at 17 with the
+/// count as the quiet line after it (console-api.md, "A card"); with none, the count sits under
+/// the title as it always has.
+fn words(counts: String, device: &Device, k: &Kit) -> El {
+    let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
+    let Some(quiet) = card::quiet(counts.clone(), device, k) else {
+        return col().grow(1.0).min_w(0.0).child(title).child(
+            text(counts)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .key("inbox-counts")
+                .fit(k),
+        );
+    };
+    // The count's box is the title's height, its line centred in it, so the two share a middle.
+    let quiet = row().self_stretch().min_w(0.0).center_y().key("inbox-counts").child(quiet);
+    card::words(title, Some(quiet))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn screen(
     owed: &[Owed],
@@ -733,31 +753,15 @@ fn screen(
     k: &Kit,
     back: bool,
     wide: bool,
+    device: &Device,
 ) -> El {
-    let mut top = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+    let mut top = card::bar(device);
     if back {
         top = top.child(
             super::icons::back(k),
         );
     }
-    top = top.child(
-        col()
-            .grow(1.0)
-            .min_w(0.0)
-            .child(
-                text("Inbox")
-                    .font(k.ty.body_medium)
-                    .color(k.c.text_base)
-                    .key("inbox-title"),
-            )
-            .child(
-                text(counted(owed, unread, nav, d))
-                    .font(k.ty.small)
-                    .color(k.c.text_muted)
-                    .key("inbox-counts")
-                    .fit(k),
-            ),
-    );
+    top = top.child(words(counted(owed, unread, nav, d), device, k));
     if d.selecting {
         top = top.child(
             Button::new("Done")
@@ -777,36 +781,51 @@ fn screen(
                 .key("needs-select"),
         );
     }
+    // In a card the line under the header shows while the list is scrolled; with none, Inbox
+    // has no line there, as before.
     col()
         .key("needs")
         .w_full()
         .h_full()
         .child(top)
-        .child(list(owed, unread, nav, d, k))
+        .children(card::on(device).then(|| card::rule(device, k)))
+        .child(card::follow(list(owed, unread, nav, d, k), device))
         .children((wide && d.selecting).then(|| bar(owed, d, false, k)))
 }
 
 pub fn view(n: &Needs, k: &Kit, back: bool, device: &Device) -> El {
     let wide = device.pane[0] >= super::WIDE;
-    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide)
+    screen(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss, k, back, wide, device)
 }
 
-/// The main column on the Mac before a place is picked: Needs you, from Home's read.
-pub fn view_home(home: &Home, k: &Kit) -> El {
+/// The main column on the Mac before a place is picked: Needs you, from Home's read, in the
+/// main card `device` carries. While the read is not in, or failed, the card still has its
+/// header: the title and one quiet line saying so.
+pub fn view_home(home: &Home, k: &Kit, device: &Device) -> El {
     match &home.read {
         Read::Ready(lists) => match &lists.needs {
             Some(n) => {
                 let unread = lists.unread.as_deref();
-                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true)
+                screen(&n.topics, unread, &lists.nav, &home.dismiss, k, false, true, device)
             }
-            None => col()
-                .key("needs")
-                .w_full()
-                .h_full()
-                .child(home::needs_failed(k)),
+            None => waiting(true, Some(home::needs_failed(k)), k, device),
         },
-        _ => col().key("needs").w_full().h_full(),
+        Read::Loading => waiting(false, None, k, device),
+        Read::Failed => waiting(true, None, k, device),
     }
+}
+
+/// Inbox's header with `Loading` or the failure as its quiet line, over `body`.
+fn waiting(failed: bool, body: Option<El>, k: &Kit, device: &Device) -> El {
+    let title = card::title("Inbox", device, k).key("inbox-title").fit(k);
+    let top = card::bar(device).child(card::words(title, card::waiting(failed, device, k)));
+    col()
+        .key("needs")
+        .w_full()
+        .h_full()
+        .child(top)
+        .children(card::on(device).then(|| card::rule(device, k)))
+        .children(body)
 }
 
 #[cfg(test)]

@@ -779,7 +779,7 @@ mod tests {
             .unwrap();
         let (_, sql) = crate::store::MIGRATIONS
             .iter()
-            .find(|(name, _)| *name == "202612181401_channel_keepers")
+            .find(|(name, _)| *name == "202612181859_channel_keepers")
             .unwrap();
         store
             .conn

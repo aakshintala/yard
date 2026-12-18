@@ -178,7 +178,7 @@ What a role does with a park, all of it existing commands:
 | Lift a brake | `yard unpark` for `round_limit`, `spend.stopped` and `no_progress`. An unpark of a `round_limit` park is the acknowledgement: the ticket runs its next round, and every later one, with no `yard ack` (`yard ack` alone leaves the ticket stopped) |
 | Give up | `yard ticket close` |
 | Change what the ticket says | `yard unpark --ruling <text> --body <file>` (review-rounds.md section 1g) |
-| Hand it to another role | `yard park move <ticket> --to <role> --why <text>`: appends `park.moved`, recorded on the ticket's Activity with the new taker and the reason, and writes a new notice to that role |
+| Hand it to another role | `yard park move <ticket> --to <role> --ruling <text>` (`--why` is its older name; a role must give it, console-api.md "A ruling"): appends `park.moved`, recorded on the ticket's Activity with the new taker and the reason, and writes a new notice to that role |
 
 Rules for every taker:
 
@@ -294,7 +294,7 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 
 ### 3a. A ruling on a failed check or a merge conflict
 
-`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The rule: an unpark that carries a ruling always starts a model job that receives it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again. A role's plain unpark needs a reason, `--ruling` or `--why`: with neither, `yard unpark` is refused with "a role's unpark needs --ruling: the reason, in one line" and writes nothing; the owner's is not (console-api.md, "Notices live on the ticket").
+`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The rule: an unpark that carries a ruling always starts a model job that receives it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
 
 | Park | What a ruling starts |
 |---|---|

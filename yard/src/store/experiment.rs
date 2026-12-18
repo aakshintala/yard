@@ -750,7 +750,8 @@ impl Store {
                               AND p.seq < u.seq)
              FROM events u
              WHERE u.name = 'unparked' AND date(u.at / 1000, 'unixepoch') >= ?1
-               AND NOT (json_extract(u.payload, '$.ruling') IS NULL
+               AND NOT ((json_extract(u.payload, '$.ruling') IS NULL
+                         OR json_extract(u.payload, '$.ruling') NOT LIKE 'D-%')
                         AND (SELECT b.name FROM events b
                              WHERE b.ticket_id = u.ticket_id AND b.seq < u.seq
                              ORDER BY b.seq DESC LIMIT 1) IN ({skipped}))"
@@ -921,7 +922,9 @@ impl Store {
                     continue;
                 }
                 let before = at.checked_sub(1).map(|at| &events[at]);
-                let named = ruling.payload["ruling"].as_str();
+                let named = ruling.payload["ruling"]
+                    .as_str()
+                    .filter(|name| name.starts_with("D-"));
                 let answered = before.filter(|row| row.name == "questions.answered");
                 if named.is_none()
                     && before.is_some_and(|row| NOT_A_RULING_AFTER.contains(&row.name.as_str()))

@@ -243,7 +243,7 @@ fn under_on_by_must_be_the_caller_and_an_absent_one_is_the_caller() {
         assert_eq!(last_by(&world, a), by("rounds.acknowledged"));
     }
     assert!(matches!(
-        ask(&["unpark", "t-1", "--why", "fixed"]),
+        ask(&["unpark", "t-1", "--why", "go on"]),
         Response::Ok(_)
     ));
     assert_eq!(last_by(&world, a), by("unparked"));

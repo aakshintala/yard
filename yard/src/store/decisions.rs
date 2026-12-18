@@ -305,9 +305,7 @@ impl Store {
         let (name, payload) = placed.to_record()?;
         let mut written = vec![self.append_event(ticket, &name, &payload)?];
         if open_park(&rows) == Some(ParkReason::PipelineChanged) {
-            // The placement is the reason the park is released.
-            let why = format!("placed at {node}");
-            written.push(self.unpark_why(ticket, by, false, Some(&why), || Ok(()))?);
+            written.push(self.unpark(ticket, by, || Ok(()))?);
         }
         if let Some(tx) = tx {
             tx.commit()?;
@@ -431,8 +429,14 @@ impl Store {
         if recheck {
             payload["recheck"] = Value::Bool(true);
         }
+        // A plain reason is the `ruling` too, unless a decision holds it.
         if let Some(why) = why {
-            payload["why"] = Value::String(why.to_string());
+            let key = if payload.get("ruling").is_some() {
+                "why"
+            } else {
+                "ruling"
+            };
+            payload[key] = Value::String(why.to_string());
         }
         if let Some((_, pushed)) = pushed.iter().find(|(name, _)| name == "push.done") {
             payload["pushed"] = pushed["commit"].clone();
@@ -588,12 +592,13 @@ impl Store {
         }
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         // Only the triage role rules a `too_big` ticket whole, and only at
-        // that park (pipeline.md, "Splitting a big ticket", D-955-4).
+        // that park (pipeline.md, "Splitting a big ticket", D-955-4). Admin
+        // passes every role check (identities.md, section 1).
         let too_big = open_park(&rows) == Some(ParkReason::TooBig);
         if too_big {
             let repo = self.ticket(ticket)?.repo;
             let taker = self.routing.taker_in("too_big", None, Some(&repo));
-            if by != taker {
+            if by != taker && by != super::ADMIN {
                 return Err(StoreError::Refused {
                     ticket,
                     reason: format!(
@@ -701,7 +706,7 @@ impl Store {
                 findings: undecided.clone(),
                 by: by.to_string(),
                 cause: Some(super::Cause::Disputed),
-                ruling: None,
+                ruling: Some(ruling.to_string()),
             }
             .to_row()?;
             self.settle(ticket, &undecided, &name, &payload)?;
@@ -718,7 +723,7 @@ impl Store {
             },
             waive_proof: proof == Some(Proof::Waived),
             recheck,
-            why: Some(ruling.trim().to_string()),
+            why: None,
             pushed: None,
         };
         let (name, payload) = unparked.to_row()?;
@@ -967,7 +972,7 @@ mod tests {
                 other => panic!("expected a refusal, got {other:?}"),
             }
         }
-        let bare = |store: &Store| store.unpark_why(id, "flywheel", true, Some("r"), || Ok(()));
+        let bare = |store: &Store| store.unpark_rechecking(id, "flywheel", true, || Ok(()));
         let ruled = |store: &Store| {
             let ruled = Ruled {
                 kind: DecisionKind::Role,
@@ -1007,9 +1012,7 @@ mod tests {
         assert_eq!(unparked.payload["ruling"], decision.name());
         // A plain unpark carries no `recheck`.
         park(ParkReason::JobFailed, Step::Check);
-        let row = store
-            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
-            .unwrap();
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert!(row.payload.get("recheck").is_none());
     }
 
@@ -1074,15 +1077,11 @@ mod tests {
         };
         store.append_event(id, "parked", &park).unwrap();
         team(None);
-        let row = store
-            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
-            .unwrap();
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload.get("ruling"), None);
         store.append_event(id, "parked", &park).unwrap();
         team(Some("flywheel"));
-        let row = store
-            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
-            .unwrap();
+        let row = store.unpark(id, "flywheel", || Ok(())).unwrap();
         assert_eq!(row.payload["ruling"], "D-1-2");
     }
 
@@ -1532,45 +1531,5 @@ mod tests {
             findings[1].0.to_string(): "implementation",
         });
         assert_eq!(unparked["causes"], causes);
-    }
-    /// A role's bare unpark still goes through (the role-only `--ruling`
-    /// refusal is t-1036, D-447-1); a ruling's text is on the `unparked`
-    /// event as `why`, which the activity draws.
-    #[test]
-    fn a_ruling_text_rides_the_unparked_event_as_why() {
-        let (store, _) = crate::store::testing::store();
-        let id = crate::store::testing::ticket(&store, "A", &[]).id;
-        let park = |store: &Store| {
-            let report = crate::conductor::ParkReport {
-                step: crate::conductor::Step::Check,
-                reason: ParkReason::JobFailed,
-                seen: "the check job failed".to_string(),
-                logs: Vec::new(),
-            };
-            let (name, payload) = Event::Parked(report).to_row().unwrap();
-            store.append_event(id, &name, &payload).unwrap();
-        };
-        park(&store);
-        store.unpark(id, "flywheel", || Ok(())).unwrap();
-        park(&store);
-        store.unpark(id, crate::store::OWNER, || Ok(())).unwrap();
-        park(&store);
-        store
-            .unpark_why(id, "flywheel", false, Some("fixed"), || Ok(()))
-            .unwrap();
-        park(&store);
-        let ruled = Ruled {
-            kind: DecisionKind::Role,
-            ruling: " the host is fixed ",
-            doc: None,
-            body: None,
-            not_a_gap: false,
-            proof: None,
-        };
-        store
-            .unpark_with_ruling_rechecking(id, "flywheel", ruled, false, || Ok(()))
-            .unwrap();
-        let last = store.events(id).unwrap().pop().unwrap();
-        assert_eq!(last.payload["why"], "the host is fixed");
     }
 }

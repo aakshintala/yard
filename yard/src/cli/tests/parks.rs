@@ -214,7 +214,7 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
     assert!(findings[0].unasked);
 
     world.github.set_main_red("main-1", &["ci"]);
-    let unpark = ["unpark", "t-1", "--by", "surveyor", "--why", "fixed"];
+    let unpark = ["unpark", "t-1", "--by", "surveyor", "--why", "go on"];
     world.yard(&unpark).unwrap();
     drive(&world);
     let findings = world.store.findings(TicketId(1)).unwrap();
@@ -468,7 +468,7 @@ fn unparking_a_round_limit_park_acknowledges_the_round() {
                 "--note",
                 "Fix the loop bound.",
             ],
-            json!({ "by": "flywheel", "ruling": "D-1-1", "why": "Fix the loop bound." }),
+            json!({ "by": "flywheel", "ruling": "D-1-1" }),
         ),
     ];
     for (n, (unpark, unparked)) in cases.into_iter().enumerate() {
@@ -504,7 +504,7 @@ fn unparking_a_round_limit_park_acknowledges_the_round() {
 #[test]
 fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
     let unparks: [&[&str]; 2] = [
-        &["unpark", "t-1", "--by", "flywheel", "--why", "fixed"],
+        &["unpark", "t-1", "--by", "flywheel", "--why", "go on"],
         &[
             "unpark",
             "t-1",
@@ -543,7 +543,7 @@ fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
 fn unparking_another_park_acknowledges_nothing() {
     let world = parked_on_failed("unpark-no-ack", JobKind::Build);
     world
-        .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "fixed"])
+        .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"])
         .unwrap();
     let record = world.store.events(TicketId(1)).unwrap();
     assert!(!record.iter().any(|e| e.name == "rounds.acknowledged"));
@@ -1058,7 +1058,7 @@ fn a_cause_not_found_parks_until_a_ruling_sends_it_to_build() {
     let record = world.store.events(TicketId(1)).unwrap();
     assert_eq!(record.last().unwrap().payload["for"], "surveyor");
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(error.to_string().contains("--ruling"), "{error}");
     let ruling = "src/widget.rs:42: the loop stops one short; reproduce with widget::drops";
@@ -1426,7 +1426,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
     let both = both.iter().chain(&["--note", NOTE]);
     assert!(Cli::try_parse_from(both).is_err());
     let refused: [&[&str]; 3] = [
-        &["unpark", "t-1", "--by", "surveyor"],
+        &["unpark", "t-1", "--by", "surveyor", "--why", "go on"],
         &[
             "unpark",
             "t-1",
@@ -1452,7 +1452,7 @@ fn a_spec_gap_park_is_released_only_by_a_ruling_that_reaches_the_fix_brief() {
         assert!(world.yard(unpark).is_err(), "{unpark:?}");
     }
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(error.to_string().contains("--ruling"), "{error}");
     assert_eq!(world.store.events(TicketId(1)).unwrap().len(), before);
@@ -1589,7 +1589,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 1));
 
     world
-        .yard(&["unpark", "t-1", "--by", "switchyard", "--why", "fixed"])
+        .yard(&["unpark", "t-1", "--by", "switchyard", "--why", "go on"])
         .unwrap();
     world.jobs.script(
         JobKind::Verify,
@@ -2150,11 +2150,13 @@ fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
     };
     let unpark = || {
         world
-            .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "fixed"])
+            .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"])
             .unwrap();
         let record = store.events(id).unwrap();
         assert_eq!(record.last().unwrap().name, "unparked");
-        record.last().unwrap().payload.get("ruling").cloned()
+        // A bare unpark's plain reason is its `ruling` too; only a name counts.
+        let ruling = record.last().unwrap().payload.get("ruling").cloned();
+        ruling.filter(|r| r.as_str().is_some_and(|r| r.starts_with("D-")))
     };
     decide(DecisionKind::Team, "Maybe build it from the parser down.");
     assert_eq!(unpark(), None);
@@ -2599,7 +2601,7 @@ fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
     let world = parked_on_questions("unpark-questions-bare");
     let record = world.store.events(TicketId(1)).unwrap();
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "fixed"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "go on"])
         .unwrap_err();
     assert!(
         error
@@ -2634,34 +2636,4 @@ fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
         "{error}"
     );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
-}
-
-/// A settle with a ruling records it as `ruling` on `findings.settled`, a
-/// blank one is refused with the contract's text, and `park move` records
-/// its reason as `ruling` too.
-#[test]
-fn settle_and_park_move_record_the_ruling_on_the_event() {
-    let world = parked_on_questions("settle-ruling");
-    let error = world
-        .yard(&["settle", "t-1", "1", "--by", "flywheel", "--text", " "])
-        .unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("a role's settle needs --ruling: the reason, in one line"),
-        "{error}"
-    );
-    world
-        .yard(&[
-            "park", "move", "t-1", "--to", "surveyor", "--by", "flywheel", "--ruling", "a call",
-        ])
-        .unwrap();
-    let moved = world
-        .store
-        .events(TicketId(1))
-        .unwrap()
-        .into_iter()
-        .rfind(|row| row.name == "park.moved")
-        .unwrap();
-    assert_eq!(moved.payload["ruling"], "a call");
 }

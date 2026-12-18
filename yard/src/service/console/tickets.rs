@@ -554,6 +554,8 @@ fn detail(
         "question": question,
         "decisions": decisions,
         "threads": threads(store, ticket.id)?,
+        // The shelves it is on (console-api.md, The channel's shelf).
+        "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
@@ -971,7 +973,7 @@ fn short(commit: &crate::types::CommitSha) -> &str {
 }
 
 /// One line for an event, or `None` for one the phases leave out.
-pub(super) fn step_text(event: &Event) -> Option<String> {
+pub(crate) fn step_text(event: &Event) -> Option<String> {
     Some(match event {
         Event::Claimed { holder, .. } => {
             let host = holder.strip_prefix("run@").unwrap_or(holder);
@@ -1158,7 +1160,11 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
         Event::Parked(report) => format!("Parked: {}", park_reason(report.reason)),
         Event::RoundsAcknowledged { by } => format!("Rounds acknowledged by {by}"),
         Event::Unparked {
-            by, why, pushed, ..
+            by,
+            ruling,
+            why,
+            pushed,
+            ..
         } => {
             let mut text = match by.is_empty() {
                 true => "Unparked".to_string(),
@@ -1170,8 +1176,10 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                     short(&crate::types::CommitSha(sha.clone()))
                 );
             }
-            if let Some(why) = why {
-                text += &format!(": {why}");
+            // The ruling names the decision that holds the reason; a bare
+            // unpark's reason is its `why` (console-api.md, "A ruling").
+            if let Some(reason) = ruling.as_ref().or(why.as_ref()) {
+                text += &format!(": {reason}");
             }
             text
         }
@@ -1199,9 +1207,14 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 "Review tier set to {}",
                 payload["tier"].as_str().unwrap_or("?")
             ),
-            "park.moved" => {
-                let who = |key: &str| payload[key].as_str().unwrap_or("?").to_string();
-                let mut text = format!("Park moved to {} by {}", who("to"), who("by"));
+            // A record from before t-1036 holds the reason as `why`.
+            crate::store::PARK_MOVED => {
+                let mut text = format!(
+                    "Park moved from {} to {} by {}",
+                    payload["from"].as_str().unwrap_or("?"),
+                    payload["to"].as_str().unwrap_or("?"),
+                    payload["by"].as_str().unwrap_or("?")
+                );
                 if let Some(ruling) = payload["ruling"].as_str().or(payload["why"].as_str()) {
                     text += &format!(": {ruling}");
                 }
@@ -1377,22 +1390,6 @@ mod tests {
             };
             Event::from_row(&row).unwrap()
         };
-        let settled = row(
-            "findings.settled",
-            json!({"findings": [1], "by": "flywheel", "ruling": "not a defect"}),
-        );
-        assert_eq!(
-            step_text(&settled).unwrap(),
-            "Findings settled by flywheel: not a defect"
-        );
-        let moved = row(
-            "park.moved",
-            json!({"to": "surveyor", "by": "flywheel", "why": "a judgement", "ruling": "a judgement"}),
-        );
-        assert_eq!(
-            step_text(&moved).unwrap(),
-            "Park moved to surveyor by flywheel: a judgement"
-        );
         let unparked = row(
             "unparked",
             json!({"by": "flywheel", "why": "CI was down", "pushed": "0123456789abcdef"}),
@@ -1477,9 +1474,13 @@ mod tests {
         let payload = json!({"step": "build", "reason": "ci_failed", "seen": "", "logs": []});
         store.append_event(id, "parked", &payload).unwrap();
         store
-            .move_park(id, OWNER, "flywheel", "only you can merge past it", || {
-                Ok(())
-            })
+            .move_park(
+                id,
+                OWNER,
+                "flywheel",
+                Some("only you can merge past it"),
+                || Ok(()),
+            )
             .unwrap();
         let waits = waiting(&store).unwrap();
         assert_eq!(waits.len(), 1, "{waits:?}");

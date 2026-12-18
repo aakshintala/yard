@@ -82,7 +82,7 @@ fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake(
     let flywheel = role_token(&world, "flywheel");
     let lifted = ask_as(
         &world,
-        &["unpark", "t-2", "--why", "fixed"],
+        &["unpark", "t-2", "--why", "go on"],
         role_uid(),
         Some(&flywheel),
     );

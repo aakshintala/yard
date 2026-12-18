@@ -916,7 +916,7 @@ fn an_unparked_ticket_whose_claim_lapsed_resumes_ahead_of_new_work() {
         "--by",
         "flywheel",
         "--why",
-        "fixed",
+        "go on",
     ]);
 
     let ready = world.ticket("ready", TicketKind::Task);
@@ -948,7 +948,7 @@ fn with_main_red_an_unplaced_fix_goes_before_a_placed_urgent_ticket() {
         "--by",
         "flywheel",
         "--why",
-        "fixed",
+        "go on",
     ]);
 
     let fix = world.ticket("fix", TicketKind::Task);
@@ -978,7 +978,7 @@ fn a_placed_urgent_ticket_goes_before_an_unplaced_one_marked_earlier() {
         "--by",
         "flywheel",
         "--why",
-        "fixed",
+        "go on",
     ]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [placed]);
@@ -1002,7 +1002,7 @@ fn a_ticket_never_parked_is_ordered_by_its_placement_against_an_unpark() {
         "--by",
         "flywheel",
         "--why",
-        "fixed",
+        "go on",
     ]);
     // Both claims lapse; neither is parked.
     world.clock.advance(Duration::from_secs(3 * 60 * 60));

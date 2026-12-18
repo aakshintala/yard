@@ -771,7 +771,7 @@ pub fn run(
             }
             current_park(store, ticket, topic)?;
             store
-                .move_park(ticket, &to, OWNER, why.trim(), || Ok(()))
+                .move_park(ticket, &to, OWNER, Some(why.trim()), || Ok(()))
                 .map_err(not_parked)?;
             let text = format!("{ticket}'s park moved to {to}");
             Ok((json!({ "ok": true, "text": text }), None))

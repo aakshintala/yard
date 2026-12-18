@@ -1578,8 +1578,7 @@
 # t-816: a bundle call can ask for a self-contained bundle, for yardd's clone
 1538 yard/src/worker/protocol.rs
 # t-696: owes asserts became needs checks, and a titled record subscribes the owner
-# t-447: grew 1534 -> 1540 lines
-1540 yard/src/store/owner_said.rs
+1534 yard/src/store/owner_said.rs
 # t-696: subscribe and unsubscribe tests beside the other topic tests
 1800 yard/src/cli/tests/board.rs
 # t-696: the posts_to test helper follows a close, now addressed to all, through its thread
@@ -2035,7 +2034,8 @@
 # t-941: tests for the stale park pass, status counting one park per open ticket, and the repair on open
 1470 yard/src/store/parks/tests.rs
 # t-989: grew 1583 -> 1610 lines
-1532 yard/src/store/parks/tests.rs
+# t-1036: grew 1532 -> 1538 lines
+1538 yard/src/store/parks/tests.rs
 # t-948: the fake git answers changed_paths per branch, for the overlap wait tests
 # t-955: grew 1836 -> 1856 lines
 # t-955: grew 1856 -> 1862 lines
@@ -2064,8 +2064,13 @@
 # t-999: the Direct count is held while the open conversation is at its foot: a `held` field and a call after a page lands: grew 2261 -> 2268 lines
 2268 app/src/ui/channel.rs
 # t-1007: a Direct message's actions need the standing topic and the box's quote; the role-page drawing waits for the messages: grew 2268 -> 2277 lines
+2277 app/src/ui/channel.rs
+# t-1016: a card's header and its line while scrolled: grew 2277 -> 2280 lines
+2280 app/src/ui/channel.rs
 # t-997: grew 2277 -> 2291 lines
 2291 app/src/ui/channel.rs
+# t-1016: the merge of main brought the file to 2291 lines; the card's header and line stay: grew 2291 -> 2294 lines
+2294 app/src/ui/channel.rs
 # t-998: a Direct message with a thread is drawn as an entry with its fold, and its thread reads and moves like a split one: grew 2291 -> 2300 lines
 2300 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
@@ -2125,21 +2130,23 @@
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1989 yard/src/store/commitments.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
-1542 yard/src/store/experiment.rs
+# t-1036: grew 1542 -> 1545 lines
+1545 yard/src/store/experiment.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1727 yard/src/store/mod.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
 1522 yard/src/store/parks.rs
 # t-955: grew 1532 -> 1543 lines
 # t-955: grew 1543 -> 1552 lines
-# t-447: grew 1542 -> 1543 lines
-1543 yard/src/store/parks.rs
+# t-1036: grew 1542 -> 1550 lines
+1550 yard/src/store/parks.rs
 # t-989: grew 1532 -> 1541 lines
 1531 yard/src/store/parks.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 1873 yard/src/store/standup.rs
 # t-961: event docs moved in from the events table of docs/contracts.md
-2816 yard/src/store/tickets.rs
+# t-1045: grew 2816 -> 2818 lines
+2818 yard/src/store/tickets.rs
 # t-961: the module map entry of docs/contracts.md moved into its //! header
 # t-955: grew 1504 -> 1505 lines
 1224 yard/tests/end_to_end.rs
@@ -2184,9 +2191,7 @@
 # t-955: grew 1730 -> 1742 lines
 # t-955: grew 1742 -> 1745 lines
 # t-697: grew 1745 -> 1756 lines
-# t-447: grew 1756 -> 1760 lines
-# t-447: grew 1760 -> 1762 lines
-1762 yard/src/conductor/event.rs
+1756 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
@@ -2198,7 +2203,12 @@
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
 # t-949: grew 2025 -> 2100 lines
+# t-1016: the card tests moved to ui/card_tests.rs; grew 2100 -> 2101 lines
+2101 app/src/ui_tests.rs
 # t-796: grew 2100 -> 2128 lines
+2128 app/src/ui_tests.rs
+# t-1016: the merge of main brought the file to 2128 lines; the card helpers stay: grew 2128 -> 2129 lines
+2129 app/src/ui_tests.rs
 # t-1004: grew 2128 -> 2130 lines
 2130 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
@@ -2218,7 +2228,9 @@
 # t-928: the system read gains paused_repos, after a merge of main
 # t-315: grew 1855 -> 1885 lines
 # t-315: grew 1885 -> 1893 lines
-1893 yard/src/service/console.rs
+# t-1036: grew 1893 -> 1897 lines
+# t-1045: grew 1897 -> 1909 lines
+1909 yard/src/service/console.rs
 # t-928: the conductor config literal in this test gate gains the paused field
 1457 yard/tests/end_to_end/merge_conflicts.rs
 # t-934: the guard writes a test-only mark once yardd answers its group record, so the restart suite kills yardd after it and not after a sleep
@@ -2250,7 +2262,8 @@
 1160 yard/src/conductor/drive.rs
 # t-963: the test that runs both production paths on the every-key config
 # t-955: grew 2386 -> 2388 lines
-2388 yard/src/cli/tests/tickets.rs
+# t-1049: grew 2388 -> 2487 lines
+2487 yard/src/cli/tests/tickets.rs
 # t-914 adopt from another clone
 1899 yard/src/ports/git/fake.rs
 # t-914 adopt from another clone
@@ -2278,7 +2291,7 @@
 1603 yard/tests/end_to_end/adoption_and_notes.rs
 1591 yard/tests/end_to_end/adoption_and_notes.rs
 # t-233: the Stats command, its dispatch and its read-only arm (yard stats pipeline), on top of main's growth
-2203 yard/src/cli.rs
+2210 yard/src/cli.rs
 # t-233: the pipeline_stats module line (yard stats pipeline), on top of main's growth
 # t-1010: grew 1728 -> 1730 lines
 1730 yard/src/store/mod.rs
@@ -2364,18 +2377,20 @@
 # t-697: the merge of main: the park row's test opens the Inbox, where Needs you now lives
 2050 app/src/ui_tests.rs
 # t-697: the merge of main with t-697's park tests
-# t-447: grew 2633 -> 2667 lines
-2667 yard/src/cli/tests/parks.rs
+# t-1036: grew 2633 -> 2637 lines
+# t-1036: grew 2637 -> 2639 lines
+2639 yard/src/cli/tests/parks.rs
 # t-697: the merge of main with t-697's unparked fields
 1737 yard/src/conductor/event.rs
 # t-697: the merge of main with t-697's unparked initializers
-# t-447: grew 1992 -> 1995 lines
+# t-1036: grew 1992 -> 1995 lines
 1995 yard/tests/position_fold.rs
 # t-697: a held close's hand push records its sha on the unpark
 # t-697: grew 1507 -> 1527 lines
-# t-447: grew 1527 -> 1528 lines
-# t-447: grew 1528 -> 1576 lines
-1576 yard/src/store/decisions.rs
+# t-1036: grew 1527 -> 1528 lines
+# t-1036: grew 1528 -> 1534 lines
+# t-1049: grew 1534 -> 1535 lines
+1535 yard/src/store/decisions.rs
 # t-998: a message's thread in a Direct conversation reads as a thread (direct_in, per-post thread) and the Direct read carries threads[] (D-998-1); the rules are in topics/dm.rs
 1946 yard/src/service/console/topics.rs
 # t-998: a Direct conversation keeps its message threads and draws each with a fold at its place (D-998-1); the drawing is in channel/direct.rs
@@ -2431,8 +2446,7 @@
 # t-315: grew 1992 -> 1993 lines
 1993 yard/src/service/console/topics.rs
 # t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
-# t-447: grew 2813 -> 2829 lines
-2829 yard/src/service/console/tests/threads.rs
+2813 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
 2020 yard/docs/design/console-api.md
 # t-994: the merge of main (open_prs, 1621) with t-994's failed_runs and rerun_failed_jobs leaves the port file at its merged size
@@ -2441,6 +2455,8 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-1016: the merge of main with the card panes leaves channel.rs at its merged size
+2303 app/src/ui/channel.rs
 # t-1019: Home reads GET /api/inbox, so its read-count tests count four reads a batch, and the Inbox count, Unread heading, All read and an unread row join the drawings' keys
 2134 app/src/ui_tests.rs
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
@@ -2461,7 +2477,8 @@
 # t-1023: grew 2522 -> 2554 lines
 2554 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
-2075 yard/src/ports/git/fake.rs
+# t-1039: grew 2075 -> 2106 lines
+2106 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
 1712 yard/src/ports/git/live/port.rs
 # t-1024: grew 1655 -> 1663 lines: the BaseHolds call crosses the worker protocol
@@ -2478,15 +2495,19 @@
 # t-697: the last merge of main with t-697's tests
 # t-788: grew 2153 -> 2165 lines
 # t-1019: grew 2165 -> 2172 lines
-2172 app/src/ui_tests.rs
+# t-1040: grew 2172 -> 2196 lines
+# t-1040: grew 2196 -> 2250 lines
+# t-1040: grew 2250 -> 2260 lines
+2182 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
 1505 yard/src/service/console/tickets.rs
 # t-697: a notice to a role is drawn whole on the ticket
 # t-697: grew 1516 -> 1522 lines
-# t-447: grew 1522 -> 1549 lines
-1549 yard/src/service/console/tickets.rs
+# t-1036: grew 1522 -> 1548 lines
+# t-1045: grew 1548 -> 1550 lines
+1550 yard/src/service/console/tickets.rs
 # t-874: the remote runner's test hand-off calls (awaits_test, test_slot_of, start_test) for worker hosts (D-874-1)
 1654 yard/src/ports/job_runner/remote.rs
 # t-874: the worker protocol's test call and its round-trip test (D-874-1)
@@ -2501,10 +2522,14 @@
 2006 yard/src/worker/runner.rs
 # t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
 1605 yard/tests/end_to_end/adoption_and_notes.rs
+# t-1016: the test device gains `card: None`, one line past the last ceiling
+2154 app/src/ui_tests.rs
 # t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests; a test that a thread-read input over 2,000 bytes with input_more false is capped on a character; the merge of main added its own card code beside it
 2664 app/src/ui/cards.rs
 # t-1024: the verify's pre-existing filing check against the merge-base (branch_added, its fix routing and warnings) sits in the verify step
-1504 yard/src/conductor/drive/steps.rs
+# t-1037: a repair placed on a head whose check passed is sent back on the placement's decision, in the check step
+# t-1037: grew 1515 -> 1521 lines
+1521 yard/src/conductor/drive/steps.rs
 # t-1024: the Git port's base_holds call is carried to a remote worker
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
@@ -2512,21 +2537,45 @@
 # t-1032: grew 2081 -> 2096 lines
 2096 yard/src/worker/runner.rs
 2015 yard/src/worker/runner.rs
+# t-1016: the merge of main brought settings.rs to 1514 lines; the card's header, rule and follow wrapper grow it to 1527
+1527 app/src/ui/settings.rs
+# t-1016: the merge of main brought ui_tests.rs to 2165 lines; the test device's `card: None` stays one line over
+2166 app/src/ui_tests.rs
 # t-1031 cards measure fix
 2496 app/src/ui/cards.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
-2203 yard/src/cli.rs
+# t-1036: grew 2215 -> 2219 lines
+# t-1036: grew 2219 -> 2221 lines
+# t-1049: grew 2221 -> 2223 lines
+2211 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
-1997 yard/src/service/console/topics.rs
+# t-1045: grew 2006 -> 2008 lines
+1999 yard/src/service/console/topics.rs
 # t-370: grew 1739 -> 1740 lines: re-exports BetweenPage and BETWEEN_PAGE
-1740 yard/src/store/mod.rs
+# t-1045: grew 1740 -> 1742 lines
+# t-1045: grew 1742 -> 1747 lines
+1747 yard/src/store/mod.rs
 # t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
 2604 app/src/ui/cards.rs
 # t-1031 cards measure fix: settled waits for the thread Send
 2608 app/src/ui/cards.rs
+# t-1016: the merge of main grew cards.rs past its ceiling; the answer cards' card-pane lines from this branch stay
+2668 app/src/ui/cards.rs
+# t-1016: the merge of main grew settings.rs; the card header, rule and follow wrapper from this branch stay
+1535 app/src/ui/settings.rs
 # t-1034: the verify step keeps an `elsewhere` string on the branch's own lines as an open finding with the cause `branch`
 1510 yard/src/conductor/drive/steps.rs
 # t-1034: `verify.done`'s warning doc names the new `branch` finding
-1758 yard/src/conductor/event.rs
+# t-1036: grew 1758 -> 1764 lines
+# t-1036: grew 1764 -> 1784 lines
+1784 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
+# t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
+2173 app/src/ui_tests.rs
+# t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)
+2182 app/src/ui_tests.rs
+# t-447: the channel read grew threads.rs
+2829 yard/src/service/console/tests/threads.rs
+# t-447: the keeper migration grew owner_said.rs
+1540 yard/src/store/owner_said.rs

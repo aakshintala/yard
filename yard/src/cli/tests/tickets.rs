@@ -206,7 +206,7 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
     use crate::store::DecisionKind;
 
     let world = listing_decisions(parked_on_failed("unpark-note-race", JobKind::Build));
-    let unpark = ["unpark", "t-1", "--by", "flywheel", "--why", "fixed"];
+    let unpark = ["unpark", "t-1", "--by", "flywheel", "--why", "go on"];
     world.yard(&unpark).unwrap();
     let database = world.config.database.clone();
     world.github.before_next_open(move || {
@@ -2385,4 +2385,103 @@ fn both_production_paths_hand_the_conductor_the_same_settings() {
         std::time::Duration::from_secs(900)
     );
     assert_eq!(direct_expected.limits.pass_errors, 2);
+}
+
+/// t-1049: admin passes every role check (identities.md), so `yard approve`
+/// as admin records the second review.
+#[test]
+fn approve_as_admin_records_the_second_review() {
+    let mut world = World::new("approve-admin");
+    world.new_ticket("Work", &[]);
+    world
+        .store
+        .append_event(
+            TicketId(1),
+            "build.done",
+            &json!({"job": 1, "commit": "c1"}),
+        )
+        .unwrap();
+    world
+        .store
+        .append_event(TicketId(1), "push.done", &json!({"commit": "c1"}))
+        .unwrap();
+    world
+        .config
+        .repos
+        .get_mut("example/widgets")
+        .unwrap()
+        .second_review = Some(crate::config::SecondReview {
+        paths: vec!["src".to_string()],
+        role: "surveyor".to_string(),
+        check_paths: Vec::new(),
+    });
+    let approved = world.yard(&["approve", "t-1", "--head", "c1", "--by", "admin"]);
+    assert!(approved.is_ok(), "{approved:?}");
+    // The record names admin as the one who approved.
+    assert_eq!(
+        approved.unwrap().text,
+        "3\t1000\tsecond_review.approved\t{\"head\":\"c1\",\"role\":\"admin\"}"
+    );
+    // Another role is still refused.
+    let refused = world.yard(&["approve", "t-1", "--head", "c1", "--by", "flywheel"]);
+    assert!(
+        matches!(&refused, Err(CliError::Service(why)) if why.contains("only surveyor approves")),
+        "{refused:?}"
+    );
+}
+
+/// A world whose ticket t-1 is parked `too_big`.
+fn parked_too_big(name: &str) -> World {
+    let world = World::new(name);
+    world.new_ticket("Work", &[]);
+    world
+        .store
+        .append_event(
+            TicketId(1),
+            "parked",
+            &json!({"step": "build", "reason": "too_big", "seen": "s", "logs": []}),
+        )
+        .unwrap();
+    world
+}
+
+/// t-1049: admin passes the triage role's check at a `too_big` park, so
+/// `unpark --ruling` as admin records the ruling, by admin, and unparks;
+/// another role is still refused.
+#[test]
+fn a_too_big_ruling_as_admin_rules_the_ticket_whole() {
+    let world = parked_too_big("too-big-admin");
+    let refused = world.yard(&["unpark", "t-1", "--by", "flywheel", "--ruling", "whole"]);
+    assert!(
+        format!("{refused:?}").contains("the repo's triage role, rules that it stays whole"),
+        "{refused:?}"
+    );
+    let ruled = world.yard(&["unpark", "t-1", "--by", "admin", "--ruling", "whole"]);
+    assert!(ruled.is_ok(), "{ruled:?}");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let whole = record
+        .iter()
+        .find(|row| row.name == crate::store::TICKET_WHOLE)
+        .expect("a ticket.whole event");
+    assert_eq!(whole.payload["by"], "admin");
+    assert!(
+        record.iter().any(|row| row.name == "unparked"),
+        "{record:?}"
+    );
+}
+
+/// t-1049: admin passes the triage role's check for a split by hand at a
+/// `too_big` park; another role is still refused.
+#[test]
+fn a_split_by_hand_as_admin_files_the_slices() {
+    let world = parked_too_big("too-big-split-admin");
+    let slice = |title: &str| json!({"title": title, "body": "Do part.", "leaves": "main green"});
+    let slices = json!([slice("a"), slice("b")]);
+    let refused = world.store.split_by_hand(TicketId(1), "flywheel", &slices);
+    assert!(
+        format!("{refused:?}").contains("the repo's triage role, splits it"),
+        "{refused:?}"
+    );
+    let filed = world.store.split_by_hand(TicketId(1), "admin", &slices);
+    assert_eq!(filed.unwrap().len(), 2);
 }

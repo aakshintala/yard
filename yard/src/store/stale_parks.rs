@@ -381,7 +381,7 @@ mod tests {
         clock.advance(MINUTE * 30);
         assert_eq!(alerts(&store).len(), 1, "flywheel is not there");
         store
-            .move_park(id, "surveyor", "flywheel", "a judgement", || Ok(()))
+            .move_park(id, "surveyor", "flywheel", Some("a judgement"), || Ok(()))
             .unwrap();
         clock.advance(MINUTE * 29);
         assert!(alerts(&store).is_empty(), "the move restarted the clock");
@@ -396,7 +396,7 @@ mod tests {
         let (store, clock) = store();
         let (id, _) = parked(&store);
         store
-            .move_park(id, OWNER, "flywheel", "only you can", || Ok(()))
+            .move_park(id, OWNER, "flywheel", Some("only you can"), || Ok(()))
             .unwrap();
         clock.advance(HOUR * 5);
         assert!(alerts(&store).is_empty());
@@ -619,9 +619,7 @@ mod tests {
             store.open_card(&key).unwrap().is_some(),
             "the alert is open"
         );
-        store
-            .unpark_why(id, "flywheel", false, Some("r"), || Ok(()))
-            .unwrap();
+        store.unpark(id, "flywheel", || Ok(())).unwrap();
         alerts(&store);
         assert!(
             store.open_card(&key).unwrap().is_none(),
@@ -644,7 +642,7 @@ mod tests {
         assert_eq!(alerts(&store).len(), 1, "the alert fired");
         assert!(open_alert(&store, topic).is_some(), "still parked: open");
         store
-            .move_park(id, "surveyor", "flywheel", "a judgement", || Ok(()))
+            .move_park(id, "surveyor", "flywheel", Some("a judgement"), || Ok(()))
             .unwrap();
         assert!(open_alert(&store, topic).is_none(), "the move resolves it");
         assert_eq!(clearing_line(&store, topic), "The park ended.");
@@ -777,7 +775,7 @@ mod tests {
         clock.advance(MINUTE * 30);
         assert_eq!(alerts(&store).len(), 1);
         store
-            .move_park(id, "surveyor", "flywheel", "a judgement", || Ok(()))
+            .move_park(id, "surveyor", "flywheel", Some("a judgement"), || Ok(()))
             .unwrap();
         let second = store.open_park(id).unwrap().unwrap().id;
         clock.advance(MINUTE * 30);

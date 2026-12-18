@@ -760,6 +760,9 @@ impl Console {
                 }
                 None => Answer::error(400, true),
             },
+            "/api/general/shelf" => {
+                self.read("/api/general/shelf", |store| shelf::channel(store, None))
+            }
             "/api/nav" => {
                 let config = self.config.get();
                 let roles = config.role_names();
@@ -791,6 +794,14 @@ impl Console {
                         }),
                         None => Answer::error(400, true),
                     }
+                } else if let Some(slug) = path
+                    .strip_prefix("/api/works/")
+                    .and_then(|rest| rest.strip_suffix("/shelf"))
+                    .filter(|slug| !slug.is_empty() && !slug.contains('/'))
+                {
+                    self.read("/api/works/{slug}/shelf", |store| {
+                        shelf::channel(store, Some(slug))
+                    })
                 } else if let Some(name) = path.strip_prefix("/api/roles/") {
                     let config = self.config.get();
                     let names = config.role_names();
@@ -1882,10 +1893,15 @@ mod roles;
 mod rounds;
 mod sessions;
 mod settings;
+mod shelf;
 #[cfg(test)]
 use passkey::CHALLENGE_LIFE;
 pub use passkey::relying_party;
 mod tickets;
+/// A ticket event's activity line, for the CLI's tests of what a command
+/// records (t-1036).
+#[cfg(test)]
+pub(crate) use tickets::step_text;
 pub(crate) mod topics;
 mod writes;
 

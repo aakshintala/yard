@@ -9,12 +9,28 @@ use super::*;
 mod model;
 pub(super) use model::unpark_to_model;
 
+/// Refuse a role's `command` given no reason (console-api.md, "A ruling").
+/// The owner and admin are no role and may give none.
+pub(super) fn ruling_given(
+    config: &Config,
+    by: &str,
+    command: &str,
+    given: bool,
+) -> Result<(), CliError> {
+    if given || !config.role_names().contains(&by) {
+        return Ok(());
+    }
+    Err(CliError::Usage(format!(
+        "a role's {command} needs --ruling: the reason, in one line"
+    )))
+}
+
 pub(super) fn unpark_command(
     command: &Command,
     store: &Store,
+    config: &Config,
     stdin: &mut dyn Read,
-    guard: Guard<'_>,
-    on_base: OnBase<'_>,
+    (guard, on_base): (Guard<'_>, OnBase<'_>),
 ) -> Result<Output, CliError> {
     let Command::Unpark(UnparkArgs {
         ticket,
@@ -35,6 +51,9 @@ pub(super) fn unpark_command(
     };
     let by = named(by)?;
     check_unpark_flags(command)?;
+    // A bare unpark's `--why` is its reason (identities.md section 5).
+    let reason = ruling.is_some() || ruling_file.is_some() || why.is_some();
+    ruling_given(config, by, "unpark", reason)?;
     if let Some(doc) = doc {
         doc_path(doc)?;
     }
@@ -193,28 +212,32 @@ pub(super) fn decision_record(
     Output::new(answer, text)
 }
 
-pub(super) fn settle_command(command: &Command, store: &Store) -> Result<Output, CliError> {
+pub(super) fn settle_command(
+    command: &Command,
+    store: &Store,
+    config: &Config,
+) -> Result<Output, CliError> {
     let Command::Settle(SettleArgs {
         ticket,
         by,
         findings,
-        text,
+        ruling,
     }) = command
     else {
         return Err(not_this_command(command));
     };
-    if text.trim().is_empty() {
-        return Err(CliError::Service(
-            "a role's settle needs --ruling: the reason, in one line".to_string(),
-        ));
+    let by = named(by)?;
+    ruling_given(config, by, "settle", ruling.is_some())?;
+    let ruling = ruling.as_deref().map(str::trim);
+    if ruling.is_some_and(str::is_empty) {
+        return Err(CliError::Service("the ruling is blank".to_string()));
     }
     let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
-    let by = named(by)?;
     let event = Event::FindingsSettled {
         findings: findings.clone(),
         by: by.to_string(),
         cause: Some(crate::store::Cause::Disputed),
-        ruling: Some(text.trim().to_string()),
+        ruling: ruling.map(str::to_string),
     };
     let settled = event.to_row()?;
     let settle = event;
@@ -281,8 +304,11 @@ pub(super) fn settle_command(command: &Command, store: &Store) -> Result<Output,
         }
     };
     let decision =
-        store.settle_findings_with_ruling(*ticket, &findings, stop, text.trim(), by, &settled)?;
-    let mut text = format!("{} recorded; findings settled on {ticket}", decision.name());
+        store.settle_findings_with_ruling(*ticket, &findings, stop, ruling, by, &settled)?;
+    let mut text = match &decision {
+        Some(decision) => format!("{} recorded; findings settled on {ticket}", decision.name()),
+        None => format!("findings settled on {ticket}"),
+    };
     if lifted {
         text.push_str(&format!("; {ticket} may run again"));
     } else if let Some(held) = held {
@@ -558,11 +584,9 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         return Ok(());
     };
     // A socket request skips clap: `--why` is a bare unpark's alone.
-    if why.is_some() && (*overrides || ruling.is_some() || ruling_file.is_some() || model.is_some())
-    {
+    if why.is_some() && (*overrides || ruling.is_some() || ruling_file.is_some()) {
         return Err(CliError::Usage(
-            "--why takes no --override, --ruling, --ruling-file or --model: a ruling says why"
-                .to_string(),
+            "--why takes no --override, --ruling or --ruling-file: a ruling says why".to_string(),
         ));
     }
     let ruled = ruling.is_some() || ruling_file.is_some();
