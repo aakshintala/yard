@@ -88,6 +88,7 @@ fn a_first_start_whose_tools_are_gone_parks_job_failed_naming_the_version() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         store: &store,
         github: &github,
         jobs: &jobs,

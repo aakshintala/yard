@@ -194,6 +194,23 @@ fn the_check_runs_the_gated_parts_their_paths_choose() {
     assert!(!text.contains("would run lib-tests"), "{text}");
 }
 
+/// F-4593: a Mac's local check compiles the app's iOS target, so a host
+/// check that skips a ticket built on its host (t-917) is backed by it; other
+/// hosts do not run it.
+#[test]
+fn an_app_change_on_a_mac_also_checks_the_ios_target() {
+    let ios = "would run app-ios: (cd app && cargo check --locked --target aarch64-apple-ios)";
+    let on = |os: &str| {
+        run(
+            "local-check.sh",
+            &["--dry-run", "app/src/lib.rs"],
+            &[("LOCAL_CHECK_OS", os)],
+        )
+    };
+    assert!(on("Darwin").contains(ios), "{}", on("Darwin"));
+    assert!(!on("Linux").contains("app-ios"), "{}", on("Linux"));
+}
+
 /// F-4428: a quarantine entry straight in `quarantine/` makes
 /// quarantine-skips.sh fail; the local check fails with it, and does not go on
 /// with an empty skip list that would run every quarantined test.
