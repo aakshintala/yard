@@ -212,6 +212,31 @@ fn status_names_a_merge_waiting_on_a_second_review() {
     );
 }
 
+/// `yard status` names each ticket whose merge waits on a host check, with
+/// the host, so a long queue on it shows (repos.md section 2, t-917).
+#[test]
+fn status_names_a_merge_waiting_on_a_host_check() {
+    let mut world = World::new("host-check-wait");
+    world.pending_ci();
+    let a = world.ticket("a", TicketKind::Task);
+    world.tick();
+    let waiting = yard::store::Waiting::new(yard::store::Reason::Merge)
+        .on("mac")
+        .cause("host_check")
+        .detail("macos: queued: 1 of 1 job slots are taken");
+    assert!(world.store.wait_set(a, &waiting).unwrap());
+    let status = world.ask(&["status"]);
+    assert_eq!(status.value["host_check"][0]["ticket"], json!(a));
+    assert_eq!(status.value["host_check"][0]["host"], json!("mac"));
+    assert!(
+        status.text.contains(&format!(
+            "\nmerge waits on a host check: {a} on mac: macos: queued: 1 of 1 job slots are taken\n"
+        )),
+        "{}",
+        status.text
+    );
+}
+
 /// `yard status` names each ticket whose conflict waits for an overlapping
 /// ticket ahead, and what it waits for (conductor-holes.md section 4).
 #[test]

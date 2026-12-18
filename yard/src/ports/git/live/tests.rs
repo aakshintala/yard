@@ -224,5 +224,6 @@ mod merge;
 mod renumber;
 mod reset_keep;
 mod saves;
+mod scratch;
 mod start;
 mod worktree;

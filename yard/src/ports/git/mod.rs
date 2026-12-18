@@ -338,6 +338,20 @@ pub trait Git {
         branch: &str,
     ) -> Result<Option<Worktree>, PortError>;
 
+    /// A scratch checkout of `commit`, detached, apart from the ticket's own
+    /// worktree and branch: the commit is fetched from the remote and checked
+    /// out under a path of its own, made clean when it exists. Nothing of the
+    /// ticket's worktree, branch or wip ref is read or changed, so work an
+    /// earlier job left on this host stays as it was. `None` when the
+    /// remote does not hold `commit`. [`Git::remove_worktree`] removes it
+    /// with the ticket's worktree.
+    fn scratch_checkout(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError>;
+
     /// Whether `recorded`, the worktree the ticket's record names, can be
     /// used here, and if not, a worktree made for it under this host's root
     /// from what the remote holds: the ticket's remote branch (`branch`, the

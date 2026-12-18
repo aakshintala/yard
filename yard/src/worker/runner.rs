@@ -723,7 +723,15 @@ impl Runner {
             if lock.is_ok_and(|lock| lock.trim() == STOPPED) {
                 return Err(failed(format!("launch {key}: the key was cancelled")));
             }
-            if self.closed(&ticket).exists() {
+            // A removal's tombstone stays under a host check's scratch
+            // checkout (t-917): its check job is let past it, though
+            // nothing else of the ticket and never a close.
+            let tombstone = fs::read(self.closed(&ticket)).ok();
+            let scratch_check = order.kind == JobKind::Check
+                && order.worktree.file_name().and_then(|name| name.to_str())
+                    == Some(format!("{ticket}-check").as_str());
+            let past = scratch_check && tombstone.as_deref().is_some_and(|t| t == REMOVED);
+            if tombstone.is_some() && !past {
                 return Err(failed(format!("launch {key}: {ticket} is closed")));
             }
             // The review worker's launch comes in two (identities.md, the
@@ -1373,7 +1381,7 @@ impl Runner {
                 Some(_) if call.makes_worktree() && removed_only => {
                     fs::remove_file(&closed).map_err(|e| git_failed(e.to_string()))?;
                 }
-                Some(_) if !call.cleanup() => {
+                Some(_) if !call.cleanup() && !call.scratch() => {
                     return Err(git_failed(format!("git for {name}: {name} is closed")));
                 }
                 _ => {}
@@ -1575,6 +1583,9 @@ impl Runner {
                 GitCall::RemoveWorktree { repo } => {
                     json(serde_json::to_value(git.remove_worktree(&repo, ticket)?))
                 }
+                GitCall::ScratchCheckout { repo, commit } => json(serde_json::to_value(
+                    git.scratch_checkout(&repo, ticket, &commit)?,
+                )),
                 GitCall::ClearBuild { repo, paths } => json(serde_json::to_value(
                     git.clear_build(&repo, ticket, paths.as_deref())?,
                 )),

@@ -1175,6 +1175,7 @@ fn a_repos_check_settings_fall_back_to_the_global_ones() {
 fn a_deep_path_prefix_matches_whole_components_only() {
     let repo = Repo {
         merge_check: None,
+        host_checks: Vec::new(),
         merge_method: Default::default(),
         migrations: None,
         generated: Vec::new(),

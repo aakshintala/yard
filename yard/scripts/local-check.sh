@@ -13,7 +13,7 @@
 # Then what check-select.sh chooses from the paths changed since the base:
 # the tests of the modules touched (or every test, for a path it cannot map),
 # the build-script test binaries, the console check, the eval unit tests, and
-# the app's check or its live tests. Tests in scripts/quarantine/<workspace>/ are skipped.
+# the app's check (on a Mac with the iOS target's cargo check too) or its live tests. Tests in scripts/quarantine/<workspace>/ are skipped.
 #
 # Every part runs even when one before it failed, so one run names every
 # failure, except that no test runs when the test targets did not build. Each
@@ -145,6 +145,12 @@ fi
 if [ "$app" = 1 ]; then
   part app-fmt app cargo fmt --check
   part app-clippy app ${app_env[@]+"${app_env[@]}"} cargo clippy --locked --all-targets -- -D warnings
+  # On a Mac, the iOS target compiles too: the repo's host check (repos.md,
+  # `host_checks`) skips a ticket built on its host because this check
+  # already ran there, so this part is what makes that true (t-917).
+  if [ "${LOCAL_CHECK_OS:-$(uname -s)}" = Darwin ]; then
+    part app-ios app ${app_env[@]+"${app_env[@]}"} cargo check --locked --target aarch64-apple-ios
+  fi
   part app-tests app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast -- ${app_skips[@]+"${app_skips[@]}"}
 elif [ "$app_live" = 1 ]; then
   part app-live app ${app_env[@]+"${app_env[@]}"} cargo test --locked --no-fail-fast live_tests -- ${app_skips[@]+"${app_skips[@]}"}

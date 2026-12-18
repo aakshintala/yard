@@ -147,6 +147,12 @@ pub struct FakeGit {
     by_hand: RefCell<Vec<CommitSha>>,
     /// Remote branches `worktree_on` does not find.
     missing: RefCell<Vec<String>>,
+    /// Each commit `scratch_checkout` was asked for, oldest first.
+    scratched: RefCell<Vec<CommitSha>>,
+    /// Whether `scratch_checkout` finds no commit on the remote.
+    scratch_gone: Cell<bool>,
+    /// Run at each `scratch_checkout`, before it answers.
+    on_scratch: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// Remote branches that `worktree_on` finds once, then not.
     vanishing: RefCell<Vec<String>>,
     /// The remote branch each `worktree_on` started from, oldest first.
@@ -317,6 +323,9 @@ impl FakeGit {
             markers: RefCell::new(Vec::new()),
             by_hand: RefCell::new(Vec::new()),
             missing: RefCell::new(Vec::new()),
+            scratched: RefCell::new(Vec::new()),
+            scratch_gone: Cell::new(false),
+            on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
             tracking: RefCell::new(HashMap::new()),
@@ -491,6 +500,21 @@ impl FakeGit {
     /// push to it fails with [`PortError::BranchMissing`].
     pub fn remove_remote_branch_after_claim(&self, branch: &str) {
         self.vanishing.borrow_mut().push(branch.to_string());
+    }
+
+    /// Every commit a `scratch_checkout` was made of, oldest first.
+    pub fn scratched(&self) -> Vec<CommitSha> {
+        self.scratched.borrow().clone()
+    }
+
+    /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
+    pub fn on_scratch(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_scratch.borrow_mut() = Some(Box::new(hook));
+    }
+
+    /// From now on `scratch_checkout` finds no commit on the remote.
+    pub fn lose_scratch(&self) {
+        self.scratch_gone.set(true);
     }
 
     /// The remote branch each `worktree_on` started a worktree from.
@@ -1120,6 +1144,25 @@ impl Git for FakeGit {
             vanishing.remove(at);
             self.missing.borrow_mut().push(branch.to_string());
         }
+        Ok(Some(worktree))
+    }
+
+    fn scratch_checkout(
+        &self,
+        _repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError> {
+        if let Some(hook) = self.on_scratch.borrow().as_ref() {
+            hook();
+        }
+        if self.scratch_gone.get() {
+            return Ok(None);
+        }
+        self.scratched.borrow_mut().push(commit.clone());
+        let mut worktree = located(ticket);
+        worktree.path = PathBuf::from(format!("{}-check", worktree.path.display()));
+        worktree.branch = format!("{}-check", worktree.branch);
         Ok(Some(worktree))
     }
 

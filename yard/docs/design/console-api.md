@@ -1833,7 +1833,7 @@ The page is a list at the left and the open report beside it. The list has two g
 |---|---|
 | Range | This week, 30 days, 90 days |
 | The sentences | Up to four, as System opens: merged against filed and what that did to the open list; the median and one-in-ten time from filed to merged; parks, parks per merge and the two largest causes; spend in dollars, saying how many jobs have no cost recorded when any lack one |
-| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, a value on each bar's total, and a hover with the day's numbers |
+| Charts | One per question, a bar per day: merged and filed side by side; parks stacked by cause, the four largest named and the rest as Other; spend in dollars. Each has a legend when it has two or more series, This week: a value on each bar's total, always. With 30 and 90 days: a value on the highest bar and on the latest day only, and every day's numbers in the hover (on iPhone, press and hold), and as one VoiceOver element per day (app.md, Reports in the app) |
 | Findings | Review findings by cause over the range, as one line of counts |
 | Spend | Dollars from jobs' recorded cost, which are absolute. Quota is not here; it is fuel, in System |
 | The read | `GET /api/reports?range=week|30d|90d` gives `{range, days: [{day, merged, filed, parks: {<cause>: n}, spend_usd}], lead_time: {median_hours, p90_hours}, findings: {<cause>: n}, jobs_without_cost}`, days in the owner's time zone |
@@ -1850,7 +1850,7 @@ Yard can count; it cannot say which count matters this week or what is being don
 | Folded detail | Named sections, each a row with its name and a one-line summary, that open to Markdown: tables of every number the findings rest on |
 | An old report | A standing report written more than 24 hours ago carries the watch mark in the list and "written <n> days ago" in its byline |
 | The write | `yard report write --repo <owner>/<name> --file <json> --from <role>`, from that repo's report owner or admin; anyone else is refused, "only <role> writes <title>'s report". The file is `{verdict: {state, line}, path: [{name, note, here}], findings: [{state, claim, doing, figure: {value, unit, series}, body}], detail: [{name, summary, body}]}` with `state` one of `good`, `watch`, `bad`; `path`, `figure` and `detail` are optional, and a file that breaks the shape is refused naming the field. Each write is kept in `reports` (`repo`, `by`, `at`, `body`), and the page shows the latest |
-| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole |
+| The reads | `GET /api/reports/standing` gives `[{repo, title, by, at, state, line}]`, and with `?repo=` the latest report whole, `{repo, title, by, at, verdict, path, findings, detail}`, in the write's shape |
 | Not here | What a report measures and when its owner writes it. Those are the owning role's, by its charter |
 
 ## Sessions

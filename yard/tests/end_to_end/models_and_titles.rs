@@ -133,6 +133,7 @@ fn a_fix_that_changes_nothing_keeps_the_head_and_the_verify_gets_its_report() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -202,6 +203,7 @@ fn a_direct_run_at_verify_writes_no_pr_body_and_leaves_the_record_as_it_is() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -883,6 +885,7 @@ fn a_ticket_raised_to_deep_after_its_build_runs_its_fix_on_the_deep_list() {
     let mut conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };
@@ -1286,6 +1289,7 @@ fn a_mark_set_between_the_pick_and_the_start_keeps_the_job_off_that_harness() {
     let conductor = Conductor {
         fresh: None,
         hosts: None,
+        others: None,
         jobs: &jobs,
         ..world.conductor("lane-a")
     };

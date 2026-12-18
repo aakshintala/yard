@@ -408,6 +408,11 @@ pub enum GitCall {
     RemoveWorktree {
         repo: String,
     },
+    /// [`crate::ports::git::Git::scratch_checkout`].
+    ScratchCheckout {
+        repo: String,
+        commit: CommitSha,
+    },
     /// Delete the build output in the ticket's worktree at `paths`; the
     /// reply is each path cleared or skipped
     /// ([`crate::ports::git::Git::clear_build`]).
@@ -516,6 +521,7 @@ impl GitCall {
             | GitCall::Locate { .. }
             | GitCall::WorktreeOn { .. }
             | GitCall::RemoveWorktree { .. }
+            | GitCall::ScratchCheckout { .. }
             | GitCall::ClearBuild { .. }
             | GitCall::DeleteBranch { .. }
             | GitCall::State { .. }
@@ -552,6 +558,13 @@ impl GitCall {
                 | GitCall::Locate { .. }
                 | GitCall::WorktreeOn { .. }
         )
+    }
+
+    /// Whether the call makes a scratch checkout of a commit, which is not
+    /// the ticket's worktree: a removal tombstone of the ticket on the host
+    /// does not refuse it, and it clears none.
+    pub fn scratch(&self) -> bool {
+        matches!(self, GitCall::ScratchCheckout { .. })
     }
 
     /// Whether the call is one of those a closed ticket still takes: the

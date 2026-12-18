@@ -342,8 +342,16 @@ impl Conductor<'_> {
             && !matches!(result.output, JobOutput::Blocked(_))
             && spec.conflict.is_none()
             && matches!(kind, JobKind::Build | JobKind::Fix);
+        // A host check runs in a scratch checkout, not the ticket's
+        // worktree: saving the ticket's own would replace its saved work
+        // with whatever the host holds (t-917).
+        let own_tree = self
+            .worktree_of(spec.ticket)?
+            .is_none_or(|own| own.path == spec.worktree);
         if is_reviewer(kind) {
             self.reset_strays(spec.ticket, job, on)?;
+        } else if !own_tree {
+            self.carry_wip(spec.ticket, job)?;
         } else if !commits_after {
             self.save_wip(spec.ticket, job)?;
         }
