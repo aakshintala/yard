@@ -344,11 +344,13 @@ pub(crate) mod tests {
 
     use super::super::Screen;
     use super::super::attach::Attached;
-    use super::super::mac_box::tests::{drawn, sent};
+    use super::super::mac_box::tests::{direct, drawn, placeholder_ink, sent};
     use super::super::thread::tests::opened;
     use super::*;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{KEPT, MAC, PHONE, has, home_settled, kept, press, rect, runtime, until};
+    use crate::ui_tests::{
+        KEPT, MAC, PHONE, has, home_settled, kept, placeholder, press, rect, runtime, until,
+    };
 
     fn frame(rt: &mut Runtime<State>) {
         rt.frame(1.0 / 60.0);
@@ -696,10 +698,8 @@ pub(crate) mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, PHONE, 10);
         frame(&mut rt);
-        fn reply(st: &mut State) -> &mut rune::TextEdit {
-            super::super::thread::draft(st, 10)
-        }
-        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", reply);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
         assert!(shown(&mut rt), "empty box shows it");
         focus(&mut rt);
         press(&mut rt, Key::Text("x".into()));
@@ -735,14 +735,16 @@ pub(crate) mod tests {
     fn the_new_thread_placeholder_shows_only_while_its_box_holds_nothing() {
         let fake = Arc::new(Fake::console());
         let mut rt = crate::ui::channel::tests::opened(&fake, PHONE, "channel-identities");
-        fn draft(st: &mut State) -> &mut rune::TextEdit {
-            super::super::channel::draft(st).unwrap()
-        }
-        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", draft);
+        let ink = placeholder_ink(&mut rt, "compose-text");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", &ink);
         assert!(shown(&mut rt), "empty box shows it");
         rt.click("compose-text");
         frame(&mut rt);
         frame(&mut rt);
+        // Focused, the card paints the empty box in its own colours.
+        let ink = placeholder_ink(&mut rt, "compose-text");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", &ink);
+        assert!(shown(&mut rt), "empty and focused shows it");
         paste(&mut rt, "pasted");
         assert!(!shown(&mut rt), "a pasted text");
         rt.update(|st, _| *super::super::channel::draft(st).unwrap() = rune::TextEdit::new(""));
@@ -752,6 +754,50 @@ pub(crate) mod tests {
         rt.update(move |st, _| super::super::channel::files(st).unwrap().1.push(held()));
         frame(&mut rt);
         assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| super::super::channel::files(st).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        rt.click("compose-text");
+        frame(&mut rt);
+        frame(&mut rt);
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt), "a typed character");
+        rt.click("compose-send");
+        until(
+            &mut rt,
+            |st| matches!(st.top(), crate::ui::Screen::Channel(c) if !c.sending && c.draft.blank()),
+        );
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
+    }
+
+    #[test]
+    fn a_direct_reply_box_says_message_design_only_while_it_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = direct(&fake, PHONE);
+        frame(&mut rt);
+        assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Message Design"));
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
+        assert!(shown(&mut rt), "empty box shows it");
+        focus(&mut rt);
+        press(&mut rt, Key::Text("x".into()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a typed character");
+        assert_eq!(placeholder(&rt, "reply").unwrap_or_default(), "");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        paste(&mut rt, "pasted");
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| *super::super::thread::draft(st, 500) = rune::TextEdit::new(""));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        let held = || Attached::held("a.txt");
+        rt.update(move |st, _| super::super::thread::files(st, 500).unwrap().1.push(held()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        assert_eq!(placeholder(&rt, "reply").unwrap_or_default(), "");
     }
 
     #[test]

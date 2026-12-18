@@ -825,31 +825,46 @@ pub(crate) mod tests {
             .collect()
     }
 
-    /// Whether the field keyed `key`, whose edit is `edit`, draws its placeholder: Rune paints it
-    /// while the edit's text is empty, with no preedit, and the placeholder passed is not empty.
-    pub(crate) fn drawn(
-        rt: &mut Runtime<State>,
-        key: &str,
-        edit: fn(&mut State) -> &mut TextEdit,
-    ) -> bool {
-        let e = edit(&mut rt.state);
-        let empty = e.text.is_empty() && e.preedit().is_none();
-        empty && placeholder(rt, key).is_some_and(|p| !p.is_empty())
+    /// What the field keyed `key` paints: the colours rendered over it (most common, and the one
+    /// furthest from it), read from its pixels, not from its edit.
+    pub(crate) fn painted(rt: &mut Runtime<State>, key: &str) -> String {
+        let [x, y, w, h] = crate::ui_tests::rect(rt, key);
+        let (pw, ph, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("the screen renders with no window")
+            .to_rgba()
+            .expect("the render has pixels");
+        let screen = crate::ui_tests::rect(rt, "kit-root");
+        crate::ui_tests::colours(pw, ph, &rgba, pw as f32 / screen[2], [x, y, w, h])
     }
 
-    fn reply(st: &mut State) -> &mut TextEdit {
-        thread::draft(st, 10)
+    /// The ink the empty box `key` paints its placeholder in: the colour `drawn` looks for. It
+    /// fails when the box paints no ink, so that no box passes by drawing nothing.
+    pub(crate) fn placeholder_ink(rt: &mut Runtime<State>, key: &str) -> String {
+        let seen = painted(rt, key);
+        let (bg, ink) = seen.split_once(" ink=").expect(&seen);
+        assert_ne!(
+            bg.trim_start_matches("bg="),
+            ink,
+            "the empty box paints its placeholder"
+        );
+        ink.to_owned()
     }
 
-    fn new_thread(st: &mut State) -> &mut TextEdit {
-        channel::draft(st).unwrap()
+    /// Whether the field keyed `key` paints its placeholder now: the furthest colour from its
+    /// background is the placeholder's `ink`. Text, a pill or a mark paints in another (t-1001).
+    pub(crate) fn drawn(rt: &mut Runtime<State>, key: &str, ink: &str) -> bool {
+        let seen = painted(rt, key);
+        let (bg, now) = seen.split_once(" ink=").expect(&seen);
+        now == ink && bg.trim_start_matches("bg=") != ink
     }
 
     #[test]
     fn the_placeholder_shows_only_while_the_reply_box_holds_nothing() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, 10);
-        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", reply);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
         assert!(shown(&mut rt), "empty box shows it");
         rt.click("reply");
         frame(&mut rt);
@@ -875,7 +890,8 @@ pub(crate) mod tests {
     fn the_reply_placeholder_goes_on_text_a_pill_or_a_file_and_comes_back_emptied_or_sent() {
         let fake = Arc::new(Fake::console());
         let mut rt = opened(&fake, MAC, 10);
-        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", reply);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
         let empty = |rt: &mut Runtime<State>| {
             select_all(rt);
             press(rt, Key::Backspace);
@@ -933,7 +949,8 @@ pub(crate) mod tests {
     fn the_new_thread_placeholder_shows_only_while_its_box_holds_nothing() {
         let fake = Arc::new(Fake::console());
         let mut rt = crate::ui::channel::tests::opened(&fake, MAC, "channel-identities");
-        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", new_thread);
+        let ink = placeholder_ink(&mut rt, "compose-text");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", &ink);
         assert!(shown(&mut rt), "empty box shows it");
         rt.click("compose-text");
         frame(&mut rt);
@@ -949,6 +966,93 @@ pub(crate) mod tests {
         frame(&mut rt);
         assert!(shown(&mut rt), "back once emptied");
         rt.update(|st, _| channel::files(st).unwrap().1.push(Attached::held("a.txt")));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a file");
+        rt.update(|st, _| channel::files(st).unwrap().1.clear());
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once the file is removed");
+        rt.update(|st, _| Format::Quote.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a quote mark with no text");
+        rt.update(|st, _| Format::Quote.apply(channel::draft(st).unwrap()));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the quote taken off");
+        paste_in(&mut rt, ClipboardContent::new("pasted"));
+        assert!(!shown(&mut rt), "a pasted text");
+        rt.update(|st, _| {
+            let e = channel::draft(st).unwrap();
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(&mut rt, Key::Backspace);
+        assert!(shown(&mut rt), "back once emptied");
+        for c in "@sur".chars() {
+            press(&mut rt, Key::Text(c.to_string()));
+        }
+        rt.click("choice-surveyor");
+        frame(&mut rt);
+        assert!(
+            channel::draft(&mut rt.state)
+                .unwrap()
+                .text
+                .starts_with("@surveyor"),
+            "a pick"
+        );
+        assert!(!shown(&mut rt), "an inserted pick");
+        rt.update(|st, _| {
+            let e = channel::draft(st).unwrap();
+            let end = e.text.len();
+            e.set_selection(0, end);
+        });
+        press(&mut rt, Key::Backspace);
+        press(&mut rt, Key::Text("x".into()));
+        rt.click("compose-send");
+        crate::ui_tests::until(
+            &mut rt,
+            |st| matches!(st.top(), crate::ui::Screen::Channel(c) if !c.sending && c.draft.blank()),
+        );
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back after a send");
+    }
+
+    /// Thread 500 as a Direct conversation with design: the box's words are "Message Design"
+    /// on iPhone and "Reply" on the Mac.
+    pub(crate) fn direct(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+        let body = serde_json::json!({
+            "id": 500, "title": "T", "state": "open", "posts": [],
+            "members": ["owner", "design"], "ticket": "t-9",
+        });
+        fake.serve("/api/topics/500", body.to_string());
+        opened(fake, size, 500)
+    }
+
+    #[test]
+    fn a_direct_reply_box_paints_its_placeholder_only_while_it_holds_nothing() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = direct(&fake, MAC);
+        let ink = placeholder_ink(&mut rt, "reply");
+        let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
+        assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Reply"));
+        rt.click("reply");
+        frame(&mut rt);
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 500)));
+        frame(&mut rt);
+        assert!(!shown(&mut rt), "a quote mark with no text");
+        assert_eq!(placeholder(&rt, "reply").unwrap_or_default(), "");
+        rt.update(|st, _| Format::Quote.apply(thread::draft(st, 500)));
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back with the mark taken off");
+        press(&mut rt, Key::Text("x".into()));
+        assert!(!shown(&mut rt), "a typed character");
+        press(&mut rt, Key::Backspace);
+        frame(&mut rt);
+        assert!(shown(&mut rt), "back once emptied");
+        rt.update(|st, _| {
+            thread::files(st, 500)
+                .unwrap()
+                .1
+                .push(Attached::held("a.txt"))
+        });
         frame(&mut rt);
         assert!(!shown(&mut rt), "a file");
     }
