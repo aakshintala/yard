@@ -715,6 +715,14 @@ fn the_pages_markdown_shows_no_marks_as_typed_and_its_references_are_links() {
         assert!(!shown.iter().any(|t| t.contains(typed)), "{typed:?} drawn as typed: {shown:?}");
     }
     assert!(shown.iter().any(|t| t.contains("D-51-1")), "{shown:?}");
+    // The problem's task list draws a checkbox per task: `- [ ]` unchecked, `- [x]` checked.
+    let boxes: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "checkbox").collect();
+    let states: Vec<_> = boxes.iter().map(|e| (e.label.clone().unwrap_or_default(), e.item_selected)).collect();
+    assert_eq!(
+        states,
+        [("read the lease".to_owned(), false), ("write the test".to_owned(), true)],
+        "task boxes: {states:?}"
+    );
     // A `t-<n>` in the problem is a link to that ticket's page, as in a post.
     let start = std::time::Instant::now();
     while rt.accessibility_action_by_role("link", "t-38", Action::Click, None) != Ok(true) {
