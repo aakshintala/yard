@@ -3,7 +3,7 @@
 //! Settings gear at its top right and the floating "+" for a new thread (console-api.md, "The
 //! phone, under 900px"); from 900 the same parts, with the search capsule and Inbox, are the left
 //! column, and the Mac opens on the place last open, or General (console-api.md, "The Mac's
-//! shell, from 900px"). Reports opens a stub until its screen is built. A new thread
+//! shell, from 900px"). A new thread
 //! opens as a stub until its ticket merges; System, a channel and a thread open as themselves.
 
 use crate::ui::Fit as _;
@@ -578,7 +578,7 @@ pub(super) fn keep_place(st: &mut State, screen: &Screen) {
         Screen::System(_) => "system".to_owned(),
         Screen::Needs(_) => "inbox".to_owned(),
         Screen::Tickets(_) => "tickets".to_owned(),
-        Screen::Stub(s) if s.name == "Reports" => "reports".to_owned(),
+        Screen::Reports(_) => "reports".to_owned(),
         _ => return,
     };
     let _ = st.prefs.set(PLACE, &kept);
@@ -636,7 +636,7 @@ pub(super) fn open_kept(st: &mut State) -> bool {
             let _ = st.prefs.set(PLACE, &kept);
         }
         "tickets" => super::tickets::open(st),
-        "reports" => open_stub("Reports".into())(st),
+        "reports" => super::reports::open(st),
         _ => channel::open(st, place.unwrap_or(general)),
     }
     true
@@ -913,8 +913,7 @@ fn health_of(home: &Home) -> Option<Health> {
 
 /// "Yard" and yard's own places (console-api.md, "The left column" and Home): Tickets with the
 /// open count in plain quiet figures, System with the health dot and its word while yard is
-/// paused or down, and Reports. Reports opens its stub until its screen is
-/// built.
+/// paused or down, and Reports.
 fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
     let mut tickets = press_row("home-tickets".into(), "Tickets".into(), super::tickets::open)
         .child(text("Tickets").font(k.ty.ui).color(k.c.text_base).grow(1.0));
@@ -937,7 +936,7 @@ fn yard(lists: Option<&Lists>, health: Option<Health>, k: &Kit) -> El {
             .child(super::system_page::mark(h.mark(), k).a11y_hidden())
             .child(text(h.word()).font(k.ty.small).color(colour).a11y_hidden());
     }
-    let reports = press_row("home-reports".into(), "Reports".into(), open_stub("Reports".into()))
+    let reports = press_row("home-reports".into(), "Reports".into(), super::reports::open)
         .child(text("Reports").font(k.ty.ui).color(k.c.text_base).grow(1.0));
     col()
         .w_full()
@@ -1181,6 +1180,7 @@ mod tests {
             Screen::System(_) => "System".into(),
             Screen::Stub(_) => "stub".into(),
             Screen::Tickets(_) => "tickets".into(),
+            Screen::Reports(_) => "reports".into(),
             Screen::Home(_) => "Home".into(),
             _ => "other".into(),
         })
@@ -1232,28 +1232,18 @@ mod tests {
             rt.frame(1.0 / 60.0);
             rt.click(key);
             rt.frame(1.0 / 60.0);
-            if name == "Tickets" {
-                assert_eq!(place(&mut rt), "tickets");
-            } else {
-                assert_eq!(place(&mut rt), "stub", "{name} is not built: it opens the stub");
-                assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()));
-            }
+            assert_eq!(place(&mut rt), name.to_lowercase());
             assert_eq!(kept_place(&mut rt).as_deref(), Some(name.to_lowercase().as_str()));
         }
     }
 
     #[test]
     fn the_mac_opens_tickets_or_reports_when_that_was_the_last_place() {
-        for (kept_as, name) in [("tickets", "Tickets"), ("reports", "Reports")] {
+        for kept_as in ["tickets", "reports"] {
             let mut prefs = kept(KEPT);
             prefs.set(PLACE, kept_as).unwrap();
             let mut rt = opened(prefs, MAC);
-            if name == "Tickets" {
-                assert_eq!(place(&mut rt), "tickets", "{kept_as}");
-            } else {
-                assert_eq!(place(&mut rt), "stub", "{kept_as}");
-                assert!(crate::ui_tests::texts(&rt).contains(&name.to_owned()), "{kept_as}");
-            }
+            assert_eq!(place(&mut rt), kept_as);
         }
     }
 
