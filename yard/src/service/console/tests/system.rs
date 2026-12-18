@@ -83,7 +83,7 @@ fn parked(world: &World, title: &str, to: &str) -> TicketId {
     world.store.append_event(id, "parked", &payload).unwrap();
     world
         .store
-        .move_park(id, to, "flywheel", "yours", || Ok(()))
+        .move_park(id, to, "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     id
 }
@@ -134,7 +134,7 @@ fn api_system_serves_merging_stuck_and_each_kind_of_waiting() {
     world.store.append_event(both, "parked", &payload).unwrap();
     world
         .store
-        .move_park(both, "flywheel", "surveyor", "yours", || Ok(()))
+        .move_park(both, "flywheel", "surveyor", Some("yours"), || Ok(()))
         .unwrap();
     let both_since = world.store.now().0;
 
@@ -232,7 +232,7 @@ fn stop_at(world: &World, id: TicketId, reason: ParkReason, seen: &str) -> Ticke
     append(world, id, &[Event::Parked(report)]);
     world
         .store
-        .move_park(id, "owner", "flywheel", "yours", || Ok(()))
+        .move_park(id, "owner", "flywheel", Some("yours"), || Ok(()))
         .unwrap();
     id
 }

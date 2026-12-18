@@ -349,3 +349,63 @@ fn a_local_check_that_fails_on_file_size_alone_stands_out_as_a_failure() {
         .collect();
     assert_eq!(failures.len(), 1, "{one}");
 }
+
+/// t-1036: the activity line of `park.moved`, `unparked` and
+/// `findings.settled` shows the reason (console-api.md, "A ruling"). A
+/// record from before keeps it as `why` and reads the same; a ruled unpark
+/// shows its decision's text.
+#[test]
+fn a_moved_unparked_or_settled_line_shows_its_ruling() {
+    use crate::store::{DecisionKind, PARK_MOVED};
+    use crate::types::FindingId;
+    let world = world("phases-rulings", Duration::from_secs(5));
+    let id = ticket(&world, "example/yard", "Ruled", "", None);
+    world.store.claim(id, &holder("box"), LEASE).unwrap();
+    let park = json!({"step": "build", "reason": "job_failed", "seen": "red", "logs": []});
+    world.store.append_event(id, "parked", &park).unwrap();
+    world
+        .store
+        .move_park(id, "surveyor", "flywheel", Some("yours now"), || Ok(()))
+        .unwrap();
+    let old = json!({"from": "surveyor", "to": "flywheel", "by": "surveyor", "why": "back"});
+    world.store.append_event(id, PARK_MOVED, &old).unwrap();
+    world
+        .store
+        .unpark_why(id, "flywheel", false, Some("CI was down"), || Ok(()))
+        .unwrap();
+    world.store.append_event(id, "parked", &park).unwrap();
+    world
+        .store
+        .unpark_with_ruling(
+            id,
+            DecisionKind::Role,
+            "surveyor",
+            "the flake is known",
+            None,
+            None,
+            false,
+            None,
+            || Ok(()),
+        )
+        .unwrap();
+    append(
+        &world,
+        id,
+        &[Event::FindingsSettled {
+            findings: vec![FindingId(1)],
+            by: "surveyor".to_string(),
+            cause: None,
+            ruling: Some("not a defect".to_string()),
+        }],
+    );
+    let texts = texts(&json_of(&world, &format!("/api/tickets/{id}")));
+    for line in [
+        "Park moved from flywheel to surveyor by flywheel: yours now",
+        "Park moved from surveyor to flywheel by surveyor: back",
+        "Unparked by flywheel: CI was down",
+        "Unparked by surveyor: the flake is known (D-1-1)",
+        "Findings settled by surveyor: not a defect",
+    ] {
+        assert!(texts.iter().any(|text| text == line), "{line}: {texts:?}");
+    }
+}
