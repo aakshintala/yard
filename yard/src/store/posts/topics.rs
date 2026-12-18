@@ -308,7 +308,7 @@ impl Store {
                 None => self.check_may_resolve(&root, by)?,
             }
             // An activation resolves only what it has read, as it replies.
-            self.check_seen(by, Some(root.id), seen)?;
+            self.check_seen(by, Some(root.id), seen, None)?;
         }
         let text = text.map(str::trim).filter(|text| !text.is_empty());
         let body = match (yardd, text) {
@@ -582,11 +582,15 @@ impl Store {
     /// `sender`'s own. With no `seen`, an activation's post is checked
     /// against [`Store::activation_seen`], and any other is not checked. A
     /// `seen` on a root post, or naming no post of the topic, is refused.
+    /// In a standing topic, a post that answers `reply_to` is checked only
+    /// against the posts where it lands: that thread, or the top-level
+    /// messages (D-998-1).
     pub(super) fn check_seen(
         &self,
         sender: &str,
         topic: Option<i64>,
         seen: Option<i64>,
+        reply_to: Option<i64>,
     ) -> Result<(), StoreError> {
         let Some(root) = topic else {
             return match seen {
@@ -608,6 +612,9 @@ impl Store {
         // The root counts when the session was not shown it.
         let mut newer = self.topic_replies(root)?;
         newer.insert(0, self.post(root)?);
+        if let Some(to) = reply_to {
+            self.dm_scope(root, to, &mut newer)?;
+        }
         newer.retain(|post| post.id > seen);
         if newer
             .iter()
@@ -762,7 +769,7 @@ fn not_alert(id: i64) -> StoreError {
 
 /// `by` as a thread's event names it: "The owner", or the role's name
 /// with its first letter upper case.
-fn role_name(by: &str) -> String {
+pub(super) fn role_name(by: &str) -> String {
     match by {
         OWNER => "The owner".to_string(),
         role => {

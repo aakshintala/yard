@@ -55,6 +55,7 @@
       "picked_up_by_all": false,
       "question": null,
       "quote": null,
+      "thread": null,
       "reply_to": null,
       "repo": null,
       "sender": "flywheel",
@@ -87,5 +88,6 @@
   "to": "owner",
   "triage_note": false,
   "unread": true,
-  "work": null
+  "work": null,
+  "direct_in": null
 }
