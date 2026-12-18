@@ -255,6 +255,15 @@ impl LiveGit {
         if lines.is_empty() {
             return Ok(true);
         }
+        // A cited line the commit's copy does not have is no code the base
+        // holds.
+        let Some(head) = self.file_at(worktree, &commit.0, path)? else {
+            return Ok(false);
+        };
+        let length = u32::try_from(head.lines().count()).unwrap_or(u32::MAX);
+        if lines.iter().any(|at| *at == 0 || *at > length) {
+            return Ok(false);
+        }
         let changes = self.changes(worktree, &base.0, &commit.0, &git_path(path))?;
         Ok(!changes
             .added

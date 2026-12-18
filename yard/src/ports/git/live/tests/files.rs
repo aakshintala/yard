@@ -96,6 +96,9 @@ fn base_holds_reads_the_merge_base_and_the_branch_s_added_lines() {
     assert!(holds("src/a.rs", &[], &[]));
     assert!(holds("src/a.rs", &[1, 3, 4], &["parse(s)"]));
     assert!(!holds("src/a.rs", &[2], &[]));
+    // Lines past the end of the file are no code the base holds.
+    assert!(!holds("src/a.rs", &[40], &[]));
+    assert!(!holds("src/a.rs", &[3, 4, 5], &[]));
     assert!(!holds("src/a.rs", &[1, 2], &[]));
     assert!(!holds("src/a.rs", &[], &["check(s)"]));
     assert!(!holds("src/b.rs", &[], &[]));
