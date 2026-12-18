@@ -469,3 +469,34 @@ fn a_job_a_cancel_stopped_before_it_started_is_collected_through_a_real_worker()
         assert_eq!(fs::read_to_string(mark).unwrap(), "stopped", "{key}");
     }
 }
+
+/// t-1032: a check that ended with an `exit` whose wait then fails (its base
+/// run cannot start) still finishes: `finished` goes to yardd. Today the wait's
+/// error is only logged, so yardd is never told and the job reads running.
+#[test]
+fn a_check_whose_wait_fails_after_its_exit_still_finishes() {
+    let dir = temp_dir("check-wait-fails");
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let (worker, _listener, mut yardd, _thread) = connected_with(&dir, 7200, |worker| {
+        worker.heartbeat = Duration::from_millis(50);
+    });
+    let key = "t-1-check-1000-1";
+    let mut order = check_order(&lane);
+    let check = order.check.as_mut().unwrap();
+    check.check = "echo 'test widgets::a ... FAILED'; exit 101".to_string();
+    // The lane is no git repo: the base run's checkout cannot be made.
+    check.check_tests = Some("true".to_string());
+    let reply = launched(&mut yardd, 1, key, order);
+    assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
+    let exit = worker.config.state.join(key).join("exit");
+    wait_until("the check's exit", || exit.exists());
+    yardd.until("the check to finish", |line| match line {
+        Message::Ended { key: got, .. } | Message::Finished { key: got, .. } if got == key => {
+            Some(())
+        }
+        _ => None,
+    });
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
