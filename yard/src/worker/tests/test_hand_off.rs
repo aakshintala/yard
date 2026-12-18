@@ -14,7 +14,7 @@ const KEY: &str = "t-1-check-1000-1";
 /// the test job's.
 #[test]
 fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
-    let go = std::env::temp_dir().join(format!("hand-off-go-{}", std::process::id()));
+    let go = crate::testing::temp_path("hand-off-go");
     let _ = fs::remove_file(&go);
     let lane = Lane::open_split(
         "hand-off",
