@@ -3,7 +3,7 @@
 //! where a channel's list does and the report it opens where a thread does; on iPhone the report
 //! is pushed over it.
 
-use rune::{El, ScrollSpec, col, row, text};
+use rune::{El, ScrollSpec, col, text};
 use rune_kit::{Button, ButtonVariant, Kit};
 
 use super::settings::{heading, note};
@@ -127,7 +127,7 @@ fn row_of(l: &Listed, now: i64, k: &Kit) -> El {
 }
 
 pub fn view(r: &Reports, k: &Kit, back: bool, device: &Device) -> El {
-    let mut bar = row().w_full().min_h(48.0).px(16.0).gap(8.0).center_y();
+    let mut bar = super::card::bar(device);
     if back {
         bar = bar.child(
             Button::new("Back")
@@ -137,14 +137,19 @@ pub fn view(r: &Reports, k: &Kit, back: bool, device: &Device) -> El {
                 .key("back"),
         );
     }
-    bar = bar.child(
-        text("Reports")
-            .font(k.ty.body_medium)
-            .color(k.c.text_base)
-            .grow(1.0)
-            .min_w(0.0)
-            .fit(k),
-    );
+    let quiet = match &r.read {
+        Read::Ready(l) => super::card::quiet(
+            format!("{} standing, 1 weekly", l.len()),
+            device,
+            k,
+        ),
+        Read::Loading => super::card::waiting(false, device, k),
+        Read::Failed => super::card::waiting(true, device, k),
+    };
+    bar = bar.child(super::card::words(
+        super::card::title("Reports", device, k).fit(k),
+        quiet,
+    ));
     let now = (device.now)();
     let mut list = col().w_full().pb(16.0).child(heading("Standing", k));
     list = match &r.read {
@@ -162,13 +167,20 @@ pub fn view(r: &Reports, k: &Kit, back: bool, device: &Device) -> El {
             .fit(k),
     );
     list = list.child(heading("Weekly", k)).child(week);
-    col().key("reports").w_full().h_full().child(bar).child(
-        col()
-            .key("reports-list")
-            .w_full()
-            .grow(1.0)
-            .min_h(0.0)
-            .scroll(ScrollSpec::default())
-            .child(list),
-    )
+    col()
+        .key("reports")
+        .w_full()
+        .h_full()
+        .child(bar)
+        .children(super::card::on(device).then(|| super::card::rule(device, k)))
+        .child(super::card::follow(
+            col()
+                .key("reports-list")
+                .w_full()
+                .grow(1.0)
+                .min_h(0.0)
+                .scroll(ScrollSpec::default())
+                .child(list),
+            device,
+        ))
 }

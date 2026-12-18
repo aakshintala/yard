@@ -748,7 +748,8 @@ fn screen(
                 text("Inbox")
                     .font(k.ty.body_medium)
                     .color(k.c.text_base)
-                    .key("inbox-title"),
+                    .key("inbox-title")
+                    .fit(k),
             )
             .child(
                 text(counted(owed, unread, nav, d))
