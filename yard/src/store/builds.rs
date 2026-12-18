@@ -70,6 +70,11 @@ pub struct RepoHostBuilds {
     /// host, as each job's end measured it: median and most, MB. `None`
     /// with no job measured.
     pub worktree_build_mb: Option<Pair<i64>>,
+    /// What the test slots of split checks held (ci-throughput.md section 7,
+    /// measure 7): the peak memory of a test job and the size of its
+    /// checkout, MB, each median and most. `None` with no split check run.
+    pub test_peak_mem_mb: Option<Pair<i64>>,
+    pub test_disk_mb: Option<Pair<i64>>,
 }
 
 impl RepoHostBuilds {
@@ -90,6 +95,8 @@ impl RepoHostBuilds {
             job_slot_ms: 0,
             cache_suspect: 0,
             worktree_build_mb: None,
+            test_peak_mem_mb: None,
+            test_disk_mb: None,
         }
     }
 }
@@ -184,7 +191,9 @@ impl Store {
             "UPDATE builds SET peak_mem_mb = COALESCE(?2, peak_mem_mb),
                     rerun_peak_mem_mb = COALESCE(?3, rerun_peak_mem_mb),
                     base_peak_mem_mb = COALESCE(?4, base_peak_mem_mb),
-                    run_ms = COALESCE(?5, run_ms), base_ms = COALESCE(?6, base_ms)
+                    run_ms = COALESCE(?5, run_ms), base_ms = COALESCE(?6, base_ms),
+                    test_peak_mem_mb = COALESCE(?7, test_peak_mem_mb),
+                    test_disk_mb = COALESCE(?8, test_disk_mb)
              WHERE id = (SELECT MAX(id) FROM builds WHERE key = ?1)",
             params![
                 key,
@@ -192,7 +201,9 @@ impl Store {
                 measure.rerun_peak_mem_mb,
                 measure.base_peak_mem_mb,
                 measure.run_ms,
-                measure.base_ms
+                measure.base_ms,
+                measure.test_peak_mem_mb,
+                measure.test_disk_mb
             ],
         )?;
         Ok(())
@@ -284,7 +295,8 @@ impl Store {
             .collect::<Result<_, _>>()?;
         let mut statement = self.conn.prepare(
             "SELECT repo, host, ticket, kind, waited_ms, taken_ms, freed_ms, run_ms, base_ms,
-                    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms
+                    peak_mem_mb, rerun_peak_mem_mb, base_peak_mem_mb, claimed_ms,
+                    test_peak_mem_mb, test_disk_mb
              FROM builds ORDER BY id",
         )?;
         let rows = statement.query_map([], |row| {
@@ -300,6 +312,8 @@ impl Store {
                 base_ms: row.get(8)?,
                 peaks: [row.get(9)?, row.get(10)?, row.get(11)?],
                 claimed: row.get::<_, Option<i64>>(12)?.is_some(),
+                test_peak: row.get(13)?,
+                test_disk: row.get(14)?,
             })
         })?;
         let mut groups: BTreeMap<(String, String), Vec<Row>> = BTreeMap::new();
@@ -392,6 +406,8 @@ impl Store {
                 peak_mem_mb: median_most(
                     within.iter().flat_map(|row| row.peaks).flatten().collect(),
                 ),
+                test_peak_mem_mb: median_most(checks().filter_map(|row| row.test_peak).collect()),
+                test_disk_mb: median_most(checks().filter_map(|row| row.test_disk).collect()),
                 job_builds: u32::try_from(jobs.len()).unwrap_or(u32::MAX),
                 job_slot_ms: jobs.iter().map(|row| held(row).max(0)).sum(),
                 cache_suspect: 0,
@@ -462,6 +478,9 @@ struct Row {
     peaks: [Option<i64>; 3],
     /// Whether its guard claimed the slot: a `yard slot run` that ran.
     claimed: bool,
+    /// The peak memory and checkout size of the build's test slot.
+    test_peak: Option<i64>,
+    test_disk: Option<i64>,
 }
 
 fn median_p90(mut values: Vec<i64>) -> Option<Pair<i64>> {

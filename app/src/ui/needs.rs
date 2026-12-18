@@ -16,8 +16,7 @@ use rune_kit::{Button, ButtonVariant, Kit, SwipeAction, SwipeEvent, SwipeRow, Sw
 
 use super::home::{self, Home, Read};
 use super::owner_cards::{self, Land};
-use super::{Device, Screen, State};
-use crate::ui::Fit as _;
+use super::{Device, Fit, Screen, State};
 use crate::client::inbox::Unread;
 use crate::client::nav::Nav;
 use crate::client::needs_you::Owed;
@@ -449,11 +448,11 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
     let plain = || row().w_full().px(16.0).py(8.0).gap(10.0).center_y();
     if d.selecting {
         if !t.alert() {
-            let parts = home::owed_parts(t, nav, true, None, k);
+            let parts = home::owed_parts(t, nav, true, true, None, k);
             return Some(plain().key(format!("owed-{id}")).children(parts));
         }
         let on = d.chosen.contains(&id);
-        let parts = home::owed_parts(t, nav, false, None, k);
+        let parts = home::owed_parts(t, nav, false, true, None, k);
         return Some(
             plain()
                 .key(format!("select-{id}"))
@@ -466,7 +465,7 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
         );
     }
     if !t.alert() {
-        return Some(home::owed_row(t, nav, k));
+        return Some(home::owed_entry(t, nav, None, k));
     }
     let line = match () {
         _ if d.writes.sending.contains(&id) => Some(("Dismissing\u{2026}".to_owned(), k.c.text_faint)),
@@ -490,7 +489,7 @@ fn entry(t: &Owed, nav: &Nav, d: &Dismissing, k: &Kit) -> Option<El> {
             format!("swipe-{id}"),
             id,
             &d.swipe,
-            home::owed_row_with(t, nav, line, k),
+            home::owed_entry(t, nav, line, k),
         )
         .trailing(
             SwipeAction::new("dismiss", "Dismiss")
@@ -581,6 +580,14 @@ fn unread_entry(u: &Unread, k: &Kit) -> El {
     )
 }
 
+fn quiet(words: &str, k: &Kit) -> El {
+    text(words.to_owned())
+        .font(k.ty.ui)
+        .color(k.c.text_muted)
+        .px(16.0)
+        .py(8.0)
+}
+
 fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: &Kit) -> El {
     let owed = &drawn(owed, &d.writes.held);
     // A list is at most 1000 points wide, centred (console-api.md, "The Mac's shell, from 900px").
@@ -593,37 +600,19 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
         rows = rows.child(line);
     }
     if owed.is_empty() && nav.pending_answers == 0 {
-        rows = rows.child(
-            text("Nothing needs you")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .px(16.0)
-                .py(8.0),
-        );
+        rows = rows.child(quiet("Nothing needs you", k));
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
     rows = rows.child(heading("Unread", "inbox-unread", k));
     let Some(unread) = unread else {
         // No read of it has landed: not "All read.", which would claim what is not known.
         return finish(rows.child(
-            text("Unread could not be read.")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .key("unread-unknown")
-                .px(16.0)
-                .py(8.0),
+            quiet("Unread could not be read.", k).key("unread-unknown"),
         ));
     };
     let unread = others(owed, unread);
     if unread.is_empty() {
-        rows = rows.child(
-            text("All read.")
-                .font(k.ty.ui)
-                .color(k.c.text_muted)
-                .key("all-read")
-                .px(16.0)
-                .py(8.0),
-        );
+        rows = rows.child(quiet("All read.", k).key("all-read"));
     }
     finish(rows.children(unread.into_iter().map(|u| unread_entry(u, k))))
 }
@@ -719,9 +708,10 @@ fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) 
     // the owner.
     let beyond = (nav.needs_you as usize).saturating_sub(listed);
     let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
+    let need = if needs == 1 { "needs" } else { "need" };
     match unread {
-        Some(u) => format!("{needs} need you, {} unread", others(owed, u).len()),
-        None => format!("{needs} need you"),
+        Some(u) => format!("{needs} {need} you, {} unread", others(owed, u).len()),
+        None => format!("{needs} {need} you"),
     }
 }
 
@@ -749,14 +739,14 @@ fn screen(
                 text("Inbox")
                     .font(k.ty.body_medium)
                     .color(k.c.text_base)
-                    .wrap(),
+                    .key("inbox-title"),
             )
             .child(
                 text(counted(owed, unread, nav, d))
                     .font(k.ty.small)
                     .color(k.c.text_muted)
-                    .key("inbox-count")
-                    .wrap(),
+                    .key("inbox-counts")
+                    .fit(k),
             ),
     );
     if d.selecting {

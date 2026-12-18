@@ -45,6 +45,8 @@ pub struct Home {
     /// The last read got no answer from `yardd`: set by a failed read, cleared by one that lands.
     /// It outlives a read that kept the last lists, and the Loading of a retry.
     down: bool,
+    /// Inbox was asked for before Needs you was read: it opens when that read lands.
+    want_inbox: bool,
     /// The Mac has opened the kept place, or General, beside the left column (once per launch).
     opened: bool,
     /// A frame has passed with the lists landed: the place opens on the frame after the one
@@ -84,6 +86,7 @@ impl Home {
             armed: true,
             height: 0.0,
             down: false,
+            want_inbox: false,
             opened: false,
             waited: false,
             dismiss: Default::default(),
@@ -289,8 +292,12 @@ fn reread(st: &mut State) {
                     let unread = lists.unread.clone();
                     home.read = Read::Ready(lists);
                     needs::land(st, &owed, unread.as_deref(), &nav);
+                    if find(st).is_some_and(|h| std::mem::take(&mut h.want_inbox)) {
+                        open_needs(st);
+                    }
                 } else {
                     home.read = Read::Ready(lists);
+                    home.want_inbox = false;
                 }
                 channel::nav_landed(st);
                 super::mac::badge(st, count);
@@ -298,6 +305,11 @@ fn reread(st: &mut State) {
             // A read that fails after one that landed keeps what is drawn.
             Err(_) if matches!(home.read, Read::Ready(_)) => {}
             Err(_) => home.read = Read::Failed,
+        }
+        if let Some(home) = find(st)
+            && home.down
+        {
+            home.want_inbox = false;
         }
     });
 }
@@ -496,11 +508,19 @@ fn heading(words: &str, k: &Kit) -> El {
 /// One owed thread: the asker's mark, the title, "<Role> in <channel>" and the time. Opens the
 /// thread.
 pub fn owed_row(t: &Owed, nav: &Nav, k: &Kit) -> El {
-    owed_row_with(t, nav, None, k)
+    owed(t, nav, None, false, k)
 }
 
-/// An owed row with `line` under its title.
-pub(super) fn owed_row_with(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
+/// [`owed_row`] as Inbox draws it: the title in full, wrapped and never cut.
+/// `line` goes under the title.
+pub(super) fn owed_entry(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> El {
+    owed(t, nav, line, true, k)
+}
+
+fn owed(t: &Owed, nav: &Nav, line: Option<El>, full: bool, k: &Kit) -> El {
+    if t.park() {
+        return park_row(t, k);
+    }
     let id = t.id;
     let title = t.title.clone();
     let open = move |st: &mut State| {
@@ -521,13 +541,22 @@ pub(super) fn owed_row_with(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> E
             super::thread::menu::open_at(st, id, right.clone(), [p.x, p.y])
         })
         .center_y()
-        .children(owed_parts(t, nav, false, line, k))
+        .children(owed_parts(t, nav, false, full, line, k))
 }
 
 /// An owed row's parts: the mark, the title over "<Role> in <channel>" and `line` under them,
 /// and the time. A `dim` row draws its title in the secondary colour.
-pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &Kit) -> [El; 3] {
+pub(super) fn owed_parts(
+    t: &Owed,
+    nav: &Nav,
+    dim: bool,
+    full: bool,
+    line: Option<El>,
+    k: &Kit,
+) -> [El; 3] {
     let title = if dim { k.c.text_muted } else { k.c.text_base };
+    let title_text = text(t.title.clone()).font(k.ty.ui).color(title);
+    let title_text = if full { title_text.wrap() } else { title_text.fit(k) };
     [
         mark::view(
             nav.mark(&t.asked_by),
@@ -541,7 +570,7 @@ pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &K
             .grow(1.0)
             .min_w(0.0)
             .gap(2.0)
-            .child(text(t.title.clone()).font(k.ty.ui).color(title).fit(k))
+            .child(title_text)
             .child(
                 text(format!(
                     "{} in {}",
@@ -559,16 +588,61 @@ pub(super) fn owed_parts(t: &Owed, nav: &Nav, dim: bool, line: Option<El>, k: &K
     ]
 }
 
+/// A park the owner takes: no asker, no thread. The title, why it stopped and
+/// when; it opens the ticket's page.
+fn park_row(t: &Owed, k: &Kit) -> El {
+    let ticket = t.ticket.clone().unwrap_or_default();
+    let key = format!("owed-park-{ticket}");
+    let open_ticket = ticket.clone();
+    let open = move |st: &mut State| super::ticket::open(st, open_ticket.clone());
+    let reason = t.reason.clone().unwrap_or_default();
+    press_row(key, t.title.clone(), open)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .min_w(0.0)
+                .gap(2.0)
+                .child(
+                    text(t.title.clone())
+                        .font(k.ty.ui)
+                        .color(k.c.text_base)
+                        .fit(k),
+                )
+                .child(
+                    text(format!("{ticket} parked: {reason}"))
+                        .font(k.ty.small)
+                        .color(k.c.text_muted)
+                        .fit(k),
+                ),
+        )
+        .child(
+            text(super::when(t.since.unwrap_or(0)))
+                .font(k.ty.small)
+                .color(k.c.text_faint),
+        )
+}
+
+/// Drops an Inbox tap still waiting on Home's read: the owner chose another tab, and the read
+/// landing must not move them off it.
+pub(super) fn cancel_inbox(st: &mut State) {
+    if let Some(home) = find(st) {
+        home.want_inbox = false;
+    }
+}
+
+/// Opens Inbox from Home's read. While Home is still reading, or has no read of Needs you, it
+/// reads again and opens Inbox when the read lands; a read that fails opens nothing.
 pub(crate) fn open_needs(st: &mut State) {
-    let Some(Home {
-        read: Read::Ready(lists),
-        ..
-    }) = find(st)
-    else {
+    let Some(home) = find(st) else {
         return;
     };
-    // With no read of it, there is no list to open: read it again.
+    let Read::Ready(lists) = &home.read else {
+        home.want_inbox = true;
+        return refresh(st);
+    };
     let Some(n) = &lists.needs else {
+        home.want_inbox = true;
         return refresh(st);
     };
     let (owed, nav) = (n.topics.clone(), lists.nav.clone());

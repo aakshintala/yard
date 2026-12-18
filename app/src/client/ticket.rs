@@ -523,7 +523,8 @@ mod tests {
         }
         let t = get(&fake, ORIGIN, "t-49").unwrap().unwrap();
         assert_eq!(t.question, Some(2));
-        assert_eq!(t.threads[0].topic, 1);
+        // A park opens no thread (console-api.md, What `yardd` posts).
+        assert!(t.threads.is_empty());
         assert_eq!(sessions(&fake, ORIGIN, "t-49").unwrap().len(), 2);
     }
 

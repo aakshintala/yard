@@ -199,6 +199,13 @@ impl Yard {
         (config, url)
     }
 
+    /// Apply `edit` to the config text and write it again: for what needs
+    /// the root's paths, which exist only once [`Yard::new`] made it.
+    pub fn edit_config(&mut self, edit: impl FnOnce(String) -> String) {
+        self.text = edit(std::mem::take(&mut self.text));
+        (self.config, self.url) = Self::write_config(&self.root, &self.text, &self.listen);
+    }
+
     /// yardd's log: its stderr, across every start.
     pub fn log_path(&self) -> PathBuf {
         self.root.join("yardd.log")

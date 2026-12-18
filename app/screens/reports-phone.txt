@@ -15,10 +15,11 @@ reports-example-fiber "" 0 130 390 50 bg=#e0e0e0 ink=#202020 label="Fiber's heal
 - "Weekly" 0 180 390 32 bg=#e0e0e0 ink=#808080
 reports-week "" 0 212 390 36 bg=#e0e0e0 ink=#202020 label="The week"
 - "The week" 16 220 358 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060

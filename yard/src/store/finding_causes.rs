@@ -145,6 +145,8 @@ impl Store {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }
             .to_row()?;
             self.append_event(ticket, &name, &payload)?;

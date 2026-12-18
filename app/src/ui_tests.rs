@@ -323,6 +323,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-foot",
         "settings-version",
         "settings-yardd",
+        "settings-origin",
         "settings-address",
         "text-size",
         "text-size-sample",
@@ -424,7 +425,8 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "owner-line-60",
         "needs-select",
         "needs-done",
-        "inbox-count",
+        "inbox-title",
+        "inbox-counts",
         "inbox-unread",
         "all-read",
         "unread-50",
@@ -1976,6 +1978,31 @@ fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
     }
 }
 
+/// A park the owner takes sits first in Needs you, with no thread.
+fn with_an_owner_park(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/needs-you") {
+        body["topics"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({"kind": "park", "ticket": "t-49", "title": "A parked ticket",
+                "reason": "ci_failed", "since": 1_796_300_000_000_i64}),
+        );
+    }
+}
+
+#[test]
+fn a_park_the_owner_takes_is_a_row_and_does_not_hide_the_other_owed_threads() {
+    let mut rt = home_over(&Console::new(with_an_owner_park), PHONE);
+    inbox(&mut rt);
+    let shown = texts(&rt);
+    assert!(has(&rt, "owed-park-t-49"), "{shown:?}");
+    assert!(
+        shown.contains(&"t-49 parked: ci_failed".to_owned()),
+        "{shown:?}"
+    );
+    // The threads read beside it still list.
+    assert!(has(&rt, "owed-2"), "{shown:?}");
+}
+
 #[test]
 fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     let mut rt = home_over(&Console::new(placed_and_hidden), PHONE);
@@ -2043,6 +2070,17 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn t788_inbox_tab_is_not_the_stub() {
+    let mut rt = home_ready(PHONE);
+    rt.click("bar-inbox");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        shown_stub(&mut rt).is_none(),
+        "the Inbox tab opens the 'Not built yet' stub"
+    );
 }
 
 /// A drawing's colours count runs of one colour (t-949); they name the same two colours a count

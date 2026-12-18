@@ -43,8 +43,8 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Inbox" 316 36 803 21 bg=#e0e0e0 ink=#202020
-inbox-count "4 need you, 3 unread" 316 57 803 12 bg=#e0e0e0 ink=#606060
+inbox-title "Inbox" 316 36 803 21 bg=#e0e0e0 ink=#202020
+inbox-counts "4 need you, 3 unread" 316 57 803 12 bg=#e0e0e0 ink=#606060
 needs-done "" 1127 40 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 1139 42 33 20 bg=#e0e0e0 ink=#202020
 - "Needs you" 300 76 900 28 bg=#e0e0e0 ink=#808080

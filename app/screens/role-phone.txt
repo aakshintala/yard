@@ -15,10 +15,11 @@ phone-shell "" 12 715 366 51 bg=#e0e0e0 ink=#202020
 attach-plus "" 16 719 44 44 bg=#e0e0e0 ink=#202020 label="Attach"
 - "+" 31 730 15 22 bg=#e0e0e0 ink=#202020
 compose-text "" 64 724 310 34 bg=#e0e0e0 ink=#808080
-home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 136 813 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 195 786 90 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#e0e0e0 ink=#606060

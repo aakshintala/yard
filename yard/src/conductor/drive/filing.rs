@@ -364,44 +364,92 @@ pub(super) fn sighting_ticket(
     filed(from, filed_title(title, text, max), body)
 }
 
-/// The files `text` may cite and the code it quotes, for the on-main check
-/// (D-506-1). The file is the first `<path>:<line>` (as titles read it,
-/// [`path_line`]): the text's opening one, else the first word that is one,
-/// stripped of quotes and brackets. With none, every word that reads as a
-/// file name (a `/` in it, or a `.` and an extension) is a candidate, for
+/// What a citation names in its file beside the file itself (D-506-1,
+/// t-1024): the lines of its `<path>:<line>` (a range `12-40` is both ends
+/// and every line between), or a span of code it quotes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Cited {
+    Lines(u32, u32),
+    Code(String),
+}
+
+/// The files `text` may cite and what it cites in them, for the on-main and
+/// merge-base checks (D-506-1, t-1024). The file is the first
+/// `<path>:<line>` (as titles read it, [`path_line`]): the text's opening
+/// one, else the first word that is one, stripped of quotes and brackets;
+/// its line (or range) is cited. With none, every word that reads as a file
+/// name (a `/` in it, or a `.` and an extension) is a candidate, for
 /// `` `test_threads` in worker.toml is refused ``. The code is every span
 /// quoted in backticks, single quotes or double quotes that does not name a
 /// candidate file: each must be on main, so one that is gone from main is
 /// caught wherever it stands in the text. No candidate means the citation
 /// cannot be checked.
-pub(super) fn citation(text: &str) -> (Vec<String>, Vec<String>) {
+pub(super) fn citation(text: &str) -> (Vec<String>, Vec<Cited>) {
     let strip = |word: &str| {
         word.trim_matches(|c: char| "`'\"()[]{},;".contains(c))
             .trim_end_matches(['.', ':'])
             .to_string()
     };
     let cited = |word: &str| path_line(&strip(word)).map(|(path, _)| path.to_string());
-    let first = path_line(text.trim())
-        .map(|(path, _)| path.trim_matches('`').to_string())
-        .or_else(|| text.split_whitespace().find_map(cited));
-    let mut paths: Vec<String> = first.into_iter().collect();
-    if paths.is_empty() {
+    let first = cited_lines(text.trim().trim_start_matches('`')).or_else(|| {
+        text.split_whitespace()
+            .find_map(|word| cited_lines(&strip(word)))
+    });
+    let mut paths: Vec<String> = Vec::new();
+    let mut quotes: Vec<Cited> = Vec::new();
+    if let Some((path, from, to)) = first {
+        paths.push(path);
+        quotes.push(Cited::Lines(from, to));
+    } else {
         for word in text.split_whitespace().map(strip) {
             if looks_like_file(&word) && !paths.contains(&word) {
                 paths.push(word);
             }
         }
     }
-    let mut quotes: Vec<String> = Vec::new();
     for span in quoted_spans(text) {
         let span = span.trim();
         let names_file = paths.iter().any(|path| path == span)
             || cited(span).is_some_and(|path| paths.contains(&path));
-        if !span.is_empty() && !names_file && !quotes.iter().any(|known| known == span) {
-            quotes.push(span.to_string());
+        let code = Cited::Code(span.to_string());
+        if !span.is_empty() && !names_file && !quotes.contains(&code) {
+            quotes.push(code);
         }
     }
     (paths, quotes)
+}
+
+/// The widest cited range checked line by line against the merge-base; a
+/// wider one is a whole region and is kept on the ticket, not filed.
+pub(super) const CITED_LINES_MAX: u32 = 5000;
+
+/// The spans of code among `cited`.
+pub(super) fn code_of(cited: &[Cited]) -> Vec<String> {
+    cited
+        .iter()
+        .filter_map(|item| match item {
+            Cited::Code(code) => Some(code.clone()),
+            Cited::Lines(..) => None,
+        })
+        .collect()
+}
+
+/// The file and lines of a `<path>:<line>` at the start of `text`, as
+/// [`path_line`] reads it: `<line>` alone, or a range `<from>-<to>`; a
+/// column after the line is not a line.
+pub(super) fn cited_lines(text: &str) -> Option<(String, u32, u32)> {
+    let (path, _) = path_line(text)?;
+    let after = &text[path.len() + 1..];
+    let number = |text: &str| -> Option<(u32, usize)> {
+        let digits = text.len() - text.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        Some((text[..digits].parse().ok()?, digits))
+    };
+    let (from, used) = number(after)?;
+    let to = after[used..]
+        .strip_prefix('-')
+        .and_then(number)
+        .map_or(from, |(to, _)| to.max(from));
+    Some((path.trim_matches('`').to_string(), from, to))
 }
 
 /// The spans of `text` between a pair of backticks, single quotes or double

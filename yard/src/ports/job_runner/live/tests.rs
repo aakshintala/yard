@@ -49,6 +49,7 @@ mod slots;
 mod split;
 mod stale_lock;
 mod supervisor;
+mod test_phase;
 mod test_report;
 mod test_threads;
 mod threads;

@@ -38,7 +38,7 @@ impl Store {
         let report =
             open_park_report(&rows).ok_or_else(|| refused(format!("{ticket} is not parked")))?;
         let (step, model) = choose(&report).map_err(refused)?;
-        let row = self.unpark_moving(ticket, by, false, Some((step, &model)), || Ok(()))?;
+        let row = self.unpark_moving(ticket, by, (false, None), Some((step, &model)), || Ok(()))?;
         if let Some(tx) = tx {
             tx.commit()?;
         }

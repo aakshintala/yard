@@ -259,6 +259,8 @@ impl Conductor<'_> {
             command: Some(crate::ports::job_runner::CheckCommand::new(command)),
             lane: Default::default(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let (job, state, result, _) =
             self.run_job(Step::Merge, run, &spec, Some(&commit), false)?;
@@ -402,7 +404,7 @@ impl Conductor<'_> {
         match report {
             Some(post) => self
                 .store
-                .append_held_all_posting(self.held(ticket), &rows, &post)?,
+                .append_held_all_noticing(self.held(ticket), &rows, &post)?,
             None => self.store.append_held_all(self.held(ticket), &rows)?,
         }
         Ok(())

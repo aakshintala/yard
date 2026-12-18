@@ -73,6 +73,12 @@ fn entry(measured: &RepoHostBuilds, dirs: &BTreeMap<String, Vec<SlotDirSize>>) -
         "worktree_build_gb": measured.worktree_build_mb.map(|pair| {
             json!({"median": gb(pair.mid), "max": gb(pair.high)})
         }),
+        "test_peak_mem_gb": measured.test_peak_mem_mb.map(|pair| {
+            json!({"median": gb(pair.mid), "max": gb(pair.high)})
+        }),
+        "test_disk_gb": measured.test_disk_mb.map(|pair| {
+            json!({"median": gb(pair.mid), "max": gb(pair.high)})
+        }),
     })
 }
 
@@ -103,6 +109,8 @@ mod tests {
             job_slot_ms: 0,
             cache_suspect: 0,
             worktree_build_mb: None,
+            test_peak_mem_mb: None,
+            test_disk_mb: None,
         }
     }
 
