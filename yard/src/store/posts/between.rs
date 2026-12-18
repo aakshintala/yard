@@ -32,6 +32,18 @@ impl Store {
         roles: &[&str],
         before: Option<i64>,
     ) -> Result<BetweenPage, StoreError> {
+        self.between_roles_where(roles, before, |_| Ok(true))
+    }
+
+    /// [`Store::between_roles`] limited to the threads whose root `keep`
+    /// accepts. The limit comes before the page is cut, so a page holds up
+    /// to [`BETWEEN_PAGE`] of the threads kept.
+    pub fn between_roles_where(
+        &self,
+        roles: &[&str],
+        before: Option<i64>,
+        mut keep: impl FnMut(i64) -> Result<bool, StoreError>,
+    ) -> Result<BetweenPage, StoreError> {
         let roles = serde_json::to_string(roles)?;
         let mut statement = self.conn.prepare(
             "SELECT COALESCE(p.topic, p.id) AS root, MAX(p.id) AS latest
@@ -43,14 +55,21 @@ impl Store {
               GROUP BY root
              HAVING MAX(p.sender IN (SELECT value FROM json_each(?2))) = 1
                 AND (?3 IS NULL OR MAX(p.id) < ?3)
-              ORDER BY latest DESC
-              LIMIT ?4",
+              ORDER BY latest DESC",
         )?;
-        let rows = statement.query_map(
-            params![OWNER, roles, before, BETWEEN_PAGE as i64 + 1],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let mut threads: Vec<(i64, i64)> = rows.collect::<Result<_, _>>()?;
+        let rows = statement.query_map(params![OWNER, roles, before], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut threads: Vec<(i64, i64)> = Vec::new();
+        for row in rows {
+            let (root, latest) = row?;
+            if keep(root)? {
+                threads.push((root, latest));
+                if threads.len() > BETWEEN_PAGE {
+                    break;
+                }
+            }
+        }
         let more = threads.len() > BETWEEN_PAGE;
         threads.truncate(BETWEEN_PAGE);
         let next_before = match more {

@@ -268,3 +268,15 @@ fn the_command_prints_a_line_per_thread_and_next_before() {
         .is_err()
     );
 }
+
+#[test]
+fn the_other_filters_combine_with_between_before_the_page_is_cut() {
+    let world = world("between-filters", Duration::from_secs(5));
+    let first = between(&world, "surveyor", "flywheel");
+    let second = between(&world, "switchyard", "surveyor");
+    assert_eq!(ids(&page(&world, "&role=flywheel")), vec![first]);
+    assert_eq!(ids(&page(&world, "&role=nobody")), Vec::<i64>::new());
+    assert_eq!(ids(&page(&world, "&work=no-such-work")), Vec::<i64>::new());
+    assert_eq!(ids(&page(&world, "&ticket=t-9999")), Vec::<i64>::new());
+    assert_eq!(ids(&page(&world, "&general=true")), vec![second, first]);
+}

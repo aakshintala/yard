@@ -822,7 +822,7 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
 /// `GET /api/topics`.
 pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
     if query.between {
-        return between::list(store, roles, query.before);
+        return between::list(store, roles, query);
     }
     let keep = |thread: &Thread| {
         let topic = &thread.topic;
