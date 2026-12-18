@@ -443,6 +443,8 @@ impl State {
 
 /// Opens `screen` over the one drawn; [`back`] returns to it.
 pub fn push(st: &mut State, screen: Screen) {
+    // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
+    home::cancel_inbox(st);
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
@@ -509,6 +511,8 @@ fn rail(screen: &Screen) -> bool {
 /// left; choosing the place already there, or Search or Settings over it, keeps the thread in
 /// the rail, and a place gone back to opens its kept thread again (`places`, app.md On the Mac).
 pub fn open_place(st: &mut State, screen: Screen) {
+    // Any place opened from Home drops an Inbox tap still waiting on Home's read.
+    home::cancel_inbox(st);
     home::keep_place(st, &screen);
     let view = channel::view_of(st);
     let to = places::Spot::of(&screen);
@@ -541,6 +545,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
 
 /// Opens a thread or a report: in place of one already open, else over what is drawn.
 pub fn open_thread(st: &mut State, screen: Screen) {
+    home::cancel_inbox(st);
     if rail(st.top()) {
         let id = st.next;
         st.next += 1;
