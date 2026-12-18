@@ -71,6 +71,7 @@
 # t-533: the DevTools launches sit inside the try that removes their profile, two lines each
 # t-685: the launch count check, the one-task double-write check and the probe on the shared Chrome
 # t-993: grew 2120 -> 2123 lines
+2120 yard/console/browser.test.js
 2123 yard/console/browser.test.js
 # reseeded to main's size at b18ec895: grew in merges after the seed, before the ratchet ran
 3629 yard/console/app.js
@@ -1638,7 +1639,8 @@
 # t-858: declares the verdicts module and re-exports its records
 1723 yard/src/store/mod.rs
 # t-728: the measure_build field in a test config put job_end.rs one line over
-2878 yard/tests/job_end.rs
+# t-917: grew 2878 -> 2879 lines
+2879 yard/tests/job_end.rs
 # t-823: a diagnosis's `host` and its record's `host_refused` in these tests' literals, and the conductor Config's host_marks and, after main's flake fields, two lines more
 2878 yard/tests/job_end.rs
 # t-823: the Diagnosed literals carry host_refused
@@ -2188,6 +2190,26 @@
 679 yard/src/conductor/position.rs
 # t-823: the HostFacts struct, its Conductor field and reader
 1195 yard/src/conductor/drive.rs
+# t-917: merge of main; the Gated literal of the console write tests names the host_check field
+2452 yard/src/service/console/tests/writes.rs
+# t-917: merge of main; the end-to-end world's Conductor literal names the others field and the host_checks module is declared here
+1226 yard/tests/end_to_end.rs
+# t-917: merge of main; each Conductor literal names the others field
+1595 yard/tests/end_to_end/adoption_and_notes.rs
+# t-917: the host check's scratch checkout is a Git port call, so the fake records it
+2024 yard/src/ports/git/fake.rs
+# t-917: the scratch checkout's path and branch beside the ticket's
+1597 yard/src/ports/git/live/plumbing.rs
+# t-917: the live scratch checkout, and its removal with the ticket's worktree
+1650 yard/src/ports/git/live/port.rs
+# t-917: the ScratchCheckout call of the worker wire
+1650 yard/src/worker/protocol.rs
+# t-917: the worker's handler of the ScratchCheckout call
+1948 yard/src/worker/runner.rs
+# t-917: a validated scratch check launches past a removal tombstone
+1956 yard/src/worker/runner.rs
+# t-917: the fake git can run a hook at a scratch checkout
+2035 yard/src/ports/git/fake.rs
 # t-1000: the reply box tests for ending a list or quote with the new-line key and Backspace (the rules are in lines.rs); the iPhone keys (phone_key) join it
 1561 app/src/ui/mac_box.rs
 # t-1003: a failed copy of a job's files asks the worker for its list again

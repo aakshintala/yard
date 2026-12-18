@@ -257,6 +257,19 @@ impl LiveGit {
         }
     }
 
+    /// Where the ticket's scratch checkout of a commit is made
+    /// ([`Git::scratch_checkout`]): beside its worktree, detached, on no
+    /// branch of its own.
+    pub(super) fn scratch_located(&self, relative: &Path, ticket: TicketId) -> Worktree {
+        Worktree {
+            path: self
+                .worktrees
+                .join(relative)
+                .join(format!("{ticket}-check")),
+            branch: format!("yard/{ticket}-check"),
+        }
+    }
+
     /// The files among `paths` (literal, not patterns) that have a line
     /// matching the extended regex `pattern` in `tree`.
     pub(super) fn grep_files(

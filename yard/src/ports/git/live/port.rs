@@ -88,6 +88,48 @@ impl Git for LiveGit {
         self.worktree(repo, ticket).map(Some)
     }
 
+    fn scratch_checkout(
+        &self,
+        repo: &str,
+        ticket: TicketId,
+        commit: &CommitSha,
+    ) -> Result<Option<Worktree>, PortError> {
+        let relative = repo_path(repo)?;
+        let clone = self.clones.join(&relative);
+        let located = self.scratch_located(&relative, ticket);
+        let path = &located.path;
+        let _clone = self.lock_clone(&relative)?;
+        // An entry a crash left blocks `add`.
+        self.git(&clone, &["worktree", "prune"])?;
+        self.git(&clone, &["fetch", "--quiet", REMOTE])?;
+        let spec = format!("{}^{{commit}}", commit.0);
+        if !self.run(&clone, &["cat-file", "-e", &spec])?.success {
+            return Ok(None);
+        }
+        if path.exists() && self.registered(&clone, path)? {
+            // Ours alone: put at the commit, whatever an earlier check left.
+            self.git(
+                path,
+                &["checkout", "--quiet", "--force", "--detach", &commit.0],
+            )?;
+            self.git(path, &["clean", "--quiet", "-f", "-f", "-d"])?;
+        } else {
+            let add: [&OsStr; 6] = [
+                "worktree".as_ref(),
+                "add".as_ref(),
+                "--quiet".as_ref(),
+                "--detach".as_ref(),
+                path.as_os_str(),
+                commit.0.as_ref(),
+            ];
+            let added = self.run(&clone, &add)?;
+            if !added.success {
+                return Err(added.failure(&add));
+            }
+        }
+        Ok(Some(located))
+    }
+
     fn locate(
         &self,
         repo: &str,
@@ -1380,6 +1422,27 @@ impl Git for LiveGit {
         }
         self.git(&clone, &["worktree", "prune"])?;
         forget_sessions(path, &|name| std::env::var(name).ok())?;
+        // The ticket's scratch checkout goes with its worktree.
+        let scratch = self.scratch_located(&relative, ticket).path;
+        if scratch.exists() {
+            let args = [
+                "worktree".as_ref(),
+                "remove".as_ref(),
+                "--force".as_ref(),
+                "--force".as_ref(),
+                scratch.as_os_str(),
+            ];
+            let removed = self.run(&clone, &args)?;
+            if !removed.success && scratch.exists() {
+                if self.registered(&clone, &scratch)? || !self.inside_root(&scratch)? {
+                    return Err(removed.failure(&args));
+                }
+                fs::remove_dir_all(&scratch).map_err(|error| {
+                    failed(format!("cannot remove {}: {error}", scratch.display()))
+                })?;
+            }
+            self.git(&clone, &["worktree", "prune"])?;
+        }
         Ok(worktree)
     }
 
