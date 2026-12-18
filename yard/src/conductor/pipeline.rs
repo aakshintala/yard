@@ -810,7 +810,11 @@ impl Pipeline {
             return false;
         }
         match node.kind {
-            NodeType::Job(Brief::Build) => !facts.placed_built,
+            // A check failed on the head goes to its repair, which a placement
+            // at the build sends to the build job with the failure (t-912).
+            NodeType::Job(Brief::Build) => {
+                !facts.placed_built && !facts.placed_repaired && facts.check_failed.is_none()
+            }
             NodeType::Job(Brief::Fix) => !facts.placed_fixed,
             NodeType::Job(Brief::Repair) => !facts.placed_repaired,
             _ => false,
