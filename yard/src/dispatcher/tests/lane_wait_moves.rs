@@ -17,10 +17,10 @@ struct Moves {
     service: String,
     ran_on: Mutex<Vec<(TicketId, String)>>,
     removed: Mutex<Vec<(String, TicketId)>>,
-    /// Tickets whose pass ends waiting for a job slot, on `job_cap_host`
-    /// only: another host has a free slot.
+    /// Tickets whose pass takes a job slot on its host, or waits for one.
     job_cap: Mutex<Vec<TicketId>>,
-    job_cap_host: Mutex<Option<String>>,
+    /// The jobs that got a slot, with the host.
+    started: Mutex<Vec<(TicketId, String)>>,
 }
 
 impl Lanes for Moves {
@@ -34,20 +34,42 @@ impl Lanes for Moves {
                 .claim(id, &holder(&host), Duration::from_secs(3600))
                 .unwrap();
         }
-        let full = self.job_cap_host.lock().unwrap().as_deref() == Some(host.as_str());
-        if full && self.job_cap.lock().unwrap().contains(&id) {
-            let held = crate::ports::HeldBy::JobCap {
-                ahead: None,
-                placed: true,
-                host,
+        // A job of a ticket that waits for a slot asks the host's real job
+        // slots, as the gate does; the slot it takes stays taken.
+        if self.job_cap.lock().unwrap().contains(&id) {
+            let ask = crate::service::gate::JobAsk {
+                ticket: Some(id),
+                repo: store.ticket(id).unwrap().repo,
+                fix: false,
             };
-            return Ok(Report {
-                outcome: Outcome::Wait {
-                    step: Step::Build,
-                    on: Wait::Held(Duration::from_secs(1), held),
-                },
-                alerts: Vec::new(),
-            });
+            let rank = crate::service::gate::Rank {
+                level: store.ticket(id).unwrap().priority,
+                not_fix: true,
+                fixes_main_at: None,
+                urgent_at: None,
+                unclaimed: false,
+                claimed_at: store.claimed_at(id).unwrap(),
+                ticket: id,
+            };
+            let key = format!("job-{id}");
+            if let Err(full) = shared
+                .slots(&host)
+                .take_job(&key, &ask, rank, &HashMap::new())
+            {
+                let held = crate::ports::HeldBy::JobCap {
+                    ahead: full.ahead,
+                    placed: true,
+                    host,
+                };
+                return Ok(Report {
+                    outcome: Outcome::Wait {
+                        step: Step::Build,
+                        on: Wait::Held(Duration::from_secs(1), held),
+                    },
+                    alerts: Vec::new(),
+                });
+            }
+            self.started.lock().unwrap().push((id, host));
         }
         Ok(Report {
             outcome: Outcome::Done,
@@ -108,7 +130,7 @@ fn rig(name: &str, edit: impl FnOnce(&mut Config)) -> Rig {
         ran_on: Mutex::new(Vec::new()),
         removed: Mutex::new(Vec::new()),
         job_cap: Mutex::new(Vec::new()),
-        job_cap_host: Mutex::new(None),
+        started: Mutex::new(Vec::new()),
     });
     let shared = Arc::new(Shared::new(4));
     let dispatcher = Dispatcher::new(config, clock.clone(), lanes.clone(), shared.clone()).unwrap();
@@ -861,9 +883,9 @@ impl Rig {
     /// A ticket placed on the first host whose pass ends waiting for a job
     /// slot there, its `job_cap` row open from the first tick.
     fn job_cap_waiting(&mut self) -> TicketId {
+        self.fill_job_slots(&self.from.clone());
         let id = ticket(&self.store, "waits", &[]).id;
         self.lanes.job_cap.lock().unwrap().push(id);
-        *self.lanes.job_cap_host.lock().unwrap() = Some(self.from.clone());
         self.unparked_on(id, &self.from.clone());
         self.tick();
         let open = self.store.open_wait(id).unwrap().expect("a wait row");
@@ -941,12 +963,14 @@ impl Rig {
 fn a_ticket_waiting_on_a_full_job_cap_moves_to_a_free_host() {
     let mut rig = rig("move-job-cap", |_| {});
     let from = rig.from.clone();
-    rig.fill_job_slots(&from);
     let id = rig.job_cap_waiting();
     rig.advance(WAIT);
     rig.tick();
     assert_eq!(rig.moves(id).len(), 1, "moved to the idle host");
-    assert_eq!(rig.ran_on(id).last(), Some(&rig.to), "its job starts there");
+    let started = rig.lanes.started.lock().unwrap().clone();
+    assert_eq!(started, [(id, rig.to.clone())], "its job took a slot there");
+    assert_eq!(rig.shared.slots(&rig.to).jobs_in_use(), 1);
+    assert_eq!(rig.shared.slots(&from).jobs_in_use(), 1, "only the filler");
 }
 
 /// t-1009: two due tickets and one free job slot on the target: the first
