@@ -87,6 +87,12 @@ impl LiveJobRunner {
                     check.check_timeout_ms = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
                 }
             }
+            // The gate runs a split check's tests as a second job, in a test
+            // slot: this one builds alone (ci-throughput.md section 5).
+            if spec.build_only && check.split.is_some() {
+                check.phase = Some(super::super::CheckPhase::Build);
+            }
+            check.failed_first = spec.failed_first.clone();
             order.check = Some(check);
             order.slot = spec.slot;
             order.head = spec.head.clone();
@@ -367,6 +373,17 @@ impl LiveJobRunner {
         // A start of it on another thread may be readying the slot's
         // checkout: the slot is not freed until that has ended.
         self.await_base_start(&rerun);
+        // A split check's test job goes too, claimed the same way, and the
+        // archive its build left with it.
+        if self.builds_alone(key) {
+            let test = super::super::split::test_key(key);
+            if !self.dir(&test).exists() {
+                self.write_base_inputs(&test)?;
+            }
+            self.stop_job_and_base(&test)?;
+            self.forget_token(&test);
+            self.drop_archive(key);
+        }
         Ok(())
     }
 
@@ -470,6 +487,10 @@ impl LiveJobRunner {
         key: &str,
         timeout: Duration,
     ) -> Result<Option<JobState>, PortError> {
+        // Once a split check's test job started, the check's end is its.
+        if let Some(test) = self.started_test(key) {
+            return self.wait_check(&test, timeout);
+        }
         let begun = Instant::now();
         let Some(ended) = self.supervised(key, timeout)? else {
             return Ok(None);
@@ -478,7 +499,9 @@ impl LiveJobRunner {
             return Ok(Some(JobState::Succeeded));
         }
         let end = CheckEnd::of(&ended);
-        let failed = if end == CheckEnd::Failed {
+        // A split check's build that fails is the check's failure: it is
+        // not rerun, and takes no test slot (ci-throughput.md section 5).
+        let failed = if end == CheckEnd::Failed && !self.builds_alone(key) {
             let rerun = rerun_key(key);
             if !self.dir(&rerun).join("lock").exists() {
                 self.start_rerun(key, &rerun)?;

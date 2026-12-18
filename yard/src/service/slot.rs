@@ -1986,6 +1986,71 @@ mod tests {
         assert_eq!(slots.take("next", Duration::ZERO, &need), Ok(2));
     }
 
+    /// A restart finds a split check in its test half: it holds its test
+    /// slot again, with what it was promised, and no build slot, so no other
+    /// check takes its checkout. One whose build passed and waits for tests
+    /// holds neither, and asks for a test slot with its repo's needs.
+    #[test]
+    fn a_restart_keeps_a_surviving_test_half_in_its_test_slot() {
+        let mut config = config(Path::new("/tmp/yard-none"));
+        let (store, _clock) = store();
+        let host = config.service.host.clone();
+        let id = ticket(&store, "t", &[]).id;
+        let repo = store.ticket(id).unwrap().repo;
+        config.repos.get_mut(&repo).unwrap().test_mem_gb = 6;
+        let run = store.start_run(id, &host).unwrap();
+        let testing = store.new_job(run, id, JobKind::Check).unwrap().key;
+        let shared = Shared::new(2);
+        let slots = shared.slots(&host);
+        slots.set_test_caps(1, None);
+        slots.set_gauges(Some(crate::gauges::Gauges {
+            memory: Some(crate::gauges::Memory {
+                total_mb: 30_000,
+                avail_mb: 12_000,
+            }),
+            min_avail_mem_pct: 10,
+            ..Default::default()
+        }));
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        jobs.know(&testing);
+        jobs.test_half("job-1", 1);
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, Some(&[]))
+            .unwrap();
+        assert_eq!(slots.test_number(&testing), Some(1));
+        assert_eq!(slots.number(&testing), None, "no build slot is held");
+        // The test slot is taken: no other check is given its checkout.
+        let other = Need::of(&config, &repo, id);
+        let none = |_: &crate::service::gate::HeldBack| {};
+        assert_eq!(
+            slots.take_test("other", &other, Duration::ZERO, &none),
+            Err(crate::service::gate::HeldBack::TestsFull { cap: 1 })
+        );
+        // Its promise counts against a build that would otherwise fit.
+        let build = Need {
+            mem_mb: 6_000,
+            ..Need::default()
+        };
+        let held = slots.take("build", Duration::ZERO, &build);
+        assert!(
+            matches!(held, Err(crate::service::gate::HeldBack::Memory { .. })),
+            "{held:?}"
+        );
+
+        // A check whose build passed and waits for a test slot asks with its
+        // repo's needs, not with nothing.
+        let waiting = store.new_job(run, id, JobKind::Check).unwrap().key;
+        let shared = Shared::new(2);
+        let slots = shared.slots(&host);
+        let jobs = crate::ports::job_runner::fake::FakeJobRunner::new();
+        jobs.know(&waiting);
+        jobs.awaits_tests("job-1");
+        crate::service::reserve_unfinished(&store, &config, &host, &shared, &jobs, None, Some(&[]))
+            .unwrap();
+        assert_eq!(slots.number(&waiting), None);
+        let (key, need) = slots.split_of(&crate::ports::job_runner::JobHandle("job-1".into()));
+        assert_eq!((key, need.test_mem_mb), (waiting, 6_000));
+    }
+
     /// The first claim of a guard a restart found running checks the CPU
     /// guard as any first claim does: past the ceiling it is refused.
     #[test]

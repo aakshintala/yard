@@ -76,6 +76,8 @@ fn a_verify_already_running_cannot_undo_a_settlement() {
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     assert_eq!(spec.findings.len(), 2);
     let handle = world.jobs.start(&job.key, &spec).unwrap();
@@ -721,6 +723,8 @@ fn an_imported_ticket_with_a_long_title_gets_a_note_naming_it() {
     let posts = posts_on(&world, ticket);
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert_eq!(posts[0].addressee, "surveyor");
+    // A notice that asks the filer to mend it, in no thread (t-697).
+    assert_eq!(posts[0].topic, None);
     let body = &posts[0].body;
     assert!(body.contains(&title), "{body}");
     assert!(body.contains("title is too long: 81 characters"), "{body}");

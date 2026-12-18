@@ -31,6 +31,9 @@ pub struct Rig {
     runner: Option<Child>,
     worker: Option<Child>,
     jobs: u32,
+    /// Whether the worker is told yardd's network API, so that its jobs
+    /// reach yardd as `yard job end` does.
+    url: bool,
 }
 
 /// One job on the worker host: its supervisor runs a command that notes each
@@ -160,6 +163,7 @@ impl Rig {
             runner: None,
             worker: None,
             jobs: 0,
+            url: false,
         }
     }
 
@@ -190,6 +194,7 @@ impl Rig {
 
     pub fn start_runner(&mut self) {
         assert!(self.runner.is_none(), "the runner already runs");
+        self.write_url();
         self.runner = Some(self.spawn("runner"));
         let socket = self.socket();
         let deadline = Instant::now() + Duration::from_secs(30);
@@ -209,9 +214,38 @@ impl Rig {
         line["runner = ".len()..].trim_matches('"').to_string()
     }
 
+    /// The worker's directory: its config, state, clones and bare roots.
+    pub fn dir(&self) -> &std::path::Path {
+        &self.dir
+    }
+
+    /// Tell the worker yardd's network API from its next start on, at the
+    /// address yardd listens on then.
+    pub fn with_url(&mut self) {
+        self.url = true;
+    }
+
     pub fn start_worker(&mut self) {
         assert!(self.worker.is_none(), "the worker already runs");
+        self.write_url();
         self.worker = Some(self.spawn("worker"));
+    }
+
+    /// With [`Rig::with_url`], write yardd's address now as `worker.toml`'s
+    /// `url`, which the worker and the runner each read at their start: the
+    /// runner gives it to every job it starts as `YARD_URL`.
+    fn write_url(&self) {
+        if !self.url {
+            return;
+        }
+        let text = fs::read_to_string(&self.config).unwrap();
+        let mut kept: String = text
+            .lines()
+            .filter(|line| !line.starts_with("url = "))
+            .map(|line| format!("{line}\n"))
+            .collect();
+        kept.push_str(&format!("url = \"http://{}\"\n", self.yard.listen()));
+        fs::write(&self.config, kept).unwrap();
     }
 
     /// Kill the worker with SIGKILL and reap it.

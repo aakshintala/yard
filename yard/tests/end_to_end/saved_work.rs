@@ -4,14 +4,26 @@
 
 use super::*;
 
-const UNUSED: &str = "Saved work s1 was not used";
+const UNUSED: &str = "s1";
 
+/// The unused saves recorded on `ticket`, by commit. Each is an Activity
+/// entry and never a post (console-api.md, What `yardd` posts): the test
+/// fails on any post about the ticket.
 fn notes_on(world: &World, ticket: TicketId) -> Vec<String> {
     let posts = world.store.posts_since(Timestamp(0)).unwrap();
-    posts
+    let posts: Vec<_> = posts
         .into_iter()
         .filter(|post| post.ticket == Some(ticket) && post.kind == PostKind::Post)
         .map(|post| post.body)
+        .collect();
+    assert_eq!(posts, Vec::<String>::new());
+    world
+        .store
+        .events(ticket)
+        .unwrap()
+        .into_iter()
+        .filter(|event| event.name == "after_merge.save_unused")
+        .map(|event| event.payload["commit"].as_str().unwrap_or("").to_string())
         .collect()
 }
 

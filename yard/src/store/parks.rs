@@ -349,7 +349,7 @@ pub struct Park {
     pub taker: String,
     /// When the ticket parked.
     pub since: Timestamp,
-    /// The park's open topic.
+    /// The park's notice: its thread's root for a park thread of old.
     pub topic: i64,
     /// The park alert's Cause (console-api.md, "A stop's notice"), from
     /// `Store::stop_cause`: the one the notice names.
@@ -601,40 +601,35 @@ impl Store {
         Ok(())
     }
 
-    /// The ticket's open `park` topic: its root.
+    /// The ticket's open park: its newest `park` post. A notice in no
+    /// thread is open while the ticket is open and its last stop has no
+    /// release after it;
+    /// a park thread written before notices went in no thread is open while
+    /// nothing has resolved it.
     pub(crate) fn open_park(&self, ticket: TicketId) -> Result<Option<Post>, StoreError> {
-        Ok(self
+        let newest = self
             .conn
             .query_row(
                 &format!(
                     "SELECT {COLUMNS} FROM posts r
                      WHERE r.kind = 'park' AND r.ticket = ?1
-                       AND NOT EXISTS (SELECT 1 FROM posts c
-                                       WHERE c.topic = r.id AND {CLOSES})
                      ORDER BY r.id DESC LIMIT 1"
                 ),
                 [ticket.0],
                 row_post,
             )
-            .optional()?)
-    }
-
-    /// The root of the newest topic whose `ticket` is `ticket`. None when
-    /// it has none.
-    fn newest_ticket_topic(&self, ticket: TicketId) -> Result<Option<Post>, StoreError> {
-        let mut statement = self.conn.prepare(&format!(
-            "SELECT {COLUMNS} FROM posts r
-             WHERE r.ticket = ?1 AND r.topic IS NULL
-               AND r.kind IN ('question', 'post', 'park', 'permission', 'decision', 'alert')
-             ORDER BY r.id DESC"
-        ))?;
-        for post in statement.query_map([ticket.0], row_post)? {
-            let post = post?;
-            if self.is_root(&post)? {
-                return Ok(Some(post));
+            .optional()?;
+        let Some(park) = newest else {
+            return Ok(None);
+        };
+        let open = match self.is_root(&park)? {
+            true => self.topic(park.id)?.open,
+            false => {
+                self.ticket(ticket)?.state == super::tickets::TicketState::Open
+                    && open_stop(&self.events(ticket)?).is_some()
             }
-        }
-        Ok(None)
+        };
+        Ok(open.then_some(park))
     }
 
     /// `yard note`: guidance for the ticket's next job, as a `ticket`
@@ -669,10 +664,87 @@ impl Store {
         self.new_post_with(&new, &[], (None, None), Some(&reach))
     }
 
-    /// Close every open park topic of the ticket with `text`: an old store
-    /// can hold more than one.
+    /// A park thread as `yardd` opened one before t-697: a `park` root from
+    /// `yardd` to `taker` about `ticket`, recorded in `topic_roots`, with
+    /// `taker` and `others` subscribed. For the tests of old park threads.
+    #[cfg(test)]
+    pub(crate) fn old_park_thread(
+        &self,
+        ticket: TicketId,
+        taker: &str,
+        others: &[&str],
+        body: &str,
+    ) -> Result<i64, StoreError> {
+        let at = self.now().0;
+        let id: i64 = self.conn.query_row(
+            "INSERT INTO posts (at, sender, addressee, kind, ticket, body)
+             VALUES (?1, 'yardd', ?2, 'park', ?3, ?4) RETURNING id",
+            params![at, taker, ticket.0, body],
+            |row| row.get(0),
+        )?;
+        self.conn
+            .execute("INSERT INTO topic_roots (root) VALUES (?1)", [id])?;
+        for name in std::iter::once(&taker).chain(others) {
+            self.conn.execute(
+                "INSERT INTO subscriptions (topic, name, since) VALUES (?1, ?2, ?3)",
+                params![id, name, at],
+            )?;
+        }
+        Ok(id)
+    }
+
+    /// Make the ticket's newest park notice a thread of old, as `yardd`
+    /// wrote a park's root before t-697: in `topic_roots`, its taker
+    /// subscribed. For the tests of old park threads whose job's subject is
+    /// the park. The root's id.
+    #[cfg(test)]
+    pub(crate) fn old_park_root(&self, ticket: TicketId) -> Result<i64, StoreError> {
+        let (id, taker, at): (i64, String, i64) = self.conn.query_row(
+            "SELECT id, addressee, at FROM posts WHERE kind = 'park' AND ticket = ?1
+             ORDER BY id DESC LIMIT 1",
+            [ticket.0],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        self.conn
+            .execute("INSERT INTO topic_roots (root) VALUES (?1)", [id])?;
+        self.conn.execute(
+            "INSERT INTO subscriptions (topic, name, since) VALUES (?1, ?2, ?3)",
+            params![id, taker, at],
+        )?;
+        Ok(id)
+    }
+
+    /// Resolve every open park thread of the ticket with `text`, when its
+    /// parks are ones written before a park's notice went in no thread (an
+    /// old store can hold more than one). A notice in no thread ends with
+    /// the stop: the event releasing it is the record.
     pub(super) fn close_park(&self, ticket: TicketId, text: &str) -> Result<(), StoreError> {
-        while let Some(root) = self.open_park(ticket)? {
+        loop {
+            let root = self
+                .conn
+                .query_row(
+                    &format!(
+                        "SELECT {COLUMNS} FROM posts r
+                         WHERE r.kind = 'park' AND r.ticket = ?1
+                           AND r.id IN (SELECT root FROM topic_roots)
+                           AND NOT EXISTS (SELECT 1 FROM posts c
+                                           WHERE c.topic = r.id AND {CLOSES})
+                         ORDER BY r.id DESC LIMIT 1"
+                    ),
+                    [ticket.0],
+                    row_post,
+                )
+                .optional()?;
+            let Some(root) = root else { return Ok(()) };
+            self.resolve_topic(root.id, YARDD, Some(text))?;
+        }
+    }
+
+    /// Resolve `park` with `text` when it is a thread.
+    fn resolve_park_thread(&self, park: Option<Post>, text: &str) -> Result<(), StoreError> {
+        if let Some(root) = park
+            && self.is_root(&root)?
+        {
             self.resolve_topic(root.id, YARDD, Some(text))?;
         }
         Ok(())
@@ -691,6 +763,7 @@ impl Store {
                             WHERE n.kind = 'park' AND n.ticket = r.ticket)
              FROM posts r JOIN tickets t ON t.id = r.ticket
              WHERE r.kind = 'park'
+               AND r.id IN (SELECT root FROM topic_roots)
                AND NOT EXISTS (SELECT 1 FROM posts c
                                WHERE c.topic = r.id AND {CLOSES})
              ORDER BY r.id"
@@ -779,16 +852,14 @@ impl Store {
             .rev()
             .find_map(|event| Some((stop_reason(&event.name, &event.payload)?, event)));
         let kept = match (&open, last) {
-            (Some(root), Some((last_reason, event))) if last_reason == reason => {
-                Some((root.clone(), event.payload["seen"].clone()))
-            }
+            (Some(park), Some((last_reason, _))) if last_reason == reason => Some(park.clone()),
             _ => None,
         };
         // A park its writer addressed (a close that could not save the
         // work parks for the closer) keeps that taker.
         let named = payload["for"].as_str().map(str::to_string);
         let taker = match (&kept, named) {
-            (Some((root, _)), _) => root.addressee.clone(),
+            (Some(park), _) => park.addressee.clone(),
             (None, Some(named)) => named,
             (None, None) => self.park_taker(&reason, ticket)?,
         };
@@ -803,9 +874,9 @@ impl Store {
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
         Ok(match kept {
-            Some((root, seen)) => AfterAppend::Keep { root, seen },
+            Some(_) => AfterAppend::Keep,
             None => AfterAppend::Open {
-                close: open,
+                close: open.map(Box::new),
                 reason,
                 taker,
                 count,
@@ -843,36 +914,18 @@ impl Store {
                 self.close_park(row.ticket, &text)?;
                 self.close_red_checks(row.ticket, None, "The stop on the failing check ended")?;
             }
-            AfterAppend::Keep { root, seen } => {
-                let now = &row.payload["seen"];
-                if *now != seen
-                    && let Some(now) = now.as_str()
-                {
-                    // A `seen` that went blank is still news to the taker.
-                    let body = match now.trim() {
-                        "" => "seen: nothing now",
-                        _ => now,
-                    };
-                    self.yardd_post(
-                        root.ticket,
-                        &root.addressee,
-                        PostKind::Post,
-                        Some(root.id),
-                        (PARK_SEEN_HEADLINE, Some(format!("seen: {body}"))),
-                        PARK_SEEN_HEADLINE,
-                    )?;
-                }
-            }
+            // The same stop again keeps its park and taker: the event, on
+            // the ticket's Activity, is the record of what was seen, and it
+            // wakes the taker as the first did. No post is written.
+            AfterAppend::Keep => {}
             AfterAppend::Open {
                 close,
                 reason,
                 taker,
                 count,
             } => {
-                if let Some(old) = close {
-                    let text = format!("closed: the ticket parked again with {reason}");
-                    self.resolve_topic(old.id, YARDD, Some(&text))?;
-                }
+                let text = format!("closed: the ticket parked again with {reason}");
+                self.resolve_park_thread(close.map(|post| *post), &text)?;
                 if reason != "ci_failed" {
                     self.close_red_checks(
                         row.ticket,
@@ -880,9 +933,9 @@ impl Store {
                         "The stop on the failing check ended: the ticket stopped for another reason",
                     )?;
                 }
-                let detail = self.park_body(row, &reason, count, None)?;
+                let detail = self.park_body(row, &reason, count)?;
                 let card = self.park_card(row, &reason, &taker, None, detail)?;
-                let root = self.yardd_post(
+                self.yardd_post(
                     Some(row.ticket),
                     &taker,
                     PostKind::Park,
@@ -890,18 +943,14 @@ impl Store {
                     (&card.body(), card.detail),
                     &card.first,
                 )?;
-                // A park on a closed ticket (a late job end) waits on
-                // nobody: no later close resolves it, so it ends here.
-                if self.ticket(row.ticket)?.state == super::TicketState::Closed {
-                    self.resolve_topic(root.id, YARDD, Some("closed: the ticket is closed"))?;
-                }
             }
         }
         Ok(())
     }
 
     /// Write a post from `yardd` with its headline, its text and its
-    /// detail: a `park` root, or a reply in one.
+    /// detail: a notice to `to` in no thread when `topic` is none, or a
+    /// reply in a park thread of old.
     fn yardd_post(
         &self,
         ticket: Option<TicketId>,
@@ -913,7 +962,7 @@ impl Store {
     ) -> Result<Post, StoreError> {
         // `body` and `detail` together keep the post size limit.
         let detail = detail.map(|detail| super::cards::fit_detail(body, &detail, None));
-        let post = self.insert_post(Post {
+        let post = self.insert_unrooted(Post {
             id: 0,
             at: self.now(),
             sender: YARDD.to_string(),
@@ -959,13 +1008,7 @@ impl Store {
     /// The detail of a park topic: the ticket and its title, the reason, the
     /// step, `seen`, the logs, how often it parked with this reason, and
     /// the commands that end it.
-    fn park_body(
-        &self,
-        row: &EventRow,
-        reason: &str,
-        count: usize,
-        moved_from: Option<i64>,
-    ) -> Result<String, StoreError> {
+    fn park_body(&self, row: &EventRow, reason: &str, count: usize) -> Result<String, StoreError> {
         let ticket = self.ticket(row.ticket)?;
         let id = row.ticket;
         let mut body = format!("{id} {}\nreason: {reason}", ticket.title);
@@ -987,9 +1030,6 @@ impl Store {
             body += &format!("\nlogs: {}", logs.join(", "));
         }
         body += &format!("\nparked with {reason}: {count} time(s)");
-        if let Some(old) = moved_from {
-            body += &format!("\nmoved from topic {old}");
-        }
         body += &format!(
             "\nends with: yard unpark {id}, yard answer {id}, yard settle {id}, yard ticket close {id}"
         );
@@ -1041,10 +1081,9 @@ impl Store {
     }
 
     /// `yard park move`: hand the park of a parked ticket to `to`, a role or
-    /// `owner`. Appends `park.moved` (`from`, `to`, `by`, `why`), closes the
-    /// park's topic naming the new taker and why, and opens a `park` topic
-    /// to `to` whose body names the old one, in one transaction after
-    /// `guard`. Refused for a ticket that is not parked.
+    /// `owner`. Appends `park.moved` (`from`, `to`, `by`, `why`), resolves
+    /// a park thread of old naming the new taker and why, and sends `to` a
+    /// notice of the stop in no thread, in one transaction after `guard`. Refused for a ticket that is not parked.
     pub fn move_park(
         &self,
         ticket: TicketId,
@@ -1088,12 +1127,12 @@ impl Store {
         });
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}: {why}");
-        self.resolve_topic(root.id, YARDD, Some(&text))?;
+        self.resolve_park_thread(Some(root.clone()), &text)?;
         let count = events
             .iter()
             .filter(|event| stop_reason(&event.name, &event.payload).as_deref() == Some(&reason))
             .count();
-        let detail = self.park_body(&stop, &reason, count, Some(root.id))?;
+        let detail = self.park_body(&stop, &reason, count)?;
         let detail = format!("{detail}\nmoved by {by}: {why}");
         let moved = super::cards::Moved {
             by: by.to_string(),
@@ -1119,8 +1158,7 @@ impl Store {
     /// (parks.md section 3, "Moving a placed ticket"; D-199-1). In one
     /// transaction: set the mark, release every claim on the ticket, append
     /// `placement.moved` {`from`, `to`, `by`, `saved`}, and when the ticket
-    /// is parked post "Moved from <from> to <to> by <by>" in its park topic,
-    /// which stays open with its taker.
+    /// is parked its park stays open with its taker.
     ///
     /// Refused while a job of the ticket has not ended, for a park that
     /// holds a commit on the old host (`workflow_edit`), and unless a
@@ -1145,40 +1183,27 @@ impl Store {
         }
     }
 
-    /// `yardd`'s move of `ticket` from `from` to `to` after it waited
-    /// `minutes` for a lane on `from` (parks.md section 3, Moved after a
+    /// `yardd`'s move of `ticket` from `from` to `to` after it waited for a
+    /// lane on `from` (parks.md section 3, Moved after a
     /// lane wait): `placement.moved` with `by: "yardd"` and `why:
-    /// "lane_wait"`, no host mark, every claim released, and one line in
-    /// the ticket's topic, all in one transaction. Work the record does not
-    /// show saved is never given up: [`LaneMove::NoSave`], and nothing is
-    /// written.
+    /// "lane_wait"`, no host mark, every claim released, all in one
+    /// transaction, with no post (console-api.md, What `yardd` posts).
+    /// Work the record does not show saved is never given up:
+    /// [`LaneMove::NoSave`], and nothing is written.
     pub fn move_after_lane_wait(
         &self,
         ticket: TicketId,
         from: &str,
         to: &str,
-        minutes: i64,
     ) -> Result<LaneMove, StoreError> {
-        self.move_ticket(
-            ticket,
-            from,
-            to,
-            YARDD,
-            Mover::LaneWait {
-                minutes,
-                dry: false,
-            },
-        )
+        self.move_ticket(ticket, from, to, YARDD, Mover::LaneWait { dry: false })
     }
 
     /// Whether [`Store::move_after_lane_wait`] would give no work up for
     /// `ticket`: [`LaneMove::Ready`], or [`LaneMove::NoSave`]. Writes nothing,
     /// so the dispatcher can say why a ticket stays before any host is chosen.
     pub fn lane_move_saved(&self, ticket: TicketId, from: &str) -> Result<LaneMove, StoreError> {
-        let mover = Mover::LaneWait {
-            minutes: 0,
-            dry: true,
-        };
+        let mover = Mover::LaneWait { dry: true };
         self.move_ticket(ticket, from, "", YARDD, mover)
     }
 
@@ -1356,45 +1381,9 @@ impl Store {
             payload["after_job"] = serde_json::json!(last_job);
         }
         let row = self.append_event(ticket, crate::dispatcher::PLACEMENT_MOVED, &payload)?;
-        if open_stop(&events).is_some()
-            && let Some(root) = self.open_park(ticket)?
-        {
-            self.yardd_post(
-                Some(ticket),
-                &root.addressee,
-                PostKind::Post,
-                Some(root.id),
-                (&format!("Moved from {from} to {to} by {by}"), None),
-                PARK_SEEN_HEADLINE,
-            )?;
-        }
-        if let Mover::LaneWait { minutes, .. } = mover {
-            let body = format!(
-                "Moved from {from} to {to} by {by} after {minutes} minutes waiting for a lane"
-            );
-            // A reply in the ticket's newest topic when it has one; with
-            // none, a note tagged with the ticket, which opens it.
-            let root = self.newest_ticket_topic(ticket)?;
-            self.insert_post(Post {
-                id: 0,
-                at: self.now(),
-                sender: YARDD.to_string(),
-                addressee: root
-                    .as_ref()
-                    .map_or_else(|| "all".to_string(), |root| root.addressee.clone()),
-                kind: PostKind::Post,
-                ticket: Some(ticket),
-                reply_to: root.as_ref().map(|root| root.id),
-                body,
-                topic: root.as_ref().map(|root| root.id),
-                tags: Vec::new(),
-                decision: None,
-                detail: None,
-                card: None,
-                card_text: None,
-                card_answer: None,
-            })?;
-        }
+        // The `placement.moved` event, on the ticket's Activity, is the
+        // record of the move: `yardd` posts no note of it (console-api.md,
+        // "What `yardd` posts").
         if let Some(tx) = tx {
             tx.commit()?;
         }
@@ -1409,42 +1398,48 @@ impl Store {
         Ok(open_stop(&events).is_some() && self.open_park(ticket)?.is_some())
     }
 
-    /// Every parked ticket: one per open ticket whose newest `park` topic
+    /// Every parked ticket: one per open ticket whose newest `park` post
     /// is open and whose last stop has no release after it, with the reason
-    /// and time of the ticket's last park and the topic's addressee as
+    /// and time of the ticket's last park and the park's addressee as
     /// taker. A closed ticket is parked no more, nor is one whose newest
-    /// topic is resolved, whatever an older topic an old store left open.
+    /// park is resolved, whatever an older thread an old store left open.
     pub fn parks(&self) -> Result<Vec<Park>, StoreError> {
-        self.parks_where("1", params![])
+        let tickets: Vec<i64> = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT ticket FROM posts
+                 WHERE kind = 'park' AND ticket IS NOT NULL ORDER BY ticket",
+            )?
+            .query_map(params![], |row| row.get(0))?
+            .collect::<Result<_, _>>()?;
+        let mut roots = Vec::new();
+        for ticket in tickets {
+            roots.extend(self.open_park(TicketId(ticket))?);
+        }
+        self.parks_of(roots)
     }
 
-    /// The park whose topic is `topic`, if that topic is still open: one
+    /// The park whose topic is `topic`, if that park is still open: one
     /// keyed read, not a scan of every park.
     pub(crate) fn park_at(&self, topic: i64) -> Result<Option<Park>, StoreError> {
-        Ok(self.parks_where("r.id = ?1", params![topic])?.pop())
+        let post = match self.post(topic) {
+            Ok(post) => post,
+            Err(StoreError::NoPost(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        if post.kind != PostKind::Park {
+            return Ok(None);
+        }
+        let Some(ticket) = post.ticket else {
+            return Ok(None);
+        };
+        let open = self.open_park(ticket)?.filter(|root| root.id == topic);
+        Ok(self.parks_of(open.into_iter().collect())?.pop())
     }
 
-    /// The parks of the open `park` topics whose root `r` matches `filter`.
-    fn parks_where(
-        &self,
-        filter: &str,
-        values: impl rusqlite::Params,
-    ) -> Result<Vec<Park>, StoreError> {
-        let roots: Vec<Post> = self
-            .conn
-            .prepare(&format!(
-                "SELECT {COLUMNS} FROM posts r
-                 WHERE r.kind = 'park' AND ({filter})
-                   AND r.ticket IN (SELECT t.id FROM tickets t WHERE t.state = 'open')
-                   AND r.id = (SELECT MAX(n.id) FROM posts n
-                               WHERE n.kind = 'park' AND n.ticket = r.ticket)
-                   AND NOT EXISTS (SELECT 1 FROM posts c
-                                   WHERE c.topic = r.id AND {CLOSES})
-                 ORDER BY r.ticket"
-            ))?
-            .query_map(values, row_post)?
-            .collect::<Result<_, _>>()?;
-        let mut parks: Vec<Park> = Vec::new();
+    /// The parks of the open park posts `roots`.
+    fn parks_of(&self, roots: Vec<Post>) -> Result<Vec<Park>, StoreError> {
+        let mut parks = Vec::new();
         for root in roots {
             let Some(ticket) = root.ticket else { continue };
             let events = self.events(ticket)?;
@@ -1473,26 +1468,19 @@ impl Store {
 /// What the append does once its event is written.
 pub(super) enum AfterAppend {
     Nothing,
-    /// Close the open park topic, if any, with this text.
+    /// End the open park, resolving its thread if it has one, with this text.
     Close(String),
-    /// The same reason parked again while its topic is open: post `seen`
-    /// as a reply when it changed from the last park's.
-    Keep {
-        root: Post,
-        seen: Value,
-    },
-    /// Close `close` when given, and open a park topic to `taker`.
+    /// The same reason parked again while its park is open: nothing more.
+    Keep,
+    /// Resolve `close` when it is a park thread of old, and send a notice
+    /// of the stop to `taker` in no thread.
     Open {
-        close: Option<Post>,
+        close: Option<Box<Post>>,
         reason: String,
         taker: String,
         count: usize,
     },
 }
-
-/// The headline of `yardd`'s reply in a park topic when what the conductor
-/// saw has changed.
-pub const PARK_SEEN_HEADLINE: &str = "There is news on why this stopped";
 
 /// The headline of a park topic, by the park's reason (console-api.md,
 /// Headlines).
@@ -1534,7 +1522,7 @@ pub fn park_headline(reason: &str) -> &'static str {
 #[derive(Debug, Clone, Copy)]
 enum Mover {
     Mark { from_branch: bool },
-    LaneWait { minutes: i64, dry: bool },
+    LaneWait { dry: bool },
 }
 
 /// What [`Store::move_after_lane_wait`] did.
@@ -1550,3 +1538,5 @@ pub enum LaneMove {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod threads_migration_tests;

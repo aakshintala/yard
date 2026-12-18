@@ -293,6 +293,8 @@ fn check_order(lane: &Path) -> Order {
             cache_max_gb: None,
             running_test_pattern: None,
             test_report: None,
+            phase: None,
+            failed_first: Vec::new(),
         }),
         job_timeout_ms: None,
         resume: None,
@@ -556,6 +558,19 @@ impl Lane {
 
     /// [`Lane::open`], with the worker told yardd's network API is at `url`.
     fn open_at(name: &str, check: &str, harness: &str, relayed: bool, url: Option<String>) -> Lane {
+        Lane::open_split(name, check, None, harness, relayed, url)
+    }
+
+    /// [`Lane::open_at`] for a repo that may split its check into the
+    /// `(check_build, check_test)` pair `split`.
+    fn open_split(
+        name: &str,
+        check: &str,
+        split: Option<(&str, &str)>,
+        harness: &str,
+        relayed: bool,
+        url: Option<String>,
+    ) -> Lane {
         let dir = temp_dir(name);
         seed_repo(&dir);
         let claude = dir.join("bin/claude");
@@ -579,7 +594,12 @@ impl Lane {
         let mut config = yard_config(&dir, &addr);
         config.jobs.briefs = Path::new(env!("CARGO_MANIFEST_DIR")).join("briefs");
         config.harness.get_mut("claude").unwrap().program = claude.display().to_string();
-        config.repos.get_mut("example/widgets").unwrap().check = check.to_string();
+        let repo = config.repos.get_mut("example/widgets").unwrap();
+        repo.check = check.to_string();
+        if let Some((build, test)) = split {
+            repo.check_build = Some(build.to_string());
+            repo.check_test = Some(test.to_string());
+        }
         let workers = shared.workers.clone();
         let listener = Listener {
             config: crate::config::Live::from(config.clone()),
@@ -1209,6 +1229,7 @@ mod rotation;
 mod seed;
 mod serving;
 mod start_notes;
+mod test_hand_off;
 mod tool_versions;
 
 /// The pid of a process that has ended, for a `lock` whose supervisor died.

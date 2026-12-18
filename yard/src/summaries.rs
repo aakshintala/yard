@@ -224,6 +224,8 @@ fn start(
         lane: Default::default(),
         // Its supervisor stops it at its reserve, between `yardd`'s reads.
         token_limit: Some(job.reserve),
+        build_only: false,
+        failed_first: Vec::new(),
     };
     match jobs.start(&key, &spec) {
         Ok(handle) => store

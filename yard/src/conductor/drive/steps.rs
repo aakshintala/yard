@@ -291,6 +291,8 @@ impl Conductor<'_> {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: facts.failed_last.clone(),
         };
         let (job, state, result, _) = self.run_job(step, run, &spec, Some(&commit), false)?;
         // A commit made while the check ran was not checked.
@@ -736,6 +738,8 @@ impl Conductor<'_> {
                     lane: Default::default(),
                     token_limit: None,
                     slot: None,
+                    build_only: false,
+                    failed_first: Vec::new(),
                 };
                 self.job(step, run, &spec, Some(&commit))?
             }

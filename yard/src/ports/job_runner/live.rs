@@ -703,6 +703,14 @@ pub struct CheckOrder {
     /// after the other, each under `check_timeout_ms` (`split.rs`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub split: Option<super::CheckSplit>,
+    /// The half of a split check this job runs, when the gate gave its test
+    /// a test slot of its own (ci-throughput.md section 5). Absent: the
+    /// whole check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub phase: Option<super::CheckPhase>,
+    /// [`JobSpec::failed_first`], passed as `YARD_FAILED_FIRST`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_first: Vec<String>,
 }
 
 impl LiveConfig {
@@ -1129,6 +1137,7 @@ mod pick;
 mod process;
 mod record;
 mod runner;
+mod test_phase;
 mod worktree_build;
 
 pub(in crate::ports::job_runner) use self::cgroup::CheckCgroup;

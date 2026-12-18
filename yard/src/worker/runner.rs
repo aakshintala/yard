@@ -29,13 +29,14 @@ use std::time::{Duration, Instant, SystemTime};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 
-use super::protocol::Message;
 use super::protocol::{
     CallError, Ended, EventLines, FILES, Fetched, GitCall, JobDirState, JobEntry, JobFile, JobTools,
 };
+use super::protocol::{Message, TestCall};
 use super::tools::{self, Tools};
 use super::{
-    WorkerConfig, failed, job_file, key_kind, key_ticket, read, ticket_lock, write_tombstone,
+    WorkerConfig, failed, files_key, job_file, key_kind, key_ticket, read, ticket_lock,
+    write_tombstone,
 };
 use crate::ports::PortError;
 use crate::ports::git::Git;
@@ -46,7 +47,7 @@ use crate::ports::job_runner::live::{
     ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner};
+use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, split};
 use crate::types::TicketId;
 
 mod remove;
@@ -307,6 +308,7 @@ impl Runner {
             Message::ToolsOf { id, key } => (id, self.tools_of(&key)),
             Message::Result { id, key } => (id, self.result(&key)),
             Message::Tokens { id, key } => (id, self.tokens(&key)),
+            Message::Test { id, key, call } => (id, self.test(&key, call)),
             Message::Fetch {
                 id,
                 key,
@@ -1118,6 +1120,14 @@ impl Runner {
             if unfinished && key_kind(&job.key).is_some() {
                 self.watch_in_thread(&job.key);
             }
+            // A split check's test job is waited on under its check's key,
+            // whose own job dir ended with the build.
+            if unfinished
+                && let Some(check) = job.key.strip_suffix(split::TEST_SUFFIX)
+                && key_kind(check) == Some(JobKind::Check)
+            {
+                self.watch_in_thread(check);
+            }
         }
     }
 
@@ -1192,7 +1202,9 @@ impl Runner {
             return Ok(None);
         };
         let result = runner.result(&handle)?;
-        let exit = fs::read_to_string(self.config.state.join(key).join("exit")).unwrap_or_default();
+        let exit = files_key(&self.config.state, key);
+        let exit =
+            fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default();
         let log = Path::new(&result.log)
             .file_name()
             .and_then(|name| name.to_str());
@@ -1283,6 +1295,41 @@ impl Runner {
     }
 
     /// What the job under `key` has reported so far, or null.
+    /// One call on the test half of the split check `key` (D-874-1). A
+    /// start runs under the ticket's lock as a launch does, and then the
+    /// check's key is waited on again: its first wait ended with the build,
+    /// and the check ends with its test job.
+    fn test(self: &Arc<Runner>, key: &str, call: TestCall) -> Result<Answer, PortError> {
+        check_key(key)?;
+        let ticket = key_ticket(key).ok_or_else(|| failed(format!("key {key} names no ticket")))?;
+        let handle = JobHandle(key.to_string());
+        let value = |value: serde_json::Value| Ok(Answer::Value(value));
+        match call {
+            TestCall::Awaits => value(self.live(key).awaits_test(&handle).into()),
+            TestCall::SlotOf => value(
+                self.live(key)
+                    .test_slot_of(&handle)
+                    .map_or(serde_json::Value::Null, Into::into),
+            ),
+            TestCall::Start { slot, threads } => {
+                self.locked(ticket, || self.live(key).start_test(&handle, slot, threads))??;
+                self.watch_again(key);
+                value(serde_json::Value::Null)
+            }
+        }
+    }
+
+    /// Wait on `key` again once the thread that waited on it before has
+    /// left: a check's build ended its first wait, and the wait that follows
+    /// the test job sends `ended` for the whole check.
+    fn watch_again(self: &Arc<Runner>, key: &str) {
+        let until = Instant::now() + LOCK_WAIT;
+        while self.lock_watching().contains(key) && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        self.watch_in_thread(key);
+    }
+
     fn tokens(&self, key: &str) -> Result<Answer, PortError> {
         let reported = self
             .live(key)

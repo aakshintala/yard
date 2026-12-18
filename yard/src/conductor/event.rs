@@ -1268,6 +1268,13 @@ pub enum Event {
         /// (parks.md section 3a).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         recheck: bool,
+        /// `yard unpark --why`: the reason, shown on the ticket's Activity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<String>,
+        /// The sha of a held workflow commit pushed by hand
+        /// (identities.md section 5), shown on the ticket's Activity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pushed: Option<String>,
     },
     /// A name this build does not know, with its stored payload.
     #[serde(skip)]
@@ -1725,6 +1732,8 @@ mod tests {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }
         );
         let bare = Event::from_row(&row("unparked", json!({}))).unwrap();
@@ -1739,6 +1748,8 @@ mod tests {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }
         );
     }

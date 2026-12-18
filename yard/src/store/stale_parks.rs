@@ -1,12 +1,12 @@
 //! A park nobody acts on reaches the owner (`docs/design/parks.md`,
 //! section 4; ticket P3).
 //!
-//! The clock of a park starts when its topic opens, so a `park.moved`,
-//! which opens a new topic to the new taker, starts a fresh clock and
+//! The clock of a park starts when its notice is sent, so a `park.moved`,
+//! which sends a new notice to the new taker, starts a fresh clock and
 //! allows a fresh alert (D-149-1). It restarts at each action of the taker
-//! on the park: a post in the park's topic, or an event on the ticket the
-//! taker wrote (`by`) since the topic opened. Measuring actions, not posts
-//! alone, keeps the rule when the board stops giving a park a thread.
+//! on the park: an event on the ticket the taker wrote (`by`) since the
+//! notice, or a post in a park thread of old. A park opens no thread
+//! (t-697), so measuring actions, not posts, is what keeps the rule.
 
 use rusqlite::params;
 
@@ -302,10 +302,15 @@ mod tests {
         assert!(alerts(&store).is_empty(), "none again at 8 hours");
     }
 
+    /// A park thread of old stays usable (t-697): the taker's post in it
+    /// restarts the clock.
     #[test]
-    fn a_post_from_the_taker_at_three_hours_restarts_the_clock() {
+    fn a_post_from_the_taker_in_an_old_park_thread_restarts_the_clock() {
         let (store, clock) = store();
-        let (id, topic) = parked(&store);
+        let (id, _) = parked(&store);
+        let topic = store
+            .old_park_thread(id, "flywheel", &[], "parked")
+            .unwrap();
         store.waiter_opened("flywheel", None).unwrap();
         clock.advance(HOUR * 3);
         store
@@ -723,9 +728,12 @@ mod tests {
     }
 
     #[test]
-    fn a_taker_post_in_the_alerts_own_millisecond_resolves_it() {
+    fn a_taker_post_in_an_old_park_threads_alert_millisecond_resolves_it() {
         let (store, clock) = store();
-        let (id, topic) = parked(&store);
+        let (id, _) = parked(&store);
+        let topic = store
+            .old_park_thread(id, "flywheel", &[], "parked")
+            .unwrap();
         clock.advance(MINUTE * 30);
         assert_eq!(alerts(&store).len(), 1, "the alert fired");
         store
@@ -742,7 +750,6 @@ mod tests {
         assert_eq!(clearing_line(&store, topic), "Flywheel acted on the park.");
     }
 
-    /// `yard settle` releases a park by appending `unparked`.
     #[test]
     fn a_settled_park_resolves_its_stale_alert() {
         let (store, clock) = store();
