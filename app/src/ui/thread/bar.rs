@@ -11,7 +11,7 @@ use crate::client::thread as client;
 use crate::client::topics::Channel;
 use crate::ui::Fit as _;
 use crate::ui::channel::{self, Place};
-use crate::ui::{State, home};
+use crate::ui::{State, compose, home};
 
 /// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
 /// that opens it (console-api.md, The thread's bar, The place).
@@ -36,11 +36,13 @@ pub(super) fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
 
 /// The reply box's placeholder: "Message <place>" on iPhone (app.md, The box on iPhone), and
 /// "Reply" on the Mac or before the thread is read.
+/// None while the box holds a file or a list or quote mark (`compose::placeholder`).
 pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
-    match &t.read {
+    let words = match &t.read {
         super::Read::Ready(thread) if phone => format!("Message {}", place(t, thread).0),
         _ => "Reply".to_owned(),
-    }
+    };
+    compose::placeholder(&t.draft, !t.files.is_empty(), words)
 }
 
 /// The header: Back, "Thread" and the place, which opens it, the rail's glyph from 900 points
