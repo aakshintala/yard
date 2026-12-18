@@ -68,9 +68,10 @@ pub fn added(st: &mut State) {
 
 /// Reads the token kept for the kept origin and gives it to the client for that origin alone.
 /// Another console's token is never sent to this one, and a token read late for an origin the
-/// owner has left is still its own.
+/// owner has left is still its own. Then it reads the notification permission (`notify::start`).
 pub fn restore(st: &mut State) {
     let Some(origin) = st.kept() else {
+        super::notify::start(st);
         return;
     };
     let keychain = st.keychain.clone();
@@ -83,7 +84,9 @@ pub fn restore(st: &mut State) {
                 fetch.set_token(&origin, token);
             }
         },
-        |_, (), _| {},
+        // Notifications send to the console only once the session is back: before it, the push
+        // address would go without it and be refused.
+        |st, (), _| super::notify::start(st),
     );
 }
 

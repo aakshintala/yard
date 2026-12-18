@@ -2430,6 +2430,8 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-302: grew 2153 -> 2157 lines, four drawing keys for the Notifications sheet
+2157 app/src/ui_tests.rs
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
 2431 app/src/ui/cards.rs
 # t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
@@ -2492,6 +2494,8 @@
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
 2015 yard/src/worker/runner.rs
+# t-302: grew 2165 -> 2169 lines, four drawing keys for the Notifications sheet
+2169 app/src/ui_tests.rs
 # t-1031 cards measure fix
 2496 app/src/ui/cards.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)

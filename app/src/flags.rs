@@ -200,7 +200,7 @@ mod tests {
         let dir = std::env::temp_dir().join("yard-app-flags-test");
         let flags = Flags {
             data_dir: Some(dir.clone()),
-            measure: None,
+            ..Flags::default()
         };
         let prefs = flags.prefs("dev.yard.app");
         assert_eq!(prefs.path(), Some(dir.join("prefs.json").as_path()));

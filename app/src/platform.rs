@@ -3,7 +3,7 @@
 //! Here and under `src/platform/`: the one-image picker and the files picker (the photo library or
 //! the Files picker on iPhone, the open panel on the Mac), opening a page in the browser, and the
 //! passkey prompts, signing and making one (`passkey.rs`). Tests answer Rune's scripted dialog and
-//! a fake passkey (`fixtures::Passkeys`).
+//! a fake passkey (`fixtures::Passkeys`). Notifications and the push address are `notify.rs`.
 
 use std::sync::Arc;
 
@@ -16,6 +16,7 @@ mod ios;
 #[cfg(all(target_os = "macos", not(test)))]
 mod mac;
 // A test sets a fake passkey in its place.
+pub mod notify;
 #[cfg(all(any(target_os = "macos", target_os = "ios"), not(test)))]
 mod passkey;
 
@@ -66,10 +67,13 @@ pub fn passkey<S: 'static>(handle: Option<&AppHandle<S>>) -> Arc<dyn Passkey> {
     Arc::new(NoPasskey)
 }
 
-/// Shows `n` on the app's Dock icon, or nothing for 0. A no-op off the Mac and under test.
+/// Shows `n` on the app's Dock icon or the iPhone's home screen icon, or nothing for 0. A no-op
+/// elsewhere and under test. The iPhone's goes through `rune-notify`, which sets it there only.
 pub fn set_badge(n: u32) {
     #[cfg(all(target_os = "macos", not(test)))]
     let _ = rune::taskbar::set_app_badge((n > 0).then_some(n));
+    #[cfg(all(target_os = "ios", not(test)))]
+    let _ = rune_notify::set_badge(n);
     #[cfg(test)]
     BADGES.with(|b| b.borrow_mut().push(n));
     let _ = n;
