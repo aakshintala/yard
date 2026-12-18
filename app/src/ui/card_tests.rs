@@ -109,6 +109,19 @@ fn settings(size: (f32, f32)) -> Pane {
     }
 }
 
+/// Inbox: on the Mac the main pane, opened from Home's Inbox row.
+fn inbox(size: (f32, f32)) -> Pane {
+    let mut rt = home_ready(size);
+    crate::ui_tests::inbox(&mut rt);
+    frames(&mut rt, 30);
+    Pane {
+        name: "inbox",
+        rt,
+        card: "main-card",
+        rule: "main-rule",
+    }
+}
+
 /// Every pane, opened in a window of `size`.
 fn panes(size: (f32, f32)) -> Vec<Pane> {
     vec![
@@ -117,6 +130,7 @@ fn panes(size: (f32, f32)) -> Vec<Pane> {
         tickets(size),
         system(size),
         settings(size),
+        inbox(size),
     ]
 }
 
