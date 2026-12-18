@@ -350,20 +350,34 @@ impl Conductor<'_> {
             if retried {
                 continue;
             }
-            return Err(self.job_failed(step, spec, result)?);
+            return Err(self.job_failed(step, spec, job, result)?);
         }
     }
 
-    /// The park for a `kind` job that failed with `result` and is not
-    /// retried. `Ok` is the park to return; `Err` is a read that failed.
+    /// The park for a `kind` job, `job`, that failed with `result` and is
+    /// not retried. `Ok` is the park to return; `Err` is a read that failed.
     pub(super) fn job_failed(
         &self,
         step: Step,
         spec: &JobSpec,
+        job: JobId,
         result: JobResult,
     ) -> Result<Halt, Halt> {
         let kind = spec.kind;
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let events = self.events(spec.ticket)?;
+        let facts = Facts::fold(&events);
+        // The job the retry under `rule` on this head started again.
+        let first = |rule: &str| {
+            events.iter().rev().find_map(|event| match event {
+                Event::JobRetried {
+                    job,
+                    kind: k,
+                    rule: r,
+                    commit,
+                } if *k == kind && *commit == facts.head && r == rule => Some(*job),
+                _ => None,
+            })
+        };
         let cut = result.cut;
         let logs = vec![result.log];
         let retried = facts
@@ -383,6 +397,20 @@ impl Conductor<'_> {
                     "failed too"
                 }
             ),
+            Some(rule) if rule == NO_VERDICT => {
+                let first = first(NO_VERDICT)
+                    .map_or_else(|| "not recorded".to_string(), |job| job.0.to_string());
+                format!(
+                    "the {kind} job failed with no verdict (job {first}), retried once \
+                     ({NO_VERDICT}) on the same commit, and the retry (job {}) {}",
+                    job.0,
+                    if cut {
+                        "was cut short with no end recorded"
+                    } else {
+                        "failed too"
+                    }
+                )
+            }
             Some(rule) if rule == NO_RESULT && cut => format!(
                 "the {kind} job ended its turn with no result recorded, retried once \
                  ({NO_RESULT}) with the same input, and the retry was cut short with no \
