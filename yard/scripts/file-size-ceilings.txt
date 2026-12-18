@@ -2421,7 +2421,8 @@
 # t-315: grew 1992 -> 1993 lines
 1993 yard/src/service/console/topics.rs
 # t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
-2813 yard/src/service/console/tests/threads.rs
+# t-447: grew 2813 -> 2829 lines
+2829 yard/src/service/console/tests/threads.rs
 # t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
 2020 yard/docs/design/console-api.md
 # t-994: the merge of main (open_prs, 1621) with t-994's failed_runs and rerun_failed_jobs leaves the port file at its merged size
