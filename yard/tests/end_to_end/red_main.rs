@@ -1311,6 +1311,8 @@ fn a_review_left_behind_from_before_trust_on_is_discarded_and_sent_to_the_review
         lane: Default::default(),
         token_limit: None,
         slot: None,
+        build_only: false,
+        failed_first: Vec::new(),
     };
     let handle = world.jobs.start(&stale.key, &spec).unwrap();
     world.store.set_job_handle(stale.id, &handle.0).unwrap();

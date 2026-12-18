@@ -126,6 +126,8 @@ impl Conductor<'_> {
             lane: Default::default(),
             token_limit: None,
             slot: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         let job = match recovered {
             Some(done) => done.id,
@@ -290,6 +292,8 @@ impl Conductor<'_> {
                     lane: Default::default(),
                     token_limit: None,
                     slot: None,
+                    build_only: false,
+                    failed_first: Vec::new(),
                 };
                 let (job, state, result) = loop {
                     let ran = self.run_job(Step::MergeMain, run, &spec, Some(main), true);
