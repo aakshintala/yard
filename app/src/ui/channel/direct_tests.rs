@@ -598,3 +598,208 @@ fn a_reply_in_the_standing_topic_adds_a_message_and_opens_no_thread() {
     assert_eq!(threads, 0, "no thread opened");
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
 }
+
+/// t-1007: the owner long-pressed a message in a Direct conversation on the iPhone and got
+/// Rune's text-selection menu, not the post menu: `direct::message` draws selectable Markdown
+/// with no `post_actions::wrap` around it, so no row owns the press, and a swipe does nothing.
+#[test]
+fn on_the_iphone_a_long_press_on_a_direct_message_opens_the_post_menu() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    let [x, y, w, h] = rect(&rt, "body-91");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for _ in 0..45 {
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    for _ in 0..2 {
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "post-menu-reactions"), "no reaction row after a long press on message 91");
+    assert!(has(&rt, "menu-reply"), "no Reply in the post menu");
+}
+
+fn frames(rt: &mut Runtime<State>, n: usize) {
+    for _ in 0..n {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// What the role's box holds.
+fn box_text(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| {
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Channel(c) => Some(c.draft.text().to_owned()),
+                _ => None,
+            })
+            .unwrap_or_default()
+    })
+}
+
+/// Frames until a write's address ends with `tail`; its body.
+fn wrote(rt: &mut Runtime<State>, fake: &Fake, tail: &str) -> Value {
+    for _ in 0..600 {
+        let found = fake
+            .written()
+            .into_iter()
+            .find(|(_, url, _)| url.ends_with(tail));
+        if let Some((_, _, body)) = found {
+            return serde_json::from_slice(&body).unwrap_or(Value::Null);
+        }
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    panic!("no write to {tail}: {:?}", fake.written());
+}
+
+fn right_click(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    rt.secondary_down(x + w / 2.0, y + h / 2.0);
+    rt.secondary_up(x + w / 2.0, y + h / 2.0);
+    frames(rt, 2);
+}
+
+/// t-1007: a swipe right across a message's text replies, as on a post in a channel: the role's
+/// box, which carries no `reply_to`, quotes the message and takes focus.
+#[test]
+fn on_the_iphone_a_swipe_right_on_a_direct_message_quotes_it_in_the_box() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    let [x, y, _, h] = rect(&rt, "body-91");
+    let (x, y) = (x + 10.0, y + (h / 2.0).min(20.0));
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    for i in 1..=15 {
+        rt.touch(1, rune::TouchPhase::Moved, x + 20.0 * i as f32, y, 0.02 * i as f64);
+        rt.frame(1.0 / 60.0);
+    }
+    rt.touch(1, rune::TouchPhase::Ended, x + 300.0, y, 0.3);
+    frames(&mut rt, 30);
+    assert_eq!(
+        box_text(&mut rt),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+    assert!(read(&mut rt, |st| st.boxed == Some(crate::ui::attach::Target::NewThread)));
+}
+
+/// t-1007: the sheet's reaction row reacts to a message, and its chip draws under it.
+#[test]
+fn on_the_iphone_a_reaction_from_the_sheet_reacts_to_a_direct_message() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    let [x, y, w, h] = rect(&rt, "body-91");
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(&mut rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(&mut rt, 2);
+    rt.click("menu-react-thumbs up");
+    frames(&mut rt, 2);
+    assert_eq!(wrote(&mut rt, &fake, "/api/posts/91/reactions"), json!({"emoji": "👍"}));
+    assert!(has(&rt, "acts-91-chip-0"), "no chip under message 91");
+    assert!(!has(&rt, "post-menu-reactions"), "the sheet stays open");
+}
+
+/// t-1007: on the Mac a message has the hover bar, and a right click opens the post's menu.
+#[test]
+fn on_the_mac_a_direct_message_has_the_hover_bar_and_the_right_click_menu() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, WIDE);
+    let [x, y, w, h] = rect(&rt, "acts-91");
+    rt.pointer_move(x + w / 2.0, y + h / 2.0);
+    frames(&mut rt, 2);
+    assert!(has(&rt, "acts-91-bar"), "no hover bar on message 91");
+    right_click(&mut rt, "acts-91");
+    for k in ["menu-reply", "menu-copy", "menu-link", "menu-share"] {
+        assert!(has(&rt, k), "no {k} in the menu");
+    }
+}
+
+/// t-1007: text selected in a message is offered Quote, which goes into the role's box.
+#[test]
+fn on_the_mac_quote_on_text_in_a_direct_message_goes_into_the_box() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, WIDE);
+    rt.update(|_, tx| tx.select_all_text("body-91"));
+    frames(&mut rt, 2);
+    assert!(has(&rt, "quote-91"), "no Quote beside the selection");
+    right_click(&mut rt, "acts-91");
+    rt.click("menu-quote");
+    frames(&mut rt, 2);
+    assert_eq!(
+        box_text(&mut rt),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+}
+
+/// Long press on message 91 until the sheet is open.
+fn long_press(rt: &mut Runtime<State>, key: &str) {
+    let [x, y, w, h] = rect(rt, key);
+    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    rt.touch(1, rune::TouchPhase::Started, x, y, 0.0);
+    frames(rt, 45);
+    rt.touch(1, rune::TouchPhase::Ended, x, y, 0.8);
+    frames(rt, 2);
+}
+
+/// t-1007 (D-1007-1): on the iPhone a message's text is not selectable in the conversation, so
+/// selecting it cannot take the press from the row.
+#[test]
+fn on_the_iphone_a_direct_messages_text_is_not_selectable_until_select_text() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    rt.update(|_, tx| tx.select_all_text("body-91"));
+    frames(&mut rt, 2);
+    assert!(!has(&rt, "quote-91"), "the body took a selection");
+}
+
+/// t-1007 (D-1007-1): the sheet's Select text shows the text selectable with Quote below the
+/// selection; Quote goes into the box and returns to the conversation.
+#[test]
+fn on_the_iphone_select_text_in_the_sheet_offers_quote_and_returns_to_the_conversation() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    long_press(&mut rt, "body-91");
+    assert!(has(&rt, "menu-copy") && has(&rt, "menu-select"), "no Copy text and Select text rows");
+    rt.click("menu-select");
+    frames(&mut rt, 3);
+    assert!(has(&rt, "select-body-91"), "no selectable text shown");
+    assert!(!has(&rt, "post-menu-reactions"), "the sheet stays open");
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    assert!(has(&rt, "quote-91"), "no Quote below the selection");
+    rt.click("quote-91");
+    frames(&mut rt, 3);
+    assert_eq!(
+        box_text(&mut rt),
+        "> About two hours. The ticket is ready and ninth in line.\n\n"
+    );
+    assert!(!has(&rt, "select-body-91"), "still in Select text after Quote");
+}
+
+/// t-1007 (D-1007-1): Done leaves Select text, with no quote written.
+#[test]
+fn on_the_iphone_done_leaves_select_text() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    let mut rt = opened(&fake, PHONE);
+    long_press(&mut rt, "body-91");
+    rt.click("menu-select");
+    frames(&mut rt, 3);
+    rt.update(|_, tx| tx.select_all_text("select-body-91"));
+    frames(&mut rt, 2);
+    rt.click("select-done");
+    frames(&mut rt, 3);
+    assert!(!has(&rt, "select-body-91") && !has(&rt, "quote-91"));
+    assert!(has(&rt, "body-91"), "the conversation is not back");
+    assert_eq!(box_text(&mut rt), "");
+}
