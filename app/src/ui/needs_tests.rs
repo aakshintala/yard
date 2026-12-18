@@ -54,13 +54,19 @@ fn needs(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
         rt.update(|st, _| {
             let owed = st.screens.iter().find_map(|(_, s)| match s {
                 Screen::Home(h) => match &h.read {
-                    Read::Ready(l) => Some((l.needs.clone()?.topics, l.nav.clone())),
+                    Read::Ready(l) => Some((
+                        l.needs.clone()?.topics,
+                        l.nav.clone(),
+                        l.unread.clone(),
+                    )),
                     _ => None,
                 },
                 _ => None,
             });
-            let (owed, nav) = owed.unwrap();
-            super::super::open_place(st, Screen::Needs(Needs::new(owed, nav)));
+            let (owed, nav, unread) = owed.unwrap();
+            let mut screen = Needs::new(owed, nav);
+            screen.unread = unread;
+            super::super::open_place(st, Screen::Needs(screen));
         });
     } else {
         // The Mac opens the last place, General here: Needs you is opened from Inbox.
@@ -513,4 +519,155 @@ fn the_tick_that_ends_one_dismissed_second_asks_for_the_next() {
     rt.frame(1.0 / 60.0);
     let wake = rt.next_wake().expect("216's end is waited for");
     assert!(wake.as_millis() <= 130, "{wake:?}");
+}
+
+/// Inbox's count, "<n> need you, <m> unread", as the open screen draws it.
+fn count_line(rt: &mut Runtime<State>) -> String {
+    read(rt, |st| {
+        st.screens
+            .iter()
+            .find_map(|(_, s)| match s {
+                Screen::Needs(n) => Some(counted(&n.owed, n.unread.as_deref(), &n.nav, &n.dismiss)),
+                Screen::Home(h) => match &h.read {
+                    Read::Ready(l) => {
+                        let unread = l.unread.as_deref();
+                        Some(counted(&l.needs.as_ref()?.topics, unread, &l.nav, &h.dismiss))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            })
+            .unwrap()
+    })
+}
+
+#[test]
+fn unread_lists_each_unread_thread_with_its_root_and_latest_post() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    assert!(fake.asked().iter().any(|u| u.ends_with("/api/inbox")));
+    assert!(has(&rt, "inbox-unread") && !has(&rt, "all-read"));
+    for id in [50, 30, 10] {
+        assert!(has(&rt, &format!("unread-{id}")), "{id}: {:?}", texts(&rt));
+    }
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t.starts_with("The socket test passes on the Mac")));
+    assert!(shown.contains(&"Surveyor: Found it: the runner keeps /run between jobs.".to_owned()));
+    assert!(shown.contains(&"You: Only for the signed writes.".to_owned()));
+    assert!(shown.contains(&"#console".to_owned()));
+    // Five owed threads and the answer recorded in the owner's name.
+    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+    assert!(shown.contains(&"6 need you, 3 unread".to_owned()));
+    compare(&mut rt, "inbox-unread");
+}
+
+#[test]
+fn pressing_an_unread_thread_opens_that_thread() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    click(&mut rt, "unread-50");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+}
+
+#[test]
+fn an_opened_unread_thread_is_told_seen_and_leaves_unread_at_the_next_read() {
+    let fake = Arc::new(Fake::console());
+    let mut rt = needs(&fake, PHONE);
+    assert_eq!(count_line(&mut rt), "6 need you, 3 unread");
+    click(&mut rt, "unread-50");
+    until(&mut rt, |st| matches!(st.top(), Screen::Thread(t) if t.id == 50));
+    until(&mut rt, |_| fake.written().iter().any(|(_, url, _)| url.ends_with("/topics/50/seen")));
+    // The console's next read no longer holds it.
+    let mut inbox: Value = serde_json::from_str(crate::fixtures::inbox::INBOX).unwrap();
+    inbox["unread"].as_array_mut().unwrap().retain(|u| u["id"] != 50);
+    fake.serve("/api/inbox", inbox.to_string());
+    reread_home(&mut rt);
+    rt.update(|st, _| super::super::back(st));
+    rt.frame(1.0 / 60.0);
+    assert!(!has(&rt, "unread-50") && has(&rt, "unread-30"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt), "6 need you, 2 unread");
+}
+
+#[test]
+fn a_thread_in_both_reads_is_listed_once_in_needs_you_and_not_counted_unread() {
+    // The two reads are separate; one may be the last kept. A thread in both stays in Needs you.
+    let console = crate::ui_tests::Console::new(|url, body| {
+        if url.ends_with("/api/inbox") {
+            let mut more = body["unread"][0].clone();
+            more["id"] = 215.into();
+            body["unread"].as_array_mut().unwrap().push(more);
+        }
+    });
+    let mut rt = over_console(&console);
+    assert!(has(&rt, "owed-215") && !has(&rt, "unread-215"), "{:?}", texts(&rt));
+    assert_eq!(count_line(&mut rt).split(", ").last(), Some("3 unread"));
+}
+
+#[test]
+fn unread_reads_all_read_with_none() {
+    let fake = Arc::new(Fake::console());
+    fake.serve("/api/inbox", r#"{"needs":[],"unread":[]}"#);
+    let mut rt = needs(&fake, WIDE);
+    assert!(has(&rt, "all-read") && !has(&rt, "unread-50"), "{:?}", texts(&rt));
+    assert!(texts(&rt).contains(&"All read.".to_owned()));
+    assert_eq!(count_line(&mut rt), "6 need you, 0 unread");
+}
+
+/// The Mac over a console whose reads can be made to fail: Home's Inbox, once its lists land.
+fn over_console(console: &Arc<crate::ui_tests::Console>) -> Runtime<State> {
+    let size = WIDE;
+    let mut rt = crate::ui_tests::headless(
+        super::super::app(
+            Arc::clone(console) as _,
+            kept(KEPT),
+            crate::ui_tests::device(size, crate::profile::Profile::None),
+        ),
+        size,
+    );
+    rt.frame(0.0);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt.update(|st, _| home::open_needs(st));
+    until(&mut rt, |st| matches!(st.top(), Screen::Needs(_)));
+    rt
+}
+
+fn reread_home(rt: &mut Runtime<State>) {
+    rt.update(|st, _| home::refresh(st));
+    until(rt, |st| !home::reading(st));
+    rt.frame(1.0 / 60.0);
+}
+
+#[test]
+fn a_failed_first_inbox_read_is_not_all_read() {
+    let console = crate::ui_tests::Console::new(crate::ui_tests::unedited);
+    console.fail(&["/api/inbox"]);
+    let mut rt = over_console(&console);
+    assert!(has(&rt, "unread-unknown"), "{:?}", texts(&rt));
+    assert!(!has(&rt, "all-read"));
+    let line = count_line(&mut rt);
+    assert!(!line.contains("unread"), "{line}");
+}
+
+#[test]
+fn a_failed_inbox_refresh_keeps_the_last_unread_list() {
+    let console = crate::ui_tests::Console::new(crate::ui_tests::unedited);
+    let mut rt = over_console(&console);
+    assert!(has(&rt, "unread-50"));
+    let before = count_line(&mut rt);
+    console.fail(&["/api/inbox"]);
+    reread_home(&mut rt);
+    assert!(has(&rt, "unread-50") && has(&rt, "unread-30") && !has(&rt, "all-read"));
+    assert_eq!(count_line(&mut rt), before);
+}
+
+#[test]
+fn the_head_counts_what_the_nav_says_needs_you_beyond_the_rows() {
+    let console = crate::ui_tests::Console::new(|url, body| {
+        if url.ends_with("/api/nav") {
+            body["needs_you"] = 11.into();
+        }
+    });
+    let mut rt = over_console(&console);
+    assert!(count_line(&mut rt).starts_with("11 need you,"), "{}", count_line(&mut rt));
 }
