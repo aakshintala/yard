@@ -62,6 +62,67 @@ system-list "" 0 48 390 730 bg=#e0e0e0 ink=#202020
 - "44% left" 116 740 64 12 bg=#e0e0e0 ink=#202020
 - "lasts, 32% to spare" 16 766 100 12 bg=#e0e0e0 ink=#606060
 - "resets Fri 00:00" 126 766 82 12 bg=#e0e0e0 ink=#606060
+- "Fix rounds by cause, last 7 days" 16 794 213 21 under the bar
+- "spec gap" 16 825 57 20 under the bar
+- "Rounds 2.0" 16 847 59 12 empty
+- "Share 50%" 85 847 57 12 empty
+- "regression" 16 869 65 20 empty
+- "Rounds 1.0" 16 891 56 12 empty
+- "Share 25%" 82 891 57 12 empty
+- "implementation" 16 913 94 20 empty
+- "Rounds 0.7" 16 935 58 12 empty
+- "Share 17%" 84 935 55 12 empty
+- "test gap" 16 957 50 20 empty
+- "Rounds 0.3" 16 979 58 12 empty
+- "Share 8%" 84 979 51 12 empty
+- "Over 3 tickets merged." 16 1001 358 12 empty
+- "Where waiting went, last 7 days" 16 1029 212 21 empty
+- "lane cap on box" 16 1060 98 20 empty
+- "Tickets 1" 16 1082 45 12 empty
+- "Total 167.3 h" 71 1082 64 12 empty
+- "Median 167.3 h" 145 1082 77 12 empty
+- "90th percentile 167.3 h" 232 1082 117 12 empty
+- "Most at once 1" 16 1104 75 12 empty
+- "Holding a lane 0 min" 101 1104 106 12 empty
+- "job cap on box" 16 1126 91 20 empty
+- "Tickets 1" 16 1148 45 12 empty
+- "Total 15 min" 71 1148 61 12 empty
+- "Median 15 min" 142 1148 74 12 empty
+- "90th percentile 15 min" 227 1148 115 12 empty
+- "Most at once 1" 16 1170 75 12 empty
+- "Holding a lane 15 min" 101 1170 110 12 empty
+- "Not recorded" 16 1192 81 20 empty
+- "Total 0 min" 16 1214 57 12 empty
+- "Parked, held and blocked tickets are in the parks report." 16 1236 358 12 empty label="Parked, held and blocked tickets are in the parks report."
+- "Blocked on a ticket, last 7 days" 16 1264 206 21 empty
+- "t-5" 16 1295 15 20 empty
+- "Stuck" 39 1295 35 20 empty
+- "State open" 16 1317 56 12 empty
+- "Tickets 1" 82 1317 45 12 empty
+- "Total 30 min" 137 1317 64 12 empty
+- "Only blocker (upper bound) 30 min" 16 1339 182 12 empty
+- "Merged with no help, last 7 days: 2 of 3" 16 1369 263 21 empty
+- "No park and no hand between claim and merge." 16 1398 358 12 empty
+- "Parks, last 7 days" 16 1426 117 21 empty
+- "ci failed" 16 1457 48 20 empty
+- "Parks 1" 16 1479 37 12 empty
+- "Median 20 min" 63 1479 77 12 empty
+- "90th percentile 20 min" 150 1479 117 12 empty
+- "Repeated 0%" 277 1479 70 12 empty
+- "questions" 16 1501 60 20 empty
+- "Parks 1" 16 1523 37 12 empty
+- "Median 30 min" 63 1523 77 12 empty
+- "90th percentile 30 min" 150 1523 117 12 empty
+- "Repeated 0%" 278 1523 70 12 empty
+- "Wait conditions, last 7 days" 16 1553 182 21 empty
+- "github" 16 1584 39 20 empty
+- "Opened 1" 16 1606 49 12 empty
+- "Time open 15 min" 75 1606 91 12 empty
+- "Most tickets 1" 176 1606 71 12 empty
+- "host:box" 16 1628 53 20 empty
+- "Opened 1" 16 1650 49 12 empty
+- "Time open 15 min" 75 1650 91 12 empty
+- "Most tickets 2" 176 1650 73 12 empty
 home-bar "" 0 778 390 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 786 90 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 45 813 31 12 bg=#e0e0e0 ink=#2080e0
