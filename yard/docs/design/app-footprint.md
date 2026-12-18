@@ -138,13 +138,13 @@ Taken on 2026-12-18 by step 4 on the owner's Mac (t-826, raw numbers on issue #1
 
 | State | Footprint | IOSurface | `MALLOC_SMALL` | `heap` footprint / peak | CPU, power |
 |---|---|---|---|---|---|
-| Hidden, a window hide (`--measure-state hidden`) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 202.2 MB | 0.16%, 0.16 |
+| Hidden, a window hide (`--measure-state hidden`) (t-1012) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 202.2 MB | 0.16%, 0.16 |
 | Minimised (`--measure-state minimised`) | 98 MB, flat | 63 MB in 3 regions | 17 MB | 97.9 MB / 234.8 MB | 0.08%, 0.08 |
 | Scrolling (`--measure-state scrolling`) | 262 MB, flat over the minute; 156 MB when `heap` ran about a minute later | 95 MB in 4 regions | 42 MB | 156.1 MB / 293.3 MB | 0.60%, 0.60 |
 
 Against `app.md`, Budget:
 
-- Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739. Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one. t-1011 finds and fixes the cause. CPU, 0.16%, is within 0.5%.
+- Hidden is over its line: 98 MB against 80 MB, up from 67 MB in t-739. Its IOSurface is 63 MB, the same as minimised, so a window hide now keeps two window-sized drawables, not one. t-1012 is trying to reproduce it, and t-1011 finds and fixes the cause. CPU, 0.16%, is within 0.5%.
 - Minimised is within its lines: 98 MB against 120 MB, CPU 0.08% against 0.5%. It matches t-739 (99 MB).
 - The 40 MB target for both states (Causes and targets, t-924): not yet met.
 - Scrolling is recorded only; `app.md` has no line for it yet. CPU stayed near idle across the `top` minute, so the copy scrolled once and then sat still: these are the footprint after a scroll, not during a sustained one. UNVERIFIED: what the 106 MB dropped between the series and the `heap` run was.
@@ -155,7 +155,7 @@ Against `app.md`, Budget:
 
 - OPEN: scrolling, sustained. Step 4's `scrolling` measures the state after one scroll (Step 4 on the owner's Mac, above); CPU and energy while a list keeps scrolling are not measured. A window hide and a minimise are measured. Command-H stays OPEN until Rune has a whole-app hide: `--measure-state hidden` measures a window hide, not Command-H. Before these flags a job could not press Command-H or Command-M: AppleScript through System Events waits on an Accessibility prompt, and `NSRunningApplication.hide()` from another process returned false.
 - OPEN: sizes by owner after use. At launch every part is measured (t-753); after 3 h only the totals are. Which callers own the 128 KB+ heap nodes, and how many image pages the GPU holds, needs the same launch-time trace and malloc history taken after channels with pictures are opened.
-- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound. D-826-1 asked for it, and the 2026-12-18 run on issue #1684 has no number for it (D-826-2 lists hidden, minimised and scrolling only), so `app.md`'s 200 MB row stays provisional. A job cannot take it: the app needs the owner's Mac. When the coordinator posts it on #1684, record it here and judge it against that row; a number over 200 MB gets its own ticket.
+- OPEN: after an hour of normal use (channels, threads, images open). This is the number that shows whether the store of posts, the image cache or the glyph atlas grows without bound. D-826-1 asked for it, and the 2026-12-18 run on issue #1684 has no number for it (D-826-2 lists hidden, minimised and scrolling only), so `app.md`'s 200 MB row stays provisional. It needs a person using the app for an hour, which no lane can do, so t-1014 takes it. When t-1014 has the number, record it here and judge it against that row; a number over 200 MB gets its own ticket.
 
 Each is step 4 above, taken by the owner or by a job once a script may press keys. The largest cause found then gets a ticket with a target, as the swap chain does below.
 
