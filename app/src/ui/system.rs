@@ -255,7 +255,9 @@ mod tests {
 
     use super::*;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{KEPT, WIDE, has, home_settled, kept, runtime, texts, until};
+    use crate::fixtures::system::SYSTEM;
+    use serde_json::{Value, json};
+    use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, runtime, texts, until};
 
     fn settled(st: &State) -> bool {
         match st.top() {
@@ -283,5 +285,120 @@ mod tests {
         until(&mut rt, settled);
         assert!(!has(&rt, "system-answers") && !has(&rt, "confirm-D-131-1"), "System draws the answers");
         assert!(!shows(&rt, "Answers recorded for you"));
+    }
+
+    /// Every frame of a host's card: its place, its element's path and what it says.
+    struct Frame {
+        name: String,
+        path: String,
+        rect: [f32; 4],
+    }
+
+    fn frames_under(all: &[rune::ElementInfo], root: &rune::ElementInfo) -> Vec<Frame> {
+        let below = format!("{}/", root.path);
+        all.iter()
+            .filter(|e| e.path.starts_with(&below) && e.rect[2] > 0.0 && e.rect[3] > 0.0)
+            // A mark's sign is a glyph in its 14-point disc, which it overflows at large text
+            // sizes wherever a mark is drawn; the disc itself is a frame here.
+            .filter(|e| !matches!(e.text.as_deref(), Some("✓" | "!" | "‖")))
+            .map(|e| Frame {
+                name: e.key.clone().or_else(|| e.text.clone()).unwrap_or_else(|| e.path.clone()),
+                path: e.path.clone(),
+                rect: e.rect,
+            })
+            .collect()
+    }
+
+    /// `a` lies within `b`, give or take half a point.
+    fn within(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] >= b[0] - 0.5
+            && a[1] >= b[1] - 0.5
+            && a[0] + a[2] <= b[0] + b[2] + 0.5
+            && a[1] + a[3] <= b[1] + b[3] + 0.5
+    }
+
+    fn apart(a: [f32; 4], b: [f32; 4]) -> bool {
+        a[0] + a[2] <= b[0] + 0.5
+            || b[0] + b[2] <= a[0] + 0.5
+            || a[1] + a[3] <= b[1] + 0.5
+            || b[1] + b[3] <= a[1] + 0.5
+    }
+
+    fn nested(a: &Frame, b: &Frame) -> bool {
+        a.path.starts_with(&format!("{}/", b.path)) || b.path.starts_with(&format!("{}/", a.path))
+    }
+
+    #[test]
+    fn machines_with_18_lanes_and_14_waiting_overlap_no_other_frame() {
+        let mut system: Value = serde_json::from_str(SYSTEM).unwrap();
+        system["hosts"][0]["lanes"] = json!(18);
+        system["hosts"][0]["lanes_busy"] = json!(18);
+        system["hosts"][0]["waiting"]["lanes"] = json!(14);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/system", system.to_string());
+        // Wide, where a card holds the dots on one line, and the phone, where it must wrap them;
+        // each at the default text size and at the largest, where the fixed columns are widest.
+        for (size, scale) in [(WIDE, 1.0), (PHONE, 1.0), (WIDE, 3.0), (PHONE, 3.0)] {
+            let at = format!("{size:?} at {scale}");
+            let mut rt = home(&fake, size);
+            rt.set_system_text_scale(scale);
+            rt.update(|st, _| open(st));
+            until(&mut rt, settled);
+            rt.frame(1.0 / 60.0);
+            let all = rt.elements();
+            let mut paths: Vec<_> = all.iter().map(|e| e.path.as_str()).collect();
+            paths.sort();
+            paths.dedup();
+            assert_eq!(paths.len(), all.len(), "an element path names two elements");
+            let one = |key: &str| {
+                let found: Vec<_> = all.iter().filter(|e| e.key.as_deref() == Some(key)).collect();
+                assert_eq!(found.len(), 1, "{key} at {at}");
+                found[0]
+            };
+            let (box_, mac) = (one("machine-box"), one("machine-mac"));
+            assert!(apart(box_.rect, mac.rect), "the cards overlap at {at}: {:?} {:?}", box_.rect, mac.rect);
+            for card in [box_, mac] {
+                let key = card.key.clone().unwrap();
+                let inner = frames_under(&all, card);
+                let mut rows = Vec::new();
+                for label in ["lanes", "builds", "jobs", "disk", "memory", "worker"] {
+                    let row = one(&format!("{key}-row-{label}"));
+                    let own = frames_under(&all, row);
+                    // The label, the value and the waiting column all draw in the row.
+                    assert!(own.iter().any(|f| f.name.eq_ignore_ascii_case(label)), "{key} {label} label at {at}");
+                    for f in &own {
+                        assert!(within(f.rect, row.rect), "{} {:?} leaves its {key} {label} row {:?} at {at}", f.name, f.rect, row.rect);
+                    }
+                    // Of its own frames, those not holding one another leave each other clear.
+                    for (i, a) in own.iter().enumerate() {
+                        for b in own.iter().skip(i + 1).filter(|b| !nested(a, b)) {
+                            assert!(
+                                apart(a.rect, b.rect),
+                                "{key} {label}: {} {:?} overprints {} {:?} at {at}",
+                                a.name, a.rect, b.name, b.rect
+                            );
+                        }
+                    }
+                    rows.push((label, row.rect));
+                }
+                // Each frame in the card is within it, and each row leaves the others clear.
+                for f in &inner {
+                    assert!(within(f.rect, card.rect), "{} {:?} leaves {key} {:?} at {at}", f.name, f.rect, card.rect);
+                }
+                for (i, (la, a)) in rows.iter().enumerate() {
+                    for (lb, b) in rows.iter().skip(i + 1) {
+                        assert!(apart(*a, *b), "{key}: the {la} row overprints the {lb} row at {at}");
+                    }
+                }
+            }
+            // The 14 waiting is one text, in the Lanes row of the first host, and every one of
+            // its 18 dots is drawn, within that row.
+            let lanes = one("machine-box-row-lanes");
+            let own = frames_under(&all, lanes);
+            let waiting: Vec<_> = own.iter().filter(|f| f.name == "+14 waiting").collect();
+            assert_eq!(waiting.len(), 1, "the +14 waiting text at {at}");
+            let dots = own.iter().filter(|f| (f.rect[2] - 8.0).abs() < 0.5 && (f.rect[3] - 8.0).abs() < 0.5).count();
+            assert_eq!(dots, 18, "the lane dots at {at}");
+        }
     }
 }

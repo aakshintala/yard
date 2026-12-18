@@ -1678,8 +1678,10 @@
 1835 app/src/ui_tests.rs
 # t-834: System's machines table decides by whether its measured columns fit, not by the text size (the column widths beside the table they size)
 # t-834: grew 1529 -> 1531 lines
+# t-831: Machines is a grid of host cards (stacked rows at large text, card_item); grew 1456 -> 1503 lines
+1503 app/src/ui/system_page.rs
 # t-1004: grew 1531 -> 1532 lines
-1532 app/src/ui/system_page.rs
+1504 app/src/ui/system_page.rs
 # t-834: the test device draws at its own text size, 100%, and the drawing lists the text size screen's keys
 # t-834: grew 1860 -> 1872 lines
 1872 app/src/ui_tests.rs
@@ -2494,6 +2496,9 @@
 # t-1032: grew 2015 -> 2081 lines
 # t-1032: grew 2081 -> 2096 lines
 2096 yard/src/worker/runner.rs
+2015 yard/src/worker/runner.rs
+# t-1031 cards measure fix
+2496 app/src/ui/cards.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
 2215 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
@@ -2502,3 +2507,5 @@
 1740 yard/src/store/mod.rs
 # t-1023: grew 2554 -> 2604 lines: exact-width watch, and tests for the resize across a wrap boundary and the drawn height
 2604 app/src/ui/cards.rs
+# t-1031 cards measure fix: settled waits for the thread Send
+2608 app/src/ui/cards.rs

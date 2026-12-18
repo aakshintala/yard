@@ -1419,8 +1419,12 @@ mod tests {
         }
     }
 
+    /// Nothing is out for the thread: its read, a card's answer, nor its Send. An option picked
+    /// on a question goes out through the thread's Send (`t.sending`), not `cards.sending`.
     fn settled(st: &State) -> bool {
-        shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending)
+        shown(st).is_some_and(|t| {
+            !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending && !t.sending
+        })
     }
 
     fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
