@@ -108,9 +108,11 @@ pub(super) fn stash(st: &mut State) {
     let Some(here) = st.places.here.clone() else {
         return;
     };
-    let shown = st
-        .open()
-        .any(|s| Spot::of(s).is_some_and(|p| p.key() == here.key()));
+    // Search and Settings open over the place: its thread is still beside them.
+    let shown = st.open().any(|s| {
+        matches!(s, Screen::Search(_) | Screen::Settings(_))
+            || Spot::of(s).is_some_and(|p| p.key() == here.key())
+    });
     let open = open_thread(st);
     drop(st.nav.pop_to_root());
     st.nav.settle();
@@ -203,6 +205,40 @@ pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
     st.screens.push((id, screen));
     drop(st.nav.push_at(id, st.clock));
     st.nav.settle();
+    // A read that ended while it was kept found no screen: read again.
+    if let Screen::Thread(t) = st.top_mut()
+        && t.reading
+    {
+        t.reading = false;
+        let tid = t.id;
+        thread::refresh(st, tid);
+    }
+}
+
+/// Takes the open thread off the stack, keeping it for the place, while a page opens over the
+/// place (a ticket's): Back returns to the place and opens it again.
+pub(super) fn hold(st: &mut State) {
+    if !wide(st) || !matches!(st.top(), Screen::Thread(_)) {
+        return;
+    }
+    let Some(here) = st.places.here.clone() else {
+        return;
+    };
+    let top = *st.nav.top();
+    let _ = st.nav.pop();
+    st.nav.settle();
+    if let Some(screen) = take(st, top) {
+        drop(st.places.kept.insert(here.key(), screen));
+    }
+    st.prune();
+}
+
+/// After Back: the place on top opens the thread it kept, if it has one.
+pub(super) fn returned(st: &mut State) {
+    let to = Spot::of(st.top());
+    if to.is_some() {
+        arrive(st, to);
+    }
 }
 
 /// Home: the place and its thread are kept, and choosing the place opens both.
@@ -284,7 +320,8 @@ pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
 /// Opens `place` with the thread on top beside it, on a wide window, unless it is the place here.
 fn go(st: &mut State, place: Place) -> bool {
     let to = Spot::Channel(place.clone());
-    if !wide(st) || st.places.here.as_ref().is_some_and(|h| h.key() == to.key()) {
+    let over = st.open().any(|s| matches!(s, Screen::Search(_)));
+    if !wide(st) || (!over && st.places.here.as_ref().is_some_and(|h| h.key() == to.key())) {
         return false;
     }
     st.places.carry = Some(*st.nav.top());

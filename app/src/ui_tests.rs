@@ -1432,7 +1432,14 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
-    assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
+    // An owed thread goes to its home, the channel, with the thread beside it (D-1004-1).
+    let start = std::time::Instant::now();
+    while has(&rt, "needs") {
+        assert!(start.elapsed().as_secs() < 10, "the thread never went home");
+        rt.frame(1.0 / 60.0);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
 
@@ -1441,17 +1448,8 @@ fn the_mac_keeps_the_list_beside_the_thread() {
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert!(texts(&rt).contains(&"General".to_owned()));
-    // Needs you chosen again reopens the thread it kept.
+    // Needs you kept no thread: the owed one went to its channel.
     rt.click("needs-you");
-    rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "rail") && has(&rt, "needs"));
-    // Another thread takes the rail's place.
-    rt.click("owed-2");
-    rt.frame(1.0 / 60.0);
-    let threads = read(&mut rt, |st| st.depth());
-    assert_eq!(threads, 3, "Home, Needs you and one thread");
-    // The rail's Back closes it, and the main column takes the width back.
-    rt.click("back");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "rail") && has(&rt, "needs"));
 }

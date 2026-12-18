@@ -34,3 +34,9 @@ pub(in crate::ui) fn restore(t: &Thread, y: f32, tx: &mut Tx) -> bool {
     tx.scroll_to_instant("thread-posts", 0.0, y);
     true
 }
+
+/// Whether the owner has scrolled up from the foot.
+#[cfg(test)]
+pub(in crate::ui) fn is_away(t: &Thread) -> bool {
+    t.away
+}

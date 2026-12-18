@@ -453,6 +453,7 @@ pub fn push(st: &mut State, screen: Screen) {
 pub fn back(st: &mut State) {
     if !places::back(st) {
         drop(st.nav.pop_at(st.clock));
+        places::returned(st);
     }
 }
 

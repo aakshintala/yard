@@ -495,7 +495,7 @@ pub(super) fn owed_row_with(t: &Owed, nav: &Nav, line: Option<El>, k: &Kit) -> E
         let Some(origin) = find(st).map(|h| h.origin.clone()) else {
             return;
         };
-        super::thread::open(st, origin, id, title.clone())
+        super::places::route(st, id, |st| super::thread::open(st, origin, id, title.clone()))
     };
     let named = t.title.clone();
     let right = t.title.clone();

@@ -179,6 +179,24 @@ fn long(id: u64, n: u64) -> String {
     .to_string()
 }
 
+/// Frames until `done` holds of the runtime, or fails after ten seconds.
+fn wait(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&Runtime<State>) -> bool) {
+    let start = std::time::Instant::now();
+    loop {
+        rt.frame(1.0 / 60.0);
+        if done(rt) {
+            return;
+        }
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(10),
+            "never settled: {what} {:?} {:?}",
+            rt.scroll_offset_f64("thread-posts"),
+            rt.scroll_max_f64("thread-posts")
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 #[test]
 fn a_thread_comes_back_scrolled_where_it_was() {
     let fake = std::sync::Arc::new(Fake::console());
@@ -187,25 +205,41 @@ fn a_thread_comes_back_scrolled_where_it_was() {
     let first = first_row(&mut rt);
     fake.serve(&format!("/api/topics/{first}"), long(first, 60));
     let id = open_first(&mut rt);
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
+    wait(&mut rt, "it scrolls", |rt| {
+        rt.scroll_max_f64("thread-posts")
+            .is_some_and(|m| m.1 > 100.0)
+    });
     let [x, y, w, h] = rect(&rt, "thread-posts");
     let max = rt.scroll_max_f64("thread-posts").map_or(0.0, |m| m.1);
     assert!(max > 100.0, "the thread scrolls: {max}");
     rt.wheel(x + w / 2.0, y + h / 2.0, 200.0);
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
+    wait(&mut rt, "wheel", |rt| {
+        rt.scroll_offset_f64("thread-posts")
+            .is_some_and(|o| o.1 < max - 30.0)
+    });
+    until(
+        &mut rt,
+        |st| matches!(st.top(), Screen::Thread(t) if thread::keep::is_away(t)),
+    );
+    let mut last = f64::NAN;
+    wait(&mut rt, "the scroll stops", |rt| {
+        let now = rt
+            .scroll_offset_f64("thread-posts")
+            .map_or(f64::NAN, |o| o.1);
+        let still = now == last;
+        last = now;
+        still
+    });
     let at = rt.scroll_offset_f64("thread-posts").unwrap().1;
     assert!(at < max - 30.0, "scrolled up from the foot: {at} of {max}");
 
     go(&mut rt, "channel-eval");
     go(&mut rt, "channel-general");
     until(&mut rt, thread_ready(id));
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
+    wait(&mut rt, "restored", |rt| {
+        rt.scroll_offset_f64("thread-posts")
+            .is_some_and(|o| (o.1 - at).abs() < 1.0)
+    });
     let back = rt.scroll_offset_f64("thread-posts").unwrap().1;
     assert!((back - at).abs() < 1.0, "where it was: {back}, not {at}");
 }
@@ -243,4 +277,36 @@ fn on_iphone_another_place_has_no_thread_over_it_and_back_goes_home() {
         read(&mut rt, |st| st.depth() == 1),
         "Back goes to Home, not the thread"
     );
+}
+
+#[test]
+fn a_ticket_page_closes_the_thread_and_back_brings_it_back() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| super::ticket::open(st, "t-1".into()));
+    rt.frame(1.0 / 60.0);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(_))));
+    assert!(
+        read(&mut rt, |st| !st
+            .open()
+            .any(|s| matches!(s, Screen::Thread(_)))),
+        "the page opens with no thread under it"
+    );
+    rt.update(|st, _| super::back(st));
+    until(&mut rt, thread_ready(id));
+}
+
+#[test]
+fn a_thread_kept_under_search_comes_back_after_going_home_and_choosing_the_place() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| super::search::open(st));
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, _| home::go_home(st));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(open(&mut rt), None);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
 }

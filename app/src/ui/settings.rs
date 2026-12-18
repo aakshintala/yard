@@ -55,12 +55,18 @@ pub fn open(st: &mut State) {
     load(st);
 }
 
-/// The Mac's "Settings…" on Command-comma. An open thread is closed: kept above Settings it
-/// would cover the main column in a window of 900 to 1100 points and be the only screen below
-/// 900.
+/// The Mac's "Settings…" on Command-comma. Settings opens over the window, so an open thread
+/// stays (app.md, On the Mac), as it does from the gear.
 pub fn open_from_menu(st: &mut State, _: &mut Tx) {
-    if !matches!(st.top(), Screen::Settings(_)) {
-        super::bar::leave(st, open);
+    if st.open().any(|s| matches!(s, Screen::Settings(_))) {
+        return;
+    }
+    if super::rail_covers(st) {
+        // The thread would cover Settings: it stays under it, and Back returns to it.
+        super::push(st, Screen::Settings(Settings { read: None, app_off: None }));
+        load(st);
+    } else {
+        open(st);
     }
 }
 
@@ -1425,8 +1431,13 @@ pub(super) mod tests {
             rt.update(|st, _| super::super::thread::open(st, KEPT.into(), 10, "Opened".into()));
             until(&mut rt, |st| matches!(st.top(), Screen::Thread(_)));
             rt.update(open_from_menu);
-            until(&mut rt, |st| matches!(st.top(), Screen::Settings(s) if s.read.is_some()));
-            assert!(has(&rt, "settings") && !has(&rt, "thread"), "{size:?}");
+            until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Settings(s) if s.read.is_some())));
+            assert!(has(&rt, "settings"), "{size:?}");
+            // Settings opens over the window: the thread stays open (app.md, On the Mac).
+            assert!(
+                crate::ui_tests::read(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Thread(_)))),
+                "{size:?}"
+            );
         }
     }
 

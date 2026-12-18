@@ -193,8 +193,7 @@ fn go_home(st: &mut State) {
 }
 
 /// Leaves what is open for the place a tab names. An open thread closes, kept for the place it
-/// was beside (`places`): Settings from the menu closes it too, as it would cover the main column
-/// of a window of 900 to 1100 points.
+/// was beside (`places`).
 pub(super) fn leave(st: &mut State, open: fn(&mut State)) {
     super::places::stash(st);
     drop(st.nav.pop_to_root());
