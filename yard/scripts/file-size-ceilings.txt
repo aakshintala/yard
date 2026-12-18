@@ -2186,7 +2186,8 @@
 # t-874: a test slot's checkout and directory paths (SlotPaths::test)
 1822 yard/src/ports/job_runner/slots.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
-2453 yard/src/service/console/tests/writes.rs
+# t-874: grew 2453 -> 2454 lines
+2454 yard/src/service/console/tests/writes.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 3325 yard/src/service/workers.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
@@ -2195,7 +2196,8 @@
 1639 yard/src/worker/protocol.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 # t-874: grew 1593 -> 1595 lines
-1595 yard/tests/end_to_end/adoption_and_notes.rs
+# t-874: grew 1595 -> 1597 lines
+1597 yard/tests/end_to_end/adoption_and_notes.rs
 # t-874: JobSpec's build_only and failed_first fields in its spec literals
 1551 yard/tests/end_to_end/red_main.rs
 # t-994: fix_ci.rerun_asked records each failed run's attempt for the flake rerun's replay
@@ -2242,7 +2244,8 @@
 # t-917: the live scratch checkout, and its removal with the ticket's worktree
 1650 yard/src/ports/git/live/port.rs
 # t-917: the ScratchCheckout call of the worker wire
-1650 yard/src/worker/protocol.rs
+# t-874: grew 1650 -> 1652 lines
+1652 yard/src/worker/protocol.rs
 # t-917: the worker's handler of the ScratchCheckout call
 1948 yard/src/worker/runner.rs
 # t-917: a validated scratch check launches past a removal tombstone
@@ -2254,7 +2257,8 @@
 # t-1003: a failed copy of a job's files asks the worker for its list again
 1571 yard/src/ports/job_runner/remote.rs
 # t-1003: the ask again takes only a list that dropped files, and keeps what finished said
-1580 yard/src/ports/job_runner/remote.rs
+# t-874: grew 1580 -> 1602 lines
+1602 yard/src/ports/job_runner/remote.rs
 # t-1013: grew 1780 -> 1804 lines; the fake lists open PRs against a base branch for yard/ci on PRs no ticket owns
 1804 yard/src/ports/github/fake.rs
 # t-1013: grew 1594 -> 1621 lines; the port lists open PRs against a base branch (open_prs, OpenPull) for yard/ci on PRs no ticket owns
