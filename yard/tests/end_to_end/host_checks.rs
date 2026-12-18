@@ -246,6 +246,8 @@ fn a_host_check_of_an_older_head_is_stopped_before_the_scratch_tree_moves() {
         mac.jobs.stopped()
     );
     assert_eq!(mac.git.scratched(), [first.clone(), first]);
+    // The old job ends before the tree moves, never after (D-917-6).
+    assert_eq!(*order.lock().unwrap(), ["stop", "checkout"]);
 }
 
 /// The mac as `[hosts]` lists it, so a ticket can be marked for it.
