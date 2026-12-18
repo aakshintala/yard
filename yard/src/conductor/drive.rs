@@ -72,6 +72,7 @@ mod fix_ci;
 mod forms;
 mod generated;
 mod host_checks;
+mod mac_only;
 mod merging;
 mod pick;
 mod pr;
