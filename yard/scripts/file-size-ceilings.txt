@@ -2064,8 +2064,13 @@
 # t-999: the Direct count is held while the open conversation is at its foot: a `held` field and a call after a page lands: grew 2261 -> 2268 lines
 2268 app/src/ui/channel.rs
 # t-1007: a Direct message's actions need the standing topic and the box's quote; the role-page drawing waits for the messages: grew 2268 -> 2277 lines
+2277 app/src/ui/channel.rs
+# t-1016: a card's header and its line while scrolled: grew 2277 -> 2280 lines
+2280 app/src/ui/channel.rs
 # t-997: grew 2277 -> 2291 lines
 2291 app/src/ui/channel.rs
+# t-1016: the merge of main brought the file to 2291 lines; the card's header and line stay: grew 2291 -> 2294 lines
+2294 app/src/ui/channel.rs
 # t-998: a Direct message with a thread is drawn as an entry with its fold, and its thread reads and moves like a split one: grew 2291 -> 2300 lines
 2300 app/src/ui/channel.rs
 # t-938: the drawing lists the Mac box's keys, one line each as app/AGENTS.md asks (D-938-2)
@@ -2198,7 +2203,12 @@
 # t-938: the merge of main added lines to the shared test helpers beside the Mac box's keys (D-938-2)
 # t-786: tests for the Needs you opening and the Yard rows: grew 1928 -> 2025 lines
 # t-949: grew 2025 -> 2100 lines
+# t-1016: the card tests moved to ui/card_tests.rs; grew 2100 -> 2101 lines
+2101 app/src/ui_tests.rs
 # t-796: grew 2100 -> 2128 lines
+2128 app/src/ui_tests.rs
+# t-1016: the merge of main brought the file to 2128 lines; the card helpers stay: grew 2128 -> 2129 lines
+2129 app/src/ui_tests.rs
 # t-1004: grew 2128 -> 2130 lines
 2130 app/src/ui_tests.rs
 # t-938: the Mac box's Markdown reading and writing (escapes, entities, paste) is all in rich.rs (D-938-2)
@@ -2443,6 +2453,8 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-1016: the merge of main with the card panes leaves channel.rs at its merged size
+2303 app/src/ui/channel.rs
 # t-1019: Home reads GET /api/inbox, so its read-count tests count four reads a batch, and the Inbox count, Unread heading, All read and an unread row join the drawings' keys
 2134 app/src/ui_tests.rs
 # t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
@@ -2505,6 +2517,8 @@
 2006 yard/src/worker/runner.rs
 # t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
 1605 yard/tests/end_to_end/adoption_and_notes.rs
+# t-1016: the test device gains `card: None`, one line past the last ceiling
+2154 app/src/ui_tests.rs
 # t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests; a test that a thread-read input over 2,000 bytes with input_more false is capped on a character; the merge of main added its own card code beside it
 2664 app/src/ui/cards.rs
 # t-1024: the verify's pre-existing filing check against the merge-base (branch_added, its fix routing and warnings) sits in the verify step
@@ -2518,6 +2532,10 @@
 # t-1032: grew 2081 -> 2096 lines
 2096 yard/src/worker/runner.rs
 2015 yard/src/worker/runner.rs
+# t-1016: the merge of main brought settings.rs to 1514 lines; the card's header, rule and follow wrapper grow it to 1527
+1527 app/src/ui/settings.rs
+# t-1016: the merge of main brought ui_tests.rs to 2165 lines; the test device's `card: None` stays one line over
+2166 app/src/ui_tests.rs
 # t-1031 cards measure fix
 2496 app/src/ui/cards.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
@@ -2534,6 +2552,10 @@
 2604 app/src/ui/cards.rs
 # t-1031 cards measure fix: settled waits for the thread Send
 2608 app/src/ui/cards.rs
+# t-1016: the merge of main grew cards.rs past its ceiling; the answer cards' card-pane lines from this branch stay
+2668 app/src/ui/cards.rs
+# t-1016: the merge of main grew settings.rs; the card header, rule and follow wrapper from this branch stay
+1535 app/src/ui/settings.rs
 # t-1034: the verify step keeps an `elsewhere` string on the branch's own lines as an open finding with the cause `branch`
 1510 yard/src/conductor/drive/steps.rs
 # t-1034: `verify.done`'s warning doc names the new `branch` finding
@@ -2542,3 +2564,7 @@
 1784 yard/src/conductor/event.rs
 # t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
 1538 yard/src/store/reviews.rs
+# t-1016: the merge of main brought ui_tests.rs to 2173 lines; the test device's `card: None` stays over
+2173 app/src/ui_tests.rs
+# t-1016: the Mac drawing marks a settings row cut by its list's foot, as it does one cut by the window's (CI drew its glyph tips at another ink)
+2182 app/src/ui_tests.rs
