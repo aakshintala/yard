@@ -160,6 +160,24 @@ impl CallError {
     }
 }
 
+/// One call on the test half of a split check (ci-throughput.md section 5,
+/// D-874-1), answered by the runner: the hand-off runs on the check's own
+/// host, inside the gate, so these are the three job-runner calls of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", content = "args", rename_all = "snake_case")]
+pub enum TestCall {
+    /// Whether the check's build ended in success and waits for its test
+    /// job; the reply is a bool.
+    Awaits,
+    /// The test slot the check's test job runs in; the reply is a number,
+    /// or null when it is not running.
+    SlotOf,
+    /// Start the check's test job in test slot `slot`, with `threads` as
+    /// `NEXTEST_TEST_THREADS`. Started once. After it, the worker waits on
+    /// the check's key again and sends `ended` when the test job ends.
+    Start { slot: u32, threads: Option<u32> },
+}
+
 /// One call on a lane host's repo caches (repos.md section 3), answered by
 /// the runner, which owns them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -808,6 +826,13 @@ pub enum Message {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         token: Option<String>,
     },
+    /// yardd: one call on the test half of the split check under `key`.
+    Test {
+        id: u64,
+        key: String,
+        #[serde(flatten)]
+        call: TestCall,
+    },
     /// yardd: one call on the host's repo caches.
     Cache {
         id: u64,
@@ -966,6 +991,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Test { id, .. }
             | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
@@ -993,6 +1019,7 @@ impl Message {
             | Message::Fetch { id, .. }
             | Message::Cancel { id, .. }
             | Message::Git { id, .. }
+            | Message::Test { id, .. }
             | Message::Cache { id, .. }
             | Message::Reply { id, .. }
             | Message::Error { id, .. }
@@ -1363,6 +1390,22 @@ mod tests {
             },
             "send",
         );
+    }
+
+    #[test]
+    fn test_calls_round_trip() {
+        let key = "t-1-check-1-1".to_string();
+        for call in [
+            TestCall::Awaits,
+            TestCall::SlotOf,
+            TestCall::Start {
+                slot: 2,
+                threads: Some(4),
+            },
+        ] {
+            let key = key.clone();
+            round_trip(Message::Test { id: 5, key, call }, "test");
+        }
     }
 
     #[test]

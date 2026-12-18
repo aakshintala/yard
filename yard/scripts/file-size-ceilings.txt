@@ -2271,3 +2271,9 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-874: the remote runner's test hand-off calls (awaits_test, test_slot_of, start_test) for worker hosts (D-874-1)
+1654 yard/src/ports/job_runner/remote.rs
+# t-874: the worker protocol's test call and its round-trip test (D-874-1)
+1695 yard/src/worker/protocol.rs
+# t-874: the worker runs the test call, and watches a check's test job again (D-874-1)
+2003 yard/src/worker/runner.rs

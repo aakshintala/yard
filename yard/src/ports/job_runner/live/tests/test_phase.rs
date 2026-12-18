@@ -105,6 +105,47 @@ fn a_running_test_half_names_its_test_slot() {
     assert_eq!(runner.test_slot_of(&job), None, "the tests ended");
 }
 
+/// A restarted yardd asks for the test slot while the test job's rerun runs,
+/// though the first run's `exit` is written: its checkout is still in use,
+/// and no other check may be given it.
+#[test]
+fn a_test_slot_stays_named_while_its_rerun_runs() {
+    let setup = Setup::new("phase-rerun-slot");
+    let once = setup.root.join("failed-once");
+    let go = setup.root.join("go");
+    let (runner, spec) = build_alone(
+        &setup,
+        "echo built > {archive}",
+        &format!(
+            "if [ ! -e '{0}' ]; then touch '{0}'; exit 101; fi; \
+             while [ ! -e '{1}' ]; do sleep 0.05; done",
+            once.display(),
+            go.display()
+        ),
+    );
+    let runner = Arc::new(runner);
+    let job = runner.start(KEY, &spec).unwrap();
+    assert_eq!(
+        runner.wait_for(&job, MINUTE).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    runner.start_test(&job, 1, None).unwrap();
+    let waiter = {
+        let (runner, job) = (runner.clone(), job.clone());
+        std::thread::spawn(move || runner.wait_for(&job, MINUTE))
+    };
+    let state = setup.root.join("state");
+    let test = state.join(format!("{KEY}-test"));
+    let rerun = state.join(format!("{KEY}-test-rerun"));
+    wait_until("the rerun to run past the first run's exit", || {
+        test.join("exit").exists() && rerun.join("lock").exists()
+    });
+    assert_eq!(runner.test_slot_of(&job), Some(1));
+    fs::write(&go, "").unwrap();
+    assert_eq!(waiter.join().unwrap().unwrap(), Some(JobState::Succeeded));
+    assert_eq!(runner.test_slot_of(&job), None, "the rerun ended");
+}
+
 /// A failed test with no test named reruns `check_test` alone, from the
 /// archive the build left: the build does not run again.
 #[test]

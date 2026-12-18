@@ -68,7 +68,16 @@ impl LiveJobRunner {
     /// started and has not ended.
     pub(super) fn running_test_slot(&self, key: &str) -> Option<u32> {
         let test = self.started_test(key)?;
-        if self.dir(&test).join("exit").exists() {
+        // The slot's checkout is in use until the test job's rerun and base
+        // run have ended too, not only the first run.
+        let running = |key: String| {
+            let dir = self.dir(&key);
+            dir.join("lock").exists() && !dir.join("exit").exists()
+        };
+        let busy = [test.clone(), rerun_key(&test), base_key(&test)]
+            .into_iter()
+            .any(running);
+        if !busy {
             return None;
         }
         self.recorded_order(&test).ok().flatten()?.slot

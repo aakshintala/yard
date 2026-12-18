@@ -22,7 +22,9 @@ use crate::ports::PortError;
 use crate::store::{REVIEW_WORKER, ReceiptAnswer, Store};
 use crate::types::{CommitSha, TicketId};
 use crate::worker::key_kind;
-use crate::worker::protocol::{Ended, FILES, Fetched, JobFile, JobTools, Message, ToolsAt};
+use crate::worker::protocol::{
+    Ended, FILES, Fetched, JobFile, JobTools, Message, TestCall, ToolsAt,
+};
 
 const PORT: &str = "job_runner";
 
@@ -1236,6 +1238,21 @@ fn refused(connection: &Connection) -> Vec<String> {
         .unwrap_or_default()
 }
 
+impl RemoteJobRunner {
+    /// One call on the test half of the split check `job`; the reply's value.
+    fn test_call(&self, job: &JobHandle, call: TestCall) -> Result<serde_json::Value, PortError> {
+        let key = job.0.clone();
+        check_key(&key)?;
+        match self
+            .connection()?
+            .call(|id| Message::Test { id, key, call })?
+        {
+            Message::Reply { ok, .. } => Ok(ok),
+            other => Err(failed(format!("unexpected reply to test: {other:?}"))),
+        }
+    }
+}
+
 impl JobRunner for RemoteJobRunner {
     /// The pick as the host's latest `capacity` allows: no entry on a
     /// harness the host refuses.
@@ -1402,6 +1419,41 @@ impl JobRunner for RemoteJobRunner {
         Ok(connection
             .wait_finished(&job.0, timeout)
             .map(|ended| ended.state))
+    }
+
+    /// Whether the check's build can run alone on this host: the repo's
+    /// `check_build` and `check_test` are set, as for a check whole on the
+    /// host. The hand-off runs on the worker, inside the gate (D-874-1).
+    fn splits_checks(&self) -> bool {
+        self.policy.splits_checks()
+    }
+
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.test_call(job, TestCall::Awaits)
+            .ok()
+            .and_then(|ok| ok.as_bool())
+            .unwrap_or(false)
+    }
+
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        let slot = self.test_call(job, TestCall::SlotOf).ok()?.as_u64()?;
+        u32::try_from(slot).ok()
+    }
+
+    /// The worker starts the test job and waits on the check again. What
+    /// this side took in as the check's `finished`, the build's, no longer
+    /// is: the check ends with its test job.
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.test_call(job, TestCall::Start { slot, threads })?;
+        let connection = self.connection()?;
+        connection.lock_finished().remove(&job.0);
+        connection.changed.notify_all();
+        Ok(())
     }
 
     /// The worker writes the message to the job's supervisor and answers

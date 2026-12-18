@@ -1,0 +1,105 @@
+//! A split check on a worker host (ci-throughput.md section 5, D-874-1): the
+//! build runs alone under the check's key, and yardd starts the test half in
+//! a test slot of the same worker with the `test` call.
+
+use super::*;
+use crate::ports::git::Git;
+use crate::types::CommitSha;
+
+const KEY: &str = "t-1-check-1000-1";
+
+/// The build ends alone and the worker says the check waits for its tests.
+/// Once started, the tests run in test slot 1's own checkout from the build's
+/// archive, the check is not over while they run, and its end and result are
+/// the test job's.
+#[test]
+fn a_worker_runs_a_checks_tests_in_a_test_slot_after_its_build_ends_alone() {
+    let go = std::env::temp_dir().join(format!("hand-off-go-{}", std::process::id()));
+    let _ = fs::remove_file(&go);
+    let lane = Lane::open_split(
+        "hand-off",
+        "unused",
+        Some((
+            "echo building; echo built > {archive}",
+            &format!(
+                "while [ ! -e '{}' ]; do sleep 0.05; done; \
+                 test \"$(cat {{archive}})\" = built && echo \"tested in $(pwd -P)\"",
+                go.display()
+            ),
+        )),
+        FAKE_CLAUDE,
+        false,
+        None,
+    );
+    assert!(lane.jobs.splits_checks(), "the host's check splits");
+    let worktree = lane.git.worktree("example/widgets", lane.ticket).unwrap();
+    let head = crate::testing::command("git")
+        .arg("-C")
+        .arg(&worktree.path)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .unwrap();
+    let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+    let spec = JobSpec {
+        models: None,
+        command: None,
+        quota: Default::default(),
+        not_harness: Vec::new(),
+        head: Some(CommitSha(head)),
+        builds: None,
+        ticket: lane.ticket,
+        ticket_kind: TicketKind::Task,
+        kind: JobKind::Check,
+        worktree: worktree.path.clone(),
+        brief: String::new(),
+        revision: 1,
+        findings: Vec::new(),
+        authors: Vec::new(),
+        builder: None,
+        tier: Tier::Normal,
+        repair: None,
+        conflict: None,
+        merge_review: None,
+        docs: String::new(),
+        activation: None,
+        token: None,
+        lane: Default::default(),
+        token_limit: None,
+        slot: Some(1),
+        build_only: true,
+        failed_first: Vec::new(),
+    };
+    let job = lane.jobs.start(KEY, &spec).unwrap();
+    let minute = Duration::from_secs(60);
+    assert_eq!(
+        lane.jobs.wait_for(&job, minute).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert!(lane.jobs.awaits_test(&job), "the check waits for its tests");
+    assert_eq!(lane.jobs.test_slot_of(&job), None);
+
+    lane.jobs.start_test(&job, 1, Some(2)).unwrap();
+    assert!(!lane.jobs.awaits_test(&job));
+    assert_eq!(lane.jobs.test_slot_of(&job), Some(1));
+    // The build's end, which yardd took in, is not the check's: it goes on
+    // while the tests run.
+    assert_eq!(
+        lane.jobs
+            .wait_for(&job, Duration::from_millis(300))
+            .unwrap(),
+        None,
+        "the check ended with its build"
+    );
+
+    fs::write(&go, "").unwrap();
+    assert_eq!(
+        lane.jobs.wait_for(&job, minute).unwrap(),
+        Some(JobState::Succeeded)
+    );
+    assert_eq!(lane.jobs.test_slot_of(&job), None);
+    let log = fs::read_to_string(lane.jobs.result(&job).unwrap().log).unwrap();
+    assert!(log.contains("tested in "), "{log}");
+    assert!(log.contains("/test-1"), "the test slot's checkout: {log}");
+    assert!(!log.contains("building"), "{log}");
+    let _ = fs::remove_file(&go);
+}

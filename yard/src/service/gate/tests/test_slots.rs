@@ -21,6 +21,8 @@ struct Halves {
     /// Each test start: the check's key, the slot and the threads.
     tests: Vec<(String, u32, Option<u32>)>,
     ended: HashSet<String>,
+    /// How many times a wait looked at its job's state.
+    looks: usize,
 }
 
 impl Halves {
@@ -56,6 +58,16 @@ impl Split {
         }
     }
 
+    /// Block until a wait has looked at its job's state more than `after`
+    /// times, and give how many it has.
+    fn until_looked_past(&self, after: usize) -> usize {
+        let mut state = self.state.lock().unwrap();
+        while state.looks <= after {
+            state = self.changed.wait(state).unwrap();
+        }
+        state.looks
+    }
+
     fn launched(&self) -> Vec<(String, bool)> {
         self.state.lock().unwrap().started.clone()
     }
@@ -84,6 +96,8 @@ impl JobRunner for Split {
         let key = job.0.as_str();
         let mut state = self.state.lock().unwrap();
         loop {
+            state.looks += 1;
+            self.changed.notify_all();
             let over = match state.build_only(key) && !state.testing(key) {
                 true => state.built.contains(key) || state.ended.contains(key),
                 false => state.ended.contains(key),
@@ -224,29 +238,39 @@ fn a_stopped_check_waiting_for_a_test_slot_starts_no_tests() {
     let jobs = Arc::new(Split::default());
     let slots = Arc::new(BuildSlots::new(1));
     slots.set_test_caps(1, None);
-    slots.set_gauges(Some(reading(6_000, 100)));
+    let hot = Gauges {
+        cpu_pressure: Some(90),
+        max_cpu_pressure: Some(50),
+        ..reading(20_000, 100)
+    };
+    slots.set_gauges(Some(reading(20_000, 100)));
     let waiting = {
         let (jobs, slots) = (jobs.clone(), slots.clone());
         std::thread::spawn(move || {
             let store = claimed();
-            let wants = Need {
-                test_mem_mb: 8_000,
-                ..need("a/b", 0, 0)
-            };
             let gate = Gated {
-                need: &|_| wants.clone(),
+                need: &|_| need("a/b", 0, 0),
                 ..split_gate(&jobs, &slots, &store)
             };
             let handle = gate.start("c1", &spec(JobKind::Check)).unwrap();
-            jobs.build_ends("c1");
             gate.wait_for(&handle, Duration::from_secs(20)).unwrap()
         })
     };
-    // The check is in its wait for the guard when it is stopped.
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!waiting.is_finished());
+    // The build starts under a cool CPU; the CPU is hot when it ends.
+    while jobs.launched().is_empty() {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    slots.set_gauges(Some(hot));
+    jobs.build_ends("c1");
+    // The slots record the ticket once its take is held back by the CPU
+    // guard: the check is in its wait for the test slot.
+    while slots.guarded(Limit::Cpu).is_none() {
+        assert!(!waiting.is_finished(), "the check ended before it waited");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(jobs.state.lock().unwrap().built.contains("c1"));
     jobs.end("c1");
-    slots.set_gauges(Some(reading(12_000, 100)));
+    slots.set_gauges(Some(reading(20_000, 100)));
     assert_eq!(waiting.join().unwrap(), None);
     assert!(jobs.state.lock().unwrap().tests.is_empty());
     assert_eq!(slots.test_number("c1"), None, "no test slot is held");
@@ -271,8 +295,12 @@ fn with_no_test_slots_a_check_runs_whole_in_its_build_slot() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(jobs.launched(), vec![("c1".to_string(), false)]);
+    // The waiter is in its wait; the build's end wakes it, and it looks at
+    // the state again before the slot is read.
+    let looked = jobs.until_looked_past(0);
     jobs.build_ends("c1");
-    std::thread::sleep(Duration::from_millis(50));
+    jobs.until_looked_past(looked);
+    assert!(!waiting.is_finished());
     assert_eq!(slots.number("c1"), Some(1), "the check keeps its slot");
     jobs.end("c1");
     assert_eq!(waiting.join().unwrap(), JobState::Succeeded);

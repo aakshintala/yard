@@ -953,7 +953,9 @@ mod tests {
 
     /// A job dir naming a checkout gets that checkout's peak size in its
     /// `measure`, not its size at the end: the command fills 5 MB there,
-    /// holds it past a sample and removes it before it exits.
+    /// holds it until the sampler has read the checkout twice since it was
+    /// filled (the first read may have begun before) and removes it before it
+    /// exits.
     #[test]
     fn a_test_jobs_measure_gives_its_checkouts_peak_size() {
         let dir = crate::testing::temp_path("disk-peak");
@@ -963,8 +965,10 @@ mod tests {
         fs::write(dir.join(CHECKOUT), checkout.to_str().unwrap()).unwrap();
         advance(&dir, Duration::ZERO);
         let script = format!(
-            "dd if=/dev/zero of='{0}/scratch' bs=1048576 count=5 2>/dev/null; sleep 0.5; rm '{0}/scratch'",
-            checkout.display()
+            "dd if=/dev/zero of='{0}/scratch' bs=1048576 count=5 2>/dev/null; \
+             touch '{1}/filled'; while [ ! -e '{1}/seen' ]; do sleep 0.01; done; rm '{0}/scratch'",
+            checkout.display(),
+            dir.display()
         );
         let argv = [
             "--dir",
@@ -977,7 +981,22 @@ mod tests {
             &script,
         ];
         let args = parse(&argv.iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+        let watcher = {
+            let (dir, checkout) = (dir.clone(), checkout.clone());
+            std::thread::spawn(move || {
+                let reads = || super::super::peak_mem::probed::reads(&checkout);
+                while !dir.join("filled").exists() {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                let filled = reads();
+                while reads() < filled + 2 {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                fs::write(dir.join("seen"), "").unwrap();
+            })
+        };
         assert_eq!(run(&args).unwrap(), "0");
+        watcher.join().unwrap();
         assert_eq!(super::super::peak_mem::dir_kb(&checkout), 0);
         let measure: super::super::BuildMeasure =
             serde_json::from_str(&fs::read_to_string(dir.join(MEASURE)).unwrap()).unwrap();

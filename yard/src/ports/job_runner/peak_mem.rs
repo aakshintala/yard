@@ -73,6 +73,28 @@ pub struct Sampler {
     thread: JoinHandle<Option<u64>>,
 }
 
+/// How often each directory's size was read by a [`Sampler`], for tests that
+/// must remove what a sample is to see only after it has seen it.
+#[cfg(test)]
+pub(crate) mod probed {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::{LazyLock, Mutex, PoisonError};
+
+    static READS: LazyLock<Mutex<HashMap<PathBuf, usize>>> = LazyLock::new(Mutex::default);
+
+    pub(super) fn note(dir: &Path) {
+        let mut reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
+        *reads.entry(dir.to_path_buf()).or_default() += 1;
+    }
+
+    /// How many reads of `dir` have finished.
+    pub(crate) fn reads(dir: &Path) -> usize {
+        let reads = READS.lock().unwrap_or_else(PoisonError::into_inner);
+        reads.get(dir).copied().unwrap_or(0)
+    }
+}
+
 impl Sampler {
     /// Start sampling group `group`; the first sample is a second from now.
     pub fn watch(group: u32) -> Sampler {
@@ -88,7 +110,12 @@ impl Sampler {
     /// Sample the bytes under `dir` every `every`: the checkout of a test
     /// slot, whose peak size [`Sampler::stop`] gives in MB.
     pub fn watch_dir_every(dir: std::path::PathBuf, every: Duration) -> Sampler {
-        Sampler::with(every, move || Some(dir_kb(&dir)))
+        Sampler::with(every, move || {
+            let kb = dir_kb(&dir);
+            #[cfg(test)]
+            probed::note(&dir);
+            Some(kb)
+        })
     }
 
     /// Start calling `probe` every `every`, for the KB it reads; the first
