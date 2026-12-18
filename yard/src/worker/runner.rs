@@ -47,7 +47,9 @@ use crate::ports::job_runner::live::{
     ReviewOrder, TOOLS_LINK, Tokens, check_key, lock_held,
 };
 use crate::ports::job_runner::supervise::{self, STOPPED, lease_past};
-use crate::ports::job_runner::{JobHandle, JobKind, JobRunner, split};
+use crate::ports::job_runner::{
+    JobHandle, JobKind, JobOutput, JobResult, JobRunner, JobState, split,
+};
 use crate::types::TicketId;
 
 mod remove;
@@ -1178,7 +1180,14 @@ impl Runner {
             }
         };
         // No `ended` for a failure: yardd asks with `result`, which fails
-        // the same way and says why.
+        // the same way and says why. A check whose shell has ended is the
+        // exception: its wait fails only after that, starting its rerun or
+        // base run, and a failure there would leave it running in yardd for
+        // good (t-1032). It ends failed, its log saying why.
+        let ended = match ended {
+            Err(error) if self.check_exited(key) => Ok(self.failed_after_exit(key, &error)),
+            ended => ended,
+        };
         match ended {
             Ok(ended) => {
                 let message = Message::Ended {
@@ -1202,15 +1211,80 @@ impl Runner {
             return Ok(None);
         };
         let result = runner.result(&handle)?;
-        let exit = files_key(&self.config.state, key);
-        let exit =
-            fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default();
         let log = Path::new(&result.log)
             .file_name()
             .and_then(|name| name.to_str());
         let log = log
             .filter(|name| FILES.contains(name))
-            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?;
+            .ok_or_else(|| failed(format!("job {key}: {} is not a job file", result.log)))?
+            .to_string();
+        Ok(Some(self.ended_with(key, state, &log, result)))
+    }
+
+    /// Whether `key` is a check whose own shell has ended: its `exit` is
+    /// written.
+    fn check_exited(&self, key: &str) -> bool {
+        key_kind(key) == Some(JobKind::Check)
+            && self
+                .config
+                .state
+                .join(files_key(&self.config.state, key))
+                .join("exit")
+                .exists()
+    }
+
+    /// The end of a check whose shell ended but whose wait then failed with
+    /// `error`, as its rerun or base run could not be started or waited on:
+    /// it failed. The error is added to its `stdout`, and its `base-wait`
+    /// file goes, so the worker no longer lists it as running. Its result
+    /// is what the runner can still read, else an empty one.
+    fn failed_after_exit(&self, key: &str, error: &PortError) -> Ended {
+        eprintln!("yard runner: waiting on {key} after it ended: {error}; it failed");
+        let dir = self.config.state.join(key);
+        let stdout = self
+            .config
+            .state
+            .join(files_key(&self.config.state, key))
+            .join("stdout");
+        // Once: asked again by `result`, the line is not added twice.
+        let noted = self.config.state.join(files_key(&self.config.state, key));
+        let noted = noted.join("wait-failed");
+        if fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&noted)
+            .is_ok()
+            && let Ok(mut log) = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&stdout)
+        {
+            let _ = writeln!(
+                log,
+                "\nyard: the check ended, but waiting on it after failed: {error}"
+            );
+        }
+        let _ = fs::remove_file(dir.join(BASE_WAIT));
+        let result = self
+            .live(key)
+            .result(&JobHandle(key.to_string()))
+            .unwrap_or_else(|_| JobResult {
+                log: stdout.display().to_string(),
+                tokens: None,
+                usage: Default::default(),
+                output: JobOutput::None,
+                errors: None,
+                cut: false,
+            });
+        self.ended_with(key, JobState::Failed, "stdout", result)
+    }
+
+    /// The `ended` of `key` in `state`, with `log` and `result`, and its
+    /// `exit` and files as its dir holds them.
+    fn ended_with(&self, key: &str, state: JobState, log: &str, result: JobResult) -> Ended {
+        let exit = files_key(&self.config.state, key);
+        let exit =
+            fs::read_to_string(self.config.state.join(exit).join("exit")).unwrap_or_default();
         let files = FILES
             .iter()
             .filter_map(|name| {
@@ -1222,7 +1296,7 @@ impl Runner {
                 })
             })
             .collect();
-        Ok(Some(Ended {
+        Ended {
             state,
             exit: exit.trim().to_string(),
             log: log.to_string(),
@@ -1231,7 +1305,7 @@ impl Runner {
             output: result.output,
             cut: result.cut,
             files,
-        }))
+        }
     }
 
     /// Up to `max` bytes of the job file `file` from `offset`.
@@ -1342,8 +1416,15 @@ impl Runner {
     /// A job that ended, with the nonce and head of its order beside the
     /// fields of [`Ended`] when the review runner holds it: `yardd` writes a
     /// receipt from it for a job that ended while it was down.
-    fn result(&self, key: &str) -> Result<Answer, PortError> {
-        let Some(ended) = self.ended(key)? else {
+    pub(crate) fn result(&self, key: &str) -> Result<Answer, PortError> {
+        // A check whose shell ended but whose wait fails answers failed here
+        // too, as `watch` sends it: yardd that missed the `ended` (down, or
+        // the worker restarted) still gets the outcome (t-1032).
+        let ended = match self.ended(key) {
+            Err(error) if self.check_exited(key) => Some(self.failed_after_exit(key, &error)),
+            other => other?,
+        };
+        let Some(ended) = ended else {
             return Ok(Answer::Value(serde_json::Value::Null));
         };
         let mut value = serde_json::to_value(ended).map_err(|e| failed(e.to_string()))?;

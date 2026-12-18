@@ -1,34 +1,36 @@
 needs "" 0 0 390 778 bg=#e0e0e0 ink=#202020
 back "" 16 2 44 44 bg=#e0e0e0 ink=#202020 label="Back"
-- "Inbox" 68 8 241 21 bg=#e0e0e0 ink=#202020
-- "5 need you, 4 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
+inbox-title "Inbox" 68 8 241 21 bg=#e0e0e0 ink=#202020
+inbox-counts "4 need you, 3 unread" 68 29 241 12 bg=#e0e0e0 ink=#606060
 needs-done "" 317 12 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 329 14 33 20 bg=#e0e0e0 ink=#202020
-- "Needs you" 0 48 390 32 bg=#e0e0e0 ink=#606060
-needs-recorded "" 0 80 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 16 88 358 40 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 144 250 60 bg=#e0e0e0 ink=#606060
-- "Switchyard in General" 50 206 250 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 310 175 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 234 253 60 bg=#e0e0e0 ink=#606060
-- "Surveyor in General" 50 296 253 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 313 265 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 0 316 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 332 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 82 376 221 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 82 398 221 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 313 387 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 0 418 390 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 16 434 63 20 bg=#e0e0e0 ink=#606060
-- "Unread" 0 470 390 32 bg=#e0e0e0 ink=#606060
-- "#General" 16 510 344 20 bg=#e0e0e0 ink=#202020
-- "1" 370 514 4 12 bg=#e0e0e0 ink=#606060
-- "#eval" 16 546 344 20 bg=#e0e0e0 ink=#202020
-- "1" 370 550 4 12 bg=#e0e0e0 ink=#606060
-- "#identities" 16 582 344 20 bg=#e0e0e0 ink=#202020
-- "1" 370 586 4 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 16 618 344 20 bg=#e0e0e0 ink=#202020
-- "1" 370 622 4 12 bg=#e0e0e0 ink=#606060
+- "Needs you" 0 48 390 28 bg=#e0e0e0 ink=#808080
+needs-recorded "" 0 76 390 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 16 84 358 40 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 50 140 250 60 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 50 202 250 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 310 171 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 50 230 253 60 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 50 292 253 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 313 261 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 0 312 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 328 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 82 372 221 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 82 394 221 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 313 383 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 0 414 390 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 16 430 63 20 bg=#e0e0e0 ink=#606060
+inbox-unread "Unread" 0 466 390 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 0 494 390 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 16 502 358 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 16 516 358 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 16 558 358 12 bg=#e0e0e0 ink=#606060
+- "General" 16 586 358 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 16 600 358 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 16 622 358 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 16 650 358 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 16 664 358 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 16 686 358 12 bg=#e0e0e0 ink=#606060
 select-bar "" 0 794 390 50 bg=#e0e0e0 ink=#202020
 - "Select all" 36 806 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 294 804 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"
