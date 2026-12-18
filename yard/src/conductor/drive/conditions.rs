@@ -828,6 +828,27 @@ impl Conductor<'_> {
         Ok(())
     }
 
+    /// Record, for a job that ran outside the ticket's worktree (a host
+    /// check's scratch checkout), that the ticket's saved work is as the
+    /// last save left it: the job changed none of it and saved none, and a
+    /// move of the ticket reads the newest save against the newest job
+    /// (t-917). Nothing is written for a ticket with no save.
+    pub(super) fn carry_wip(&self, ticket: TicketId, job: JobId) -> Result<(), ConductorError> {
+        let last = self
+            .store
+            .events(ticket)?
+            .into_iter()
+            .rev()
+            .find(|event| event.name == WIP_SAVED)
+            .and_then(|event| event.payload["commit"].as_str().map(str::to_string));
+        if let Some(commit) = last {
+            let payload = serde_json::json!({"commit": commit, "after_job": job.0});
+            self.store
+                .append_with_next_write(ticket, WIP_SAVED, &payload);
+        }
+        Ok(())
+    }
+
     /// [`Conductor::save_wip`] for a pass that is ending in an error: the job
     /// stays unfinished, so the record is written at once and no job end goes
     /// with it.

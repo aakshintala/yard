@@ -173,6 +173,7 @@ fn gate<'a>(jobs: &'a Held, slots: &'a BuildSlots, store: &'a Store, queue: Dura
         queue,
         retry: Duration::from_secs(60),
         spend_factor: crate::config::Limits::DEFAULT.spend_factor,
+        host_check: None,
         paused: &|| None,
     }
 }

@@ -9,7 +9,8 @@
 #     reason. A name neither workspace runs prints no line: the job runner
 #     reads a test as passed only by a line naming it;
 #   - a name with a space is the console's (`app.test.js: FAIL <name>` or
-#     `FAIL headless Chrome:`): console/check.sh runs again whole, since its
+#     `FAIL headless Chrome:`, or `INFRA headless Chrome:` when Chrome never
+#     started): console/check.sh runs again whole, since its
 #     tests cannot be picked one by one.
 # Its output keeps each runner's FAIL lines, so the repo's
 # failed_test_pattern list reads it as it reads the check.

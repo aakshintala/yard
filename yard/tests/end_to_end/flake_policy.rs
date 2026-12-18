@@ -157,6 +157,7 @@ fn a_receipt_from_pass_on_rerun_does_not_answer_a_check_under_flake_fail() {
         let mut conductor = Conductor {
             fresh: None,
             hosts: None,
+            others: None,
             jobs: &jobs,
             ..world.conductor("lane-a")
         };

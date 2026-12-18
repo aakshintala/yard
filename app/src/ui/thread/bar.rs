@@ -3,7 +3,7 @@
 //!
 //! The place opens what the thread is in.
 
-use rune::{El, el, row, text};
+use rune::{El, col, el, row, text};
 use rune_kit::{Kit};
 
 use super::Thread;
@@ -15,7 +15,7 @@ use crate::ui::{State, compose, home};
 
 /// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
 /// that opens it (console-api.md, The thread's bar, The place).
-fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
+pub(super) fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
     if let Some(slug) = &thread.work {
         let name = t
             .nav
@@ -45,8 +45,8 @@ pub(super) fn placeholder(t: &Thread, phone: bool) -> String {
     compose::placeholder(&t.draft, !t.files.is_empty(), words)
 }
 
-/// The header: Back, "Thread" and the place, which opens it. No title (D-734-1).
-/// From 900 points (`wide`) the rail's glyph ends it; under 900 the ⋯ of the thread's actions.
+/// The header: Back, "Thread" and the place, which opens it, the rail's glyph from 900 points
+/// (`wide`) and the thread's ⋯. No title (D-734-1).
 pub(super) fn bar(
     t: &Thread,
     thread: Option<&client::Thread>,
@@ -76,7 +76,7 @@ pub(super) fn bar(
     );
     if let Some(thread) = thread {
         let (shown, to) = place(t, thread);
-        bar = bar.child(
+        bar = bar.child(el().grow(1.0).min_w(0.0).child(
             text(shown.clone())
                 .font(k.ty.ui)
                 .color(k.c.text_muted)
@@ -92,10 +92,20 @@ pub(super) fn bar(
                     }
                     channel::open(st, to.clone());
                 }),
-        );
+        ));
     }
-    bar.child(el().grow(1.0))
+    // The place takes the room left, so the controls stay at the end at every text size.
+    if thread.is_none() {
+        bar = bar.child(el().grow(1.0));
+    }
+    let bar = bar
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
+        .child(super::menu::trigger(t.id, t.title.clone(), k));
+    // The summary, while "Summarise" has it shown, goes under the bar.
+    match thread.and_then(|th| super::menu::summary_block(t.id, th, k)) {
+        Some(summary) => col().w_full().child(bar).child(summary),
+        None => bar,
+    }
 }
 
 #[cfg(test)]

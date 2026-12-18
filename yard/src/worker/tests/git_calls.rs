@@ -142,6 +142,49 @@ fn a_push_after_remove_worktree_and_delete_branch_fails_and_the_branch_stays_gon
     let _ = fs::remove_dir_all(&dir);
 }
 
+/// A host check's scratch checkout is made past a removal's tombstone, and
+/// its check job must start there too, though any other launch of the ticket
+/// is refused (t-917, F-4592).
+#[test]
+fn a_scratch_check_launches_past_a_removal_tombstone_but_nothing_else_does() {
+    use crate::ports::git::Worktree;
+
+    let dir = temp_dir("scratch-launch");
+    seed_repo(&dir);
+    let (_worker, _listener, mut yardd, _thread) = connected(&dir);
+    let repo = "example/widgets".to_string();
+    let _: Worktree = git_ok(&mut yardd, 1, GitCall::Worktree { repo: repo.clone() });
+    let _: Worktree = git_ok(&mut yardd, 2, GitCall::RemoveWorktree { repo });
+
+    let lane = dir.join("lane");
+    fs::create_dir_all(&lane).unwrap();
+    let launch = Message::Launch {
+        id: 3,
+        key: "t-1-check-1000-1".to_string(),
+        order: Box::new(check_order(&lane)),
+        token: None,
+    };
+    match yardd.call(launch, 3) {
+        Message::Error { error, .. } => assert!(error.message.contains("t-1 is closed")),
+        other => panic!("{other:?}"),
+    }
+
+    let scratch = dir.join("t-1-check");
+    fs::create_dir_all(&scratch).unwrap();
+    let launch = Message::Launch {
+        id: 4,
+        key: "t-1-check-1000-2".to_string(),
+        order: Box::new(check_order(&scratch)),
+        token: None,
+    };
+    match yardd.call(launch, 4) {
+        Message::Started { .. } => {}
+        other => panic!("{other:?}"),
+    }
+    yardd.drop_connection();
+    let _ = fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_look_for_an_unused_save_answers_after_the_worktree_is_removed() {
     use crate::ports::git::Worktree;

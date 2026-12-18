@@ -3,10 +3,12 @@ thread-bar "" 0 28 390 48 bg=#e0e0e0 ink=#202020
 back "" 16 30 44 44 bg=#e0e0e0 ink=#202020 label="Back"
 thread-heading "Thread" 68 42 48 21 bg=#e0e0e0 ink=#202020
 thread-place "#identities" 124 42 64 20 bg=#e0e0e0 ink=#606060 label="#identities"
-thread-actions "" 330 30 44 44 bg=#e0e0e0 ink=#202020 label="Thread actions"
+thread-more "" 341 40 33 24 bg=#e0e0e0 ink=#202020 label="Thread actions"
+- "⋯" 353 42 9 20 bg=#e0e0e0 ink=#202020
 thread-posts "" 0 76 390 2050 bg=#e0e0e0 ink=#202020
 thread-top "" 16 -383 358 16 empty
 - "Wed 2 Dec 2026" 151 -355 88 12 empty
+- "Reply" 1 -305 29 12 empty
 mark-owner "" 16 -327 28 28 empty
 - "Y" 26 -319 8 12 empty
 - "You" 54 -327 24 20 empty
@@ -14,6 +16,7 @@ mark-owner "" 16 -327 28 28 empty
 - "Touch ID needed for every decision I send is ridiculous. \u{2066}What's\u{2069} the threat model?\u{a0}\u{e000}" 54 -305 320 45 empty
 tick-10 "" 296 -275 8 8 empty label="Picked up by Surveyor, 11:10"
 - "Surveyor put this in Identities and added design." 16 -255 358 12 empty
+- "Reply" 39 219 29 12 bg=#e0e0e0 ink=#e0e0e0
 - "Design" 54 -227 43 20 empty
 - "11:14" 103 -223 24 12 empty
 - "The prompt proves your device made one approval. The roles' sessions run as the same user that owns \u{2066}yard's\u{2069} records, so a session that set out to forge an answer would not go through the console at all." 54 -205 320 112 empty
@@ -23,6 +26,7 @@ tick-10 "" 296 -275 8 8 empty label="Picked up by Surveyor, 11:10"
 - "PDF" 64 657 35 22 bg=#e0e0e0 ink=#606060
 - "rollout-plan.pdf" 109 658 95 20 bg=#e0e0e0 ink=#202020
 - "182.0 KB" 214 662 46 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 731 29 12 bg=#e0e0e0 ink=#202020
 mark-owner "" 16 699 28 28 bg=#e0e0e0 ink=#202020
 - "Y" 26 707 8 12 bg=#e0e0e0 ink=#202020
 - "You" 54 699 24 20 bg=#e0e0e0 ink=#202020
@@ -32,6 +36,7 @@ tick-13 "" 271 729 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 - "HTML" 64 755 46 22 bg=#e0e0e0 ink=#606060
 - "timeline.html" 120 756 78 20 bg=#e0e0e0 ink=#202020
 - "6.1 KB" 208 760 31 12 bg=#e0e0e0 ink=#606060
+- "Reply" 39 1017 29 12 bg=#e0e0e0 ink=#202020
 - "Design" 54 797 43 20 bg=#e0e0e0 ink=#202020
 - "11:40" 103 801 26 12 bg=#e0e0e0 ink=#808080
 - "Written up as a design change. \u{2066}I've\u{2069} asked switchyard, flywheel and coordinator one question each." 54 819 320 67 bg=#e0e0e0 ink=#202020
@@ -57,13 +62,16 @@ tick-13 "" 271 729 8 8 bg=#e0e0e0 ink=#2080e0 label="Picked up by Design, 11:21\
 - "Unchanged: \u{2066}sign-in\u{2069} by passkey" 86 1133 288 22 bg=#e0e0e0 ink=#202020
 - "yard decision record --owner-said D-118-2 --text \"Keep the touch off for answers; keep it for sign-in and for every keep-list action\"" 67 1180 1037 20 bg=#e0e0e0 ink=#202020
 - "The change: \u{2066}https://example.com/pull/118\u{2069}" 54 1237 320 22 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1294 29 12 bg=#e0e0e0 ink=#202020
 - "Flywheel" 54 1271 56 20 bg=#e0e0e0 ink=#202020
 - "11:52" 116 1275 25 12 bg=#e0e0e0 ink=#808080
 - "Fine by me. Resume should ask \"are you sure\" when the pause had a reason or main is red." 54 1293 320 45 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1395 29 12 bg=#e0e0e0 ink=#202020
 - "Switchyard" 54 1350 69 20 bg=#e0e0e0 ink=#202020
 - "11:58" 129 1354 25 12 bg=#e0e0e0 ink=#808080
 - "A direct write to the record would be refused by the permission rules. A click on a web page looks harmless to them. See \u{2066}https://example.com/notes\u{2069} and \u{2066}#12\u{2069}." 54 1372 320 90 bg=#e0e0e0 ink=#202020
-- "Coordinator reviewed the change and is holding the merge for your answer." 16 1468 358 24 bg=#e0e0e0 ink=#808080
+- "Coordinator reviewed the change and is holding the merge for your answer." 16 1468 358 24 bg=#e0e0e0 ink=#202020
+- "Reply" 39 1800 29 12 bg=#e0e0e0 ink=#806000
 - "Design" 54 1508 43 20 bg=#e0e0e0 ink=#202020
 - "12:06" 103 1512 28 12 bg=#e0e0e0 ink=#808080
 question-18 "" 54 1530 320 584 bg=#e0e0e0 ink=#202020
@@ -83,6 +91,13 @@ question-18 "" 54 1530 320 584 bg=#e0e0e0 ink=#202020
 - "One touch per approval, which is what you objected to." 94 1931 268 45 bg=#e0e0e0 ink=#202020
 - "A, Keep it off, and use the console in a browser no agent drives" 78 1992 272 40 bg=#e0e0e0 ink=#202020
 - "B, Keep the touch for approvals and buttons only" 78 2054 272 40 bg=#202020 ink=#e0e0e0
+- "+1" 109 1488 14 20 bg=#e0e0e0 ink=#202020
+- "👍" 149 1488 9 20 bg=#e0e0e0 ink=#202020
+- "👀" 184 1488 9 20 bg=#e0e0e0 ink=#202020
+- "☺+" 218 1488 17 20 bg=#e0e0e0 ink=#202020
+- "↩" 262 1488 15 20 bg=#e0e0e0 ink=#202020
+- "↪" 303 1488 15 20 bg=#e0e0e0 ink=#202020
+- "⋮" 343 1488 9 20 bg=#e0e0e0 ink=#202020
 reply "" 20 2229 350 51 bg=#e0e0e0 ink=#808080
 send "" 265 2290 105 24 bg=#e0e0e0 ink=#202020 label="Send answer"
 - "Send answer" 277 2292 81 20 bg=#e0e0e0 ink=#202020
