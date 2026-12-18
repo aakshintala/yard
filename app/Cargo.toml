@@ -56,8 +56,13 @@ naga = { git = "https://github.com/anomalyco/rune", rev = "208e42b8fc03918161c38
 [profile.dev]
 debug = "line-tables-only"
 
+# Dependencies optimised: a UI test lays out, draws and walks the accessibility tree in Rune,
+# and unoptimised that took most of each test's seconds (t-949: the 37 card tests ran in 111 s
+# unoptimised and 22 s at this level). The app itself stays unoptimised, so a change to it
+# builds as fast as before; a cold build of the dependencies takes longer.
 [profile.dev.package."*"]
 debug = false
+opt-level = 2
 
 # Fitting a photo unoptimised takes seconds; these decode, scale and encode it.
 [profile.dev.package.image]
