@@ -1599,7 +1599,8 @@
 # t-955: grew 1723 -> 1729 lines
 # t-955: grew 1729 -> 1733 lines
 # t-955: grew 1733 -> 1734 lines
-1734 yard/src/store/mod.rs
+# t-955: grew 1734 -> 1737 lines
+1737 yard/src/store/mod.rs
 # t-795: the drawing lists the thread rail's keys (its glyph, the ⋯, the sheet's first line, the panel and its body), and the merge of main with the Tickets list's keys left it at 1865 lines
 1865 app/src/ui_tests.rs
 # t-795: the thread knows its rail's panel is open, and its bar is told the width for the rail's control
