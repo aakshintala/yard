@@ -665,3 +665,193 @@ fn a_pending_job_of_a_run_that_finished_cancelled_carries_that_conclusion() {
     assert_eq!(checks[0].state, CheckState::Failed);
     assert_eq!(checks[0].conclusion.as_deref(), Some("cancelled"));
 }
+
+/// Page `page` of attempt `attempt`'s jobs of `run`: (id, status, conclusion).
+fn attempt_jobs(run: i64, attempt: u32, jobs: &[(i64, &str, &str)]) -> Reply {
+    let jobs: Vec<String> = jobs
+        .iter()
+        .map(|(id, status, conclusion)| {
+            format!(r#"{{"id": {id}, "status": "{status}", "conclusion": {conclusion}}}"#)
+        })
+        .collect();
+    reply(
+        &format!(
+            "GET /repos/example/widgets/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100&page=1"
+        ),
+        200,
+        &format!(
+            r#"{{"total_count": {}, "jobs": [{}]}}"#,
+            jobs.len(),
+            jobs.join(",")
+        ),
+    )
+}
+
+fn rerun_jobs_c1(stub: &Stub, test: &str, runs: &[RunAttempt]) -> Rerun {
+    let h = harness(stub, test);
+    h.github
+        .rerun_failed_jobs(REPO, &CommitSha("c1".to_string()), runs)
+        .unwrap()
+}
+
+fn failed_runs_c1(stub: &Stub, test: &str) -> FailedRuns {
+    let h = harness(stub, test);
+    h.github
+        .failed_runs(REPO, &CommitSha("c1".to_string()))
+        .unwrap()
+}
+
+/// fix_ci's flake rerun reruns a run wait_ci already reran: attempt 2 gets a
+/// real request and becomes attempt 3 (t-994).
+#[test]
+fn rerun_failed_jobs_reruns_a_run_past_its_first_attempt() {
+    let log = "test store::b ... FAILED\n";
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 2, "completed", FAILURE)]),
+        first_attempt_jobs(1, 1, &[(12, "completed", FAILURE)]),
+        reply("GET /repos/example/widgets/actions/jobs/12/logs", 200, log),
+        rerun_post(1, 201, "{}"),
+    ]);
+    let asked = [RunAttempt { run: 1, attempt: 2 }];
+    assert_eq!(
+        rerun_jobs_c1(&stub, "rerun-jobs", &asked),
+        Rerun::Requested {
+            runs: vec![RunAttempt { run: 1, attempt: 3 }],
+            tests: vec!["store::b".to_string()],
+        }
+    );
+    assert_eq!(
+        posts(&stub),
+        ["POST /repos/example/widgets/actions/runs/1/rerun-failed-jobs"]
+    );
+}
+
+/// A run listed past the attempt asked of took the request already: it is
+/// waited on, not asked again (t-994).
+#[test]
+fn rerun_failed_jobs_sends_nothing_for_a_run_past_the_attempt_asked_of() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 3, "in_progress", "null")]),
+        first_attempt_jobs(1, 1, &[]),
+    ]);
+    let asked = [RunAttempt { run: 1, attempt: 2 }];
+    let runs = vec![RunAttempt { run: 1, attempt: 3 }];
+    assert_eq!(
+        rerun_jobs_c1(&stub, "rerun-jobs-landed", &asked),
+        Rerun::Requested {
+            runs,
+            tests: Vec::new()
+        }
+    );
+    assert!(posts(&stub).is_empty());
+}
+
+/// A 422 because the run is already in progress counts as landed: the run is
+/// read again and waited on at its attempt (t-994).
+#[test]
+fn a_422_on_a_run_already_in_progress_counts_as_landed() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 2, "completed", FAILURE)]),
+        first_attempt_jobs(1, 1, &[]),
+        rerun_post(1, 422, r#"{"message": "This workflow is already running"}"#),
+        reply(
+            "GET /repos/example/widgets/actions/runs/1",
+            200,
+            r#"{"id": 1, "run_attempt": 3, "status": "queued", "conclusion": null}"#,
+        ),
+    ]);
+    let asked = [RunAttempt { run: 1, attempt: 2 }];
+    let runs = vec![RunAttempt { run: 1, attempt: 3 }];
+    assert_eq!(
+        rerun_jobs_c1(&stub, "rerun-jobs-422", &asked),
+        Rerun::Requested {
+            runs,
+            tests: Vec::new()
+        }
+    );
+}
+
+/// A real refusal parks: a 403 or 404, a 422 on a run still finished on the
+/// attempt asked of, or a run not on the commit (t-994).
+#[test]
+fn rerun_failed_jobs_refused_by_github_is_refused() {
+    for status in [403, 404, 422] {
+        let mut replies = vec![
+            installation(),
+            token(1),
+            runs_on_c1(1, &[(1, 2, "completed", FAILURE)]),
+            first_attempt_jobs(1, 1, &[]),
+            rerun_post(
+                1,
+                status,
+                r#"{"message": "This workflow run cannot be rerun"}"#,
+            ),
+        ];
+        if status == 422 {
+            replies.push(reply(
+                "GET /repos/example/widgets/actions/runs/1",
+                200,
+                r#"{"id": 1, "run_attempt": 2, "status": "completed", "conclusion": "failure"}"#,
+            ));
+        }
+        let stub = Stub::start(replies);
+        let asked = [RunAttempt { run: 1, attempt: 2 }];
+        assert_eq!(
+            rerun_jobs_c1(&stub, "rerun-jobs-refused", &asked),
+            Rerun::Refused(format!("{status}: This workflow run cannot be rerun")),
+            "{status}"
+        );
+    }
+    let stub = Stub::start(vec![installation(), token(1), runs_on_c1(1, &[])]);
+    let asked = [RunAttempt { run: 1, attempt: 2 }];
+    assert_eq!(
+        rerun_jobs_c1(&stub, "rerun-jobs-gone", &asked),
+        Rerun::Refused("no CI run 1 on c1 to rerun".to_string())
+    );
+}
+
+/// failed_runs names each failed run at its latest attempt, and waits while
+/// an unfinished run already has a failed job (t-994).
+#[test]
+fn failed_runs_names_each_failed_run_at_its_latest_attempt() {
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(
+            1,
+            &[
+                (1, 2, "completed", FAILURE),
+                (2, 1, "completed", SUCCESS),
+                (3, 1, "completed", r#""timed_out""#),
+            ],
+        ),
+    ]);
+    assert_eq!(
+        failed_runs_c1(&stub, "failed-runs"),
+        FailedRuns::Done(vec![
+            RunAttempt { run: 1, attempt: 2 },
+            RunAttempt { run: 3, attempt: 1 }
+        ])
+    );
+    let stub = Stub::start(vec![
+        installation(),
+        token(1),
+        runs_on_c1(1, &[(1, 2, "in_progress", "null")]),
+        attempt_jobs(
+            1,
+            2,
+            &[(21, "completed", FAILURE), (22, "in_progress", "null")],
+        ),
+    ]);
+    assert_eq!(
+        failed_runs_c1(&stub, "failed-runs-not-done"),
+        FailedRuns::NotDone
+    );
+    assert!(posts(&stub).is_empty());
+}
