@@ -255,8 +255,11 @@ fn from_900_a_row_opens_a_card_beside_the_list_that_closes_or_opens_as_a_page() 
 }
 
 #[test]
-fn the_card_sits_beside_the_list_at_every_width_from_900() {
-    for width in [900.0, 960.0, 1079.0, 1080.0, 1200.0] {
+fn from_900_the_card_sits_beside_the_list_and_never_covers_it() {
+    // The left column is at 300. The card is 560 while the list keeps 320 (from 1204), narrows
+    // with the window to 460, and holds there from 900 (console-api.md, Tickets "A press", and
+    // Two cards): the list takes what is left.
+    for width in [900.0, 960.0, 1079.0, 1095.0, 1096.0, 1150.0, 1200.0, 1300.0] {
         let mut rt = listed((width, 800.0));
         click(&mut rt, "tickets-row-t-55");
         until(&mut rt, |st| ticket_ready(st, "t-55"));
@@ -265,20 +268,28 @@ fn the_card_sits_beside_the_list_at_every_width_from_900() {
         }
         let main = rect(&rt, "main");
         let card = rect(&rt, "card");
-        // Side by side with no overlap, the list keeping 320 and the card 240 at least.
-        assert!(card[0] >= main[0] + main[2] - 0.5, "{width}: main {main:?} card {card:?}");
-        assert!(main[2] >= 320.0 && card[2] >= 240.0, "{width}: main {main:?} card {card:?}");
         assert!(card[0] + card[2] <= width + 0.5, "{width}: card {card:?}");
+        // Side by side with no overlap: the list is not covered.
+        assert!(card[0] >= main[0] + main[2] - 0.5, "{width}: main {main:?} card {card:?}");
+        assert!(main[2] > 0.0, "{width}: main {main:?}");
+        // The card is 560 at first and never under 460 (each with its 8 points of room).
+        let want = (width - 300.0 - 320.0 - 16.0).clamp(460.0, 560.0) + 8.0;
+        assert_eq!(card[2], want, "{width}: card {card:?}");
+        if width >= 1096.0 {
+            assert!(main[2] >= 320.0 + 8.0, "{width}: main {main:?}");
+        }
         assert!(has(&rt, "tickets-row-t-55"), "{width}");
     }
 }
 
 #[test]
 fn the_folds_follow_the_width_the_list_is_drawn_in() {
-    // A window of 1100 with the left column at 300 draws the list 800 wide: the menus fold.
+    // A window of 1100 with the left column at 300 draws the list, a card with 8 points of room
+    // at its right, 792 wide: the menus fold.
     let mut rt = listed(MAC);
     assert!(has(&rt, "tickets-filters") && !has(&rt, "tickets-labels"));
-    // Narrowed to 180 the list is 920 wide: the four menus show.
+    // At 1108 and the left column narrowed to 180 the list is 920 wide: the four menus show.
+    rt.set_viewport((1108.0, 800.0), 2.0);
     rt.update(|st, _| st.widths.left = 180.0);
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
@@ -288,8 +299,8 @@ fn the_folds_follow_the_width_the_list_is_drawn_in() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "tickets-filters") && has(&rt, "tickets-tab-open"));
-    // A card beside the list takes its share: at 1280 the list is 1280-300-560 = 420 wide, so
-    // the tabs fold into one menu, while with no card it is 980 wide and nothing folds.
+    // A card beside the list takes its share: at 1280 the list is 1280-300-560-16 = 404 wide, so
+    // the tabs fold into one menu, while with no card it is 972 wide and nothing folds.
     let mut rt = listed(WIDEST);
     assert!(has(&rt, "tickets-labels") && has(&rt, "tickets-tab-open"));
     click(&mut rt, "tickets-row-t-55");

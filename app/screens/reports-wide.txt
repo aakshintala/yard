@@ -41,60 +41,62 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 - "Reports" 16 727 268 20 bg=#e0e0e0 ink=#202020
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
-main "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-reports "" 300 28 460 772 bg=#e0e0e0 ink=#202020
-- "Reports" 316 42 428 21 bg=#e0e0e0 ink=#202020
-reports-list "" 300 76 460 724 bg=#e0e0e0 ink=#202020
-- "Standing" 300 76 460 32 bg=#e0e0e0 ink=#808080
-reports-example-yard "" 300 108 460 50 bg=#e0e0e0 ink=#202020 label="Where yard stands, 20 minutes ago"
-- "Where yard stands" 340 116 314 20 bg=#e0e0e0 ink=#202020
-- "Merges keep pace with filing, but parks per merge rose for a second week." 340 138 314 12 bg=#e0e0e0 ink=#606060
-- "20 minutes ago" 664 127 80 12 bg=#e0e0e0 ink=#606060
-reports-example-fiber "" 300 158 460 50 bg=#e0e0e0 ink=#202020 label="Fiber's health, 3 days ago"
-- "Fiber's health" 340 166 337 20 bg=#e0e0e0 ink=#202020
-- "The parser milestone is on its dates." 340 188 337 12 bg=#e0e0e0 ink=#606060
-- "3 days ago" 687 177 57 12 bg=#e0e0e0 ink=#606060
-- "Weekly" 300 208 460 32 bg=#e0e0e0 ink=#808080
-reports-week "" 300 240 460 36 bg=#e0e0e0 ink=#202020 label="The week"
-- "The week" 316 248 428 20 bg=#e0e0e0 ink=#202020
-rail "" 760 28 440 772 bg=#e0e0e0 ink=#202020
-report "" 760 28 440 772 bg=#e0e0e0 ink=#202020
-back "" 776 40 55 24 bg=#e0e0e0 ink=#202020 label="Back"
-- "Back" 788 42 31 20 bg=#e0e0e0 ink=#202020
-- "Where yard stands" 839 42 345 21 bg=#e0e0e0 ink=#202020
-report-body "" 760 76 440 724 bg=#e0e0e0 ink=#202020
-report-byline "Written by Flywheel, 2 Dec 11:40" 760 76 440 20 bg=#e0e0e0 ink=#606060
-report-verdict "" 760 96 440 67 bg=#e0e0e0 ink=#202020
-- "At risk" 800 108 384 21 bg=#e0e0e0 ink=#202020
-- "Merges keep pace with filing, but parks per merge rose for a second week." 800 131 384 20 bg=#e0e0e0 ink=#202020
-- "Path" 760 163 440 32 bg=#e0e0e0 ink=#808080
-- "Runs its own tickets: done in November" 796 199 388 20 bg=#e0e0e0 ink=#606060
-- "Runs Fiber's tickets: two repos, one queue" 796 225 354 20 bg=#e0e0e0 ink=#202020
-- "Now" 1160 229 24 12 bg=#e0e0e0 ink=#2080e0
-- "Runs unattended for a week: no owner answer needed" 796 251 388 20 bg=#e0e0e0 ink=#606060
-- "Findings" 760 275 440 32 bg=#e0e0e0 ink=#808080
-finding-0 "" 776 315 408 20 bg=#e0e0e0 ink=#202020 label="One flaky test sends done tickets back for another round."
-- "!" 781 319 3 12 bg=#a04040 ink=#e0e0e0
-- "One flaky test sends done tickets back for another round." 800 315 295 20 bg=#e0e0e0 ink=#202020
-- "26 checks" 1105 319 54 12 bg=#e0e0e0 ink=#202020
-finding-0-doing "" 776 339 408 22 bg=#e0e0e0 ink=#202020
-- "Doing: Quarantining it in \u{2066}t-479\u{2069}." 800 339 384 22 bg=#e0e0e0 ink=#202020
-finding-1 "" 776 377 408 20 bg=#e0e0e0 ink=#202020 label="Parks per merge rose to 1.9."
-- "Parks per merge rose to 1.9." 800 377 260 20 bg=#e0e0e0 ink=#202020
-- "1.9 parks a merge" 1070 381 93 12 bg=#e0e0e0 ink=#202020
-- "Nothing to change." 776 401 408 12 bg=#e0e0e0 ink=#606060
-finding-2 "" 776 429 408 20 bg=#e0e0e0 ink=#202020 label="Review findings land on the implementation, not the spec."
-- "✓" 778 433 10 12 bg=#008020 ink=#e0e0e0
-- "Review findings land on the implementation, not the spec." 800 429 349 20 bg=#e0e0e0 ink=#202020
-- "80%" 1159 433 25 12 bg=#e0e0e0 ink=#202020
-- "Nothing to change." 776 453 408 12 bg=#e0e0e0 ink=#606060
-- "Detail" 760 473 440 32 bg=#e0e0e0 ink=#808080
-report-detail-0 "" 760 505 440 50 bg=#e0e0e0 ink=#202020 label="Parks by cause"
-- "▸" 776 524 7 12 bg=#e0e0e0 ink=#606060
-- "Parks by cause" 793 513 391 20 bg=#e0e0e0 ink=#202020
-- "Builder questions lead, then failed jobs." 793 535 391 12 bg=#e0e0e0 ink=#606060
-report-detail-1 "" 760 555 440 50 bg=#e0e0e0 ink=#202020 label="Tickets in flight"
-- "▸" 776 574 7 12 bg=#e0e0e0 ink=#606060
-- "Tickets in flight" 793 563 391 20 bg=#e0e0e0 ink=#202020
-- "Two tickets carry the quarantine." 793 585 391 12 bg=#e0e0e0 ink=#606060
-- "t-479" 963 339 36 23 bg=#e0e0e0 ink=#2080e0 label="t-479"
+main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
+reports "" 300 36 324 756 bg=#e0e0e0 ink=#202020
+- "Reports" 316 52 63 21 bg=#e0e0e0 ink=#202020
+- "2 standing, 1 weekly" 387 56 105 12 bg=#e0e0e0 ink=#808080
+reports-list "" 300 89 324 703 bg=#e0e0e0 ink=#202020
+- "Standing" 300 89 324 32 bg=#e0e0e0 ink=#808080
+reports-example-yard "" 300 121 324 50 bg=#e0e0e0 ink=#202020 label="Where yard stands, 20 minutes ago"
+- "Where yard stands" 340 129 178 20 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 340 151 178 12 bg=#e0e0e0 ink=#606060
+- "20 minutes ago" 528 140 80 12 bg=#e0e0e0 ink=#606060
+reports-example-fiber "" 300 171 324 50 bg=#e0e0e0 ink=#202020 label="Fiber's health, 3 days ago"
+- "Fiber's health" 340 179 201 20 bg=#e0e0e0 ink=#202020
+- "The parser milestone is on its dates." 340 201 201 12 bg=#e0e0e0 ink=#606060
+- "3 days ago" 551 190 57 12 bg=#e0e0e0 ink=#606060
+- "Weekly" 300 221 324 32 bg=#e0e0e0 ink=#808080
+reports-week "" 300 253 324 36 bg=#e0e0e0 ink=#202020 label="The week"
+- "The week" 316 261 292 20 bg=#e0e0e0 ink=#202020
+rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
+report "" 632 36 560 756 bg=#e0e0e0 ink=#202020
+back "" 648 50 55 24 bg=#e0e0e0 ink=#202020 label="Back"
+- "Back" 660 52 31 20 bg=#e0e0e0 ink=#202020
+- "Where yard stands" 711 52 153 21 bg=#e0e0e0 ink=#202020
+- "Standing report, example/yard" 872 56 158 12 bg=#e0e0e0 ink=#808080
+report-body "" 632 89 560 703 bg=#e0e0e0 ink=#202020
+report-byline "Written by Flywheel, 2 Dec 11:40" 632 89 560 20 bg=#e0e0e0 ink=#606060
+report-verdict "" 632 109 560 67 bg=#e0e0e0 ink=#202020
+- "At risk" 672 121 504 21 bg=#e0e0e0 ink=#202020
+- "Merges keep pace with filing, but parks per merge rose for a second week." 672 144 504 20 bg=#e0e0e0 ink=#202020
+- "Path" 632 176 560 32 bg=#e0e0e0 ink=#808080
+- "Runs its own tickets: done in November" 668 212 508 20 bg=#e0e0e0 ink=#606060
+- "Runs Fiber's tickets: two repos, one queue" 668 238 474 20 bg=#e0e0e0 ink=#202020
+- "Now" 1152 242 24 12 bg=#e0e0e0 ink=#2080e0
+- "Runs unattended for a week: no owner answer needed" 668 264 508 20 bg=#e0e0e0 ink=#606060
+- "Findings" 632 288 560 32 bg=#e0e0e0 ink=#808080
+finding-0 "" 648 328 528 20 bg=#e0e0e0 ink=#202020 label="One flaky test sends done tickets back for another round."
+- "!" 653 332 3 12 bg=#a04040 ink=#e0e0e0
+- "One flaky test sends done tickets back for another round." 672 328 415 20 bg=#e0e0e0 ink=#202020
+- "26 checks" 1097 332 54 12 bg=#e0e0e0 ink=#202020
+finding-0-doing "" 648 352 528 22 bg=#e0e0e0 ink=#202020
+- "Doing: Quarantining it in \u{2066}t-479\u{2069}." 672 352 504 22 bg=#e0e0e0 ink=#202020
+finding-1 "" 648 390 528 20 bg=#e0e0e0 ink=#202020 label="Parks per merge rose to 1.9."
+- "Parks per merge rose to 1.9." 672 390 380 20 bg=#e0e0e0 ink=#202020
+- "1.9 parks a merge" 1062 394 93 12 bg=#e0e0e0 ink=#202020
+- "Nothing to change." 648 414 528 12 bg=#e0e0e0 ink=#606060
+finding-2 "" 648 442 528 20 bg=#e0e0e0 ink=#202020 label="Review findings land on the implementation, not the spec."
+- "✓" 650 446 10 12 bg=#008020 ink=#e0e0e0
+- "Review findings land on the implementation, not the spec." 672 442 469 20 bg=#e0e0e0 ink=#202020
+- "80%" 1151 446 25 12 bg=#e0e0e0 ink=#202020
+- "Nothing to change." 648 466 528 12 bg=#e0e0e0 ink=#606060
+- "Detail" 632 486 560 32 bg=#e0e0e0 ink=#808080
+report-detail-0 "" 632 518 560 50 bg=#e0e0e0 ink=#202020 label="Parks by cause"
+- "▸" 648 537 7 12 bg=#e0e0e0 ink=#606060
+- "Parks by cause" 665 526 511 20 bg=#e0e0e0 ink=#202020
+- "Builder questions lead, then failed jobs." 665 548 511 12 bg=#e0e0e0 ink=#606060
+report-detail-1 "" 632 568 560 50 bg=#e0e0e0 ink=#202020 label="Tickets in flight"
+- "▸" 648 587 7 12 bg=#e0e0e0 ink=#606060
+- "Tickets in flight" 665 576 511 20 bg=#e0e0e0 ink=#202020
+- "Two tickets carry the quarantine." 665 598 511 12 bg=#e0e0e0 ink=#606060
+- "t-479" 835 352 36 23 bg=#e0e0e0 ink=#2080e0 label="t-479"
