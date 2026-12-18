@@ -2486,7 +2486,8 @@
 # t-1024: the Git port's base_holds call is carried to a remote worker
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
-2015 yard/src/worker/runner.rs
+# t-1032: grew 2015 -> 2081 lines
+2081 yard/src/worker/runner.rs
 # t-370: grew 2210 -> 2215 lines: the `yard topic list --between roles` arm, its read-only line and the module line (the command is in cli/topic_list.rs)
 2215 yard/src/cli.rs
 # t-370: grew 1993 -> 2006 lines: GET /api/topics takes between=roles (the read is in topics/between.rs)
