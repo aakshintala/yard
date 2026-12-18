@@ -59,6 +59,8 @@ mod merge_overlap;
 mod merge_repairs;
 #[path = "end_to_end/models_and_titles.rs"]
 mod models_and_titles;
+#[path = "end_to_end/no_verdict_retries.rs"]
+mod no_verdict_retries;
 #[path = "end_to_end/nodes_and_second_review.rs"]
 mod nodes_and_second_review;
 #[path = "end_to_end/publish_first.rs"]

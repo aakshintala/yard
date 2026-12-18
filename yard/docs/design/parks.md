@@ -32,16 +32,17 @@ The rule for the conductor and for every new failure it learns to see:
 | Clears with no change to the ticket, its branch or a decision: a GitHub outage, a rate limit, a host whose worker is not connected, CI still running, a red main | A wait. It holds no build slot, is retried on the dispatcher's tick, and does not count toward `pass_failed` |
 | Needs someone to change the ticket, its branch, a document or a decision | A park |
 
-A job that did not finish is retried once before the ticket parks. Two cases share one retry per job kind and commit:
+A job that did not finish is retried once before the ticket parks. Three cases share one retry per job kind and commit:
 
 | Case | Rule |
 |---|---|
 | Ended its turn with no result recorded (`no_result`) | As before: a fresh job with the brief unchanged, plus what the first job left uncommitted and the ask to run the tests in the foreground and end through `yard job end` only after they exit. A `STATUS: DONE` in its text does not make it done |
 | Cut short (`cut`): a model job whose supervisor or host went with no end recorded (the job's `exit` is `lost`: a restart, a lost worker), or whose harness process was killed with no result line while its supervisor lived (the record says `cut`) | The same: a fresh job in a new session, even on a `continue` node, with the same brief and the same note about uncommitted work. The note is added on every runner, with the way to end only where jobs end through `yard job end` |
+| A review, review-behaviour or verify job whose harness ended its turn failed with no verdict and no cut (`no_verdict`, t-1025): its final text ends in the harness client's own line "The run ended without a verdict", as a hub or network fault mid-turn leaves it (a short DNS outage failed three such jobs in four minutes on 12-18) | A fresh job on the same commit with the same brief. A second failure parks `job_failed`, and its `seen` names both job ids. A failure whose text is a model's own answer, and an author's job with this text, keep their own rules. `yard stats` counts these retries beside `no_result`'s |
 
 A job whose runner recorded `exit` `lost` because its supervisor died with no `exit` written is lost, not cut (D-883-1, as worker.md rules for a job whose dir or `exit` is missing): it counts toward no failure limit, its pass ends, and the step runs again with a new job, with no retry spent. The retry rule above is for the other cuts.
 
-The retry is logged as `job.retried` with the first job's id and its rule. A second cut or no-result on the same commit, in either order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
+The retry is logged as `job.retried` with the first job's id and its rule. A second cut, no-result or no-verdict on the same commit, in any order, parks `job_failed` as today. A timeout, a stop, a harness that reported an error or a limit, and a check or command job are not cuts and keep their own rules; `check.lost` is unchanged.
 
 Built or filed: a GitHub 5xx or transport error waits (#189); a refused merge waits up to its cap (#189); a host with no connected worker waits (#175); a main whose CI is still running is not red (#164, #171).
 
