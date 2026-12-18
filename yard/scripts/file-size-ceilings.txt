@@ -2282,3 +2282,5 @@
 1737 yard/src/conductor/event.rs
 # t-697: the merge of main with t-697's unparked initializers
 1992 yard/tests/position_fold.rs
+# t-697: a held close's hand push records its sha on the unpark
+1507 yard/src/store/decisions.rs

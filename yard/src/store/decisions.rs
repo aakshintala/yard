@@ -387,6 +387,7 @@ impl Store {
         let pushed = self
             .release_workflow_edit(ticket, &rows, false)
             .map_err(|reason| StoreError::Refused { ticket, reason })?;
+        let closed = self.closed_push(ticket, &rows);
         let acknowledged = round_limit_acknowledgement(&rows, by)?;
         let parked = rows.into_iter().rev().find(|row| row.name == "parked");
         let ruling = match parked {
@@ -433,6 +434,8 @@ impl Store {
         }
         if let Some((_, pushed)) = pushed.iter().find(|(name, _)| name == "push.done") {
             payload["pushed"] = pushed["commit"].clone();
+        } else if let Some(commit) = closed {
+            payload["pushed"] = Value::String(commit);
         }
         if let Some((step, model)) = moved {
             payload["step"] = serde_json::to_value(step)?;
