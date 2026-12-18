@@ -36,3 +36,29 @@ fn a_spec_gap_ruling_decides_a_gap_held_for_surveyor_and_the_fix_runs() {
         })
     ));
 }
+
+/// Admin's approval of the due head stands in for the configured role's
+/// (identities.md, section 1): the second review does not run, while a
+/// third role's approval still does not count.
+#[test]
+fn an_admin_approval_suppresses_the_second_review() {
+    let mut events = vec![claimed(), built("c1")];
+    events.extend(shipped("c1"));
+    events.push(Event::SecondReviewDue {
+        head: sha("c1"),
+        paths: vec!["src".to_string()],
+        check: Vec::new(),
+        role: "design".to_string(),
+    });
+    assert!(Facts::fold(&events).second_review_runs());
+    events.push(Event::SecondReviewApproved {
+        role: "flywheel".to_string(),
+        head: sha("c1"),
+    });
+    assert!(Facts::fold(&events).second_review_runs());
+    events.push(Event::SecondReviewApproved {
+        role: crate::store::ADMIN.to_string(),
+        head: sha("c1"),
+    });
+    assert!(!Facts::fold(&events).second_review_runs());
+}

@@ -887,6 +887,34 @@ fn a_change_to_a_required_check_waits_for_the_role_s_approval() {
     assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
 }
 
+/// Admin passes every role check (identities.md, section 1): its approval of
+/// the head lets a check change merge though the repo names `surveyor`.
+#[test]
+fn an_admin_approval_lets_a_required_check_change_merge() {
+    let world = second_review_world(&[("b-1", "b"), ("c-1", "c")]);
+    world.git.set_changed_paths(&["scripts/check"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = second_review_conductor(&world);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    let head = pushed_head(&world, ticket);
+    approve(&world, ticket, "flywheel", &head);
+    assert!(matches!(
+        drive_with(&world, &conductor, ticket),
+        Outcome::Wait {
+            on: Wait::SecondReview(_),
+            ..
+        }
+    ));
+    approve(&world, ticket, "admin", &head);
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+}
+
 /// An approval by a role the repo no longer names does not stop the review:
 /// after `role` changes, a head approved by the old role is reviewed by a
 /// third family when one is configured.
