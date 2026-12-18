@@ -2492,3 +2492,7 @@
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
 2015 yard/src/worker/runner.rs
+# t-1016: the merge of main brought settings.rs to 1514 lines; the card's header, rule and follow wrapper grow it to 1527
+1527 app/src/ui/settings.rs
+# t-1016: the merge of main brought ui_tests.rs to 2165 lines; the test device's `card: None` stays one line over
+2166 app/src/ui_tests.rs
