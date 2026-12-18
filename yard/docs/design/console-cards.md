@@ -74,7 +74,7 @@ Rejected: sandboxed HTML from the role (MCP Apps and the like). The page loads n
 
 ### Who may post one
 
-- A configured role, on a `question` addressed to `owner`, as a thread's root or inside a thread: `yard post --kind question --to owner ... --card <file>`. With a card the question's `options` may be empty. The title, context and recommendation stay as they are, and the title is still the headline.
+- A configured role, on a `question` addressed to `owner`, as a thread's root: `yard post --kind question --to owner ... --card <file>`. With a card the question's `options` may be empty. The title, context and recommendation stay as they are, and the title is still the headline.
 - A lane's post with `--card` is refused. A lane reads text from repositories; its questions reach the owner through a park, which a role turns into a question.
 - A card on any other kind, or to any other addressee, is refused. A role reads text; a card to a role would be drawn by nobody.
 - `yard card check <file>` runs the same checks without posting and prints the card's text form.
