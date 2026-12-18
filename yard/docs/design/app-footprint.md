@@ -126,9 +126,9 @@ Taken on 2026-12-17 by the owner, step 3 on their own installed copy after 1 h 2
 | `ps` RSS | 77.6 MB; CPU time 23.9 s over the 1 h 29 min |
 | `top`, 30 samples of 2 s | CPU 0.60%, power 0.60, 62 idle wakeups a second, 8 threads |
 
-At rest the hour's footprint is 85 MB, under app.md's 200 MB row, and the CPU, 0.6%, is under its 1%. The live heap, 17.3 MB, is near the 13.3 MB of the earlier hour and the 14.9 MB after three hours: no sign that the store of posts or the glyph atlas grows without bound.
+At rest the hour's footprint is 85 MB, under app.md's 200 MB row, and the CPU, 0.6%, is under its 1%. The live heap, 17.3 MB, is near the 13.3 MB of the earlier hour and the 14.9 MB after three hours: no sign that the store of posts grows without bound. UNVERIFIED: the glyph atlas, which is GPU texture memory and not part of the live heap; nothing in this reading measures its size, so whether it grows over the hour is open.
 
-The footprint does not hold still. It rose from 85 MB to 225 MB within about a minute and was at 152 MB a minute after that, so something (a redraw, or a read landing) allocates about 140 MB for a moment. The 349 MB peak is of the same kind, as were the 356 MB peak of the earlier hour and the 259 MB peak at start. The budget is on the footprint at rest, not the peak. UNVERIFIED: which caller makes the swing; a copy started with `MallocStackLogging=full` and read with `malloc_history -highWaterMark` would show it.
+The footprint does not hold still. It rose from 85 MB to 225 MB within about a minute and was at 152 MB a minute after that, so something (a redraw, or a read landing) allocates about 140 MB for a moment. The 349 MB peak is of the same kind, as were the 356 MB peak of the earlier hour and the 259 MB peak at start. At 225 MB and 349 MB the app was over app.md's 200 MB line, so the swing is filed as a bug (t-1015), which names the caller. UNVERIFIED: which caller makes the swing; a copy started with `MallocStackLogging=full` and read with `malloc_history -highWaterMark` would show it.
 
 UNVERIFIED: why IOSurface is 32 MB, one drawable, where an open window of this size holds three (95 MB, Hidden and minimised, below). The window may have been covered or not drawing when `footprint` ran.
 
