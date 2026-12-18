@@ -2533,3 +2533,9 @@
 2668 app/src/ui/cards.rs
 # t-1016: the merge of main grew settings.rs; the card header, rule and follow wrapper from this branch stay
 1535 app/src/ui/settings.rs
+# t-1034: the verify step keeps an `elsewhere` string on the branch's own lines as an open finding with the cause `branch`
+1510 yard/src/conductor/drive/steps.rs
+# t-1034: `verify.done`'s warning doc names the new `branch` finding
+1758 yard/src/conductor/event.rs
+# t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
+1538 yard/src/store/reviews.rs
