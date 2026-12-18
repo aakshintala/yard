@@ -192,9 +192,7 @@ fn every_screen(size: (f32, f32)) -> Vec<(&'static str, Runtime<State>)> {
     settled(&mut rt);
     out.push(("report", rt));
     let mut rt = home_ready(size);
-    rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
-    until(&mut rt, crate::ui::sheet::settled);
-    settled(&mut rt);
+    open_sheet(&mut rt);
     out.push(("sheet", rt));
     let mut rt = home_ready(size);
     rt.update(|st, _| crate::ui::ticket::open(st, "t-38".into()));
@@ -494,25 +492,33 @@ fn the_mac_image_screen_keeps_its_close_control_clear_of_the_window_controls() {
     }
 }
 
-/// The sheet's read lands off the UI thread (t-1029): thirty frames take no real time, so while
-/// the read is held they leave the sheet loading, and only waiting on its read, as `every_screen`
-/// does, gets the layout the band checks are made on.
+/// Opens the role sheet and returns once its read has landed and its frames have run: the
+/// read is on another thread and frames take no real time, so they alone would not wait (t-1029).
+fn open_sheet(rt: &mut Runtime<State>) {
+    rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
+    until(rt, crate::ui::sheet::settled);
+    for _ in 0..30 {
+        rt.frame(1.0 / 60.0);
+    }
+}
+
+/// The sheet's read is held past more than the 30 settling frames: `open_sheet`, the one
+/// `every_screen` opens the sheet with, still returns with the sheet read, and only once the
+/// read is released. Without its wait it would return at once with the sheet loading.
 #[test]
-fn a_sheet_whose_read_is_late_is_still_loading_after_the_settling_frames() {
+fn the_sheet_screen_waits_for_a_late_read() {
     let fake = Arc::new(Fake::console());
     let mut rt =
         crate::ui_tests::runtime(&fake, crate::ui_tests::kept(crate::ui_tests::KEPT), PHONE);
     rt.update(|st, _| crate::ui::home::refresh(st));
     until(&mut rt, crate::ui_tests::home_settled);
     fake.hold_reads("/api/roles/surveyor");
-    rt.update(|st, _| crate::ui::sheet::open(st, "surveyor"));
-    for _ in 0..30 {
-        rt.frame(1.0 / 60.0);
-    }
-    assert!(
-        !crate::ui_tests::read(&mut rt, crate::ui::sheet::settled),
-        "the held read has not landed after 30 frames"
-    );
-    fake.release_reads();
-    until(&mut rt, crate::ui::sheet::settled);
+    let late = fake.clone();
+    let release = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        late.release_reads();
+    });
+    open_sheet(&mut rt);
+    release.join().unwrap();
+    assert!(crate::ui_tests::read(&mut rt, crate::ui::sheet::settled));
 }
