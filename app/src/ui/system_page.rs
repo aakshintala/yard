@@ -86,6 +86,29 @@ fn item(m: Mark, words: String, k: &Kit) -> El {
         .child(text(words).font(k.ty.small).color(ink))
 }
 
+/// `item` for a host card, whose words wrap beside their mark where the card is too narrow for
+/// them on one line.
+fn card_item(m: Mark, words: String, k: &Kit) -> El {
+    let ink = if m == Mark::Known {
+        k.c.text_faint
+    } else {
+        k.c.text_base
+    };
+    row()
+        .w_full()
+        .gap(5.0)
+        .center_y()
+        .child(mark(m, k).shrink_by(0.0))
+        .child(
+            text(words)
+                .font(k.ty.small)
+                .color(ink)
+                .wrap()
+                .shrink()
+                .min_w(0.0),
+        )
+}
+
 /// A length of time, short: "42 min", "3 h", "1 h 5 min", "4 days".
 pub(super) fn span(ms: i64) -> String {
     let m = (ms.max(0) + 30_000) / 60_000;
@@ -749,7 +772,7 @@ fn waits(waiting: u32, k: &Kit) -> El {
 /// Disk and Memory: a mark and "<n> GB free", or "not known".
 fn gauge(h: &Host, disk: bool, k: &Kit) -> El {
     match reading(h, disk) {
-        Some((m, words)) => item(m, words, k),
+        Some((m, words)) => card_item(m, words, k),
         None => text("not known").font(k.ty.small).color(k.c.text_faint),
     }
 }
@@ -784,11 +807,11 @@ fn reading(h: &Host, disk: bool) -> Option<(Mark, String)> {
 fn worker(h: &Host, k: &Kit) -> El {
     let mut out = col().gap(2.0);
     out = out.child(match version(h) {
-        Some(v) => text(v).font(k.ty.small).color(k.c.text_muted),
+        Some(v) => text(v).font(k.ty.small).color(k.c.text_muted).wrap(),
         None => text("not known").font(k.ty.small).color(k.c.text_faint),
     });
     if let Some((m, words)) = token(h) {
-        out = out.child(item(m, words, k));
+        out = out.child(card_item(m, words, k));
     }
     out
 }
@@ -826,6 +849,9 @@ const CARD_GAP: f32 = 12.0;
 const LABEL_W: f32 = 64.0;
 /// A card's waiting column, at the default text size.
 const WAIT_W: f32 = 80.0;
+/// The least a row's value may have beside its label and waiting column, before the label takes
+/// a line above them.
+const VALUE_MIN: f32 = 64.0;
 
 /// Machines' cards across `width`: how many fit at `CARD_MIN` or more, and each one's width.
 pub(super) fn cards(width: f32) -> (usize, f32) {
@@ -935,22 +961,43 @@ fn machines(sys: &client::System, width: f32, down: Option<i64>, at: i64, k: &Ki
             ("Worker", worker(h, k), 0),
         ];
         let mut card = card.child(name.wrap().w_full());
-        for (label, value, waiting) in rows {
-            card = card.child(
+        // Where the label, the waiting column and a least value do not fit side by side, the label
+        // takes a line above the value and the waiting column: decided by the widths alone, so
+        // the waits coming and going change no row.
+        let stacked = k.text_size(LABEL_W) + k.text_size(WAIT_W) + 16.0 + VALUE_MIN > card_w - 26.0;
+        for (i, (words, value, waiting)) in rows.into_iter().enumerate() {
+            let label = text(words)
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .w(k.text_size(LABEL_W))
+                .shrink_by(0.0);
+            let value = col().grow(1.0).min_w(0.0).child(value.w_full());
+            let key = format!("{key}-row-{}", words.to_lowercase());
+            let line = if stacked {
+                let mut line = col().key(key).w_full().gap(2.0).child(label).child(value);
+                // Lanes, Builds and Jobs keep a line for the wait, empty while nothing waits.
+                if i < 3 {
+                    line = line.child(
+                        text(if waiting > 0 {
+                            format!("+{waiting} waiting")
+                        } else {
+                            "\u{a0}".to_owned()
+                        })
+                        .font(k.ty.small)
+                        .color(k.c.warning.fg),
+                    );
+                }
+                line
+            } else {
                 row()
-                    .key(format!("{key}-row-{}", label.to_lowercase()))
+                    .key(key)
                     .w_full()
                     .gap(8.0)
-                    .child(
-                        text(label)
-                            .font(k.ty.small)
-                            .color(k.c.text_faint)
-                            .w(k.text_size(LABEL_W))
-                            .shrink_by(0.0),
-                    )
-                    .child(col().grow(1.0).min_w(0.0).child(value.w_full()))
-                    .child(waits(waiting, k)),
-            );
+                    .child(label)
+                    .child(value)
+                    .child(waits(waiting, k))
+            };
+            card = card.child(line);
         }
         grid = grid.child(card);
     }
