@@ -97,7 +97,8 @@ pub(super) fn bar(
         .children(thread.and_then(|th| moving::control(t, th, k)))
         .children(thread.and_then(|th| super::rail::control(t, th, wide, k)))
         .child(super::menu::trigger(t.id, t.title.clone(), k));
-    // The summary, while "Summarise" has it shown, goes under the bar, then a card's line.
+    // A card's line is the header's own, so it sits right under the bar; the summary, while
+    // "Summarise" has it shown, goes under both.
     let summary = thread.and_then(|th| super::menu::summary_block(t.id, th, k));
     if summary.is_none() && !card::on(device) {
         return bar;
@@ -105,8 +106,8 @@ pub(super) fn bar(
     col()
         .w_full()
         .child(bar)
-        .children(summary)
         .children(card::on(device).then(|| card::rule(device, k)))
+        .children(summary)
 }
 
 #[cfg(test)]

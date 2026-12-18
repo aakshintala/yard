@@ -128,6 +128,38 @@ fn cards(size: (f32, f32)) -> Vec<Pane> {
     all
 }
 
+/// Reports' list, a card on its own.
+fn reports(size: (f32, f32)) -> Pane {
+    let rt = crate::ui::report::tests::list(&Arc::new(Fake::console()), size);
+    Pane {
+        name: "reports",
+        rt,
+        card: "main-card",
+        rule: "main-rule",
+    }
+}
+
+/// A report opened from Reports' list, the second card beside it.
+fn report(size: (f32, f32)) -> Pane {
+    let mut rt = crate::ui::report::tests::list(&Arc::new(Fake::console()), size);
+    crate::ui::report::tests::open(&mut rt, "reports-week");
+    Pane {
+        name: "report",
+        rt,
+        card: "side-card",
+        rule: "side-rule",
+    }
+}
+
+/// Every card the render tests draw: [`cards`], Reports and an open report. The scroll tests use
+/// [`cards`] alone (Reports' own scroll is tested in `report/tests.rs`, in windows of its own).
+fn drawn(size: (f32, f32)) -> Vec<Pane> {
+    let mut all = cards(size);
+    all.push(reports(size));
+    all.push(report(size));
+    all
+}
+
 /// Every card, opened at 1200 by 800 and then drawn in a window of `size`.
 fn panes_resized(size: (f32, f32)) -> Vec<Pane> {
     let mut all = cards(WIDE);
@@ -252,7 +284,7 @@ fn is_a_card(pane: &mut Pane, dark: bool) {
 /// border, corners of 14 and a header 52 tall holding the title at 17, in light and dark.
 #[test]
 fn each_content_pane_is_a_card_with_its_header_light_and_dark() {
-    for mut pane in cards(WIDE) {
+    for mut pane in drawn(WIDE) {
         for dark in [false, true] {
             pane.rt.set_system_dark(dark);
             frames(&mut pane.rt, 3);
@@ -342,7 +374,7 @@ fn quiet_in_header(pane: &Pane) -> Vec<String> {
 /// the line quieter than the title and in the header, at the title's right.
 #[test]
 fn each_header_holds_its_title_and_one_quiet_line_after_it() {
-    for mut pane in cards(WIDE) {
+    for mut pane in drawn(WIDE) {
         for dark in [false, true] {
             pane.rt.set_system_dark(dark);
             frames(&mut pane.rt, 3);

@@ -167,4 +167,4 @@ fn failed(k: &Kit) -> El {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

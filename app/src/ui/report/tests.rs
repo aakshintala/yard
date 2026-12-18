@@ -13,7 +13,7 @@ use crate::ui_tests::{
 };
 
 /// Reports' list at `size`, read.
-fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+pub(crate) fn list(fake: &Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(fake, kept(KEPT), size);
     rt.update(|st, _| super::super::home::refresh(st));
     until(&mut rt, home_settled);
@@ -42,7 +42,7 @@ fn report_read(st: &State) -> bool {
 }
 
 /// Presses the row `key` and waits for the report it opens to be read.
-fn open(rt: &mut Runtime<State>, key: &str) {
+pub(crate) fn open(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key} in {:?}", texts(rt));
     rt.click(key);
     until(rt, report_read);

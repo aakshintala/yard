@@ -393,7 +393,7 @@ mod tests {
     use crate::fixtures::Fake;
     use crate::ui::thread::tests::opened;
     use crate::ui::{Screen, State};
-    use crate::ui_tests::{PHONE, WIDE, has, read, texts};
+    use crate::ui_tests::{PHONE, WIDE, has, read, rect, texts};
 
     #[test]
     fn a_title_is_one_line_not_empty_and_at_most_120_bytes() {
@@ -566,6 +566,24 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "thread-summary"));
         assert_eq!(summaries(&fake), 0);
+    }
+
+    /// console-api.md, "A card": the header's line is under the 52-point header, so a summary
+    /// shown under the bar sits below the line and not between the header and it.
+    #[test]
+    fn a_shown_summary_sits_under_the_headers_line_not_above_it() {
+        let fake = Arc::new(Fake::console());
+        summarised(&fake, 91);
+        let mut rt = opened(&fake, WIDE, 90);
+        pick(&mut rt, "thread-summarise");
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        assert!(has(&rt, "thread-summary"));
+        let (card, bar) = (rect(&rt, "side-card"), rect(&rt, "thread-bar"));
+        let (rule, summary) = (rect(&rt, "side-rule"), rect(&rt, "thread-summary"));
+        assert_eq!(rule[1], bar[1] + bar[3], "the line is right under the header: {rule:?} {bar:?}");
+        assert_eq!(rule[1] - card[1], 52.0, "the header is 52 tall");
+        assert!(summary[1] >= rule[1] + rule[3], "the summary is under the line: {summary:?} {rule:?}");
     }
 
     #[test]
