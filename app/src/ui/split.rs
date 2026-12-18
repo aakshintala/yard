@@ -602,4 +602,20 @@ mod tests {
         assert_eq!(widths(900.0, THREAD).left(), LEFT_MAX);
         assert_eq!(widths(0.0, THREAD).left(), LEFT_MIN);
     }
+
+    #[test]
+    fn going_to_another_place_closes_the_open_thread() {
+        let mut rt = home_ready(WIDE);
+        open_thread(&mut rt);
+        rt.update(|st: &mut State, _| {
+            crate::ui::open_place(st, Screen::Stub(crate::ui::stub::Stub::new("Elsewhere")))
+        });
+        settle(&mut rt);
+        read(&mut rt, |st| {
+            assert!(
+                !matches!(st.top(), Screen::Thread(_)),
+                "a thread stays open after the owner goes to another place"
+            )
+        });
+    }
 }

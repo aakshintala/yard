@@ -14,6 +14,8 @@ mod backup_copy;
 mod backup_events;
 mod baseline;
 mod blocks;
+mod board_search;
+pub use board_search::{TicketHit, TopicHit, board_words};
 mod brief_facts;
 mod builds;
 pub mod cards;
@@ -230,10 +232,11 @@ pub use pictures::{
     check_picture, too_large as picture_too_large,
 };
 pub use posts::{
-    DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE, NewPost, OWNER, Post,
-    PostActivation, PostFilter, PostKind, QuestionBody, QuestionDiff, QuestionOption, Silent,
-    Topic, Unstarted, check_headline, check_title, first_line, fit_headline, headed,
-    outside_comments_headline, post_activations, red_main_title, replaced_text_headline, resolves,
+    BETWEEN_PAGE, BetweenPage, DmMarks, HEADLINE_MAX, MAIN_GREEN_HEADLINE, MAIN_RED_HEADLINE,
+    NewPost, OWNER, Post, PostActivation, PostFilter, PostKind, QuestionBody, QuestionDiff,
+    QuestionOption, Silent, Topic, Unstarted, check_headline, check_title, first_line,
+    fit_headline, headed, outside_comments_headline, post_activations, red_main_title,
+    replaced_text_headline, resolves,
 };
 pub use push::{PUSH_FAILED, PUSH_REMOVED, PUSH_SUBSCRIBED, PushDevice, PushSwitches};
 pub use question_card::{ANSWER_MAX_BYTES, CardAnswer, QuestionCard};

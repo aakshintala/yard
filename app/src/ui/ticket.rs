@@ -83,6 +83,9 @@ impl Ticket {
 
 fn open_as(st: &mut State, id: String, card: bool, decision: Option<String>) {
     let Some(origin) = st.kept() else { return };
+    if !card {
+        super::places::hold(st);
+    }
     let nav = home::nav(st).cloned();
     let page = Ticket {
         id,
@@ -194,11 +197,11 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         let Read::Ready(d) = &t.read else { return };
         let origin = t.origin.clone();
         if let Some(q) = d.question {
-            return thread::open(st, origin, q as u64, "Question".into());
+            return super::places::route(st, q as u64, |st| thread::open(st, origin, q as u64, "Question".into()));
         }
         if let Some(th) = d.threads.last() {
             let (topic, title) = (th.topic as u64, th.title.clone());
-            thread::open(st, origin, topic, title);
+            super::places::route(st, topic, |st| thread::open(st, origin, topic, title));
             // On iPhone a kept draft shows as its first line until the box is the card.
             if st.device.phone {
                 st.boxed = Some(super::attach::Target::Reply(topic));
@@ -648,7 +651,7 @@ fn facts(t: &Ticket, d: &Detail, panel: bool, k: &Kit) -> Vec<El> {
                     .role("link")
                     .label(th.title.clone())
                     .on_press(move |st: &mut State| {
-                        thread::open(st, origin.clone(), topic, title.clone())
+                        super::places::route(st, topic, |st| thread::open(st, origin.clone(), topic, title.clone()))
                     })
                     .key(format!("ticket-thread-{}", th.topic)),
             );

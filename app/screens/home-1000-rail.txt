@@ -42,10 +42,13 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 700 772 bg=#e0e0e0 ink=#202020
-needs "" 300 36 692 756 bg=#e0e0e0 ink=#202020
-needs-select "" 913 48 63 24 bg=#e0e0e0 ink=#202020 label="Select"
-needs-recorded "" 300 116 692 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-swipe-215-content "" 300 272 692 50 bg=#e0e0e0 ink=#202020
+channel "" 300 36 692 756 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread, 1 needs you" 358 56 109 12 bg=#e0e0e0 ink=#202020
+channel-list "" 300 89 692 562 bg=#e0e0e0 ink=#202020
+new-replies "" 522 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+compose "" 312 655 668 126 bg=#e0e0e0 ink=#202020
+compose-text "" 316 701 660 34 bg=#e0e0e0 ink=#808080
+compose-send "" 932 734 44 44 bg=#e0e0e0 ink=#a0a0a0 label="Send"
 rail "" 300 28 700 772 bg=#e0e0e0 ink=#202020
 thread "" 300 36 692 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 300 36 692 52 bg=#e0e0e0 ink=#202020

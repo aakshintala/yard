@@ -166,5 +166,17 @@ fn failed(k: &Kit) -> El {
     note("Could not read it", k)
 }
 
+/// What the tests wait on: the report on top has its read.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    match st.top() {
+        Screen::Report(r) => match &r.kind {
+            Kind::Week(w) => !matches!(w.read, Read::Loading),
+            Kind::Standing(s) => !matches!(s.read, Read::Loading),
+        },
+        _ => false,
+    }
+}
+
 #[cfg(test)]
 pub(crate) mod tests;

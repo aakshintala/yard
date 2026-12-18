@@ -77,51 +77,50 @@ system-list "" 300 89 892 703 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 368 514 780 12 bg=#202020 ink=#a0a0a0
 - "Machines" 332 550 65 21 bg=#202020 ink=#e0e0e0
 - "1 of 2 connected" 405 555 755 12 bg=#202020 ink=#a0a0a0
-- "Machine" 332 579 80 12 bg=#202020 ink=#808080
-- "Lanes" 420 579 110 12 bg=#202020 ink=#808080
-- "Builds" 538 579 80 12 bg=#202020 ink=#808080
-- "Jobs" 626 579 90 12 bg=#202020 ink=#808080
-- "Disk" 724 579 100 12 bg=#202020 ink=#808080
-- "Memory" 832 579 100 12 bg=#202020 ink=#808080
-- "Worker" 940 579 150 12 bg=#202020 ink=#808080
-- "box" 332 597 80 20 bg=#202020 ink=#e0e0e0
-- "!" 729 601 3 12 bg=#e08080 ink=#202020
-- "9 GB free" 743 601 49 12 bg=#202020 ink=#e0e0e0
-- "!" 837 601 3 12 bg=#e08080 ink=#202020
-- "3 GB free" 851 601 49 12 bg=#202020 ink=#e0e0e0
-- "0.1.0, 4 threads" 940 601 79 12 bg=#202020 ink=#a0a0a0
-- "!" 337 627 3 12 bg=#e08080 ink=#202020
-- "mac" 354 623 26 20 bg=#202020 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 388 627 168 12 bg=#202020 ink=#e08080
-- "Work" 332 661 35 21 bg=#202020 ink=#e0e0e0
-- "3 running, 0 parked, 0 waiting" 375 665 524 12 bg=#202020 ink=#a0a0a0
-- "Running 3" 920 661 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 1008 661 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 1090 661 58 20 bg=#202020 ink=#e0e0e0
-- "t-49" 332 699 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 386 695 650 20 bg=#202020 ink=#e0e0e0
-- "in review" 1046 699 46 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 699 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 699 29 12 bg=#202020 ink=#a0a0a0
-- "t-41" 332 729 44 12 bg=#202020 ink=#a0a0a0
-- "Console 45: System: what is running" 386 725 655 20 bg=#202020 ink=#e0e0e0
-- "building" 1051 729 41 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 729 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 729 29 12 bg=#202020 ink=#a0a0a0
-- "t-39" 332 759 44 12 bg=#202020 ink=#a0a0a0
-- "Retry the flaky upload test" 386 755 628 20 bg=#202020 ink=#e0e0e0
-- "waiting on CI" 1024 759 68 12 bg=#202020 ink=#a0a0a0
-- "box" 1102 759 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 1131 759 29 12 bg=#202020 ink=#a0a0a0
-- "Fuel" 332 795 28 21 cut by the foot ink=#eff0f2ff
-- "0 of 2 run out before their reset" 368 800 792 12 cut by the foot ink=#a2a5aaff
-- "Claude" 332 825 90 20 empty
-- "58% left" 432 829 64 12 empty
-- "now" 506 834 134 12 empty
-- "reset" 640 834 26 12 empty
-- "lasts, 17% to spare" 676 829 97 12 empty
-- "resets Mon 09:00" 783 829 92 12 empty
-- "Codex" 332 854 90 20 empty
-- "44% left" 432 858 64 12 empty
-- "lasts, 32% to spare" 676 858 100 12 empty
-- "resets Fri 00:00" 786 858 82 12 empty
+- "box" 344 591 384 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 344 617 64 12 bg=#202020 ink=#808080
+- "Builds" 344 635 64 12 bg=#202020 ink=#808080
+- "Jobs" 344 653 64 12 bg=#202020 ink=#808080
+- "Disk" 344 671 64 14 bg=#202020 ink=#808080
+- "!" 421 672 3 12 bg=#e08080 ink=#202020
+- "9 GB free" 435 672 49 12 bg=#202020 ink=#e0e0e0
+- "Memory" 344 691 64 14 bg=#202020 ink=#808080
+- "!" 421 692 3 12 bg=#e08080 ink=#202020
+- "3 GB free" 435 692 49 12 bg=#202020 ink=#e0e0e0
+- "Worker" 344 711 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 416 711 224 12 bg=#202020 ink=#a0a0a0
+- "!" 769 595 3 12 bg=#e08080 ink=#202020
+- "mac" 786 591 26 20 bg=#202020 ink=#e0e0e0
+- "not connected since 2 Dec 13:15" 820 595 168 12 bg=#202020 ink=#e08080
+- "Work" 332 753 35 21 bg=#202020 ink=#e0e0e0
+- "3 running, 0 parked, 0 waiting" 375 757 524 12 bg=#202020 ink=#a0a0a0
+- "Running 3" 920 753 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 0" 1008 753 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 0" 1090 753 58 20 bg=#202020 ink=#e0e0e0
+- "t-49" 332 791 44 12 bg=#202020 ink=#202020
+- "Console 46: System: the page" 386 787 650 20 bg=#202020 ink=#c0c0c0
+- "in review" 1046 791 46 12 bg=#202020 ink=#202020
+- "box" 1102 791 19 12 bg=#202020 ink=#202020
+- "0 min" 1131 791 29 12 bg=#202020 ink=#202020
+- "t-41" 332 821 44 12 empty
+- "Console 45: System: what is running" 386 817 655 20 empty
+- "building" 1051 821 41 12 empty
+- "box" 1102 821 19 12 empty
+- "0 min" 1131 821 29 12 empty
+- "t-39" 332 851 44 12 empty
+- "Retry the flaky upload test" 386 847 628 20 empty
+- "waiting on CI" 1024 851 68 12 empty
+- "box" 1102 851 19 12 empty
+- "0 min" 1131 851 29 12 empty
+- "Fuel" 332 887 28 21 empty
+- "0 of 2 run out before their reset" 368 892 792 12 empty
+- "Claude" 332 917 90 20 empty
+- "58% left" 432 921 64 12 empty
+- "now" 506 926 134 12 empty
+- "reset" 640 926 26 12 empty
+- "lasts, 17% to spare" 676 921 97 12 empty
+- "resets Mon 09:00" 783 921 92 12 empty
+- "Codex" 332 946 90 20 empty
+- "44% left" 432 950 64 12 empty
+- "lasts, 32% to spare" 676 950 100 12 empty
+- "resets Fri 00:00" 786 950 82 12 empty

@@ -42,34 +42,23 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 332 772 bg=#e0e0e0 ink=#202020
-needs "" 300 36 324 756 bg=#e0e0e0 ink=#202020
-- "Inbox" 316 44 221 21 bg=#e0e0e0 ink=#202020
-- "5 need you, 4 unread" 316 65 221 12 bg=#e0e0e0 ink=#606060
-needs-select "" 545 48 63 24 bg=#e0e0e0 ink=#202020 label="Select"
-- "Select" 557 50 39 20 bg=#e0e0e0 ink=#202020
-- "Needs you" 300 84 324 32 bg=#e0e0e0 ink=#606060
-needs-recorded "" 300 116 324 56 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 124 292 40 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 180 184 80 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 262 184 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 544 221 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 290 187 80 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 372 187 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 547 331 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 565 431 41 12 bg=#e0e0e0 ink=#808080
-swipe-215-content "" 300 392 324 90 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 350 400 187 60 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 462 187 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 547 431 61 12 bg=#e0e0e0 ink=#808080
-- "Unread" 300 482 324 32 bg=#e0e0e0 ink=#606060
-- "#General" 316 522 278 20 bg=#e0e0e0 ink=#202020
-- "1" 604 526 4 12 bg=#e0e0e0 ink=#606060
-- "#eval" 316 558 278 20 bg=#e0e0e0 ink=#202020
-- "1" 604 562 4 12 bg=#e0e0e0 ink=#606060
-- "#identities" 316 594 278 20 bg=#e0e0e0 ink=#202020
-- "1" 604 598 4 12 bg=#e0e0e0 ink=#606060
-- "Coordinator" 316 630 278 20 bg=#e0e0e0 ink=#202020
-- "1" 604 634 4 12 bg=#e0e0e0 ink=#606060
+channel "" 300 36 324 756 bg=#e0e0e0 ink=#202020
+- "Eval" 316 52 34 21 bg=#e0e0e0 ink=#202020
+channel-counts "1 thread, 1 needs you" 358 56 109 12 bg=#e0e0e0 ink=#808080
+- "More" 564 52 32 20 bg=#e0e0e0 ink=#202020
+channel-list "" 300 89 324 518 bg=#e0e0e0 ink=#202020
+- "2 Dec" 447 523 30 12 bg=#e0e0e0 ink=#808080
+- "Reply" 323 563 29 12 bg=#e0e0e0 ink=#c02060
+- "Coordinator" 354 547 74 20 bg=#e0e0e0 ink=#202020
+- "needs you" 442 551 55 12 bg=#e0e0e0 ink=#806000
+- "12:10" 510 551 26 12 bg=#e0e0e0 ink=#808080
+- "Create the 22 eval repos now?" 354 571 254 20 bg=#e0e0e0 ink=#202020
+new-replies "" 338 101 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
+- "↑ 1 unread thread" 350 103 111 20 bg=#e0e0e0 ink=#202020
+- "Mark all read" 493 103 81 20 bg=#e0e0e0 ink=#202020
+compose "" 312 611 300 170 bg=#e0e0e0 ink=#202020
+compose-text "" 316 701 292 34 bg=#e0e0e0 ink=#808080
+compose-send "" 564 734 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
 rail "" 632 28 568 772 bg=#e0e0e0 ink=#202020
 thread "" 632 36 560 756 bg=#e0e0e0 ink=#202020
 thread-bar "" 632 36 560 52 bg=#e0e0e0 ink=#202020

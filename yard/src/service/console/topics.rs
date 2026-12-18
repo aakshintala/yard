@@ -16,9 +16,11 @@ use crate::store::{
 };
 use crate::types::{TicketId, Timestamp};
 
+pub mod between;
 pub mod channel;
 pub mod dm;
 pub mod inbox;
+pub mod search;
 
 /// Closed topics to a page of `GET /api/topics`.
 pub const PAGE: usize = 20;
@@ -438,10 +440,14 @@ pub struct Query {
     pub all: bool,
     /// `order=started`: by when each thread started, paged by the root's id.
     pub started: bool,
+    /// `between=roles`: the threads between roles ([`between`]); it takes
+    /// `before` alone.
+    pub between: bool,
 }
 
 impl Query {
-    /// Read the query string; `None` for a bad `state` or `before`.
+    /// Read the query string; `None` for a bad `state`, `before`, `order` or
+    /// `between`.
     pub fn parse(query: &str) -> Option<Query> {
         let mut parsed = Query {
             state: State::Open,
@@ -453,6 +459,7 @@ impl Query {
             needs: false,
             all: false,
             started: false,
+            between: false,
         };
         for pair in query.split('&').filter(|pair| !pair.is_empty()) {
             let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
@@ -474,6 +481,10 @@ impl Query {
                 "all" => parsed.all = value == "1",
                 "order" => match value {
                     "started" => parsed.started = true,
+                    _ => return None,
+                },
+                "between" => match value {
+                    "roles" => parsed.between = true,
                     _ => return None,
                 },
                 _ => {}
@@ -810,6 +821,9 @@ fn thread_summary(store: &Store, roles: &[&str], thread: &Thread) -> Result<Valu
 
 /// `GET /api/topics`.
 pub fn list(store: &Store, roles: &[&str], query: &Query) -> Result<Value, StoreError> {
+    if query.between {
+        return between::list(store, roles, query);
+    }
     let keep = |thread: &Thread| {
         let topic = &thread.topic;
         // `work` and `all` combine: `all` widens which topics of the owner's
