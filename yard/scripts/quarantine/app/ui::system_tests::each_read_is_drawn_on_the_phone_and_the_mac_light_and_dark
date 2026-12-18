@@ -1,1 +1,2 @@
-t-949
+t-1047
+Under load on a Linux lane a read is taken as failed and the quota row is drawn dimmed; passes on a Mac and on main.
