@@ -350,20 +350,34 @@ impl Conductor<'_> {
             if retried {
                 continue;
             }
-            return Err(self.job_failed(step, spec, result)?);
+            return Err(self.job_failed(step, spec, job, result)?);
         }
     }
 
-    /// The park for a `kind` job that failed with `result` and is not
-    /// retried. `Ok` is the park to return; `Err` is a read that failed.
+    /// The park for a `kind` job, `job`, that failed with `result` and is
+    /// not retried. `Ok` is the park to return; `Err` is a read that failed.
     pub(super) fn job_failed(
         &self,
         step: Step,
         spec: &JobSpec,
+        job: JobId,
         result: JobResult,
     ) -> Result<Halt, Halt> {
         let kind = spec.kind;
-        let facts = Facts::fold(&self.events(spec.ticket)?);
+        let events = self.events(spec.ticket)?;
+        let facts = Facts::fold(&events);
+        // The job the retry under `rule` on this head started again.
+        let first = |rule: &str| {
+            events.iter().rev().find_map(|event| match event {
+                Event::JobRetried {
+                    job,
+                    kind: k,
+                    rule: r,
+                    commit,
+                } if *k == kind && *commit == facts.head && r == rule => Some(*job),
+                _ => None,
+            })
+        };
         let cut = result.cut;
         let logs = vec![result.log];
         let retried = facts
@@ -372,25 +386,49 @@ impl Conductor<'_> {
             .filter(|(k, c, rule)| *k == kind && *c == facts.head && rule != QUOTA)
             .map(|(_, _, rule)| rule)
             .collect::<Vec<_>>();
-        let seen = match retried.first() {
+        // The retry that spent the shared budget (`no_result`, `cut` or
+        // `no_verdict`), not an unrelated startup retry before it.
+        let rule = retried
+            .iter()
+            .find(|rule| unfinished(rule))
+            .or(retried.first());
+        let both = |rule: &str| {
+            let first =
+                first(rule).map_or_else(|| "not recorded".to_string(), |job| job.0.to_string());
+            format!(
+                "(job {first}), retried once ({rule}), and the retry (job {})",
+                job.0
+            )
+        };
+        let seen = match rule {
             Some(rule) if rule == CUT => format!(
                 "the {kind} job was cut short with no end recorded (a restart, a kill or \
-                 a lost worker), retried once ({CUT}) with the same input, and the retry \
-                 {}",
+                 a lost worker) {} {}",
+                both(CUT),
                 if cut {
                     "was cut short too"
                 } else {
                     "failed too"
                 }
             ),
+            Some(rule) if rule == NO_VERDICT => format!(
+                "the {kind} job failed with no verdict {} {}",
+                both(NO_VERDICT),
+                if cut {
+                    "was cut short with no end recorded"
+                } else {
+                    "failed too"
+                }
+            ),
             Some(rule) if rule == NO_RESULT && cut => format!(
-                "the {kind} job ended its turn with no result recorded, retried once \
-                 ({NO_RESULT}) with the same input, and the retry was cut short with no \
-                 end recorded (a restart, a kill or a lost worker)"
+                "the {kind} job ended its turn with no result recorded {} was cut short \
+                 with no end recorded (a restart, a kill or a lost worker)",
+                both(NO_RESULT)
             ),
             Some(rule) if rule == NO_RESULT => format!(
-                "the {kind} job ended its turn twice with no result recorded: \
-                 retried once ({NO_RESULT})"
+                "the {kind} job ended its turn with no result recorded {} did not finish \
+                 either",
+                both(NO_RESULT)
             ),
             Some(rule) => format!(
                 "the {kind} job failed, retried once after its first run never reached a \

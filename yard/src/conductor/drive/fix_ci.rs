@@ -61,7 +61,7 @@ impl Conductor<'_> {
                 (JobState::Failed, JobOutput::Flake { what }) => {
                     return self.flake_rerun(ticket, facts, job, &commit, what.clone());
                 }
-                _ => return Err(self.job_failed(step, &spec, result)?),
+                _ => return Err(self.job_failed(step, &spec, job, result)?),
             }
         };
         let head = match self.git.changed(worktree)? {

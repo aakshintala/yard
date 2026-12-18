@@ -117,6 +117,10 @@ pub struct FakeGit {
     /// Quotes `main_holds` finds in no file at main: every other quote is
     /// in every file `on_main` keeps.
     absent_on_main: RefCell<Vec<String>>,
+    /// What `base_holds` finds the branch added since the merge base: a
+    /// path (the base lacks the file), `<path>:<line>` (the branch added
+    /// that line) or a quote (in no file at the base).
+    branch_adds: RefCell<Vec<String>>,
     /// The files `main_dir` reads at main, by directory: a directory not
     /// here is not on main.
     main_dirs: RefCell<HashMap<String, Vec<DirFile>>>,
@@ -353,6 +357,7 @@ impl FakeGit {
             on_push_saved: RefCell::new(None),
             trees: RefCell::new(HashMap::new()),
             merge_base: RefCell::new(Some(CommitSha(BASE.to_string()))),
+            branch_adds: RefCell::new(Vec::new()),
             dirty: Cell::new(None),
             edit_at_reset_keep: Cell::new(false),
             head_fails_after_reset_keep: Cell::new(0),
@@ -1347,6 +1352,22 @@ impl Git for FakeGit {
             && quotes
                 .iter()
                 .all(|quote| !absent.iter().any(|gone| gone == quote.trim())))
+    }
+
+    fn base_holds(
+        &self,
+        _worktree: &Worktree,
+        _commit: &CommitSha,
+        path: &str,
+        lines: &[u32],
+        quotes: &[String],
+    ) -> Result<bool, PortError> {
+        let adds = self.branch_adds.borrow();
+        let added = |cited: &str| adds.iter().any(|added| added == cited);
+        Ok(self.merge_base.borrow().is_some()
+            && !added(path)
+            && !lines.iter().any(|line| added(&format!("{path}:{line}")))
+            && !quotes.iter().any(|quote| added(quote.trim())))
     }
 
     fn main_dir(&self, _worktree: &Worktree, dir: &str) -> Result<Vec<DirFile>, PortError> {

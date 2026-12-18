@@ -992,10 +992,30 @@ end done`, `question` or `blocked` and its form";
 /// no end recorded. It shares [`NO_RESULT`]'s one retry per kind and commit.
 const CUT: &str = "cut";
 
-/// Whether `rule` is one of the two that share one retry: a job that did not
-/// finish, by ending its turn early or by being cut short.
+/// The retry rule for a reviewer or verify job whose turn the harness ended
+/// failed with no verdict and no cut: a hub or network fault mid-turn, such
+/// as a short DNS outage (t-1025). It shares [`NO_RESULT`]'s one retry per
+/// kind and commit.
+const NO_VERDICT: &str = "no_verdict";
+
+/// The closing line the harness client puts on every error text it builds
+/// (`harness/src/fiber/hub.rs`): a turn it ended with no verdict.
+const NO_VERDICT_LINE: &str = "The run ended without a verdict";
+
+/// Whether a failed job's final text is the harness client's own error,
+/// ending in [`NO_VERDICT_LINE`], not a model's answer.
+fn ended_without_verdict(text: &str) -> bool {
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .is_some_and(|line| line.trim().trim_end_matches('.') == NO_VERDICT_LINE)
+}
+
+/// Whether `rule` is one of those that share one retry: a job that did not
+/// finish, by ending its turn early, by being cut short, or by a reviewer's
+/// turn the harness ended with no verdict.
 fn unfinished(rule: &str) -> bool {
-    rule == NO_RESULT || rule == CUT
+    rule == NO_RESULT || rule == CUT || rule == NO_VERDICT
 }
 
 /// The rule of a retry of a lane's resumed job that the harness refused after

@@ -153,7 +153,7 @@ impl Conductor<'_> {
                 }
                 match state {
                     JobState::Succeeded => break job,
-                    _ => return Err(self.job_failed(Step::Check, &spec, result)?),
+                    _ => return Err(self.job_failed(Step::Check, &spec, job, result)?),
                 }
             },
         };
