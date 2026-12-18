@@ -724,6 +724,25 @@ impl Console {
             "/api/needs-you" => {
                 self.read("/api/needs-you", |store| topics::needs_you(store).map(Some))
             }
+            "/api/search" => {
+                let config = self.config.get();
+                let roles = config.role_names();
+                let mut unknown = None;
+                let answer = self.read("/api/search", |store| {
+                    match topics::search::answer(store, &roles, query_of(target))? {
+                        Ok(value) => Ok(Some(value)),
+                        Err(name) => {
+                            unknown = Some(name);
+                            Ok(Some(Value::Null))
+                        }
+                    }
+                });
+                match unknown {
+                    // 400 naming the parameter whose value it does not know.
+                    Some(name) => Answer::json(400, &json!({ "ok": false, "error": name })),
+                    None => answer,
+                }
+            }
             "/api/inbox" => {
                 let config = self.config.get();
                 let roles = config.role_names();
@@ -804,9 +823,19 @@ impl Console {
                     let config = self.config.get();
                     let roles = config.role_names();
                     match id.parse::<i64>() {
-                        Ok(id) => {
-                            self.read("/api/topics/{id}", |store| topics::one(store, &roles, id))
-                        }
+                        Ok(id) => self.read("/api/topics/{id}", |store| {
+                            let query = query_of(target);
+                            match topics::one(store, &roles, id)? {
+                                // With `q`, the posts that match it (console-api.md, Search).
+                                Some(value)
+                                    if query.split('&').any(|pair| pair.starts_with("q=")) =>
+                                {
+                                    let words = topics::search::words_in(query);
+                                    topics::search::with_matches(store, value, &words).map(Some)
+                                }
+                                value => Ok(value),
+                            }
+                        }),
                         Err(_) => Answer::error(404, true),
                     }
                 } else {
@@ -1472,7 +1501,7 @@ fn bearer(authorization: Option<&str>) -> Option<&str> {
 /// Whether [`Console::route`] answers anything at `/api/` path `path`, by
 /// its shape alone: a write, or a read a write to which is 405.
 fn routed(path: &str) -> bool {
-    const READS: [&str; 11] = [
+    const READS: [&str; 12] = [
         "/api/system",
         "/api/settings",
         "/api/status",
@@ -1484,6 +1513,7 @@ fn routed(path: &str) -> bool {
         "/api/inbox",
         "/api/topics",
         "/api/nav",
+        "/api/search",
     ];
     #[cfg(test)]
     if path == TEST_WRITE {
