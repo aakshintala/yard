@@ -288,7 +288,8 @@ impl Fake {
     }
 
     /// Holds back the answer to every read of `path`, once it is recorded, until `release_reads`.
-    /// From now on answer a read of a path that starts with `prefix` with `status`; `None` stops.
+    /// From now on answer a read of a path that starts with `prefix` with `status`, or with no
+    /// answer at all for status 0 (a timeout); `None` stops.
     pub fn fail_reads(&self, prefix: &str, status: Option<u16>) {
         *self.failing.lock().unwrap() = status.map(|s| (prefix.to_owned(), s));
     }
@@ -431,6 +432,9 @@ impl Fake {
         if let Some((prefix, status)) = &*self.failing.lock().unwrap()
             && path.starts_with(prefix.as_str())
         {
+            if *status == 0 {
+                return Err(NoAnswer);
+            }
             return Ok(Answer {
                 status: *status,
                 body: "{\"error\":\"boom\"}".into(),

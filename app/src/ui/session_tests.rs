@@ -354,8 +354,17 @@ fn session_hits_show_before_the_other_pages_are_read_and_the_next_page_goes_befo
 
 #[test]
 fn a_failed_sessions_search_keeps_the_threads_and_retries_only_sessions() {
+    sessions_search_fails_then_retries(500);
+}
+
+#[test]
+fn a_sessions_search_nothing_answers_keeps_the_threads_and_retries_only_sessions() {
+    sessions_search_fails_then_retries(0);
+}
+
+fn sessions_search_fails_then_retries(status: u16) {
     let fake = Arc::new(Fake::console());
-    fake.fail_reads("/api/sessions/search", Some(500));
+    fake.fail_reads("/api/sessions/search", Some(status));
     let mut rt = searched(&fake, PHONE, true, None, "parser");
     assert!(shows(&rt, "Sessions could not be searched"), "{:?}", texts(&rt));
     assert!(has(&rt, "search-sessions-retry"));
