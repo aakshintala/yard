@@ -214,7 +214,9 @@ fn activity_entries(store: &Store, topic: &Topic) -> Result<Vec<(u8, i64, String
     if topic.open
         && let Some(asked) = asked
     {
-        let pickups = store.pickups_in(topic.root.id)?;
+        // A thread inside a Direct conversation keeps its pick-ups with the conversation.
+        let held_in = dm::standing_of(store, topic)?.unwrap_or(topic.root.id);
+        let pickups = store.pickups_in(held_in)?;
         for pickup in pickups.get(&asked.id).into_iter().flatten() {
             let posted = posts
                 .iter()
@@ -579,6 +581,16 @@ impl Thread {
     /// In a standing topic, a thread's post counts against its thread's
     /// mark (D-998-1).
     fn unread(&self) -> bool {
+        !self.unread_roots().is_empty()
+    }
+
+    /// The roots of what is unread in it, by [`Thread::unread`]'s rule: its own root, or for a
+    /// standing topic each thread inside it with an unread post, by its top-level message, and
+    /// the conversation itself (its root) when a message outside any thread is unread (D-998-1).
+    fn unread_roots(&self) -> Vec<i64> {
+        if !self.subscribed(OWNER) {
+            return Vec::new();
+        }
         let (read, looked) = self.read.map_or((0, None), |(post, at)| (post, Some(at)));
         // Nothing before a settling counts: only what came after it.
         let (after, settled_at) = self
@@ -586,15 +598,20 @@ impl Thread {
             .settled_by
             .as_ref()
             .map_or((0, 0), |event| (event.id, event.at.0));
-        let new_post = std::iter::once(&self.topic.root)
-            .chain(&self.topic.replies)
-            .any(|post| {
-                post.sender != OWNER && post.id > self.seen(post.id, read) && post.id > after
-            });
+        let mut roots = std::collections::BTreeSet::new();
+        for post in std::iter::once(&self.topic.root).chain(&self.topic.replies) {
+            if post.sender != OWNER && post.id > self.seen(post.id, read) && post.id > after {
+                let thread = self.dm.as_ref().and_then(|dm| dm.tops.get(&post.id));
+                roots.insert(thread.copied().unwrap_or(self.topic.root.id));
+            }
+        }
         let new_reaction = self
             .reacted
             .is_some_and(|at| looked.is_none_or(|looked| at > looked) && at > settled_at);
-        self.subscribed(OWNER) && (new_post || new_reaction)
+        if new_reaction {
+            roots.insert(self.topic.root.id);
+        }
+        roots.into_iter().collect()
     }
 
     /// The owner's seen mark where post `id` is, `read` the thread's own.
@@ -1008,8 +1025,12 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     // In a standing topic, each post's thread (D-998-1).
     let tops = thread.dm.as_ref().map(|dm| &dm.tops);
     let answers = answers(&topic);
-    let pickups = store.pickups_in(topic.root.id)?;
-    let quotes = store.quotes_in(topic.root.id)?;
+    // A thread inside a Direct conversation has the posts of the conversation's topic, so its
+    // pick-ups and quotes are read there, and each post of the thread finds its own.
+    let direct_in = dm::standing_of(store, &topic)?;
+    let held_in = direct_in.unwrap_or(topic.root.id);
+    let pickups = store.pickups_in(held_in)?;
+    let quotes = store.quotes_in(held_in)?;
     let ids: Vec<i64> = std::iter::once(&topic.root)
         .chain(&topic.replies)
         .map(|post| post.id)
@@ -1052,11 +1073,15 @@ pub fn one(store: &Store, roles: &[&str], id: i64) -> Result<Option<Value>, Stor
     let fields = json!({
         "question": question_of(&topic.root).as_ref().map(question_json),
         "posts": posts,
-        "summary": summary_json(&store.topic_summary(topic.root.id)?),
+        // The summary is the conversation's, not a message thread's: a thread has none.
+        "summary": match direct_in {
+            Some(_) => summary_json(&crate::store::SummaryView::none()),
+            None => summary_json(&store.topic_summary(topic.root.id)?),
+        },
         "continues": continues,
         "continued_in": continued_in,
         // The standing topic a thread inside a Direct conversation is in.
-        "direct_in": dm::standing_of(store, &topic)?,
+        "direct_in": direct_in,
         // Until activations and live sessions are recorded, nobody reads.
         "reading": [],
         "refs": super::refs::of(store, &topic)?,

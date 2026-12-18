@@ -2206,3 +2206,9 @@
 1621 yard/src/ports/github/mod.rs
 # t-1013: grew 1728 -> 1729 lines; the hand_verdicts module is declared
 1729 yard/src/store/mod.rs
+# t-998: a Direct message thread keeps its quotes, pick-ups and no conversation summary, and unread counts per thread root (D-998-1): grew 1946 -> 1971 lines
+1971 yard/src/service/console/topics.rs
+# t-998: the shared console test helpers `write` and `refused` are visible to the standing tests: grew 2808 -> 2813 lines
+2813 yard/src/service/console/tests/threads.rs
+# t-998: Direct, what a message's thread keeps and refuses, and how unread counts message threads (D-998-1): grew 2017 -> 2020 lines
+2020 yard/docs/design/console-api.md

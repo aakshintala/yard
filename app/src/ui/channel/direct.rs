@@ -9,7 +9,7 @@ use rune::{El, Tx, col, el, row, text};
 use rune_kit::{Kit, Markdown};
 use rune_kit::markdown::MissingImage;
 
-use super::entry::entry;
+use super::entry::entry_with;
 use super::{find, hm, home, keep, mark_of};
 use crate::client::nav::Nav;
 use crate::client::thread::{self, Post};
@@ -238,7 +238,18 @@ pub(super) fn message(
     k: &Kit,
 ) -> El {
     let out = match fold {
-        Some(t) => el().w_full().child(entry(&as_row(p, t), origin, nav, k)),
+        Some(t) => {
+            // The entry keeps the message's Markdown and links, as the message alone has them.
+            let at = At {
+                thread: standing,
+                post: p.id,
+                entry: false,
+                root: false,
+                direct: true,
+            };
+            let root = markdown(p, at, nav, k);
+            el().w_full().child(entry_with(&as_row(p, t), origin, nav, k, Some(root)))
+        }
         None => alone(p, standing, origin, nav, k),
     };
     if !newest {

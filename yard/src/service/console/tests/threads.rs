@@ -14,7 +14,12 @@ use crate::store::{NewPost, NewWork, PostKind, Pressed, SummaryEnd};
 
 /// `body` posted as JSON to `path` in `phone`'s session: the status and the
 /// JSON reply.
-fn write(world: &World, phone: &Authenticator, path: &str, body: &Value) -> (String, Value) {
+pub(super) fn write(
+    world: &World,
+    phone: &Authenticator,
+    path: &str,
+    body: &Value,
+) -> (String, Value) {
     let answer = request(
         world.addr,
         Some(&phone.session),
@@ -62,7 +67,7 @@ pub(super) fn ok(world: &World, phone: &Authenticator, path: &str, body: Value) 
 }
 
 /// As [`write`], asserting the refusal's status and its `error`.
-fn refused(world: &World, phone: &Authenticator, path: &str, body: Value, code: &str) {
+pub(super) fn refused(world: &World, phone: &Authenticator, path: &str, body: Value, code: &str) {
     let (got, value) = write(world, phone, path, &body);
     assert_eq!(got, code, "{path} {body}: {value}");
     assert_eq!(value["ok"], false, "{value}");

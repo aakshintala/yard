@@ -74,7 +74,10 @@ impl On {
 /// `unread: {count, oldest}` over every thread on the page among `all`, not
 /// the page of rows returned: `count` the threads the owner is subscribed
 /// to that are unread by the rule the rows use, `oldest` the smallest root
-/// id of them, or null. A channel that does not exist has none.
+/// id of them, or null. In a Direct conversation each message's thread
+/// counts on its own, by its message's id, and the conversation counts once
+/// for its messages outside a thread (D-998-1). A channel that does not
+/// exist has none.
 pub(super) fn unread(
     store: &Store,
     roles: &[&str],
@@ -86,8 +89,8 @@ pub(super) fn unread(
     };
     let unread: Vec<i64> = all
         .iter()
-        .filter(|thread| on.holds(thread) && thread.unread())
-        .map(|thread| thread.topic.root.id)
+        .filter(|thread| on.holds(thread))
+        .flat_map(Thread::unread_roots)
         .collect();
     Ok(json!({
         "count": unread.len(),

@@ -716,7 +716,96 @@ fn a_reply_to_a_direct_message_starts_its_thread_at_the_messages_place() {
         rt.frame(1.0 / 60.0);
         thread_on_top(&mut rt, 91);
         assert!(has(&rt, "thread-move"), "{size:?}: a Direct thread can be moved");
+        // A later reply, through the fold, goes to the same thread and shows in it.
+        let both = [(94, 7, "owner", "Which ticket?"), (98, 9, "owner", "The second one.")];
+        fake.after_write("POST /api/topics/91/reply", "/api/topics/91", dm_thread(&both));
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        typed(&mut rt, "The second one.");
+        press(&mut rt, Key::Enter);
+        let url = format!("{KEPT}/api/topics/91/reply");
+        until(&mut rt, |_| fake.written().iter().filter(|(_, u, _)| u == &url).count() == 2);
+        let sent: Vec<Value> = fake
+            .written()
+            .iter()
+            .filter(|(_, u, _)| u == &url)
+            .map(|(_, _, body)| serde_json::from_slice(body).unwrap())
+            .collect();
+        assert_eq!(sent[1]["text"], "The second one.", "{size:?}: {sent:?}");
+        until(&mut rt, |st| {
+            matches!(st.top(), Screen::Thread(t) if matches!(&t.read,
+                crate::ui::thread::Read::Ready(th) if th.posts.iter().any(|p| p.id == 98)))
+        });
     }
+}
+
+/// A message that has a thread keeps its Markdown and links, as it had them alone (D-998-1).
+#[test]
+fn a_direct_message_with_a_thread_keeps_its_markdown_and_its_links() {
+    for size in [PHONE, WIDE] {
+        let fake = Arc::new(Fake::console());
+        serve(&fake, THREE);
+        threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+        use crate::client::Fetch as _;
+        let mut t: Value =
+            serde_json::from_str(&fake.get(&format!("{KEPT}/api/topics/90")).unwrap().body).unwrap();
+        for p in t["posts"].as_array_mut().unwrap() {
+            if p["id"] == 91 {
+                p["text"] = "**urgent**: see t-844".into();
+            }
+        }
+        fake.serve("/api/topics/90", t.to_string());
+        let mut rt = opened(&fake, size);
+        assert!(has(&rt, "entry-91") && has(&rt, "replies-91"), "{size:?}: the fold");
+        let texts = crate::ui_tests::texts(&rt);
+        assert!(texts.iter().all(|t| !t.contains("**urgent**")), "{size:?}: {texts:?}");
+        let start = std::time::Instant::now();
+        while rt.accessibility_action_by_role("link", "t-844", Action::Click, None) != Ok(true) {
+            assert!(start.elapsed().as_secs() < 10, "{size:?}: no link t-844");
+            rt.frame(1.0 / 60.0);
+        }
+        until(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-844"));
+    }
+}
+
+/// Unread in a Direct conversation is per message thread: the pill counts the threads, its step
+/// goes to the oldest root without asking for older pages, and reading one takes one off.
+#[test]
+fn unread_message_threads_are_counted_stepped_to_and_read_one_by_one() {
+    let fake = Arc::new(Fake::console());
+    serve(&fake, THREE);
+    threaded(&fake, &[(94, 7, "owner", "Which ticket?")]);
+    use crate::client::Fetch as _;
+    let mut page: Value =
+        serde_json::from_str(&fake.get(&format!("{KEPT}/api/direct/coordinator")).unwrap().body).unwrap();
+    let thread = |root: i64, last: i64| {
+        json!({"root": root, "replies": 1, "last_at": T0 + last * MINUTE,
+            "repliers": ["coordinator"], "unread": 1})
+    };
+    // The split thread of the fixture is read: only the two message threads are unread.
+    for t in page["topics"].as_array_mut().unwrap() {
+        t["unread"] = false.into();
+    }
+    page["threads"] = json!([thread(91, 8), thread(93, 9)]);
+    page["unread"] = json!({"count": 2, "oldest": 91});
+    // An older page exists, as it does for a long conversation.
+    page["next_before"] = 1.into();
+    fake.serve("/api/direct/coordinator", page.to_string());
+    let mut rt = opened(&fake, WIDE);
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![91, 93]);
+    assert!(
+        crate::ui_tests::texts(&rt).iter().any(|t| t == "↑ 2 unread threads"),
+        "{:?}",
+        crate::ui_tests::texts(&rt)
+    );
+    rt.click("new-replies");
+    rt.frame(1.0 / 60.0);
+    let seek = channel(&mut rt, |c| c.seek);
+    assert_eq!(seek, None, "the oldest unread thread is loaded: no older page is asked for");
+    // Reading the first takes it from the list and the count.
+    rt.update(|st, _| super::super::unread::read_one(st, 91));
+    assert_eq!(channel(&mut rt, |c| c.unseen()), vec![93]);
+    assert_eq!(channel(&mut rt, |c| c.unread()), 1);
 }
 
 /// Move in a Direct thread's bar places it, as `yard topic place` does.
