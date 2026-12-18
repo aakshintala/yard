@@ -101,15 +101,43 @@ fn a_channels_shelf_reads_pinned_then_tickets_open_first_then_newest_items() {
         .shelve_for_test(Some("kiln"), link, "owner", false)
         .unwrap();
     at(&world, 1_796_200_003_000);
-    let pinned = (ShelfKind::Link, "https://example.com/cones", "Cones");
+    // Shelved cones, then slips; pinned slips first, then cones.
+    let cones = (ShelfKind::Link, "https://example.com/cones", "Cones");
+    let slips = (ShelfKind::Link, "https://example.com/slips", "Slips");
+    for card in [cones, slips] {
+        store
+            .shelve_for_test(Some("kiln"), card, "design", false)
+            .unwrap();
+    }
+    at(&world, 1_796_200_003_000);
     store
-        .shelve_for_test(Some("kiln"), pinned, "design", true)
+        .shelve_for_test(Some("kiln"), slips, "design", true)
+        .unwrap();
+    at(&world, 1_796_200_004_000);
+    store
+        .shelve_for_test(Some("kiln"), cones, "design", true)
+        .unwrap();
+    store
+        .edit_ticket(
+            filed,
+            &crate::store::TicketEdit {
+                at: Some(1),
+                title: Some("Fire it twice"),
+                body: None,
+                by: "owner",
+                running: false,
+            },
+        )
         .unwrap();
 
     let shelf = json_of(&world, "/api/works/kiln/shelf");
-    assert_eq!(refs(&shelf["pinned"]), ["https://example.com/cones"]);
+    assert_eq!(
+        refs(&shelf["pinned"]),
+        ["https://example.com/slips", "https://example.com/cones"]
+    );
     assert_eq!(shelf["pinned"][0]["pinned_by"], "design");
     assert_eq!(shelf["pinned"][0]["pinned_at"], 1_796_200_003_000_i64);
+    assert_eq!(shelf["pinned"][1]["pinned_at"], 1_796_200_004_000_i64);
     // Open tickets first, each newest first; a closed one last.
     let (filed, running, closed) = (filed.to_string(), running.to_string(), closed.to_string());
     assert_eq!(refs(&shelf["tickets"]), [&running, &filed, &closed]);
@@ -125,7 +153,7 @@ fn a_channels_shelf_reads_pinned_then_tickets_open_first_then_newest_items() {
     assert_eq!(
         card(&filed),
         json!({
-            "id": card(&filed)["id"], "kind": "ticket", "ref": filed, "title": "Fire it",
+            "id": card(&filed)["id"], "kind": "ticket", "ref": filed, "title": "Fire it twice",
             "by": "flywheel", "at": 1_796_200_001_000_i64, "topic": topic,
             "pinned_by": null, "pinned_at": null, "state": "ready", "lane": null,
         })

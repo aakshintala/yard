@@ -17,10 +17,12 @@ use crate::types::TicketId;
 /// oldest pin first; `tickets`, the unpinned ticket items, open first and
 /// then newest first; `items`, the unpinned files and links, newest first.
 pub fn channel(store: &Store, work: Option<&str>) -> Result<Option<Value>, StoreError> {
-    if let Some(slug) = work
-        && store.work(slug).is_err()
-    {
-        return Ok(None);
+    if let Some(slug) = work {
+        match store.work(slug) {
+            Ok(_) => {}
+            Err(StoreError::Board(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        }
     }
     let mut pinned = Vec::new();
     let mut tickets = Vec::new();
@@ -76,7 +78,7 @@ fn all_json(store: &Store, items: &[ShelfItem]) -> Result<Vec<Value>, StoreError
 }
 
 /// One item, `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`;
-/// a ticket item adds `state`, as `GET /api/tickets` gives it, and `lane`,
+/// a ticket item's title is the ticket's current one, and it adds `state`, as `GET /api/tickets` gives it, and `lane`,
 /// the host of its newest run while it runs, else null. A ticket the store
 /// no longer has reads both as null.
 fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreError> {
@@ -96,6 +98,7 @@ fn item_json(store: &Store, item: &ShelfItem) -> Result<Value, StoreError> {
             Ok(id) => match store.ticket(id) {
                 Ok(ticket) => {
                     let id = ticket.id;
+                    value["title"] = json!(ticket.title);
                     let state = super::tickets::state_of(store, ticket)?;
                     let lane = match state {
                         "running" => store.runs(id)?.pop().map(|run| run.host),
