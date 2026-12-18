@@ -1394,10 +1394,10 @@ Every channel, General included, has one shelf: the files, tickets and links wor
 | Where | Rule |
 |---|---|
 | Store | `shelf_items`: `id`, `work` (a slug, or null for General), `kind` (`file`, `ticket` or `link`), `ref` (the file id, ticket id or URL), `title`, `by`, `at`, `topic` (the thread it came from, or null), `pinned_by`, `pinned_at`. One row per `work` and `ref` |
-| Reads | `GET /api/works/{slug}/shelf` and `GET /api/general/shelf`: `{"pinned": [...], "tickets": [...], "items": [...]}`, each item `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`, a ticket item adding `{state, lane}` |
-| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, title}` |
+| Reads | `GET /api/works/{slug}/shelf` and `GET /api/general/shelf`: `{"pinned": [...], "tickets": [...], "items": [...]}`, each item `{id, kind, ref, title, by, at, topic, pinned_by, pinned_at}`, a ticket item adding `{state, lane}`: `state` as `GET /api/tickets` gives it, `lane` the host of its newest run while it is running, else null. `pinned` is oldest pin first, `tickets` open first then newest first, `items` newest first. An unknown slug is 404 (t-1045) |
+| Reads | `GET /api/topics/{id}` gains `shelf[]`, the items whose `topic` is that thread. `GET /api/tickets/{id}` gains `shelves[]`, `{work, title}`: the slug and name, or null and "General" |
 | Writes | `POST /api/works/{slug}/shelf` (or `/api/general/shelf`) with `{"ticket": "t-<n>"}` or `{"url": "...", "title": "..."}`: 400 `ref` for an unknown ticket or a URL that is not http or https, 409 for one already on that shelf. `POST /api/shelf/{id}/pin` with `{"pinned": true}` or `false`. `DELETE /api/shelf/{id}`. All are session writes |
-| `yardd` | Writes the `file` row when a post with files is written and the `ticket` row when a ticket is filed with a `topic`, each with the thread's channel and `topic` |
+| `yardd` | Writes the `file` row when a post with files is written and the `ticket` row when a ticket is filed with a `topic`, each with the thread's channel and `topic`. A ticket is filed with a `topic` when the activation that files it has a `topic` or `post` subject; its row's `by` is the filer. A post in a Direct conversation, or in no thread, adds no row: a Direct conversation is in no channel (t-1045) |
 | `yard shelf` | `ls <work>`, `put <work> --ticket <id>` or `--url <url> --title <t>`, `pin <id>`, `unpin <id>`, `rm <id>` |
 
 ### The question card

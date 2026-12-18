@@ -1022,7 +1022,7 @@ fn wide(
             draw(s, k, i > 0, &own)
         }
         (Some(s), Some(i)) => draw(s, k, i > 0, &main_device),
-        _ => needs::view_home(home, k),
+        _ => needs::view_home(home, k, &main_device),
     };
     // System, and Settings with the screens it opens, fill the main column; an open thread is
     // kept but not drawn while they show (console-api.md, System and Moving about).

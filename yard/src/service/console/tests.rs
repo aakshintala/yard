@@ -1325,6 +1325,7 @@ mod seen;
 mod serves_none;
 mod sessions;
 mod settings;
+mod shelf;
 mod standing;
 mod system;
 mod threads;

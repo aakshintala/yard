@@ -210,7 +210,8 @@ impl Store {
         }
         let repo = self.ticket(ticket)?.repo;
         let taker = self.routing.taker_in("too_big", None, Some(&repo));
-        if by != taker {
+        // Admin passes every role check (identities.md, section 1).
+        if by != taker && by != super::ADMIN {
             return Err(refuse(format!(
                 "{ticket} is parked too_big: only {taker}, the repo's triage role, splits it"
             )));
