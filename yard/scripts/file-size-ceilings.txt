@@ -2341,3 +2341,5 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-1016: the merge of main with the card panes leaves channel.rs at its merged size
+2303 app/src/ui/channel.rs
