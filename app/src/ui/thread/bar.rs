@@ -15,7 +15,7 @@ use crate::ui::{State, home};
 
 /// Where the thread is: its channel, the role of a Direct thread, or General, and the screen
 /// that opens it (console-api.md, The thread's bar, The place).
-fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
+pub(super) fn place(t: &Thread, thread: &client::Thread) -> (String, Place) {
     if let Some(slug) = &thread.work {
         let name = t
             .nav

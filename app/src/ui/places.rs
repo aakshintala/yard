@@ -1,0 +1,317 @@
+//! Which place is in the main column, the thread each place had open when the owner left it, and
+//! the places Back returns to (app.md, On the Mac).
+//!
+//! A place is a channel, a role's page, Needs you, System, Tickets or a stub standing for one. A
+//! move to another place closes the open thread and keeps it for the place left; going back to
+//! that place, by Back or by choosing it again, opens it beside it as it was, scrolled where it
+//! was. Search and Settings open over the place and keep the thread. A thread opened by a route
+//! (a link, search, Next thread that needs you) moves to its home with the thread beside it. On
+//! iPhone, one screen at a time, a move closes the thread and nothing is opened again: Back
+//! walks the stack.
+
+use std::collections::HashMap;
+
+use rune::Tx;
+
+use super::channel::{self, Place};
+use super::{Screen, State, WIDE, home, thread};
+use crate::client::topics;
+
+/// A place the main column can show, as it is opened again.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Spot {
+    Channel(Place),
+    Needs,
+    System,
+    Tickets,
+    Stub(String),
+}
+
+impl Spot {
+    /// The place `screen` is, or `None` for a screen that opens over a place.
+    pub(super) fn of(screen: &Screen) -> Option<Spot> {
+        Some(match screen {
+            Screen::Channel(c) => Spot::Channel(c.place.clone()),
+            Screen::Needs(_) => Spot::Needs,
+            Screen::System(_) => Spot::System,
+            Screen::Tickets(_) => Spot::Tickets,
+            Screen::Stub(s) => Spot::Stub(s.name.clone()),
+            _ => return None,
+        })
+    }
+
+    /// The same for two screens of one place: a channel by its slug, not the name it is shown by.
+    fn key(&self) -> String {
+        match self {
+            Spot::Channel(Place::Channel(topics::Channel::General, _)) => "general".into(),
+            Spot::Channel(Place::Channel(topics::Channel::Work(slug), _)) => format!("work:{slug}"),
+            Spot::Channel(Place::Role(role)) => format!("role:{role}"),
+            Spot::Needs => "needs".into(),
+            Spot::System => "system".into(),
+            Spot::Tickets => "tickets".into(),
+            Spot::Stub(name) => format!("stub:{name}"),
+        }
+    }
+
+    fn open(self, st: &mut State) {
+        match self {
+            Spot::Channel(place) => channel::open(st, place),
+            Spot::Needs => home::open_needs(st),
+            Spot::System => super::system::open(st),
+            Spot::Tickets => super::tickets::open(st),
+            Spot::Stub(name) => home::open_stub(name)(st),
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Places {
+    /// The place in the main column, or last in it when Home, Settings or Search took it.
+    here: Option<Spot>,
+    /// The thread each place had open when it was left, by [`Spot::key`]; for the session.
+    kept: HashMap<String, Screen>,
+    /// The places left on a wide window, the last one left last: Back returns to it.
+    left: Vec<Spot>,
+    /// Back is opening the place it returns to: the place left is not added to `left`.
+    returning: bool,
+    /// The thread a move carries to its new place, by its id on the stack: a route's thread
+    /// going to its home.
+    carry: Option<u64>,
+    /// The search a picked result left, shown again by Command-K as it was.
+    search: Option<Screen>,
+    /// A thread opened by a route, by its uid: once read, it goes to its home.
+    homing: Option<u64>,
+    /// A thread opened again for the place gone back to, by its uid, and where its posts were
+    /// scrolled.
+    scroll: Option<(u64, f32)>,
+}
+
+fn wide(st: &State) -> bool {
+    st.width.get() >= WIDE
+}
+
+/// The id on the stack of the thread open in the rail, or over the place on a narrow window:
+/// the last on the stack. A ticket page over it still has it under.
+fn open_thread(st: &State) -> Option<u64> {
+    st.nav
+        .entries()
+        .iter()
+        .rev()
+        .copied()
+        .find(|id| super::thread(st.screen(*id)))
+}
+
+/// Takes the open thread off the stack and keeps it for the place in the main column, or
+/// forgets the one kept for it when none is open. Leaves only Home on the stack. Changes
+/// nothing kept while the place is not on the stack (Home, Settings or a tab took it).
+pub(super) fn stash(st: &mut State) {
+    let Some(here) = st.places.here.clone() else {
+        return;
+    };
+    let shown = st
+        .open()
+        .any(|s| Spot::of(s).is_some_and(|p| p.key() == here.key()));
+    let open = open_thread(st);
+    drop(st.nav.pop_to_root());
+    st.nav.settle();
+    if !shown {
+        st.prune();
+        return;
+    }
+    match open.and_then(|id| take(st, id)) {
+        Some(screen) => drop(st.places.kept.insert(here.key(), screen)),
+        None => drop(st.places.kept.remove(&here.key())),
+    }
+    st.prune();
+}
+
+/// The screen `id`, taken out of the screens once the stack no longer holds it.
+fn take(st: &mut State, id: u64) -> Option<Screen> {
+    let at = st.screens.iter().position(|(i, _)| *i == id)?;
+    Some(st.screens.remove(at).1)
+}
+
+/// Before `screen` is opened as a place: whether it is a move to another place. A move keeps the
+/// open thread for the place left, and on a wide window adds the place to the ones Back returns
+/// to. Choosing the place already there, or a screen that opens over it, is no move.
+pub(super) fn leave(st: &mut State, screen: &Screen) -> bool {
+    let Some(to) = Spot::of(screen) else {
+        return false;
+    };
+    let here = st.places.here.clone();
+    if here.as_ref().is_some_and(|h| h.key() == to.key()) {
+        return false;
+    }
+    // A move to the open thread's own home takes it along (D-1004-1).
+    if st.places.carry.is_none()
+        && wide(st)
+        && let Some(id) = open_thread(st)
+        && let Screen::Thread(t) = st.screen(id)
+        && thread::keep::home(t).is_some_and(|p| Spot::Channel(p).key() == to.key())
+    {
+        st.places.carry = Some(id);
+    }
+    if st.places.carry.is_none() {
+        stash(st);
+    }
+    // Whatever opened the move, a thread is not left over the new place.
+    if st.places.carry.is_none() && open_thread(st).is_some() {
+        drop(st.nav.pop_to_root());
+        st.nav.settle();
+        st.prune();
+    }
+    if let Some(here) = here
+        && wide(st)
+        && !st.places.returning
+    {
+        st.places.left.retain(|p| p.key() != here.key());
+        st.places.left.push(here);
+    }
+    true
+}
+
+/// The id of the thread a move carries to the new place.
+pub(super) fn carried(st: &State) -> Option<u64> {
+    st.places.carry
+}
+
+/// After a screen opened as place `to`: it is the place here, and on a wide window with no
+/// thread beside it, the thread it had open when left opens beside it again.
+pub(super) fn arrive(st: &mut State, to: Option<Spot>) {
+    st.places.carry = None;
+    let Some(to) = to else {
+        return;
+    };
+    let key = to.key();
+    st.places.here = Some(to);
+    if open_thread(st).is_some() {
+        // A thread carried here, or kept on choosing the place again, is now its thread.
+        drop(st.places.kept.remove(&key));
+        return;
+    }
+    if !wide(st) {
+        return;
+    }
+    let Some(screen) = st.places.kept.remove(&key) else {
+        return;
+    };
+    if let Screen::Thread(t) = &screen {
+        st.places.scroll = thread::keep::rewind(t).map(|y| (t.uid(), y));
+    }
+    let id = st.next;
+    st.next += 1;
+    st.screens.push((id, screen));
+    drop(st.nav.push_at(id, st.clock));
+    st.nav.settle();
+}
+
+/// Home: the place and its thread are kept, and choosing the place opens both.
+pub(super) fn go_home(st: &mut State) {
+    if wide(st) {
+        stash(st);
+    }
+}
+
+/// Back on a wide window with a place alone in the main column returns to the place left
+/// before it, with its thread. Returns whether it did.
+pub(super) fn back(st: &mut State) -> bool {
+    if !wide(st) || st.depth() != 2 || Spot::of(st.top()).is_none() {
+        return false;
+    }
+    let Some(to) = st.places.left.pop() else {
+        return false;
+    };
+    st.places.returning = true;
+    to.open(st);
+    st.places.returning = false;
+    true
+}
+
+/// Opens a thread by a route that goes to its home (a link, a search result, Next thread that
+/// needs you): `open` opens thread `id`. The thread open before is kept for the place, and the
+/// new one goes to its home once read ([`tick`]).
+pub(super) fn route(st: &mut State, id: u64, open: impl FnOnce(&mut State)) {
+    if let Screen::Thread(t) = st.top()
+        && t.id != id
+        && let Some(here) = st.places.here.clone()
+    {
+        let top = *st.nav.top();
+        let _ = st.nav.pop();
+        st.nav.settle();
+        if let Some(screen) = take(st, top) {
+            drop(st.places.kept.insert(here.key(), screen));
+        }
+        st.prune();
+    }
+    open(st);
+    if let Screen::Thread(t) = st.top() {
+        st.places.homing = Some(t.uid());
+    }
+}
+
+/// Runs each frame: moves a routed thread to its home once it is read, and scrolls a thread
+/// opened again to where it was. Returns whether anything changed.
+pub(super) fn tick(st: &mut State, tx: &mut Tx) -> bool {
+    let mut changed = false;
+    if let Some(uid) = st.places.homing {
+        let home = match st.top() {
+            Screen::Thread(t) if t.uid() == uid => thread::keep::home(t).ok_or(()),
+            _ => Err(()),
+        };
+        match home {
+            // Not read yet: it goes once it is.
+            Err(()) if matches!(st.top(), Screen::Thread(t) if t.uid() == uid) => {}
+            Err(()) => st.places.homing = None,
+            Ok(place) => {
+                st.places.homing = None;
+                changed |= go(st, place);
+            }
+        }
+    }
+    if let Some((uid, y)) = st.places.scroll
+        && let Screen::Thread(t) = st.top()
+    {
+        if t.uid() != uid {
+            st.places.scroll = None;
+        } else if thread::keep::restore(t, y, tx) {
+            st.places.scroll = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Opens `place` with the thread on top beside it, on a wide window, unless it is the place here.
+fn go(st: &mut State, place: Place) -> bool {
+    let to = Spot::Channel(place.clone());
+    if !wide(st) || st.places.here.as_ref().is_some_and(|h| h.key() == to.key()) {
+        return false;
+    }
+    st.places.carry = Some(*st.nav.top());
+    // The search the result was picked from leaves the main column; Command-K shows it again.
+    let search = st
+        .nav
+        .entries()
+        .iter()
+        .copied()
+        .find(|id| matches!(st.screen(*id), Screen::Search(_)));
+    if let Some(id) = search
+        && let Some((_, screen)) = st.screens.iter_mut().find(|(i, _)| *i == id)
+    {
+        let gone = Screen::Stub(super::stub::Stub::new(""));
+        st.places.search = Some(std::mem::replace(screen, gone));
+    }
+    channel::open(st, place);
+    st.places.carry = None;
+    true
+}
+
+/// The search a picked result left, to show again.
+pub(super) fn last_search(st: &mut State) -> Option<Screen> {
+    st.places.search.take()
+}
+
+/// Forgets every place: the stack was set anew.
+pub(super) fn forget(st: &mut State) {
+    st.places = Places::default();
+}

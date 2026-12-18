@@ -90,6 +90,7 @@ mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
+mod places;
 pub mod rich;
 pub mod signin;
 pub mod split;
@@ -97,6 +98,8 @@ mod system_page;
 
 #[cfg(test)]
 mod foot_tests;
+#[cfg(test)]
+mod places_tests;
 #[cfg(test)]
 pub(crate) mod system_tests;
 
@@ -248,6 +251,8 @@ pub struct State {
     width: Cell<f32>,
     /// The left column's and the thread's widths kept on the device (`split`).
     widths: split::Widths,
+    /// The place in the main column and the thread each place keeps (`places`).
+    places: places::Places,
     /// What the menu's commands could run on when it was last set (`mac::sync`).
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
@@ -326,6 +331,7 @@ impl State {
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            places: places::Places::default(),
             text_size: text_size::kept(&prefs, device.text_size),
             prefs,
             handle,
@@ -426,9 +432,13 @@ pub fn push(st: &mut State, screen: Screen) {
     drop(st.nav.push_at(id, st.clock));
 }
 
-/// Closes the screen drawn and returns to the one that opened it. Does nothing at the bottom.
+/// Closes the screen drawn and returns to the one that opened it, or on a wide window with a
+/// place alone in the main column, to the place left before it (`places`). Does nothing at the
+/// bottom.
 pub fn back(st: &mut State) {
-    drop(st.nav.pop_at(st.clock));
+    if !places::back(st) {
+        drop(st.nav.pop_at(st.clock));
+    }
 }
 
 /// Closes every screen and opens `screen` alone, with nothing to go back to.
@@ -437,6 +447,7 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.next += 1;
     st.screens = vec![(id, screen)];
     st.nav = stack(id);
+    places::forget(st);
 }
 
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
@@ -470,14 +481,24 @@ fn thread(screen: &Screen) -> bool {
 
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
-/// the main column and an open thread stays in the rail.
+/// the main column. A move to another place closes an open thread and keeps it for the place
+/// left; choosing the place already there, or Search or Settings over it, keeps the thread in
+/// the rail, and a place gone back to opens its kept thread again (`places`, app.md On the Mac).
 pub fn open_place(st: &mut State, screen: Screen) {
     home::keep_place(st, &screen);
-    if st.depth() == 1 {
-        return push(st, screen);
-    }
-    let rail = thread(st.top()).then(|| *st.nav.top());
     let view = channel::view_of(st);
+    let to = places::Spot::of(&screen);
+    // Whether a place was over Home before `leave` took the thread, or the place, off the stack.
+    let alone = st.depth() == 1;
+    let moved = places::leave(st, &screen);
+    if alone {
+        push(st, screen);
+        return places::arrive(st, to);
+    }
+    let rail = match places::carried(st) {
+        Some(id) => Some(id),
+        None => (!moved && thread(st.top())).then(|| *st.nav.top()),
+    };
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
@@ -488,6 +509,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
     st.nav.settle();
     st.prune();
+    places::arrive(st, to);
     if let Some(view) = view {
         channel::set_view(st, view);
     }
@@ -518,6 +540,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= places::tick(st, tx);
     changed |= thread::fade(st, now);
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);

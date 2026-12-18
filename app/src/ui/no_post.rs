@@ -20,7 +20,10 @@ pub fn open(st: &mut State, n: u64, tx: &mut Tx) {
     let from = origin.clone();
     let work = move |f: &dyn crate::client::Fetch| holding(f, &from, n);
     let started = super::run(st, work, move |st, answer, tx| match answer {
-        Ok(Some(th)) => super::thread::open_at(st, origin, th.id, th.title, n),
+        // A link goes to the thread's home, with the thread beside it (app.md, On the Mac).
+        Ok(Some(th)) => super::places::route(st, th.id, |st| {
+            super::thread::open_at(st, origin, th.id, th.title, n);
+        }),
         Ok(None) => super::push(st, Screen::NoPost(NoPost { post: n })),
         Err(_) => attach::notice(st, format!("Could not read post #{n}"), tx),
     });
