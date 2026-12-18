@@ -838,6 +838,9 @@ impl Store {
     }
 }
 
+pub use between::{BETWEEN_PAGE, BetweenPage};
+
+mod between;
 mod dm_threads;
 mod rows;
 mod topics;

@@ -69,6 +69,7 @@ mod stop;
 mod thread_export;
 mod ticket_args;
 mod tickets;
+mod topic_list;
 pub mod variant_args;
 pub use activation::*;
 pub use args::*;
@@ -305,7 +306,7 @@ pub enum Command {
         #[command(subcommand)]
         command: WorkCommand,
     },
-    /// Place a topic in a piece of work or stream.
+    /// Place, rename, subscribe to or list topics.
     Topic {
         #[command(subcommand)]
         command: TopicCommand,
@@ -740,6 +741,7 @@ fn reads_only(command: &Command) -> bool {
             matches!(command, JobCommand::Show { .. } | JobCommand::Wait { .. })
         }
         Command::Work { command } => matches!(command, WorkCommand::List),
+        Command::Topic { command } => matches!(command, TopicCommand::List { .. }),
         Command::Commitment { command } => matches!(command, CommitmentCommand::List { .. }),
         Command::Session { command } => matches!(
             command,
@@ -1885,6 +1887,9 @@ pub fn execute_store_on(
             let text = event.body.clone();
             Output::new(event, text)
         }
+        Command::Topic {
+            command: TopicCommand::List { between, before },
+        } => topic_list::topic_list(store, config, between, *before),
         Command::Topic {
             command: TopicCommand::Rename { topic, title, by },
         } => {
