@@ -62,6 +62,10 @@ pub enum Cause {
     Implementation,
     /// A fix round broke it.
     Regression,
+    /// A scoped verify saw it on a line the ticket's branch adds or changes
+    /// against its merge-base, outside the fix round's diff: a review miss,
+    /// kept on the ticket for its next fix round (t-1034).
+    Branch,
     /// The ticket or a design document does not settle it.
     SpecGap,
     /// The code is right; a test is missing or would pass on broken code.
@@ -123,6 +127,10 @@ pub struct Verdict<'a> {
     /// Defects the verify saw in code the fix did not touch: each is filed
     /// as a ticket, once per text across every record.
     pub elsewhere: &'a [(String, NewTicket)],
+    /// Defects the verify saw outside the fix diff, on lines the ticket's
+    /// branch adds or changes: each is a new open finding with the cause
+    /// `branch` (t-1034).
+    pub branch: &'a [String],
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -325,7 +333,8 @@ impl Store {
     /// record, appending `finding.filed`, and give it the cause `older`; add
     /// one open finding per entry of `new` (defects on lines the fix diff
     /// changed, under a `verify` review of the job) with the cause
-    /// `regression`; file one ticket per `elsewhere` text no record has
+    /// `regression`, and one per entry of `branch` with the cause `branch`;
+    /// file one ticket per `elsewhere` text no record has
     /// filed yet, appending `sighting.filed`; and append the event `event`
     /// builds from the open ids (new ones last), the surveyor ids and every
     /// cause this verify set.
@@ -350,6 +359,7 @@ impl Store {
             blocks_main,
             preexisting,
             elsewhere,
+            branch,
             ..
         } = verdict;
         let set_cause = |finding: FindingId, cause: Cause| -> Result<(), StoreError> {
@@ -415,8 +425,8 @@ impl Store {
                 causes.insert(FindingId(*id), Cause::Older);
             }
             self.file_each(held.ticket, "finding.filed", "finding", &file)?;
-            let mut ids = Vec::with_capacity(new.len());
-            if !new.is_empty() {
+            let mut ids = Vec::with_capacity(new.len() + branch.len());
+            if !new.is_empty() || !branch.is_empty() {
                 let review: i64 = self.conn.query_row(
                     "INSERT INTO reviews (ticket_id, kind, commit_id, job_id, at)
                      VALUES (?1, ?2, ?3, ?4, ?5) RETURNING id",
@@ -437,6 +447,20 @@ impl Store {
                     )?;
                     ids.push(FindingId(id));
                     causes.insert(FindingId(id), Cause::Regression);
+                }
+                // A defect on the branch's own lines outside the fix diff
+                // goes to the next fix round like any open finding (t-1034).
+                let cause = text(&Cause::Branch)?;
+                for body in branch {
+                    let id = self.conn.query_row(
+                        "INSERT INTO findings
+                             (review_id, body, state, cause, blocks_main, severity)
+                         VALUES (?1, ?2, ?3, ?4, 0, ?5) RETURNING id",
+                        params![review, body, open, cause, severity],
+                        |row| row.get(0),
+                    )?;
+                    ids.push(FindingId(id));
+                    causes.insert(FindingId(id), Cause::Branch);
                 }
             }
             self.file_each(held.ticket, "sighting.filed", "text", elsewhere)?;
@@ -669,6 +693,7 @@ mod tests {
             preexisting: &[],
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         let added = store.record_verify(held(id), verdict, verified).unwrap();
         let open = store.open_findings(id).unwrap();
@@ -844,6 +869,7 @@ mod tests {
             preexisting: &[],
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
         let state = store.findings_named(id, &sent).unwrap()[0].state;
@@ -907,6 +933,7 @@ mod tests {
             preexisting: &[],
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         let added = store.record_verify(held(id), verdict, verified).unwrap();
         let stored: Option<String> = store
@@ -1013,6 +1040,7 @@ mod tests {
             preexisting: &filed,
             causes: &causes,
             elsewhere: &[],
+            branch: &[],
         };
         let added = store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -1052,6 +1080,7 @@ mod tests {
             preexisting: &[],
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
         let done = store.events(id).unwrap().pop().unwrap();
@@ -1088,6 +1117,7 @@ mod tests {
             preexisting: &filed,
             causes: &[(host, Cause::Environment)],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -1115,6 +1145,7 @@ mod tests {
             preexisting: &[],
             causes: &[(host, Cause::Implementation)],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
         assert_eq!(store.open_findings(id).unwrap(), Vec::new());
@@ -1145,6 +1176,7 @@ mod tests {
             preexisting: &[],
             causes: &[],
             elsewhere: &elsewhere,
+            branch: &[],
         };
         store.record_verify(held(one), verdict, verified).unwrap();
         store.record_verify(held(two), verdict, verified).unwrap();
@@ -1199,6 +1231,7 @@ mod tests {
         for cause in [
             "implementation",
             "regression",
+            "branch",
             "spec_gap",
             "test_gap",
             "environment",
@@ -1254,6 +1287,7 @@ mod tests {
             preexisting: &filed,
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -1328,6 +1362,7 @@ mod tests {
             preexisting: &filed,
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -1380,6 +1415,7 @@ mod tests {
             preexisting: &filed,
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -1428,6 +1464,7 @@ mod tests {
             preexisting: &filed,
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
 
@@ -1491,6 +1528,7 @@ mod tests {
             preexisting: &[],
             causes: &[],
             elsewhere: &[],
+            branch: &[],
         };
         let verify = store.record_verify(held(id), verdict, verified);
         assert!(matches!(verify, Err(StoreError::ClaimLost { .. })));

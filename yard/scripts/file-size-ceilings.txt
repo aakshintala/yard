@@ -2511,3 +2511,9 @@
 2604 app/src/ui/cards.rs
 # t-1031 cards measure fix: settled waits for the thread Send
 2608 app/src/ui/cards.rs
+# t-1034: the verify step keeps an `elsewhere` string on the branch's own lines as an open finding with the cause `branch`
+1510 yard/src/conductor/drive/steps.rs
+# t-1034: `verify.done`'s warning doc names the new `branch` finding
+1758 yard/src/conductor/event.rs
+# t-1034: `record_verify` adds `branch` findings, and every test verdict names the new field
+1538 yard/src/store/reviews.rs
