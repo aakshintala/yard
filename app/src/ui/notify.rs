@@ -226,11 +226,18 @@ fn forget(st: &mut State) {
     take_back(st, all);
 }
 
-/// A press on a notification: its thread, or Home when it names none.
+/// A press on a notification: its thread, or Home when it names none. A thread's id means
+/// something only to the console that sent it, and a notification does not say which: while a
+/// device of another console is still kept (its removal not answered), the press opens Home
+/// rather than that id on the wrong console.
 pub(super) fn pressed(st: &mut State, thread: Option<u64>) {
     system::to_front();
-    match (thread, st.kept()) {
-        (Some(id), Some(origin)) => super::thread::open(st, origin, id, String::new()),
+    let here = st.kept();
+    let one_console = kept(st).iter().all(|k| Some(&k.origin) == here.as_ref());
+    match (thread, here) {
+        (Some(id), Some(origin)) if one_console => {
+            super::thread::open(st, origin, id, String::new())
+        }
         _ => super::home::go_home(st),
     }
 }
@@ -589,6 +596,35 @@ mod tests {
         rt.update(|st, _| token(st, Ok(vec![0x0b])));
         until(&mut rt, |st| st.notify.line.is_some());
         assert_eq!(remembered(&mut rt), vec![(ORIGIN.to_owned(), 5)]);
+    }
+
+    #[test]
+    fn a_press_while_another_console_still_holds_a_device_opens_home_not_its_thread() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = settings(&fake);
+        rt.update(|st, _| {
+            remember(st, "https://other.example", 7);
+            remember(st, ORIGIN, 9);
+            pressed(st, Some(10));
+        });
+        until(&mut rt, |st| matches!(st.top(), Screen::Home(_)));
+        // Once the other console has answered, the press opens its thread.
+        rt.update(|st, _| {
+            st.prefs
+                .set(
+                    KEPT,
+                    &vec![Kept {
+                        origin: ORIGIN.into(),
+                        id: 9,
+                    }],
+                )
+                .unwrap();
+            pressed(st, Some(10));
+        });
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::Thread(t) if t.id == 10),
+        );
     }
 
     #[test]
