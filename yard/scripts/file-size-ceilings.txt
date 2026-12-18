@@ -2578,7 +2578,8 @@
 # t-1046: the shelf's Writes and `yard shelf` rows carry the D-1046-1 rules
 2031 yard/docs/design/console-api.md
 # t-1046: `yard shelf` joins the command enum, its dispatch and the reads-only list
-2231 yard/src/cli.rs
+# t-1046: grew 2231 -> 2233 lines
+2233 yard/src/cli.rs
 # t-1046: the shelf writes route POST and DELETE on /api/shelf/{id} and a bodiless removal
 1921 yard/src/service/console.rs
 # t-1046: StoreError gains the Shelf refusal and the shelf types are re-exported
