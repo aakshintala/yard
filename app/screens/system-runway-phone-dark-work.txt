@@ -3,86 +3,81 @@ back "" 16 2 44 44 bg=#202020 ink=#e0e0e0 label="Back"
 - "System" 68 14 50 21 bg=#202020 ink=#e0e0e0
 - "running" 126 14 47 20 bg=#202020 ink=#a0a0a0
 system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
-- "✓" 18 -44 10 12 empty
-- "Yard is running." 38 -48 336 21 empty
-- "✓" 18 -10 10 12 cut by the top
-- "yardd up 6 h 20 min" 35 -10 104 12 cut by the top
-- "✓" 153 -10 10 12 cut by the top
-- "main green" 170 -10 58 12 cut by the top
-- "✓" 242 -10 10 12 cut by the top
-- "backup 0 min ago" 259 -10 93 12 cut by the top
-- "✓" 18 16 10 12 cut by the top
-- "2 machines connected" 35 16 118 12 cut by the top
-- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 45 358 12 bg=#202020 ink=#808080
-- "Codex runs out Thu morning, 2 days before it resets" 52 81 310 40 bg=#202020 ink=#e0e0e0
-- "Work goes to the other subscriptions first." 52 123 310 12 bg=#202020 ink=#a0a0a0
-- "Machines" 16 159 65 21 bg=#202020 ink=#e0e0e0
-- "2 connected" 89 164 285 12 bg=#202020 ink=#a0a0a0
-- "box" 16 188 358 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 16 212 64 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 212 3 12 bg=#202020 ink=#202020
-- "Builds" 16 228 64 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 228 3 12 bg=#202020 ink=#202020
-- "Jobs" 16 244 64 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 244 3 12 bg=#202020 ink=#202020
-- "Disk" 16 261 64 12 bg=#202020 ink=#808080
-- "✓" 90 261 10 12 bg=#60c080 ink=#202020
-- "180 GB free" 107 261 61 12 bg=#202020 ink=#e0e0e0
-- "Memory" 16 279 64 12 bg=#202020 ink=#808080
-- "✓" 90 279 10 12 bg=#60c080 ink=#202020
-- "39 GB free" 107 279 56 12 bg=#202020 ink=#e0e0e0
-- "Worker" 16 296 64 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 88 296 79 12 bg=#202020 ink=#a0a0a0
-- "mac" 16 314 358 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 16 338 64 12 bg=#202020 ink=#808080
-- "none" 88 338 26 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 338 3 12 bg=#202020 ink=#202020
-- "Builds" 16 354 64 12 bg=#202020 ink=#808080
-- "none" 88 354 26 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 354 3 12 bg=#202020 ink=#202020
-- "Jobs" 16 370 64 12 bg=#202020 ink=#808080
-- "none" 88 370 26 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 370 3 12 bg=#202020 ink=#202020
-- "Disk" 16 386 64 12 bg=#202020 ink=#808080
-- "not known" 88 386 54 12 bg=#202020 ink=#808080
-- "Memory" 16 402 64 12 bg=#202020 ink=#808080
-- "not known" 88 402 54 12 bg=#202020 ink=#808080
-- "Worker" 16 418 64 12 bg=#202020 ink=#808080
-- "0.1.0, 2 threads" 88 418 78 12 bg=#202020 ink=#a0a0a0
-- "Work" 16 446 35 21 bg=#202020 ink=#e0e0e0
-- "2 running, 0 parked, 0 waiting" 59 451 315 12 bg=#202020 ink=#a0a0a0
-- "Running 2" 28 477 63 20 bg=#202020 ink=#e0e0e0
-- "Parked 0" 117 477 55 20 bg=#202020 ink=#e0e0e0
-- "Waiting 0" 198 477 58 20 bg=#202020 ink=#e0e0e0
-- "t-41" 16 515 44 12 bg=#202020 ink=#a0a0a0
-- "Console 45: System: what is running" 70 511 304 20 bg=#202020 ink=#e0e0e0
-- "building" 70 533 41 12 bg=#202020 ink=#a0a0a0
-- "box" 121 533 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 150 533 29 12 bg=#202020 ink=#a0a0a0
-- "t-49" 16 559 44 12 bg=#202020 ink=#a0a0a0
-- "Console 46: System: the page" 70 555 304 20 bg=#202020 ink=#e0e0e0
-- "in review" 70 577 46 12 bg=#202020 ink=#a0a0a0
-- "box" 126 577 19 12 bg=#202020 ink=#a0a0a0
-- "0 min" 156 577 29 12 bg=#202020 ink=#a0a0a0
-- "Fuel" 16 609 28 21 bg=#202020 ink=#e0e0e0
-- "1 of 3 run out before their reset" 52 614 322 12 bg=#202020 ink=#a0a0a0
-- "Codex" 16 647 90 20 bg=#202020 ink=#e0e0e0
-- "12% left" 116 651 64 12 bg=#202020 ink=#e0a020
-- "now" 190 664 134 12 bg=#202020 ink=#808080
-- "reset" 324 664 26 12 bg=#202020 ink=#808080
-- "runs out Thu morning, 2 days early" 35 687 182 12 bg=#202020 ink=#e0e0e0
-- "resets Fri 00:00" 227 687 82 12 bg=#202020 ink=#a0a0a0
-- "Muse" 16 708 90 20 bg=#202020 ink=#e0e0e0
-- "17% left" 116 712 64 12 bg=#202020 ink=#e0e0e0
-- "resets Dec 14" 190 712 70 12 bg=#202020 ink=#a0a0a0
-- "Claude" 16 736 90 20 bg=#202020 ink=#e0e0e0
-- "58% left" 116 740 64 12 bg=#202020 ink=#e0e0e0
-- "lasts, 48% to spare" 16 766 100 12 bg=#202020 ink=#a0a0a0
-- "resets Mon 09:00" 126 766 92 12 bg=#202020 ink=#a0a0a0
+- "✓" 18 -69 10 12 empty
+- "Yard is running." 38 -73 336 21 empty
+- "✓" 18 -35 10 12 empty
+- "yardd up 6 h 20 min" 35 -35 104 12 empty
+- "✓" 153 -35 10 12 empty
+- "main green" 170 -35 58 12 empty
+- "✓" 242 -35 10 12 empty
+- "backup 0 min ago" 259 -35 93 12 empty
+- "✓" 18 -9 10 12 cut by the top
+- "2 machines connected" 35 -9 118 12 cut by the top
+- "0.1.0, deployed 1 Dec 04:40, 412 MB" 16 20 358 12 cut by the top
+- "Codex runs out Thu morning, 2 days before it resets" 52 56 310 40 bg=#202020 ink=#e0e0e0
+- "Work goes to the other subscriptions first." 52 98 310 12 bg=#202020 ink=#a0a0a0
+- "Machines" 16 134 65 21 bg=#202020 ink=#e0e0e0
+- "2 connected" 89 139 285 12 bg=#202020 ink=#a0a0a0
+- "box" 28 175 334 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 28 201 64 12 bg=#202020 ink=#808080
+- "Builds" 28 219 64 12 bg=#202020 ink=#808080
+- "Jobs" 28 237 64 12 bg=#202020 ink=#808080
+- "Disk" 28 255 64 14 bg=#202020 ink=#808080
+- "✓" 102 256 10 12 bg=#60c080 ink=#202020
+- "180 GB free" 119 256 61 12 bg=#202020 ink=#e0e0e0
+- "Memory" 28 275 64 14 bg=#202020 ink=#808080
+- "✓" 102 276 10 12 bg=#60c080 ink=#202020
+- "39 GB free" 119 276 56 12 bg=#202020 ink=#e0e0e0
+- "Worker" 28 295 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 100 295 174 12 bg=#202020 ink=#a0a0a0
+- "mac" 28 343 334 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 28 369 64 12 bg=#202020 ink=#808080
+- "none" 100 369 26 12 bg=#202020 ink=#808080
+- "Builds" 28 387 64 12 bg=#202020 ink=#808080
+- "none" 100 387 26 12 bg=#202020 ink=#808080
+- "Jobs" 28 405 64 12 bg=#202020 ink=#808080
+- "none" 100 405 26 12 bg=#202020 ink=#808080
+- "Disk" 28 423 64 12 bg=#202020 ink=#808080
+- "not known" 100 423 174 12 bg=#202020 ink=#808080
+- "Memory" 28 441 64 12 bg=#202020 ink=#808080
+- "not known" 100 441 174 12 bg=#202020 ink=#808080
+- "Worker" 28 459 64 12 bg=#202020 ink=#808080
+- "0.1.0, 2 threads" 100 459 174 12 bg=#202020 ink=#a0a0a0
+- "Work" 16 499 35 21 bg=#202020 ink=#e0e0e0
+- "2 running, 0 parked, 0 waiting" 59 504 315 12 bg=#202020 ink=#a0a0a0
+- "Running 2" 28 530 63 20 bg=#202020 ink=#e0e0e0
+- "Parked 0" 117 530 55 20 bg=#202020 ink=#e0e0e0
+- "Waiting 0" 198 530 58 20 bg=#202020 ink=#e0e0e0
+- "t-41" 16 568 44 12 bg=#202020 ink=#a0a0a0
+- "Console 45: System: what is running" 70 564 304 20 bg=#202020 ink=#e0e0e0
+- "building" 70 586 41 12 bg=#202020 ink=#a0a0a0
+- "box" 121 586 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 150 586 29 12 bg=#202020 ink=#a0a0a0
+- "t-49" 16 612 44 12 bg=#202020 ink=#a0a0a0
+- "Console 46: System: the page" 70 608 304 20 bg=#202020 ink=#e0e0e0
+- "in review" 70 630 46 12 bg=#202020 ink=#a0a0a0
+- "box" 126 630 19 12 bg=#202020 ink=#a0a0a0
+- "0 min" 156 630 29 12 bg=#202020 ink=#a0a0a0
+- "Fuel" 16 662 28 21 bg=#202020 ink=#e0e0e0
+- "1 of 3 run out before their reset" 52 667 322 12 bg=#202020 ink=#a0a0a0
+- "Codex" 16 700 90 20 bg=#202020 ink=#e0e0e0
+- "12% left" 116 704 64 12 bg=#202020 ink=#e0a020
+- "now" 190 717 134 12 bg=#202020 ink=#808080
+- "reset" 324 717 26 12 bg=#202020 ink=#808080
+- "runs out Thu morning, 2 days early" 35 740 182 12 bg=#202020 ink=#e0e0e0
+- "resets Fri 00:00" 227 740 82 12 bg=#202020 ink=#a0a0a0
+- "Muse" 16 761 90 20 under the bar
+- "17% left" 116 765 64 12 bg=#202020 ink=#e0e0e0
+- "resets Dec 14" 190 765 70 12 bg=#202020 ink=#a0a0a0
+- "Claude" 16 789 90 20 under the bar
+- "58% left" 116 793 64 12 under the bar
+- "lasts, 48% to spare" 16 819 100 12 under the bar
+- "resets Mon 09:00" 126 819 92 12 under the bar
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
-bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#202020 ink=#a0a0a0 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#402020 ink=#e0a020
 - "Inbox" 136 813 29 12 bg=#202020 ink=#a0a0a0
 bar-tickets "" 195 786 90 44 bg=#202020 ink=#a0a0a0 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#202020 ink=#a0a0a0

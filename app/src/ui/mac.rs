@@ -217,8 +217,9 @@ fn next_needing(st: &mut State, tx: &mut Tx) {
         tx.announce("Nothing needs you", LiveRegion::Polite);
         return;
     };
+    // It goes to the thread's home; Next and Previous thread keep the place (app.md, On the Mac).
     if let Some(origin) = st.kept() {
-        thread::open(st, origin, id, title);
+        super::places::route(st, id, |st| thread::open(st, origin, id, title));
     }
 }
 

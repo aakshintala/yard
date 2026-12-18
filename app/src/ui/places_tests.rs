@@ -1,0 +1,378 @@
+//! An open thread closes when the owner goes to another place, and comes back with the place
+//! (app.md, On the Mac): `places.rs`.
+
+use rune::Runtime;
+
+use super::channel::{self, Place};
+use super::thread::Read as ThreadRead;
+use super::{Screen, State, home, thread};
+use crate::fixtures::Fake;
+use crate::ui_tests::{KEPT, PHONE, WIDE, has, home_settled, kept, read, rect, runtime, tap};
+
+fn home(size: (f32, f32)) -> Runtime<State> {
+    home_with(&std::sync::Arc::new(Fake::console()), size)
+}
+
+fn home_with(fake: &std::sync::Arc<Fake>, size: (f32, f32)) -> Runtime<State> {
+    let mut rt = runtime(fake, kept(KEPT), size);
+    rt.update(|st, _| home::refresh(st));
+    until(&mut rt, home_settled);
+    rt
+}
+
+/// The channel in the main column, read.
+fn channel_ready(st: &State) -> bool {
+    st.open()
+        .any(|s| matches!(s, Screen::Channel(c) if matches!(c.read, channel::Read::Ready)))
+}
+
+/// Opens the place Home lists as `key` and waits for its threads.
+fn go(rt: &mut Runtime<State>, key: &str) {
+    tap(rt, key);
+    rt.frame(1.0 / 60.0);
+    until(rt, channel_ready);
+    rt.frame(1.0 / 60.0);
+}
+
+/// The key of the place in the main column.
+fn place(rt: &mut Runtime<State>) -> Option<String> {
+    read(rt, |st| {
+        st.open().find_map(|s| match s {
+            Screen::Channel(c) => Some(match &c.place {
+                Place::Role(r) => format!("role-{r}"),
+                Place::Channel(crate::client::topics::Channel::General, _) => {
+                    "channel-general".into()
+                }
+                Place::Channel(crate::client::topics::Channel::Work(w), _) => {
+                    format!("channel-{w}")
+                }
+            }),
+            _ => None,
+        })
+    })
+}
+
+/// The open thread's id, on top of the stack.
+fn open(rt: &mut Runtime<State>) -> Option<u64> {
+    read(rt, |st| match st.top() {
+        Screen::Thread(t) => Some(t.id),
+        _ => None,
+    })
+}
+
+fn first_row(rt: &mut Runtime<State>) -> u64 {
+    read(rt, |st| {
+        st.open()
+            .find_map(|s| match s {
+                Screen::Channel(c) => c.rows.first().map(|r| r.id),
+                _ => None,
+            })
+            .expect("the channel lists a thread")
+    })
+}
+
+fn thread_ready(id: u64) -> impl Fn(&State) -> bool {
+    move |st| matches!(st.top(), Screen::Thread(t) if t.id == id && matches!(t.read, ThreadRead::Ready(_)))
+}
+
+/// Opens the first thread the channel on screen lists, and waits for its read.
+fn open_first(rt: &mut Runtime<State>) -> u64 {
+    let id = first_row(rt);
+    tap(rt, &format!("entry-{id}"));
+    rt.frame(1.0 / 60.0);
+    until(rt, thread_ready(id));
+    rt.frame(1.0 / 60.0);
+    id
+}
+
+#[test]
+fn a_thread_closes_in_another_channel_and_a_dm_and_comes_back_with_its_channel() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    assert!(
+        has(&rt, "thread-posts"),
+        "the thread is open beside General"
+    );
+
+    go(&mut rt, "channel-eval");
+    assert_eq!(open(&mut rt), None, "another channel opens with no thread");
+    assert!(!has(&rt, "thread-posts"));
+
+    go(&mut rt, "role-coordinator");
+    assert_eq!(open(&mut rt), None, "a direct message opens with no thread");
+    assert!(!has(&rt, "thread-posts"));
+
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+    assert_eq!(
+        open(&mut rt),
+        Some(id),
+        "General opens with its thread again"
+    );
+    assert!(has(&rt, "thread-posts"));
+}
+
+#[test]
+fn back_walks_the_places_left_each_with_its_own_thread() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let general = open_first(&mut rt);
+    go(&mut rt, "channel-eval");
+    let eval = open_first(&mut rt);
+    go(&mut rt, "role-coordinator");
+    assert_eq!(open(&mut rt), None);
+
+    rt.update(|st, _| super::back(st));
+    until(&mut rt, thread_ready(eval));
+    assert_eq!(place(&mut rt).as_deref(), Some("channel-eval"));
+    assert_eq!(
+        open(&mut rt),
+        Some(eval),
+        "Back returns to Eval with its thread"
+    );
+
+    // Back closes Eval's thread first, as it is on top, then returns to General.
+    rt.update(|st, _| super::back(st));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(open(&mut rt), None);
+    rt.update(|st, _| super::back(st));
+    until(&mut rt, thread_ready(general));
+    assert_eq!(place(&mut rt).as_deref(), Some("channel-general"));
+    assert_eq!(open(&mut rt), Some(general), "General keeps its own thread");
+}
+
+#[test]
+fn choosing_the_place_on_screen_keeps_the_thread() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    go(&mut rt, "channel-general");
+    assert_eq!(open(&mut rt), Some(id));
+}
+
+#[test]
+fn going_home_closes_the_thread_and_the_place_brings_it_back() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| home::go_home(st));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(open(&mut rt), None);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+}
+
+/// Thread `id` with `n` posts, long enough to scroll.
+fn long(id: u64, n: u64) -> String {
+    let posts: Vec<_> = (1..=n)
+        .map(|i| {
+            serde_json::json!({
+                "id": i, "at": 1_796_209_800_000_i64 + i as i64 * 60_000,
+                "sender": if i % 2 == 0 { "design" } else { "surveyor" },
+                "kind": "reply", "text": format!("Post {i}"),
+            })
+        })
+        .collect();
+    serde_json::json!({"id": id, "title": "A long thread", "state": "open",
+        "members": ["design", "surveyor"], "posts": posts})
+    .to_string()
+}
+
+/// Frames until `done` holds of the runtime, for at most 600 frames: layout and scrolling are
+/// driven by frames, not by the clock.
+fn wait(rt: &mut Runtime<State>, what: &str, mut done: impl FnMut(&Runtime<State>) -> bool) {
+    for _ in 0..600 {
+        rt.frame(1.0 / 60.0);
+        if done(rt) {
+            return;
+        }
+    }
+    panic!("never settled: {what}");
+}
+
+/// Every wait in this file counts frames: no clock and no sleep.
+fn until(rt: &mut Runtime<State>, done: impl Fn(&State) -> bool) {
+    wait_state(rt, "the read landed", done);
+}
+
+/// Draws frames until `done` holds on the state, by a count of frames and no clock: a read runs
+/// off the UI thread, so the thread gives up its turn between frames and the cap is large.
+fn wait_state(rt: &mut Runtime<State>, what: &str, done: impl Fn(&State) -> bool) {
+    for _ in 0..200_000 {
+        rt.frame(1.0 / 60.0);
+        if read(rt, &done) {
+            rt.frame(1.0 / 60.0);
+            return;
+        }
+        std::thread::yield_now();
+    }
+    panic!("never settled: {what}");
+}
+
+#[test]
+fn a_thread_comes_back_scrolled_where_it_was() {
+    let fake = std::sync::Arc::new(Fake::console());
+    let mut rt = home_with(&fake, WIDE);
+    go(&mut rt, "channel-general");
+    let first = first_row(&mut rt);
+    fake.serve(&format!("/api/topics/{first}"), long(first, 60));
+    let id = open_first(&mut rt);
+    wait(&mut rt, "it scrolls", |rt| {
+        rt.scroll_max_f64("thread-posts")
+            .is_some_and(|m| m.1 > 100.0)
+    });
+    let [x, y, w, h] = rect(&rt, "thread-posts");
+    let max = rt.scroll_max_f64("thread-posts").map_or(0.0, |m| m.1);
+    assert!(max > 100.0, "the thread scrolls: {max}");
+    rt.wheel(x + w / 2.0, y + h / 2.0, 200.0);
+    wait(&mut rt, "wheel", |rt| {
+        rt.scroll_offset_f64("thread-posts")
+            .is_some_and(|o| o.1 < max - 30.0)
+    });
+    wait_state(
+        &mut rt,
+        "the thread is away from the foot",
+        |st| matches!(st.top(), Screen::Thread(t) if thread::keep::is_away(t)),
+    );
+    let mut last = f64::NAN;
+    wait(&mut rt, "the scroll stops", |rt| {
+        let now = rt
+            .scroll_offset_f64("thread-posts")
+            .map_or(f64::NAN, |o| o.1);
+        let still = now == last;
+        last = now;
+        still
+    });
+    let at = rt.scroll_offset_f64("thread-posts").unwrap().1;
+    assert!(at < max - 30.0, "scrolled up from the foot: {at} of {max}");
+
+    go(&mut rt, "channel-eval");
+    go(&mut rt, "channel-general");
+    wait_state(&mut rt, "the thread is read", thread_ready(id));
+    wait(&mut rt, "restored", |rt| {
+        rt.scroll_offset_f64("thread-posts")
+            .is_some_and(|o| (o.1 - at).abs() < 1.0)
+    });
+    let back = rt.scroll_offset_f64("thread-posts").unwrap().1;
+    assert!((back - at).abs() < 1.0, "where it was: {back}, not {at}");
+}
+
+#[test]
+fn a_route_opens_the_thread_beside_its_home() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-eval");
+    let id = first_row(&mut rt);
+    go(&mut rt, "channel-general");
+    rt.update(move |st, _| {
+        let origin = st.kept().unwrap();
+        super::places::route(st, id, |st| thread::open(st, origin, id, "Title".into()));
+    });
+    until(&mut rt, |st| {
+        matches!(st.top(), Screen::Thread(t) if t.id == id)
+            && st.open().any(|s| matches!(s, Screen::Channel(c) if c.place != Place::Channel(crate::client::topics::Channel::General, "General".into())))
+    });
+    assert_eq!(place(&mut rt).as_deref(), Some("channel-eval"));
+    assert!(has(&rt, "thread-posts"), "beside it");
+}
+
+#[test]
+fn on_iphone_another_place_has_no_thread_over_it_and_back_goes_home() {
+    let mut rt = home(PHONE);
+    go(&mut rt, "channel-general");
+    open_first(&mut rt);
+    rt.update(|st, _| channel::open(st, Place::Role("coordinator".into())));
+    until(&mut rt, channel_ready);
+    assert_eq!(open(&mut rt), None, "the place is drawn, not the thread");
+    assert_eq!(place(&mut rt).as_deref(), Some("role-coordinator"));
+    rt.update(|st, _| super::back(st));
+    rt.frame(1.0 / 60.0);
+    assert!(
+        read(&mut rt, |st| st.depth() == 1),
+        "Back goes to Home, not the thread"
+    );
+}
+
+#[test]
+fn a_ticket_page_closes_the_thread_and_back_brings_it_back() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| super::ticket::open(st, "t-1".into()));
+    rt.frame(1.0 / 60.0);
+    assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(_))));
+    assert!(
+        read(&mut rt, |st| !st
+            .open()
+            .any(|s| matches!(s, Screen::Thread(_)))),
+        "the page opens with no thread under it"
+    );
+    rt.update(|st, _| super::back(st));
+    until(&mut rt, thread_ready(id));
+}
+
+#[test]
+fn a_thread_kept_under_search_comes_back_after_going_home_and_choosing_the_place() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| super::search::open(st));
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, _| home::go_home(st));
+    rt.frame(1.0 / 60.0);
+    assert_eq!(open(&mut rt), None);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+}
+
+#[test]
+fn a_ticket_page_keeps_the_thread_for_its_place_when_another_place_is_picked() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(|st, _| super::ticket::open(st, "t-1".into()));
+    rt.frame(1.0 / 60.0);
+    rt.update(|st, _| channel::open(st, Place::Role("coordinator".into())));
+    until(&mut rt, channel_ready);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+}
+
+#[test]
+fn a_thread_swapped_in_from_another_list_does_not_follow_to_its_home() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-eval");
+    let eval = first_row(&mut rt);
+    go(&mut rt, "channel-general");
+    open_first(&mut rt);
+    rt.update(move |st, _| {
+        let origin = st.kept().unwrap();
+        thread::open(st, origin, eval, "Title".into());
+    });
+    until(&mut rt, thread_ready(eval));
+    go(&mut rt, "channel-eval");
+    assert_eq!(
+        open(&mut rt),
+        None,
+        "a move closes the thread, whatever its home"
+    );
+}
+
+#[test]
+fn leaving_for_another_place_before_a_routed_thread_is_read_keeps_the_place_thread() {
+    let mut rt = home(WIDE);
+    go(&mut rt, "channel-eval");
+    let routed = first_row(&mut rt);
+    go(&mut rt, "channel-general");
+    let id = open_first(&mut rt);
+    rt.update(move |st, _| {
+        let origin = st.kept().unwrap();
+        super::places::route(st, routed, |st| {
+            thread::open(st, origin, routed, "T".into())
+        });
+        channel::open(st, Place::Role("coordinator".into()));
+    });
+    until(&mut rt, channel_ready);
+    go(&mut rt, "channel-general");
+    until(&mut rt, thread_ready(id));
+}

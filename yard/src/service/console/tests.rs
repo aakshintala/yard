@@ -1300,6 +1300,7 @@ fn a_client_that_sends_slowly_is_dropped_at_its_deadline() {
 
 mod activity;
 mod backup_push;
+mod between;
 mod command;
 mod dismiss;
 mod drops;
@@ -1308,6 +1309,7 @@ mod files;
 mod fuel;
 mod headlines;
 mod hidden;
+mod inbox;
 mod overlap;
 mod parks;
 mod passkey;
@@ -1318,6 +1320,7 @@ mod push;
 mod refs;
 mod roles;
 mod rounds;
+mod search;
 mod seen;
 mod serves_none;
 mod sessions;

@@ -212,11 +212,11 @@ fn a_known_channel_and_role_open_and_unknown_ones_are_text() {
     assert!(!is_link(&mut rt, "@nobody") && !is_link(&mut rt, "#nowhere"));
     press(&mut rt, "#eval");
     wait(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if matches!(&c.place, Place::Channel(crate::client::topics::Channel::Work(s), _) if s == "eval")));
-    // On the Mac the thread stays beside the place it opened.
+    // On the Mac another place closes the thread, which is not its home (D-1004-1).
     let mut rt = opened(&fake, WIDE);
     press(&mut rt, "#eval");
     wait(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(c) if matches!(&c.place, Place::Channel(crate::client::topics::Channel::Work(s), _) if s == "eval"))));
-    assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.id)), Some(700));
+    assert_eq!(read(&mut rt, |st| top_thread(st).map(|t| t.id)), None);
     let mut rt = opened(&fake, PHONE);
     press(&mut rt, "@design");
     wait(&mut rt, |st| matches!(st.top(), Screen::Channel(c) if c.place == Place::Role("design".into())));

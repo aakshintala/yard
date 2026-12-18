@@ -94,6 +94,7 @@ mod measure;
 mod owner_cards;
 mod pause;
 mod phone_box;
+mod places;
 mod post_actions;
 pub mod rich;
 pub mod signin;
@@ -102,6 +103,10 @@ mod system_page;
 
 #[cfg(test)]
 mod foot_tests;
+#[cfg(test)]
+mod inbox_tests;
+#[cfg(test)]
+mod places_tests;
 #[cfg(test)]
 pub(crate) mod system_tests;
 
@@ -256,6 +261,8 @@ pub struct State {
     width: Cell<f32>,
     /// The left column's and the thread's widths kept on the device (`split`).
     widths: split::Widths,
+    /// The place in the main column and the thread each place keeps (`places`).
+    places: places::Places,
     /// What the menu's commands could run on when it was last set (`mac::sync`).
     menu: Option<mac::Enabled>,
     /// The window is closed and the app runs on: Home reads all the same, for the Dock count.
@@ -344,6 +351,7 @@ impl State {
             tried: 0,
             fetch,
             widths: split::Widths::kept(&prefs),
+            places: places::Places::default(),
             text_size: text_size::kept(&prefs, device.text_size),
             prefs,
             handle,
@@ -439,6 +447,8 @@ impl State {
 
 /// Opens `screen` over the one drawn; [`back`] returns to it.
 pub fn push(st: &mut State, screen: Screen) {
+    // Any screen pushed from Home drops an Inbox tap still waiting on Home's read.
+    home::cancel_inbox(st);
     let id = st.next;
     st.next += 1;
     st.screens.push((id, screen));
@@ -454,9 +464,14 @@ pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) 
     tx.focus_when_shown(key, ring);
 }
 
-/// Closes the screen drawn and returns to the one that opened it. Does nothing at the bottom.
+/// Closes the screen drawn and returns to the one that opened it, or on a wide window with a
+/// place alone in the main column, to the place left before it (`places`). Does nothing at the
+/// bottom.
 pub fn back(st: &mut State) {
-    drop(st.nav.pop_at(st.clock));
+    if !places::back(st) {
+        drop(st.nav.pop_at(st.clock));
+        places::returned(st);
+    }
 }
 
 /// Closes every screen and opens `screen` alone, with nothing to go back to.
@@ -465,6 +480,7 @@ pub fn reset(st: &mut State, screen: Screen) {
     st.next += 1;
     st.screens = vec![(id, screen)];
     st.nav = stack(id);
+    places::forget(st);
 }
 
 /// Whether a thread on top of the stack is drawn over the main column, as on a window too
@@ -504,15 +520,26 @@ fn rail(screen: &Screen) -> bool {
 
 /// Opens a place picked on Home: a channel, a role's page, Needs you or System. On a narrow
 /// window Home is at the bottom, so this is a push. On a wide one the place replaces the one in
-/// the main column and an open thread stays in the rail.
+/// the main column. A move to another place closes an open thread and keeps it for the place
+/// left; choosing the place already there, or Search or Settings over it, keeps the thread in
+/// the rail, and a place gone back to opens its kept thread again (`places`, app.md On the Mac).
 pub fn open_place(st: &mut State, screen: Screen) {
+    // Any place opened from Home drops an Inbox tap still waiting on Home's read.
+    home::cancel_inbox(st);
     home::keep_place(st, &screen);
-    if st.depth() == 1 {
-        return push(st, screen);
-    }
-    // Only a thread stays: a report belongs beside its list, so another place closes it.
-    let rail = thread(st.top()).then(|| *st.nav.top());
     let view = channel::view_of(st);
+    let to = places::Spot::of(&screen);
+    // Whether a place was over Home before `leave` took the thread, or the place, off the stack.
+    let alone = st.depth() == 1;
+    let moved = places::leave(st, &screen);
+    if alone {
+        push(st, screen);
+        return places::arrive(st, to);
+    }
+    let rail = match places::carried(st) {
+        Some(id) => Some(id),
+        None => (!moved && thread(st.top())).then(|| *st.nav.top()),
+    };
     drop(st.nav.pop_to_root());
     let id = st.next;
     st.next += 1;
@@ -523,6 +550,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
     }
     st.nav.settle();
     st.prune();
+    places::arrive(st, to);
     if let Some(view) = view {
         channel::set_view(st, view);
     }
@@ -530,6 +558,7 @@ pub fn open_place(st: &mut State, screen: Screen) {
 
 /// Opens a thread or a report: in place of one already open, else over what is drawn.
 pub fn open_thread(st: &mut State, screen: Screen) {
+    home::cancel_inbox(st);
     if rail(st.top()) {
         let id = st.next;
         st.next += 1;
@@ -568,6 +597,7 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     st.prune();
     changed |= st.screens.len() != held;
     changed |= thread::reveal(st, tx);
+    changed |= places::tick(st, tx);
     changed |= thread::fade(st, now);
     changed |= system::reveal(st, tx);
     changed |= answers::reveal(st, tx);
@@ -834,7 +864,10 @@ pub fn view(st: &State, cx: &mut Cx<State>) -> El {
     };
     let (inner, to) = match st.screen(*st.nav.root()) {
         Screen::Home(home) if width >= WIDE && !full => wide(st, home, width, &k, &device),
-        _ => (narrow(st, &k, &device), narrow_target(st)),
+        _ => (
+            narrow(st, &k, &device, cx.keyboard_inset() > 0.0),
+            narrow_target(st),
+        ),
     };
     // On the iPhone the keyboard covers the foot of the window: what is drawn sits above it.
     let body = col()
@@ -891,8 +924,9 @@ fn narrow_target(st: &State) -> Option<attach::Target> {
     }
 }
 
-/// One screen at a time on Rune's stack, which slides and pops by the edge swipe.
-fn narrow(st: &State, k: &Kit, device: &Device) -> El {
+/// One screen at a time on Rune's stack, which slides and pops by the edge swipe. While the
+/// keyboard is up, for any box or field, the bottom bar is hidden.
+fn narrow(st: &State, k: &Kit, device: &Device, keyboard: bool) -> El {
     let below = |id: &u64| st.nav.entries().first() != Some(id) && st.nav.entries().contains(id);
     let stack = NavigationStack::new("stack", &st.nav)
         .page(|id| {
@@ -917,10 +951,11 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
         .build(k);
     // The bottom bar is on every screen under 900 points but the address field (Amendment
     // 2026-12-08 (21)); it stays while the screens slide.
-    // While iPhone's box is focused, the bar is hidden and the stack takes its room; the tree
-    // keeps its shape so the box keeps its focus (app.md, The box on iPhone).
+    // While iPhone's box is focused, or any field has the keyboard up (app.md, The reply box),
+    // the bar is hidden and the stack takes its room; the tree keeps its shape so the box
+    // keeps its focus (app.md, The box on iPhone).
     let bar = needs::phone_bar(st, k).or_else(|| bar::view(st, k));
-    let hidden = bar.is_some() && phone_box::hides_bar(st);
+    let hidden = bar.is_some() && (keyboard || phone_box::hides_bar(st));
     match bar {
         // The bar floats: out of flow, pinned to the foot over the stack. The stack keeps the
         // bar's height clear below it, so a thread's reply box and a list's last line are not
@@ -983,7 +1018,10 @@ fn wide(
         (Some(s), Some(i)) => draw(s, k, i > 0, device),
         _ => needs::view_home(home, k),
     };
-    let system = matches!(place, Some(Screen::System(_)));
+    // System, and Settings with the screens it opens, fill the main column; an open thread is
+    // kept but not drawn while they show (console-api.md, System and Moving about).
+    let system = matches!(place, Some(Screen::System(_)))
+        || above.iter().any(|s| matches!(s, Screen::Settings(_)));
     let to = match (rail, place) {
         (Some(Screen::Thread(t)), _) if !system => Some(attach::Target::Reply(t.id)),
         (_, Some(Screen::Channel(_))) => Some(attach::Target::NewThread),

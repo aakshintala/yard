@@ -3,7 +3,9 @@
 //! permission card (Amendment 8). Each answers from its own controls; a card the app cannot
 //! draw shows its text form, and the reply box answers it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
 
 use rune::{El, TextEdit, Tx, col, el, row, text};
@@ -25,6 +27,27 @@ use crate::client::thread::{
 /// A permission's input longer than this shows its first part and "Show all" (Amendment 8).
 const INPUT: usize = 2000;
 
+/// A permission's command shows this many lines, then "Show all" (D-788-1): a permission is
+/// answered at a glance, so Allow once and Deny stay close under it on a phone's first screen.
+const SHOWN: usize = 4;
+
+/// The narrowest a permission card's command is laid out in, in points (D-788-10): the smallest
+/// supported iPhone screen (320) less the thread's padding (2 x 16), a post's side column and gap
+/// (28 + 10), the card's padding (2 x 12) and the command box's (2 x 8). A command is judged at
+/// this width only until the card is first laid out, so before then a command that might wrap
+/// past [`SHOWN`] lines offers "Show all".
+const NARROWEST: f32 = 320.0 - 2.0 * 16.0 - (28.0 + 10.0) - 2.0 * 12.0 - 2.0 * 8.0;
+
+/// Whether `input` takes more than [`SHOWN`] lines at `width`, the command's laid-out width, in
+/// `k`'s monospace face, as the text system lays it out: its measured height against [`SHOWN`]
+/// line heights, from its own glyph widths, so full-width and fallback glyphs count as wide as
+/// they are drawn.
+fn over_shown(input: &str, k: &Kit, width: f32) -> bool {
+    let (_, one) = rune::text::measure("x", &[], k.ty.mono, None);
+    let (_, all) = rune::text::measure(input, &[], k.ty.mono, Some(width));
+    one > 0.0 && (all / one).round() as usize > SHOWN
+}
+
 /// What the owner has done to a thread's cards and not sent.
 #[derive(Default)]
 pub struct Cards {
@@ -38,6 +61,9 @@ pub struct Cards {
     deny: HashMap<u64, TextEdit>,
     /// Permission inputs opened with "Show all".
     all: HashSet<u64>,
+    /// Each permission command's laid-out width, by post, read from the layout (D-788-1).
+    /// Held in cells because Rune's exact layout watch has no state to write to; 0 is unmeasured.
+    widths: RefCell<HashMap<u64, Rc<Cell<f32>>>>,
     /// The whole input of a permission whose thread read cut it (`input_more`), by post.
     whole: HashMap<u64, Whole>,
     /// An answer of a card is out.
@@ -527,6 +553,15 @@ fn show_all(st: &mut State, id: u64, post: u64, perm: &str, more: bool) {
     }
 }
 
+/// The first `INPUT` bytes of a permission's input, ended on a character.
+fn first(input: &str) -> &str {
+    let mut end = input.len().min(INPUT);
+    while !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
 fn failed(c: &mut Cards, post: u64) {
     c.all.remove(&post);
     c.whole.insert(post, Whole::Failed);
@@ -918,7 +953,15 @@ pub fn question(t: &Thread, thread: &client::Thread, p: &Post, q: &Question, k: 
                     )),
             );
         }
-        out = out.child(picks);
+        // The note is the reply box's draft, sent with the option (`answer_of`): Add a note
+        // takes the owner there.
+        out = out.child(picks).child(
+            Button::new("Add a note")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|_: &mut State, tx: &mut Tx| tx.focus("reply", true))
+                .build(k)
+                .key(format!("add-note-{}", p.id)),
+        );
     } else if let Some((a, o)) = a.as_ref().and_then(|a| Some((a, a.opt?))) {
         out = out.child(
             line(format!("{}: {}, {}", whose(a.post), o.key, o.label), k)
@@ -1154,10 +1197,15 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
     let open = t.cards.all.contains(&post);
     let whole = t.cards.whole.get(&post);
     let cut = super::thread::cut_at(&perm.input, INPUT);
+    // Open or closed, the command the thread read holds is cut at INPUT bytes (D-788-1). The rest
+    // of one the console cut (`input_more`) is read whole on Show all (app.md, Cards).
+    fn capped(s: &str) -> &str {
+        super::thread::cut_at(s, INPUT).unwrap_or(s)
+    }
     let input = match (open, whole) {
-        (true, Some(Whole::Ready(all))) => all.as_str(),
+        (true, Some(Whole::Ready(all))) => first(all),
         (false, _) => cut.unwrap_or(&perm.input),
-        _ => perm.input.as_str(),
+        _ => capped(&perm.input),
     };
     out = out.child(
         col()
@@ -1172,20 +1220,38 @@ pub fn permission(t: &Thread, p: &Post, perm: &Permission, k: &Kit) -> El {
                     .font(k.ty.mono)
                     .color(k.c.text_muted),
             )
-            .child(
-                text(input.to_owned())
+            .child({
+                let measured = Rc::clone(t.cards.widths.borrow_mut().entry(post).or_default());
+                let shown = text(input.to_owned())
                     .font(k.ty.mono)
                     .color(k.c.text_base)
-                    .wrap()
                     .w_full()
-                    .key(format!("input-{post}")),
-            ),
+                    .key(format!("input-{post}"))
+                    .on_layout_any_exact(move |[_, _, w, _], tx| {
+                        // Only a new width runs the view again, not a scroll that moves it. Any
+                        // change counts, with no deadband: a word can cross a wrap boundary by
+                        // a fraction of a point.
+                        if measured.replace(w) == w {
+                            tx.live_only();
+                        }
+                    });
+                if open {
+                    shown.wrap()
+                } else {
+                    shown.max_lines(SHOWN)
+                }
+            }),
     );
-    // The thread read cuts a long input and says so (`input_more`): the rest is read when the
-    // owner asks, so Allow once is never pressed on a command the owner could not read.
-    if perm.input_more || cut.is_some() {
+    // Closed, the command shows its first lines (D-788-1). The thread read cuts a long input and
+    // says so (`input_more`): the rest is read when the owner asks, so Allow once is never
+    // pressed on a command the owner could not read.
+    let width = t.cards.widths.borrow().get(&post).map_or(0.0, |w| w.get());
+    let width = if width > 0.0 { width } else { NARROWEST };
+    // An open command keeps its Show less at any width, so a column widened past the point where
+    // the command fits cannot leave it open with no way to close it.
+    if perm.input_more || cut.is_some() || open || over_shown(&perm.input, k, width) {
         let (perm_id, more) = (perm.key(), perm.input_more);
-        out = out.child(row().child(ghost(
+        out = out.child(row().key(format!("show-all-row-{post}")).child(ghost(
             if open { "Show less" } else { "Show all" },
             format!("show-all-{post}"),
             k,
@@ -1362,8 +1428,12 @@ mod tests {
         }
     }
 
+    /// Nothing is out for the thread: its read, a card's answer, nor its Send. An option picked
+    /// on a question goes out through the thread's Send (`t.sending`), not `cards.sending`.
     fn settled(st: &State) -> bool {
-        shown(st).is_some_and(|t| !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending)
+        shown(st).is_some_and(|t| {
+            !matches!(t.read, Read::Loading) && t.idle() && !t.cards.sending && !t.sending
+        })
     }
 
     fn opened(fake: &Arc<Fake>, size: (f32, f32), id: u64) -> Runtime<State> {
@@ -1379,6 +1449,15 @@ mod tests {
         assert!(has(rt, key), "no {key}");
         crate::ui_tests::click(rt, key);
         until(rt, settled);
+    }
+
+    /// Frames until the card's height stops moving: Show all and Show less animate it.
+    fn still(rt: &mut Runtime<State>) {
+        for _ in 0..120 {
+            if !rt.frame(1.0 / 60.0) && rt.wake_deadline().is_none() {
+                break;
+            }
+        }
     }
 
     fn typed(rt: &mut Runtime<State>, key: &str, words: &str) {
@@ -1415,6 +1494,17 @@ mod tests {
             Some((18, "B".into()))
         );
         assert!(shows(&rt, "Send answer"));
+        // Add a note sits at the card's foot, under the choices, and takes the owner to the
+        // reply box, whose draft goes with the answer as its note.
+        let (picks, note) = (rect(&rt, "pick-18-B"), rect(&rt, "add-note-18"));
+        assert!(note[1] >= picks[1] + picks[3], "{picks:?} {note:?}");
+        click(&mut rt, "add-note-18");
+        let focused = rt
+            .elements()
+            .into_iter()
+            .find(|e| e.focused)
+            .map(|e| e.path);
+        assert!(focused.is_some_and(|p| p.contains("reply")));
         typed(&mut rt, "reply", "Only for approvals");
         click(&mut rt, "send");
         assert_eq!(
@@ -1709,7 +1799,12 @@ mod tests {
 
     /// Thread 10 with post 19, a permission card from switchyard, in `state`.
     fn permission_thread(fake: &Fake, state: &str) {
-        let state = state.to_owned();
+        permission_with(fake, state, "systemctl --user restart yard-queue");
+    }
+
+    /// [`permission_thread`] asking to run `input`.
+    fn permission_with(fake: &Fake, state: &str, input: &str) {
+        let (state, input) = (state.to_owned(), input.to_owned());
         serve(fake, 10, move |t| {
             let mut p = post(t, 17).clone();
             p["id"] = json!(19);
@@ -1718,13 +1813,215 @@ mod tests {
             p["text"] = json!("Switchyard wants to run a command");
             p["permission"] = json!({
                 "id": 7, "tool": "Bash", "reason": "Restart the queue on the box.",
-                "input": "systemctl --user restart yard-queue", "hidden": 1,
+                "input": input, "hidden": 1,
                 "asked_at": 1796213200000_i64, "expires_at": 1796213800000_i64, "state": state,
                 "note": if state == "denied" { json!("Not during the merge.") } else { json!(null) },
                 "asked_before": 2, "answered_at": 1796213300000_i64
             });
             t["posts"].as_array_mut().unwrap().push(p);
         });
+    }
+
+    #[test]
+    fn a_long_command_shows_four_lines_then_show_all_with_its_buttons_close_under_it() {
+        let fake = Arc::new(Fake::console());
+        let long: Vec<String> = (1..=30).map(|i| format!("echo step {i}")).collect();
+        permission_with(&fake, "waiting", &long.join("\n"));
+        let mut rt = opened(&fake, TALL, 10);
+        let line = |rt: &Runtime<State>| rect(rt, "input-19")[3];
+        let closed = line(&rt);
+        // Four lines of the monospace face, not thirty.
+        assert!(closed > 3.0 * 13.0 && closed < 5.0 * 20.0, "{closed}");
+        assert!(has(&rt, "show-all-19") && shows(&rt, "Show all"));
+        // Allow once sits close under the command, not a long scroll below it.
+        let (input, allow) = (rect(&rt, "input-19"), rect(&rt, "allow-19"));
+        assert!(
+            allow[1] - (input[1] + input[3]) < 200.0,
+            "{input:?} {allow:?}"
+        );
+        // Show all opens it in place, and Show less clamps it again.
+        click(&mut rt, "show-all-19");
+        still(&mut rt);
+        assert!(line(&rt) > 20.0 * 13.0, "{}", line(&rt));
+        assert!(shows(&rt, "Show less"));
+        click(&mut rt, "show-all-19");
+        still(&mut rt);
+        assert!((line(&rt) - closed).abs() < 0.5, "{closed} {}", line(&rt));
+        assert!(shows(&rt, "Show all"));
+        // A command of four lines or fewer has no Show all.
+        let fake = Arc::new(Fake::console());
+        permission_with(
+            &fake,
+            "waiting",
+            "cd yard\ncargo build\ncargo test\ngit status",
+        );
+        let rt = opened(&fake, TALL, 10);
+        assert!(has(&rt, "input-19") && !has(&rt, "show-all-19"));
+    }
+
+    #[test]
+    fn show_all_follows_how_the_command_wraps_not_its_character_count() {
+        let shows_all = |input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let rt = opened(&fake, TALL, 10);
+            has(&rt, "show-all-19")
+        };
+        // One short line fits; one long line of words wraps past four lines.
+        assert!(!shows_all("cargo test --lib"));
+        assert!(shows_all(&"word ".repeat(120)));
+        // 100 full-width characters are 300 bytes and 100 chars, yet each is a whole em wide
+        // and wraps past four lines at the narrowest column.
+        assert!(shows_all(&"漢".repeat(100)));
+        // The same 100 characters in narrow glyphs fit on a few lines.
+        assert!(!shows_all(&"i".repeat(100)));
+    }
+
+    #[test]
+    fn a_command_just_over_four_lines_at_the_cards_width_offers_show_all() {
+        const SMALL: (f32, f32) = (320.0, 2400.0);
+        let open_with = |input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let mut rt = opened(&fake, SMALL, 10);
+            still(&mut rt);
+            rt
+        };
+        let width = rect(&open_with("cargo test"), "input-19")[2];
+        let k = Kit::neutral(false);
+        let fits = |n: usize| !over_shown(&"i ".repeat(n), &k, width);
+        let n = (1..2000).find(|&n| !fits(n)).expect("a long line wraps");
+        assert!(n > 4 && fits(n - 1), "{n}");
+        // One line never does, and the card draws the control for the first command past it.
+        assert!(fits(10));
+        assert!(has(&open_with(&"i ".repeat(n)), "show-all-19"));
+        assert!(!has(&open_with(&"i ".repeat(n - 1)), "show-all-19"));
+        assert!(!has(&open_with(&"i ".repeat(10)), "show-all-19"));
+    }
+
+    #[test]
+    fn a_command_that_fits_four_lines_on_a_wide_column_offers_show_all_only_on_a_narrow_one() {
+        let (narrow, wide) = ((320.0, 2400.0), (900.0, 2400.0));
+        let width = |size| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", "cargo test");
+            rect(&opened(&fake, size, 10), "input-19")[2]
+        };
+        let (thin, broad) = (width(narrow), width(wide));
+        // The smallest phone's column is the narrowest the card is judged at before layout.
+        assert!(thin >= NARROWEST - 0.5, "{thin} against {NARROWEST}");
+        assert!(broad > thin + 100.0, "{broad} against {thin}");
+        // The first command that wraps past four lines in the narrow column fits in the wide one.
+        let k = Kit::neutral(false);
+        let n = (1..400)
+            .find(|&n| over_shown(&"ab ".repeat(n), &k, thin))
+            .expect("a long line wraps");
+        let input = "ab ".repeat(n);
+        assert!(!over_shown(&input, &k, broad), "{n} words");
+        let shows_all = |size| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", &input);
+            let mut rt = opened(&fake, size, 10);
+            still(&mut rt);
+            assert!(has(&rt, "input-19"));
+            has(&rt, "show-all-19")
+        };
+        assert!(!shows_all(wide), "fits in four lines on the wide column");
+        assert!(
+            shows_all(narrow),
+            "wraps past four lines on the narrow column"
+        );
+        // Read from the drawn text, not from `over_shown`: forced open, so nothing caps it, the
+        // command takes more than four lines of the one-line command's height on the narrow
+        // column, and two to four on the wide one.
+        let height = |size, input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let mut rt = opened(&fake, size, 10);
+            rt.update(|st, _| {
+                cards(st, 10).unwrap().all.insert(19);
+            });
+            still(&mut rt);
+            rect(&rt, "input-19")[3]
+        };
+        let one = height(wide, "ab");
+        let lines = |h: f32| (h / one).round() as usize;
+        assert!(lines(height(narrow, &input)) > 4);
+        let broad_lines = lines(height(wide, &input));
+        assert!((2..=4).contains(&broad_lines), "{broad_lines} lines");
+    }
+
+    #[test]
+    fn a_column_resized_by_a_fraction_of_a_point_across_a_wrap_boundary_changes_show_all() {
+        let size = |w: f32| (w, 2400.0);
+        let open_at = |w: f32, input: &str| {
+            let fake = Arc::new(Fake::console());
+            permission_with(&fake, "waiting", input);
+            let mut rt = opened(&fake, size(w), 10);
+            still(&mut rt);
+            rt
+        };
+        let thin = rect(&open_at(320.0, "cargo test"), "input-19")[2];
+        let k = Kit::neutral(false);
+        let input = "ab ".repeat(
+            (1..400)
+                .find(|&n| over_shown(&"ab ".repeat(n), &k, thin))
+                .expect("a long line wraps"),
+        );
+        // The widest column that still takes more than four lines, to within a tenth of a point.
+        let (mut over, mut fits) = (thin, thin + 300.0);
+        assert!(over_shown(&input, &k, over) && !over_shown(&input, &k, fits));
+        while fits - over > 0.1 {
+            let mid = (over + fits) / 2.0;
+            if over_shown(&input, &k, mid) {
+                over = mid;
+            } else {
+                fits = mid;
+            }
+        }
+        let (w_over, w_fits) = (320.0 + (over - thin), 320.0 + (fits - thin));
+        let mut rt = open_at(w_fits, &input);
+        let at_fits = rect(&rt, "input-19")[2];
+        assert!(!has(&rt, "show-all-19"), "fits at {at_fits}");
+        // The same runtime, narrowed by less than half a point: the fifth line appears.
+        rt.set_viewport(size(w_over), 2.0);
+        still(&mut rt);
+        let at_over = rect(&rt, "input-19")[2];
+        assert!(
+            at_fits - at_over > 0.0 && at_fits - at_over < 0.5,
+            "{at_fits} {at_over}"
+        );
+        assert!(has(&rt, "show-all-19"), "wraps past four at {at_over}");
+        // And widened again: it fits, and Show all goes.
+        rt.set_viewport(size(w_fits), 2.0);
+        still(&mut rt);
+        assert!(!has(&rt, "show-all-19"));
+    }
+
+    #[test]
+    fn an_open_command_keeps_show_less_when_the_column_fits_it() {
+        let fake = Arc::new(Fake::console());
+        permission_with(&fake, "waiting", "cargo test");
+        let mut rt = opened(&fake, (900.0, 2400.0), 10);
+        assert!(!has(&rt, "show-all-19"));
+        rt.update(|st, _| {
+            cards(st, 10).unwrap().all.insert(19);
+        });
+        still(&mut rt);
+        assert!(has(&rt, "show-all-19") && shows(&rt, "Show less"));
+        click(&mut rt, "show-all-19");
+        assert!(!has(&rt, "show-all-19"));
+    }
+
+    #[test]
+    fn show_all_opens_no_more_than_the_first_two_thousand_bytes() {
+        let fake = Arc::new(Fake::console());
+        let long = format!("{}\n{}", "a".repeat(1990), "z".repeat(1000));
+        permission_with(&fake, "waiting", &long);
+        let mut rt = opened(&fake, TALL, 10);
+        click(&mut rt, "show-all-19");
+        rt.frame(1.0 / 60.0);
+        assert!(!shows(&rt, "zzzz"));
     }
 
     #[test]
@@ -2060,11 +2357,61 @@ mod tests {
                 Some(Whole::Ready(_))
             )
         });
-        assert_eq!(input_of(&rt, 1), whole);
-        assert!(whole.len() > 2000 && whole.ends_with("git push origin v1.2"));
+        // Open, it shows the first 2,000 bytes of the whole input, never more (D-788-1).
+        assert!(whole.len() > 2000);
+        assert_eq!(input_of(&rt, 1), whole[..2000]);
         assert!(shows(&rt, "Show less") && !shows(&rt, "Show all"));
         click(&mut rt, "show-all-1");
         assert_eq!(input_of(&rt, 1).len(), 2000, "Show less puts the cut back");
+    }
+
+    #[test]
+    fn show_all_never_shows_more_than_2000_bytes_of_an_input_read_whole() {
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", SERVER_LONG);
+        fake.serve("/api/permissions/1", SERVER_WHOLE);
+        let mut rt = opened(&fake, TALL, 1);
+        click(&mut rt, "show-all-1");
+        until(&mut rt, |st| {
+            matches!(
+                shown(st).unwrap().cards.whole.get(&1),
+                Some(Whole::Ready(_))
+            )
+        });
+        assert!(input_of(&rt, 1).len() <= 2000, "{}", input_of(&rt, 1).len());
+    }
+
+    #[test]
+    fn show_all_caps_an_input_the_thread_read_gave_whole_on_a_character() {
+        // 1,999 ASCII bytes then 3-byte characters: byte 2,000 falls inside one.
+        let mut body: Value = serde_json::from_str(SERVER_LONG).unwrap();
+        let input = format!("{}{}", "a".repeat(1999), "€".repeat(300));
+        let mut hit = 0;
+        fn walk(v: &mut Value, input: &str, hit: &mut u32) {
+            match v {
+                Value::Object(m) => {
+                    if m.contains_key("input_more") {
+                        m.insert("input".into(), input.into());
+                        m.insert("input_more".into(), false.into());
+                        *hit += 1;
+                    }
+                    m.values_mut().for_each(|x| walk(x, input, hit));
+                }
+                Value::Array(a) => a.iter_mut().for_each(|x| walk(x, input, hit)),
+                _ => {}
+            }
+        }
+        walk(&mut body, &input, &mut hit);
+        assert_eq!(hit, 1);
+        let fake = Arc::new(Fake::console());
+        fake.serve("/api/topics/1", body.to_string());
+        let mut rt = opened(&fake, TALL, 1);
+        assert!(has(&rt, "show-all-1"), "a client-cut input offers Show all");
+        click(&mut rt, "show-all-1");
+        assert!(shows(&rt, "Show less"));
+        let shown = input_of(&rt, 1);
+        assert!(shown.len() <= 2000 && !shown.is_empty(), "{}", shown.len());
+        assert!(input.starts_with(&shown));
     }
 
     #[test]
@@ -2091,7 +2438,8 @@ mod tests {
                 Some(Whole::Ready(_))
             )
         });
-        assert!(input_of(&rt, 1).len() > 2000);
+        assert!(!shows(&rt, "Could not read the rest of the command"));
+        assert!(shows(&rt, "Show less"));
     }
 
     /// Thread 10 with question 18 answered, by the owner, in the words an option answer with a

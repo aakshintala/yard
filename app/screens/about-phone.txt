@@ -1,7 +1,7 @@
 settings "" 0 0 390 778 bg=#c0c0c0 ink=#202020
 back "" 16 2 44 44 bg=#c0c0c0 ink=#202020 label="Back"
 - "Settings" 68 14 306 21 bg=#c0c0c0 ink=#202020
-settings-list "" 0 48 390 689 bg=#c0c0c0 ink=#202020
+settings-list "" 0 48 390 657 bg=#c0c0c0 ink=#202020
 - "This device and your others" 0 48 390 32 bg=#c0c0c0 ink=#606060
 - "laptop" 16 90 262 20 bg=#c0c0c0 ink=#202020
 - "Never used" 286 94 60 12 bg=#c0c0c0 ink=#404040
@@ -26,20 +26,22 @@ settings-picture "" 0 352 390 40 bg=#e0e0e0 ink=#202020 label="Your picture"
 - "4" 339 630 7 12 bg=#c0c0c0 ink=#404040
 - "Backups" 16 666 235 20 bg=#c0c0c0 ink=#202020
 - "Last 2 Dec 14:00" 259 670 87 12 bg=#c0c0c0 ink=#404040
-- "Stopping things" 0 696 390 32 bg=#c0c0c0 ink=#606060
+- "Stopping things" 0 696 390 32 bg=#c0c0c0 ink=#202020
 - "Restart a role" 16 738 330 20 bg=#c0c0c0 ink=#202020
 - "Stop a lane" 16 778 330 20 under the bar
 - "Restart the workers" 16 818 330 20 under the bar
-settings-foot "" 0 738 390 40 bg=#c0c0c0 ink=#202020
-settings-version "" 16 746 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
-- "Yard 7.8.9" 28 748 61 20 bg=#c0c0c0 ink=#202020
-settings-yardd "yardd 0.1.0" 109 752 56 12 bg=#c0c0c0 ink=#404040
-settings-address "" 248 746 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
-- "Change address" 260 748 102 20 bg=#c0c0c0 ink=#202020
-home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#404040
+settings-foot "" 0 706 390 72 bg=#c0c0c0 ink=#202020
+settings-version "" 16 714 85 24 bg=#c0c0c0 ink=#202020 label="Yard 7.8.9"
+- "Yard 7.8.9" 28 716 61 20 bg=#c0c0c0 ink=#202020
+settings-yardd "yardd 0.1.0" 109 720 56 12 bg=#c0c0c0 ink=#404040
+settings-origin "https://yard.example.ts.net" 173 720 139 12 bg=#c0c0c0 ink=#404040
+settings-address "" 16 746 126 24 bg=#c0c0c0 ink=#202020 label="Change address"
+- "Change address" 28 748 102 20 bg=#c0c0c0 ink=#202020
+home-bar "" 0 778 390 66 bg=#c0c0c0 ink=#604000
 bar-home "" 16 786 90 44 bg=#a0a0a0 ink=#2060a0 label="Home"
 - "Home" 45 813 31 12 bg=#a0a0a0 ink=#2060a0
-bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#404040 label="Inbox"
+bar-inbox "" 106 786 90 44 bg=#c0c0c0 ink=#604000 label="Inbox, 5 need you"
+- "5" 166 787 7 12 bg=#c0a0a0 ink=#604000
 - "Inbox" 136 813 29 12 bg=#c0c0c0 ink=#404040
 bar-tickets "" 195 786 90 44 bg=#c0c0c0 ink=#404040 label="Tickets"
 - "Tickets" 221 813 38 12 bg=#c0c0c0 ink=#404040

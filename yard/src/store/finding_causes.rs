@@ -145,6 +145,8 @@ impl Store {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }
             .to_row()?;
             self.append_event(ticket, &name, &payload)?;
@@ -261,6 +263,7 @@ mod tests {
             preexisting: &[],
             causes: &causes,
             elsewhere: &[],
+            branch: &[],
         };
         store.record_verify(held(id), verdict, verified).unwrap();
         let (name, payload) = Event::Parked(ParkReport {

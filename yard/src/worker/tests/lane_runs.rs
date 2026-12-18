@@ -56,6 +56,8 @@ fn concurrent_ended_calls_on_a_failed_check_add_the_base_checkout_once_and_run_a
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
     });
 
     let key = "t-1-check-1000-1";
@@ -139,6 +141,8 @@ fn a_base_run_started_by_a_waiting_runner_gets_the_token_its_check_was_launched_
         cache_max_gb: None,
         running_test_pattern: None,
         test_report: None,
+        phase: None,
+        failed_first: Vec::new(),
     });
     order.token = Some(crate::ports::job_runner::LaneToken(
         "yard_lane_w".to_string(),
@@ -414,4 +418,56 @@ fn a_park_after_a_failed_check_names_a_file_on_yardds_side_with_the_checks_outpu
     assert_eq!(check.file_name().unwrap(), "stdout");
     let output = fs::read_to_string(check).unwrap();
     assert!(output.contains("the check said no"), "{output}");
+}
+
+/// t-1032: a check that exited, but whose base run cannot be set up, still
+/// ends in yardd, and the ticket's pass moves past it: the job is no longer
+/// running, `check.failed` is recorded, and the ticket parks with the check's
+/// output, as for any failed check. Before the fix the worker only logged
+/// the error, yardd was never told, and the pass never got past the check.
+#[test]
+fn a_check_whose_base_run_cannot_start_ends_and_the_pass_parks_the_ticket() {
+    // The check fails a named test and deletes the base's ref in the clone,
+    // so the base run that follows its exit cannot be made.
+    let check = "echo 'test widgets::a ... FAILED'; \
+                 git update-ref -d refs/remotes/origin/main; \
+                 git update-ref -d refs/heads/main; exit 101";
+    let lane = Lane::open_tests(
+        "base-fails",
+        check,
+        None,
+        Some("true"),
+        FAKE_CLAUDE,
+        false,
+        None,
+    );
+    lane.pass();
+    let names = lane.names();
+    assert!(names.contains(&"check.failed".to_string()), "{names:?}");
+    assert!(!names.contains(&"check.done".to_string()), "{names:?}");
+    let parked = lane.payload("parked");
+    assert_eq!(parked["reason"], "job_failed", "{parked}");
+    // No job of the ticket is left running in yardd's store.
+    let open = lane.store.unfinished_jobs(lane.ticket).unwrap();
+    assert!(open.is_empty(), "{open:?}");
+    // The park names the check's output, which holds the diagnostic.
+    let log = parked["logs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|log| PathBuf::from(log.as_str().unwrap()))
+        .find(|log| {
+            log.strip_prefix(&lane.config.jobs.state)
+                .is_ok_and(|key| key.to_string_lossy().contains("-check-"))
+        })
+        .unwrap_or_else(|| panic!("{parked}"));
+    let output = fs::read_to_string(&log).unwrap();
+    assert!(output.contains("waiting on it after failed"), "{output}");
+    // And the worker holds no base-wait file for it.
+    let waiting = fs::read_dir(&lane.state)
+        .unwrap()
+        .flatten()
+        .filter(|job| job.path().join("base-wait").exists())
+        .count();
+    assert_eq!(waiting, 0);
 }

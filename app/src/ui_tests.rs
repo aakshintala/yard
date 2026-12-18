@@ -384,6 +384,7 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "settings-foot",
         "settings-version",
         "settings-yardd",
+        "settings-origin",
         "settings-address",
         "text-size",
         "text-size-sample",
@@ -485,6 +486,11 @@ pub(crate) fn drawing(rt: &mut Runtime<State>) -> String {
         "owner-line-60",
         "needs-select",
         "needs-done",
+        "inbox-title",
+        "inbox-counts",
+        "inbox-unread",
+        "all-read",
+        "unread-50",
         "swipe-215-content",
         "row-line-215",
         "select-215",
@@ -795,7 +801,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         until(&mut rt, field_settled);
         assert_eq!(read(&mut rt, State::kept).as_deref(), Some(KEPT));
         assert!(has(&rt, "home"), "{:?}", texts(&rt));
-        // Home reads Needs you and the tickets after the field's check.
+        // Home reads Needs you, the tickets and the inbox after the field's check.
         until(&mut rt, |st| st.landed == 2);
         assert!(has(&rt, "home-tickets") && !has(&rt, "owed-2"));
         compare(&mut rt, name);
@@ -805,6 +811,7 @@ fn a_good_origin_is_kept_and_home_shows() {
         "nav",
         "needs-you",
         "tickets",
+        "inbox",
         "system",
         "topics?general=1&state=any&order=started",
     ]
@@ -990,8 +997,9 @@ fn an_answer_to_an_older_read_does_not_replace_a_newer_one() {
     // Let the older read, which found no answer, land after it.
     gate.let_through();
     until(&mut rt, |st| st.landed == 2);
-    // The gated read failed at the nav; the newer one read the nav, Needs you and the tickets.
-    assert_eq!(gate.reads(), 4);
+    // The gated read failed at the nav; the newer one read the nav, Needs you, the tickets and
+    // the inbox.
+    assert_eq!(gate.reads(), 5);
     assert!(has(&rt, "channel-general"), "{:?}", texts(&rt));
     assert!(!has(&rt, "home-error"));
 }
@@ -1491,24 +1499,24 @@ fn the_mac_keeps_the_list_beside_the_thread() {
         &mut rt,
         |st| matches!(st.top(), Screen::Thread(t) if matches!(t.read, ThreadRead::Ready(_))),
     );
-    assert!(has(&rt, "rail") && has(&rt, "home") && has(&rt, "needs"));
+    // An owed thread goes to its home, the channel, with the thread beside it (D-1004-1).
+    for _ in 0..600 {
+        if !has(&rt, "needs") {
+            break;
+        }
+        rt.frame(1.0 / 60.0);
+    }
+    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert_eq!(rect(&rt, "rail")[2], 440.0);
     compare(&mut rt, "home-1200-rail");
 
-    // Another place picked on the left keeps the thread in the rail.
+    // Another place picked on the left closes the thread (app.md, On the Mac).
     crate::ui_tests::tap(&mut rt, "channel-general");
     rt.frame(1.0 / 60.0);
-    assert!(has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
+    assert!(!has(&rt, "rail") && has(&rt, "home") && !has(&rt, "needs"));
     assert!(texts(&rt).contains(&"General".to_owned()));
-    // Another thread takes the rail's place.
+    // Needs you kept no thread: the owed one went to its channel.
     crate::ui_tests::tap(&mut rt, "needs-you");
-    rt.frame(1.0 / 60.0);
-    crate::ui_tests::tap(&mut rt, "owed-2");
-    rt.frame(1.0 / 60.0);
-    let threads = read(&mut rt, |st| st.depth());
-    assert_eq!(threads, 3, "Home, Needs you and one thread");
-    // The rail's Back closes it, and the main column takes the width back.
-    crate::ui_tests::tap(&mut rt, "back");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "rail") && has(&rt, "needs"));
 }
@@ -1644,12 +1652,12 @@ fn the_lists_are_read_again_every_ten_seconds() {
     rt.update(|st, _| ui::home::refresh(st));
     until(&mut rt, home_settled);
     let before = fake.asked().len();
-    assert_eq!(before, 3);
+    assert_eq!(before, 4);
     rt.frame(5.0);
     assert_eq!(fake.asked().len(), before, "not before ten seconds");
     rt.frame(5.5);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3);
+    assert_eq!(fake.asked().len(), before + 4);
 }
 
 #[test]
@@ -1673,7 +1681,7 @@ fn a_pull_past_the_top_reads_again() {
     }
     rt.touch(1, rune::TouchPhase::Ended, 200.0, 560.0, t + 0.3);
     until(&mut rt, |st| st.landed == 2);
-    assert_eq!(fake.asked().len(), before + 3, "one pull reads once");
+    assert_eq!(fake.asked().len(), before + 4, "one pull reads once");
 }
 
 /// A console that serves the fixtures, each edited by `edit(path, body)` first, and answers 500
@@ -1927,8 +1935,8 @@ fn a_read_that_has_not_landed_is_not_superseded_by_the_schedule() {
     );
     assert_eq!(
         slow.reads.load(Ordering::SeqCst),
-        3,
-        "one batch of three reads"
+        4,
+        "one batch of four reads"
     );
 }
 
@@ -2031,6 +2039,31 @@ fn placed_and_hidden(path: &str, body: &mut serde_json::Value) {
     }
 }
 
+/// A park the owner takes sits first in Needs you, with no thread.
+fn with_an_owner_park(path: &str, body: &mut serde_json::Value) {
+    if path.ends_with("/api/needs-you") {
+        body["topics"].as_array_mut().unwrap().insert(
+            0,
+            serde_json::json!({"kind": "park", "ticket": "t-49", "title": "A parked ticket",
+                "reason": "ci_failed", "since": 1_796_300_000_000_i64}),
+        );
+    }
+}
+
+#[test]
+fn a_park_the_owner_takes_is_a_row_and_does_not_hide_the_other_owed_threads() {
+    let mut rt = home_over(&Console::new(with_an_owner_park), PHONE);
+    inbox(&mut rt);
+    let shown = texts(&rt);
+    assert!(has(&rt, "owed-park-t-49"), "{shown:?}");
+    assert!(
+        shown.contains(&"t-49 parked: ci_failed".to_owned()),
+        "{shown:?}"
+    );
+    // The threads read beside it still list.
+    assert!(has(&rt, "owed-2"), "{shown:?}");
+}
+
 #[test]
 fn an_owed_row_names_its_channel_and_a_hidden_one_is_not_listed() {
     let mut rt = home_over(&Console::new(placed_and_hidden), PHONE);
@@ -2098,6 +2131,17 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+#[test]
+fn t788_inbox_tab_is_not_the_stub() {
+    let mut rt = home_ready(PHONE);
+    tap(&mut rt, "bar-inbox");
+    rt.frame(1.0 / 60.0);
+    assert!(
+        shown_stub(&mut rt).is_none(),
+        "the Inbox tab opens the 'Not built yet' stub"
+    );
 }
 
 /// A drawing's colours count runs of one colour (t-949); they name the same two colours a count

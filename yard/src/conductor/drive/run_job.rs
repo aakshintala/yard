@@ -764,9 +764,11 @@ impl Conductor<'_> {
     /// The `job.retried` event for a job that ended in `state` with `result`:
     /// `None` unless it failed without reaching a model, or ended its turn
     /// with no result recorded (`no_result`), or was cut
-    /// short with no end recorded (`cut`), and its kind has had no retry
-    /// under that rule on this head. Each rule counts its own retry, but
-    /// `no_result` and `cut` share one: either spends it.
+    /// short with no end recorded (`cut`), or is a reviewer or verify job
+    /// whose turn the harness ended failed with no verdict (`no_verdict`),
+    /// and its kind has had no retry under that rule on this head. Each rule
+    /// counts its own retry, but `no_result`, `cut` and `no_verdict` share
+    /// one: any of them spends it.
     pub(super) fn retried(
         &self,
         spec: &JobSpec,
@@ -814,6 +816,16 @@ impl Conductor<'_> {
                 } else {
                     match never_reached_model(state, &text) {
                         Some(rule) => rule,
+                        // A reviewer or verify job whose turn the harness
+                        // ended failed with no verdict gets one more turn on
+                        // the same commit (`docs/design/parks.md`, section 1).
+                        None if is_reviewer(spec.kind)
+                            && matches!(result.output, JobOutput::None)
+                            && ended_without_verdict(&text)
+                            && self.store.handoff(job)?.is_none() =>
+                        {
+                            NO_VERDICT
+                        }
                         None => return Ok(None),
                     }
                 }

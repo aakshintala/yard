@@ -111,11 +111,19 @@ What waits on the owner, then alerts. Fixture: `fixtures/needs-you.json`.
 
 The question body. A question's body is a JSON object with the fields `topic`, `keep_list`, `title`, `context`, `options` and `recommendation` (see `GET /api/topics/{id}`, `question`), checked by `yard post --kind question`. Every other post is plain text. Parsing headings out of free text breaks on the first role that writes them differently.
 
-### Inbox, `GET /api/inbox`
+### GET /api/inbox
 
-Not built (t-485). The ticket that builds it adds its fixture, a `Fixture:` line, and retitles this section `GET /api/inbox` so `console/check.sh` reads it.
+Inbox's two sections. Fixture: `fixtures/inbox.json`.
 
-Inbox's two sections: `{needs: [...], unread: [...]}`. Each is an entry as a channel's read gives, with `place`; an `unread` entry also carries `last: {by, line}`. `needs` is Needs you, as `GET /api/needs-you` fills it. `unread` is every other thread the owner is subscribed to that holds an unread post, the latest post first.
+`{needs: [...], unread: [...]}`. Each entry is a thread as the thread list gives it (`GET /api/topics`), with `place`. `needs` is Needs you, in the order `GET /api/needs-you` fills its `topics`; an entry there that is no thread, such as a park the owner takes, is given as that fill gives it. `unread` is every other thread the owner is subscribed to that is unread by `topics[].unread`'s rule, the latest post first, so a thread in Needs you is only in `needs`, and a thread leaves `unread` when the owner's read mark reaches its newest post. Alerts that are not a thread's root stay in `GET /api/needs-you`'s `alerts` alone.
+
+| Field | Type | Meaning | Source |
+|---|---|---|---|
+| `needs[].id`, `unread[].id` | integer | The thread's id, its root post's id; every other field of a thread list row is there too | posts.id |
+| `needs[].place`, `unread[].place` | string | Where the thread is placed: `#<slug>` for a channel, the role's name for Direct, else `General` | works, subscriptions |
+| `needs[].asked_by` | string | As in needs-you | posts.sender |
+| `unread[].last.by` | string | The newest post's sender | posts.sender |
+| `unread[].last.line` | string | The newest post's first line | posts.body |
 
 ### GET /api/nav
 
@@ -155,7 +163,7 @@ By default a list holds only the threads the owner is subscribed to. Under `work
 
 `order=started` lists rows by when the thread started, 30 to a page: the newest 30 roots below `before` (a root id), oldest first within the page. A thread's place is its root id, which is the order the roots were made and the cursor `before` takes; a clock that steps back gives a later root an earlier `at` and does not move it, so no page skips or repeats a thread. `at` is shown and never sorted on. Any other `order` is refused with 400.
 
-`between=roles` gives the threads the owner is not subscribed to that hold at least one post written by a role, other than an `event`. It serves the CLI. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and `next_before` is the latest post's id of the page's last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top.
+`between=roles` gives the threads the owner is not subscribed to that hold at least one post written by a role, other than an `event`. It serves the CLI: [`yard topic list --between roles`](../contracts.md) pages the same store query, in the same order. The order is by the id of each thread's latest post that is not an `event`, highest first; post ids only grow, so no two threads tie. The other filters (`work`, `general`, `needs`, `role`, `ticket`) combine with it and apply before the page is cut, so a page holds 50 of the threads that pass them; `state` and `all` do not apply to it. A page is 50 threads. `before=<post id>` gives the threads whose latest post has a lower id, and `next_before` is the latest post's id of the page's last thread, or null at the end. A thread that gets a post between two pages moves to the top: it is not given twice, and if it had not been reached yet it is seen when the list is next read from the top.
 
 | Field | Type | Meaning | Source |
 |---|---|---|---|
@@ -322,7 +330,7 @@ One ticket. Fixture: `fixtures/tickets/*.json`. Unknown id: 404. Every ticket th
 | `review.findings_closed` | integer | Findings not open, across rounds | findings |
 | `rounds` | integer | Fix rounds so far: one per `fix.done` (review-rounds.md, section 1e) | `position()`'s round count |
 | `findings[].id` | integer | Finding id, oldest first | findings.id |
-| `findings[].cause` | `implementation`, `regression`, `spec_gap`, `test_gap`, `environment`, `older`, `disputed` | Current cause; `implementation` for a finding recorded before causes | findings.cause |
+| `findings[].cause` | `implementation`, `regression`, `branch`, `spec_gap`, `test_gap`, `environment`, `older`, `disputed` | Current cause; `implementation` for a finding recorded before causes | findings.cause |
 | `findings[].state` | `open`, `closed` | | findings.state |
 | `findings[].text` | string | First line of the finding | findings.body |
 | `findings[].raised` | integer | Round it was raised in: 0 for a finding of a review before any fix, `n` for one the verify of round `n` added | the first `review.done` or `verify.done` that names it |
@@ -466,7 +474,7 @@ Today's record: yardd's events and roles' decisions and alerts, newest first, wi
 | `items[].text` | string or null | One line, for a yardd row | written by yardd from the event |
 | `items[].post` | object or null | For a role's post: the post, as in `roles/{name}`.posts | posts |
 
-yardd rows come from: `merge.done` (merge); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
+yardd rows come from: `merge.done` (merge); `after_merge.save_unused`, a save on the branch no job laid over, noted when the branch is deleted (merge, t-697); `parked`, `unparked`, `spend.stopped` (park); main turning red or green (main; from the `main_states` record, so it survives a restart); `main.hold_passed`, a marked fix merged through a red main or release run, with who marked it and why (main); `push.done`, `wait_ci.done`, `wait_ci.rerun`, `ci_fix.sent` (ci, with `?all=1` only); and the owner's own writes: posts, answers and button presses (button).
 
 A role's row is one of its `decision` or `alert` posts, and yardd's own alert posts to `owner` show the same way, with source `yardd`; other posts by roles are on the board, not in the activity. A decision post's `decision` is the first `D-<ticket>-<n>` its body names that the store has, with every field `null` when it names none.
 
@@ -507,6 +515,7 @@ Fixture: `fixtures/system*.json`: `system.json` a busy day, with a host whose ti
 | `repo_hosts[].job_builds.count`, `repo_hosts[].job_builds.slot_minutes` | integer, number | Builds jobs ran through `yard slot run` that their guard claimed, and the slot minutes they held in the 7 days | builds |
 | `repo_hosts[].cache_suspect` | integer | Commits a local check on this host passed whose CI then failed a test with no flake record, in the 7 days (repos.md section 6) | events `cache.suspect`, `flake.seen` |
 | `repo_hosts[].worktree_build_gb` | object or null | `{median, max}`, GB: the build output a lane worktree held when a job ended, for a repo whose builds belong in a slot (repos.md section 6); `null` when none was measured | jobs |
+| `repo_hosts[].test_peak_mem_gb`, `repo_hosts[].test_disk_gb` | object or null | `{median, max}`, GB: the peak memory of a split check's test job, and the size of its test slot's checkout when its result was read, in the 7 days (ci-throughput.md section 7, measure 7); `null` when no split check ran | builds |
 | `launching.on` | bool | Launching is on | memory (pause state) |
 | `launching.paused_by` | string or null | Who paused: `owner`, a role, `admin` or `red-main`. The console's button is `owner`; `yard pause` is the actor the socket resolves: until tokens are enforced, the `--by` it was given, and `admin` with none | memory |
 | `launching.reason` | string or null | The reason the pause was given (`{"reason"}` on the button, `yard pause --reason`): one line, at most 200 bytes. Cleared by a resume and lost on a restart, as the pause is | memory |
@@ -1151,7 +1160,7 @@ A channel is a place to talk, made when someone needs one. No channel follows a 
 
 | Item | Rule |
 |---|---|
-| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel |
+| A notice to a role | Yard's notice about a ticket (a park, a stop, a repaired conflict, outside comments, a wait) is a line in the ticket's activity log and is delivered to the role. It opens no thread and is drawn in no channel. A notice `yardd` writes about a ticket (a repeated-conflict report, outside comments) records a `notice.sent` event with its taker and headline in the same transaction, and the ticket's Activity draws it as "Notice to <taker>: <headline>" |
 | A ruling | `yard unpark`, `yard settle` and `yard park move` by a role require a reason (`--ruling`). It is stored as `ruling` on the event the command appends (`unparked`, `findings.settled`, `park.moved`; contracts.md) and drawn on that event's activity line. The command with no reason is refused: "a role's <command> needs --ruling: the reason, in one line" |
 | A notice to the owner | Is in Needs you and opens the ticket's page with its park at the top. One with no ticket follows "One rule for every card to the owner" |
 
@@ -1559,7 +1568,7 @@ One row per thread, with its best matching line and a count of matches: a thread
 
 | Read | Rule |
 |---|---|
-| `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in` or `from` for a value it does not know |
+| `GET /api/search?q=<words>&kind=<topic or ticket>&in=<work slug, "general" or "role:<name>">&from=<role or "owner">&before=<cursor>` | Returns `{"results": [...], "next_before": <cursor or null>}`. 400 `kind`, `in`, `from` or `before` for a value it does not know, and `q` past 200 bytes; the error names the parameter. With `from`, only that sender's posts are searched, not the title; with `in` or `from`, no tickets. A thread's `matches` counts its posts that hold a word of the query, and `line` is its post holding the most words, newest first on a tie, or the root when only the title matched |
 | A `topic` result | `{"kind": "topic", "id", "title", "place": {"kind": "work", "general" or "role", "name", "slug", "hidden"}, "matches": <count>, "line": {"post", "sender", "text", "at"}, "last_at", "in_title": <bool>}` |
 | A `ticket` result | `{"kind": "ticket", "id", "title", "state", "line": <text or null>, "last_at", "in_title"}` |
 | `GET /api/topics/{id}?q=<words>` | Adds `"matches": [<post id>, ...]`, oldest first |

@@ -275,3 +275,26 @@ fn the_standing_topic_is_between_the_owner_and_the_role_though_yardd_opened_it()
     let answer = h.post("owner", "", PostKind::Post, Some(reply));
     assert_eq!(h.store.post(answer).unwrap().tags, [ROLE]);
 }
+
+#[test]
+fn a_notice_nobody_can_reply_to_settles_on_the_roles_clean_exit() {
+    let h = harness("");
+    let notice = h
+        .store
+        .yardd_notice(&NewPost {
+            sender: "yardd".to_string(),
+            addressee: Some(ROLE.to_string()),
+            kind: PostKind::Post,
+            ticket: None,
+            reply_to: None,
+            body: "repairs: a, b".to_string(),
+        })
+        .unwrap();
+    let [run] = h.tick().try_into().unwrap();
+    assert_eq!(h.row(run).subject, format!("post:{}", notice.id));
+    // The role does the work and exits cleanly, with no reply possible.
+    assert!(h.tick().is_empty(), "no retry");
+    assert_eq!(h.row(run).end_reason, Some(EndReason::Settled));
+    assert!(h.alerts().is_empty(), "no activation-failed alert");
+    assert_eq!(h.rows().len(), 1);
+}

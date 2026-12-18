@@ -116,7 +116,9 @@ fn body(s: &Sheet, role: &Role, threads: Option<&Page>, now: i64, k: &Kit) -> El
             for t in topics {
                 let (origin, id, title) = (s.origin.clone(), t.id, t.title.clone());
                 let open = move |st: &mut State| {
-                    super::thread::open(st, origin.clone(), id, title.clone());
+                    super::places::route(st, id, |st| {
+                        super::thread::open(st, origin.clone(), id, title.clone());
+                    });
                 };
                 out = out.child(
                     home::press_row(format!("sheet-thread-{}", t.id), t.title.clone(), open)
@@ -265,6 +267,12 @@ pub fn view(s: &Sheet, k: &Kit, back: bool, device: &Device) -> El {
                 .child(content),
         )
         .child(foot)
+}
+
+/// What the tests wait on: the sheet on top has its read.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    matches!(st.top(), Screen::Sheet(s) if !matches!(s.read, Read::Loading))
 }
 
 #[cfg(test)]

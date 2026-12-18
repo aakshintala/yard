@@ -132,14 +132,15 @@ fn a_ticket_filed_from_a_post_or_a_park_belongs_to_that_thread_only() {
     assert_eq!(ids, vec![json!(from_post.to_string())], "{read}");
     assert_eq!(read["refs"][0]["made_here"], true);
 
+    // A park opens no thread now (t-697); one of old still has its refs.
     let held = parked(&world, "Parked");
-    let park = world.store.open_park(held).unwrap().unwrap();
+    let root = world.store.old_park_root(held).unwrap();
     let seq = world.store.events(held).unwrap().last().unwrap().seq;
     let other_held = parked(&world, "Parked too");
     let other_seq = world.store.events(other_held).unwrap().last().unwrap().seq;
     let from_park = filed_by(&world, &format!("park:{seq}"), "From a park");
     filed_by(&world, &format!("park:{other_seq}"), "From another park");
-    let read = json_of(&world, &format!("/api/topics/{}", park.id));
+    let read = json_of(&world, &format!("/api/topics/{root}"));
     let ids: Vec<_> = read["refs"]
         .as_array()
         .unwrap()

@@ -422,7 +422,16 @@ pub fn reserve_unfinished(
             // slot for. The wait on it ends it as `lost`.
             continue;
         } else if let Some(handle) = find(&job.key)? {
-            if gate::takes_a_slot(job.kind) {
+            if job.kind == JobKind::Check
+                && let Some(number) = jobs.test_slot_of(&handle)
+            {
+                // Its build slot was freed when its build passed: it holds
+                // a test slot, and the promise it made for it.
+                slots.restore_test(&handle, &job.key, number, need(&job)?);
+            } else if job.kind == JobKind::Check && jobs.awaits_test(&handle) {
+                // Its build passed and its tests wait for a test slot.
+                slots.mark_split(&handle, &job.key, need(&job)?);
+            } else if gate::takes_a_slot(job.kind) {
                 slots.reserve_numbered(&job.key, Some(&handle), need(&job)?, slot(&job));
             }
             if gate::takes_a_job(job.kind) {
@@ -598,6 +607,8 @@ pub(super) fn restore_run_holds(
             claim_within: None,
             fix: false,
             first: false,
+            test_mem_mb: 0,
+            test_disk_gb: 0,
         };
         slots.reserve_numbered(&hold.key, None, need, Some(hold.slot));
         if let Some(left) = unclaimed_for {
@@ -898,6 +909,25 @@ impl JobRunner for FreshJobs<'_> {
     }
     fn check_command(&self) -> Option<Vec<String>> {
         self.fresh().ok()?.check_command()
+    }
+    fn splits_checks(&self) -> bool {
+        // Asked of the config in force, as the start that follows reads it,
+        // without making it the pass's runner.
+        (self.build)(&self.live.get()).is_ok_and(|runner| runner.splits_checks())
+    }
+    fn awaits_test(&self, job: &JobHandle) -> bool {
+        self.held().awaits_test(job)
+    }
+    fn test_slot_of(&self, job: &JobHandle) -> Option<u32> {
+        self.held().test_slot_of(job)
+    }
+    fn start_test(
+        &self,
+        job: &JobHandle,
+        slot: u32,
+        threads: Option<u32>,
+    ) -> Result<(), PortError> {
+        self.held().start_test(job, slot, threads)
     }
     fn ends_through_tool(&self, kind: JobKind) -> bool {
         self.held().ends_through_tool(kind)

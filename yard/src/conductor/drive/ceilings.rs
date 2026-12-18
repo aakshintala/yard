@@ -284,6 +284,8 @@ impl Conductor<'_> {
             activation: None,
             docs: String::new(),
             token_limit: None,
+            build_only: false,
+            failed_first: Vec::new(),
         };
         // The check job ends first, on the record: the raise is a job of
         // its own, not the check's left-behind one, and its end does not

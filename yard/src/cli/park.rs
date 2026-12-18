@@ -27,6 +27,7 @@ pub(super) fn unpark_command(
         ci_job,
         waive_proof,
         recheck,
+        why,
         ..
     }) = command
     else {
@@ -48,7 +49,7 @@ pub(super) fn unpark_command(
             return Err(CliError::Usage("--doc needs --ruling".to_string()));
         }
         (None, None) => {
-            let row = store.unpark_rechecking(*ticket, by, *recheck, guard)?;
+            let row = store.unpark_why(*ticket, by, *recheck, why.as_deref(), guard)?;
             let text = event_line(&row);
             return Output::new(row, text);
         }
@@ -547,11 +548,20 @@ pub fn check_unpark_flags(command: &Command) -> Result<(), CliError> {
         waive_proof,
         recheck,
         model,
+        why,
         ..
     }) = command
     else {
         return Ok(());
     };
+    // A socket request skips clap: `--why` is a bare unpark's alone.
+    if why.is_some() && (*overrides || ruling.is_some() || ruling_file.is_some() || model.is_some())
+    {
+        return Err(CliError::Usage(
+            "--why takes no --override, --ruling, --ruling-file or --model: a ruling says why"
+                .to_string(),
+        ));
+    }
     let ruled = ruling.is_some() || ruling_file.is_some();
     let proof = ci_job.is_some() || *waive_proof;
     // A socket request skips clap: `--model` is a bare unpark's alone.

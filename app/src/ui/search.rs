@@ -265,10 +265,17 @@ pub fn open(st: &mut State) {
     if let Some(s) = find(st) {
         s.edit.focused = true;
     } else {
-        let place = here(st);
-        st.opened += 1;
-        let uid = st.opened;
-        let screen = Screen::Search(Search::new(origin, uid, place));
+        let screen = match super::places::last_search(st) {
+            Some(Screen::Search(mut s)) => {
+                s.edit.focused = true;
+                Screen::Search(s)
+            }
+            _ => {
+                let place = here(st);
+                st.opened += 1;
+                Screen::Search(Search::new(origin, st.opened, place))
+            }
+        };
         // Narrow, Search opens over the place it was opened from, so Back returns to it. Wide,
         // it takes the main column, as the other places do.
         if st.width.get() < WIDE {
@@ -548,7 +555,7 @@ fn bold(line: String, words: &[&str], k: &Kit) -> El {
     let spans: Vec<Span> = matched(&line, words)
         .into_iter()
         .map(|r| Span {
-            weight: Some(650.0),
+            weight: Some(700.0),
             ..Span::new(r.start, r.end)
         })
         .collect();
@@ -668,7 +675,9 @@ fn open_result(st: &mut State, f: &Found, typed: &str) {
         return;
     };
     match f {
-        Found::Topic(t) => thread::open_found(st, origin, t.id, t.title.clone(), typed),
+        Found::Topic(t) => super::places::route(st, t.id, |st| {
+            thread::open_found(st, origin, t.id, t.title.clone(), typed);
+        }),
         Found::Ticket(t) => super::ticket::open(st, t.id.clone()),
     }
 }
@@ -1415,17 +1424,20 @@ mod tests {
     }
 
     #[test]
-    fn on_the_mac_a_thread_opens_in_the_rail_beside_search() {
+    fn on_the_mac_a_thread_opens_in_the_rail_beside_its_home() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
         crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
+        // A picked result goes to its thread's home, the thread beside it (D-1004-1).
+        until(&mut rt, |st| st.open().any(|s| matches!(s, Screen::Channel(_))));
+        rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
-            has(&rt, "rail") && has(&rt, "search"),
-            "search stays in the main column"
+            has(&rt, "rail") && !has(&rt, "search"),
+            "the thread's home takes the main column"
         );
     }
 
@@ -2011,5 +2023,52 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, &format!("post-{}", 1000 + n - 1)), "Newest goes to the newest post");
         assert!(!has(&rt, "newer-posts"));
+    }
+
+
+    /// The ink of the last word of the text `whole`: the columns after its last gap.
+    fn last_word_ink(rt: &mut Runtime<State>, whole: &str) -> u32 {
+        let screen = crate::ui_tests::rect(rt, "kit-root");
+        let (w, _, rgba) = rt
+            .capture_subtree_pixels("kit-root")
+            .expect("renders")
+            .to_rgba()
+            .expect("has pixels");
+        let scale = w as f32 / screen[2];
+        let all = rt.elements();
+        let e = all
+            .iter()
+            .find(|e| e.text.as_deref() == Some(whole))
+            .expect(whole);
+        let [x, y, rw, rh] = e.rect.map(|v| v * scale);
+        let light = |px: u32, py: u32| {
+            let i = ((py * w + px) * 4) as usize;
+            rgba[i] as u32 + rgba[i + 1] as u32 + rgba[i + 2] as u32
+        };
+        let rows = y as u32..(y + rh) as u32;
+        let paper = light(x as u32, y as u32);
+        let ink: Vec<u32> = (x as u32..(x + rw) as u32)
+            .map(|px| rows.clone().map(|py| paper.saturating_sub(light(px, py))).sum())
+            .collect();
+        let end = ink.iter().rposition(|&c| c > 0).expect("drawn");
+        let gap = (0..end - 2).rev().find(|&i| ink[i..i + 3].iter().all(|&c| c == 0));
+        ink[gap.expect("a gap before the last word")..=end].iter().sum()
+    }
+
+    #[test]
+    fn the_matched_words_draw_bold() {
+        let title = "Moving the merge queue to the box";
+        let ink = |q: &str| {
+            let fake = Arc::new(Fake::console());
+            let mut rt = home(&fake, PHONE);
+            open(&mut rt, "bar-search");
+            search(&mut rt, q);
+            last_word_ink(&mut rt, title)
+        };
+        let (matched, plain) = (ink("box"), ink("merge"));
+        assert!(
+            matched * 10 > plain * 12,
+            "\"box\" matched draws heavier: {matched} against {plain}"
+        );
     }
 }

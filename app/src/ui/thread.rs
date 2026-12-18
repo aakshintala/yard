@@ -14,10 +14,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 use std::rc::Rc;
 
-use rune::{
-    Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row,
-    text,
-};
+use rune::{Align, El, LocalTime, ScrollPos, ScrollSpec, TextEdit, Tx, col, el, row, text};
 use rune_kit::markdown::{Case, Dialect, Highlight};
 use rune_kit::search::Fold;
 use serde::{Deserialize, Serialize};
@@ -25,6 +22,7 @@ use rune_kit::{Button, ButtonVariant, Kit, TextArea};
 
 pub(super) mod bar;
 mod finder;
+pub(super) mod keep;
 pub(super) mod mention;
 pub(super) mod menu;
 pub(crate) mod tick;
@@ -376,6 +374,8 @@ pub(super) fn focus_reply(st: &mut State, tx: &mut Tx) {
     if let (true, Screen::Thread(t)) = (st.device.phone, st.top()) {
         st.boxed = Some(Target::Reply(t.id));
     }
+    // Under 900 points Rune's stack drops a focus asked for as a page opens: name the box too.
+    st.opened_focus = Some((st.nav.focus_generation(), "reply"));
     tx.focus("reply", true);
 }
 

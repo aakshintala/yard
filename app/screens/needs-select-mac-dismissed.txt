@@ -43,24 +43,37 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 803 21 bg=#e0e0e0 ink=#202020
+inbox-title "Inbox" 316 36 803 21 bg=#e0e0e0 ink=#202020
+inbox-counts "4 need you, 3 unread" 316 57 803 12 bg=#e0e0e0 ink=#606060
 needs-done "" 1127 40 57 24 bg=#e0e0e0 ink=#202020 label="Done"
 - "Done" 1139 42 33 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 84 868 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 760 20 bg=#e0e0e0 ink=#606060
-- "Switchyard in General" 350 142 760 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1120 131 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 763 20 bg=#e0e0e0 ink=#606060
-- "Surveyor in General" 350 192 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1123 181 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 300 212 900 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 228 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 382 272 731 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 294 731 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 283 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 300 314 900 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 330 63 20 bg=#e0e0e0 ink=#606060
+- "Needs you" 300 76 900 28 bg=#e0e0e0 ink=#808080
+needs-recorded "" 300 104 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 112 868 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 148 760 20 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 350 170 760 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1120 159 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 198 763 20 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 350 220 763 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1123 209 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 300 240 900 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 256 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 382 300 731 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 322 731 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1123 311 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 300 342 900 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 358 63 20 bg=#e0e0e0 ink=#606060
+inbox-unread "Unread" 300 394 900 28 bg=#e0e0e0 ink=#808080
+unread-50 "" 300 422 900 84 bg=#e0e0e0 ink=#202020 label="Socket test fails on the box only"
+- "#console" 316 430 868 12 bg=#e0e0e0 ink=#808080
+- "The socket test passes on the Mac and fails on the box every time, at the second connect. It looks like the box's socket directory is not cleaned between runs, so the second bind finds the first one's file." 316 444 868 40 bg=#e0e0e0 ink=#202020
+- "Surveyor: Found it: the runner keeps /run between jobs." 316 486 868 12 bg=#e0e0e0 ink=#606060
+- "General" 316 514 868 12 bg=#e0e0e0 ink=#808080
+- "Moving the merge queue to the box." 316 528 868 20 bg=#e0e0e0 ink=#202020
+- "Switchyard: The queue runs on the box from tonight." 316 550 868 12 bg=#e0e0e0 ink=#606060
+- "Flywheel" 316 578 868 12 bg=#e0e0e0 ink=#808080
+- "Should every answer ask for Touch ID?" 316 592 868 20 bg=#e0e0e0 ink=#202020
+- "You: Only for the signed writes." 316 614 868 12 bg=#e0e0e0 ink=#606060
 select-bar "" 300 759 900 41 bg=#e0e0e0 ink=#202020
 - "Select all" 328 770 56 20 bg=#e0e0e0 ink=#202020
 dismiss-chosen "" 1112 768 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"

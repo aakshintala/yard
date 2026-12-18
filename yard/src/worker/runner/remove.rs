@@ -24,6 +24,11 @@ impl Runner {
         // key a later scan still finds and retries.
         let mut keys = Vec::new();
         if kind == JobKind::Check {
+            // A split check's test job has a rerun and base run of its own.
+            let test = crate::ports::job_runner::split::test_key(key);
+            keys.push(format!("{test}{RERUN_SUFFIX}"));
+            keys.push(format!("{test}{BASE_SUFFIX}"));
+            keys.push(test);
             keys.push(format!("{key}{RERUN_SUFFIX}"));
             keys.push(format!("{key}{BASE_SUFFIX}"));
         }

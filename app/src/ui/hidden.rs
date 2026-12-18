@@ -107,6 +107,12 @@ pub fn view(h: &Hidden, k: &Kit, back: bool, _device: &Device) -> El {
         )
 }
 
+/// What the tests wait on: the list on top has its read.
+#[cfg(test)]
+pub(crate) fn settled(st: &State) -> bool {
+    matches!(st.top(), Screen::Hidden(h) if !matches!(h.read, Read::Loading))
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;

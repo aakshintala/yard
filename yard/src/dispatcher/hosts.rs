@@ -119,6 +119,13 @@ pub fn apply_caps(
     let jobs = job_caps(store, config, shared, host, caps.lanes)?;
     store.note_build_cap(host, caps.builds)?; // slot use is measured against it
     shared.slots(host).set_cap(caps.builds);
+    // A worker's host splits as one in `yardd` does (D-874-1): the hand-off
+    // runs inside the gate on the same host. `test_slots = 0` is no split.
+    let (test_slots, threads) = match config.hosts.get(host) {
+        Some(settings) => (settings.test_slots, settings.test_slot_threads),
+        None => (0, None),
+    };
+    shared.slots(host).set_test_caps(test_slots, threads);
     shared.slots(host).set_job_caps(jobs.cap, jobs.ceiling);
     Ok(caps)
 }
