@@ -2455,3 +2455,5 @@
 2006 yard/src/worker/runner.rs
 # t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
 1605 yard/tests/end_to_end/adoption_and_notes.rs
+# t-1016: the test device gains `card: None`, one line past the last ceiling
+2154 app/src/ui_tests.rs
