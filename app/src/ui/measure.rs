@@ -8,8 +8,9 @@
 //! `hidden` hides the window (Rune's `AppHandle::hide`), not the app as Command-H does: Rune has
 //! no call for that (`app.md`, The toolkit), so the hidden footprint stays OPEN.
 //!
-//! `hidden` and `minimised` ask only once the window has been still for [`SETTLE`] after Home's
-//! first read, as a person's hide of an idle window is. Asked in the frame the read lands in, the
+//! `hidden` and `minimised` ask only once no frame has drawn for [`SETTLE`] after Home's first
+//! read (a frame that draws moves the ask on, up to [`SETTLE_MAX`] after the read), as a person's
+//! hide of an idle window is. Asked in the frame the read lands in, the
 //! hide came while that frame's drawable was still in flight, and Rune's shrink on hide then left
 //! two drawables, not one, in 4 of 6 runs (t-1012; `app-footprint.md`, Hidden and minimised).
 //!
@@ -40,6 +41,9 @@ const SCROLLS: f32 = 1.0;
 /// How long after Home's first read a hide or a minimise is asked: the frames that draw the read
 /// have been presented by then, so no drawable is in flight when the window goes.
 pub(crate) const SETTLE: f64 = 5.0;
+/// The longest a run waits for the drawing to be still, from Home's first read, before it asks
+/// anyway: a screen that never stops changing must not leave a script waiting for the line.
+const SETTLE_MAX: f64 = 30.0;
 
 /// What the run does to the world: the window, the line on stderr and the exit. A test stands in
 /// for it, since a headless runtime carries out no window request.
@@ -95,8 +99,9 @@ enum Step {
     Waiting,
     /// Scrolling only: a channel is open and its threads are being read and laid out.
     Opened,
-    /// Hidden or minimised: Home has read, and the window is asked at this time, once still.
-    Settling { at: f64 },
+    /// Hidden or minimised: Home has read, and the window is asked at `at`, once nothing has been
+    /// drawn for [`SETTLE`]; a frame that draws moves `at` on, up to `by`.
+    Settling { at: f64, by: f64 },
     /// Hidden or minimised: the window was asked, and is not yet seen in the state.
     Asked,
     /// Scrolling: in the state. The next trip's start, and whether it goes up.
@@ -121,6 +126,18 @@ impl Run {
     }
 }
 
+/// A frame's poll changed the drawing at `now`: a hide or minimise waiting to be asked waits
+/// [`SETTLE`] more from it, so it is never asked while a frame it drew may still be presented.
+pub(super) fn drew(st: &mut State, now: f64, tx: &mut Tx) {
+    let Some(run) = st.measure.as_mut() else {
+        return;
+    };
+    if let Step::Settling { at, by } = &mut run.step {
+        *at = (now + SETTLE).min(*by);
+        tx.wake_at(*at);
+    }
+}
+
 /// Moves the measurement on, from the frame's poll. True when the drawing changes.
 pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
     let Some(run) = st.measure.as_ref() else {
@@ -135,7 +152,13 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
             match state {
                 Measure::Hidden | Measure::Minimised => {
                     let at = now + SETTLE;
-                    set(st, Step::Settling { at });
+                    set(
+                        st,
+                        Step::Settling {
+                            at,
+                            by: now + SETTLE_MAX,
+                        },
+                    );
                     tx.wake_at(at);
                     false
                 }
@@ -151,7 +174,7 @@ pub(super) fn step(st: &mut State, now: f64, tx: &mut Tx) -> bool {
                 }
             }
         }
-        Step::Settling { at } => {
+        Step::Settling { at, .. } => {
             if now < at {
                 tx.wake_at(at);
                 return false;
@@ -496,7 +519,7 @@ mod tests {
             // nothing is asked while the runtime's clock is short of the deadline, and the frame
             // that reaches it asks.
             let (at, clock) = read(&mut rt, |st| match st.measure.as_ref().unwrap().step {
-                Step::Settling { at } => (at, st.clock),
+                Step::Settling { at, .. } => (at, st.clock),
                 other => panic!("not settling: {other:?}"),
             });
             assert!(
@@ -549,6 +572,48 @@ mod tests {
             assert_eq!(*rec.asked.borrow(), [op], "{state:?} asked once");
             assert_eq!(step_of(&mut rt), Step::Done);
         }
+    }
+
+    /// A frame that draws while `hidden` waits moves the ask on to [`SETTLE`] after it, so the
+    /// window is not asked while that frame may be in flight; a screen that never stops drawing
+    /// is asked at [`SETTLE_MAX`] after the read all the same.
+    #[test]
+    fn a_frame_that_draws_while_settling_moves_the_ask_on_up_to_the_longest_wait() {
+        let (mut rt, rec) = measuring(Measure::Hidden, |_| ());
+        rt.update(|st, _| home::refresh(st));
+        until(&mut rt, home_settled);
+        let deadline = |rt: &mut Rt| {
+            read(rt, |st| match st.measure.as_ref().unwrap().step {
+                Step::Settling { at, .. } => Some((at, st.clock)),
+                _ => None,
+            })
+        };
+        // Run until settling, then let the clock go most of the way to the ask.
+        while deadline(&mut rt).is_none() {
+            rt.frame(1.0 / 60.0);
+        }
+        frames(&mut rt, ((SETTLE - 1.0) * 60.0) as usize);
+        let (first, clock) = deadline(&mut rt).expect("still settling");
+        assert!(first - clock < 1.5, "close to the ask: {first} at {clock}");
+        // A frame draws: a notice that has run out is cleared, which changes the drawing.
+        rt.update(|st, _| st.notice = Some((String::new(), 0.0)));
+        rt.frame(1.0 / 60.0);
+        let (moved, clock) = deadline(&mut rt).expect("still settling");
+        assert!(moved > first + 3.0, "moved on: {first} to {moved}");
+        assert!(moved - clock > SETTLE - 0.1, "{moved} from {clock}");
+        assert!(rec.asked.borrow().is_empty(), "asked while drawing");
+        // Drawing every frame, the ask still comes, at the longest wait after the read.
+        let by = read(&mut rt, |st| match st.measure.as_ref().unwrap().step {
+            Step::Settling { by, .. } => by,
+            other => panic!("not settling: {other:?}"),
+        });
+        while rec.asked.borrow().is_empty() {
+            rt.update(|st, _| st.notice = Some((String::new(), 0.0)));
+            rt.frame(1.0 / 60.0);
+            let clock = read(&mut rt, |st| st.clock);
+            assert!(clock < by + 0.1, "never asked by {by}, at {clock}");
+        }
+        assert_eq!(*rec.asked.borrow(), ["hide"]);
     }
 
     /// `scrolling` moves the viewport of the open channel's list from its foot to its top and

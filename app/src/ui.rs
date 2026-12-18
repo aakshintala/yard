@@ -599,6 +599,9 @@ fn poll(st: &mut State, now: f64, tx: &mut Tx) -> bool {
         Some((_, until)) => tx.wake_at(*until),
         None => {}
     }
+    if changed {
+        measure::drew(st, now, tx);
+    }
     changed
 }
 
