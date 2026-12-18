@@ -1069,6 +1069,15 @@ pub(crate) mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    /// D-943-1: a channel's unsure send saved by the old pin reads as `Unsure` after the move.
+    #[test]
+    fn old_unsure_send_reads() {
+        let prefs = crate::prefs::tests::old_prefs("channel-unsure");
+        let u = crate::prefs::get::<Unsure>(&prefs, "unsure:draft:work:eval")
+            .expect("the kept send reads");
+        assert_eq!((u.text.as_str(), u.files.clone(), u.since), ("Sent once", vec![101], 1765900000));
+    }
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{

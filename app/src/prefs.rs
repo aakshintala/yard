@@ -25,7 +25,7 @@ pub fn set<T: Serialize + ?Sized>(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use rune::prefs::Prefs;
     use serde_json::{Map, Value};
 
@@ -34,7 +34,7 @@ mod tests {
     /// A prefs file as the old pin (208e42b8f) wrote it, `serde_json::to_vec_pretty` of the map,
     /// with each type the app keeps: a draft with its picks, a channel's and a thread's unsure
     /// send, a thread's unsure answers, a draft's files, and the Mac window's place.
-    const OLD: &str = r#"{
+    pub(crate) const OLD: &str = r#"{
   "draft:role:flywheel": {
     "text": "@surveyor see #general and cc @design",
     "picks": [
@@ -117,6 +117,13 @@ mod tests {
   }
 }"#;
 
+    /// Prefs opened on a file holding `OLD`, so a module's own test can read its kept type from it.
+    pub(crate) fn old_prefs(tag: &str) -> Prefs {
+        let path = file(tag);
+        std::fs::write(&path, OLD).unwrap();
+        Prefs::at(&path)
+    }
+
     fn file(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("yard-prefs-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -136,6 +143,8 @@ mod tests {
         for (key, value) in old() {
             assert_eq!(super::get::<Value>(&prefs, &key), Some(value), "{key}");
         }
+        // The channel's and the thread's unsure send, and the window's place, are read as their
+        // own types in those modules' tests (`old_unsure_send_reads`, `old_place_reads`).
         assert_eq!(
             prefs.get::<String>("origin").as_deref(),
             Some("https://yard.example")

@@ -47,12 +47,10 @@ impl Widths {
     pub fn kept(prefs: &Prefs) -> Widths {
         Widths {
             held: None,
-            left: prefs
-                .get::<f32>(LEFT_KEY)
+            left: crate::prefs::get::<f32>(prefs, LEFT_KEY)
                 .filter(|w| w.is_finite())
                 .unwrap_or(LEFT),
-            thread: prefs
-                .get::<f32>(THREAD_KEY)
+            thread: crate::prefs::get::<f32>(prefs, THREAD_KEY)
                 .filter(|w| w.is_finite())
                 .unwrap_or(THREAD),
         }

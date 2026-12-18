@@ -351,6 +351,18 @@ mod tests {
     use rune::Runtime;
 
     use super::*;
+
+    /// D-943-1: the window's place saved by the old pin reads as `Placed` after the move.
+    #[test]
+    fn old_place_reads() {
+        let prefs = crate::prefs::tests::old_prefs("place");
+        let p = crate::prefs::get::<Placed>(&prefs, WINDOW).expect("the place reads");
+        assert_eq!(
+            (p.position, p.size, p.scale, p.maximized, p.full_screen),
+            ((-1440, 25), (1200, 800), 2.0, false, true)
+        );
+        assert!(kept_place(&prefs).is_some());
+    }
     use crate::client::Method;
     use crate::fixtures::Fake;
     use crate::ui_tests::{
