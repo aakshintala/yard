@@ -555,19 +555,42 @@ mod tests {
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
         );
-        fake.serve("/api/rounds", "not json");
-        rt.update(|st, _| super::super::system::refresh(st));
-        until(
-            &mut rt,
-            |st| matches!(st.top(), Screen::System(s) if s.rounds_failed && !s.busy()),
-        );
-        rt.frame(1.0 / 60.0);
+        let dim = |rt: &Runtime<State>| {
+            rt.elements()
+                .into_iter()
+                .find(|e| e.key.as_deref() == Some("rounds-causes"))
+                .expect("no rounds-causes")
+                .opacity
+        };
         to(&mut rt, "rounds-causes");
-        assert!(
-            texts(&rt).iter().any(|t| t.starts_with("as of ")),
-            "{:?}",
-            texts(&rt)
-        );
+        assert_eq!(dim(&rt), 1.0, "a fresh report is not dimmed");
+        // A valid object that is not a report is a failed read too: the last report stays.
+        for bad in ["not json", "{}"] {
+            fake.serve("/api/rounds", bad);
+            rt.update(|st, _| super::super::system::refresh(st));
+            until(
+                &mut rt,
+                |st| matches!(st.top(), Screen::System(s) if s.rounds_failed && !s.busy()),
+            );
+            rt.frame(1.0 / 60.0);
+            to(&mut rt, "rounds-causes");
+            assert!(
+                texts(&rt).iter().any(|t| t.starts_with("as of ")),
+                "{bad}: {:?}",
+                texts(&rt)
+            );
+            assert!(dim(&rt) < 1.0, "{bad}: the stale report is dimmed");
+            assert!(
+                shows(&rt, "Fix rounds by cause, last 7 days"),
+                "{bad}: kept"
+            );
+            fake.serve("/api/rounds", ROUNDS);
+            rt.update(|st, _| super::super::system::refresh(st));
+            until(
+                &mut rt,
+                |st| matches!(st.top(), Screen::System(s) if !s.rounds_failed && !s.busy()),
+            );
+        }
         // First: never landed -> says so.
         let fake = Arc::new(Fake::console());
         fake.serve("/api/rounds", "not json");
@@ -581,6 +604,36 @@ mod tests {
         );
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "rounds-error"));
+    }
+
+    #[test]
+    fn a_report_that_stalls_holds_up_nothing() {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads("/api/rounds");
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| super::super::system::open(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if matches!(s.read, super::super::system::Read::Ready(_))),
+        );
+        assert!(
+            matches!(st_rounds(&mut rt), None),
+            "the report is still out"
+        );
+        fake.release_reads();
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
+        );
+    }
+
+    fn st_rounds(rt: &mut Runtime<State>) -> Option<()> {
+        read(rt, |st| match st.top() {
+            Screen::System(s) => s.rounds.as_ref().map(|_| ()),
+            _ => None,
+        })
     }
 
     #[test]

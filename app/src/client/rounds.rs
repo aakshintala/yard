@@ -15,29 +15,17 @@ pub fn get(fetch: &dyn Fetch, origin: &str) -> Result<Rounds, ReadError> {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Rounds {
     /// Tickets merged in the window.
-    #[serde(default)]
     pub tickets: u32,
-    #[serde(default)]
     pub per_ticket: Vec<Bucket>,
-    #[serde(default)]
     pub by_cause: Vec<Cause>,
-    #[serde(default)]
     pub parks: Vec<Park>,
-    #[serde(default)]
     pub waits: Vec<Wait>,
-    #[serde(default)]
     pub waits_from: i64,
-    #[serde(default)]
     pub held: Vec<Held>,
-    #[serde(default)]
     pub held_from: i64,
-    #[serde(default)]
     pub unseen_secs: u64,
-    #[serde(default)]
     pub blocked: Vec<Blocked>,
-    #[serde(default)]
     pub blocked_from: i64,
-    #[serde(default)]
     pub unassisted: Unassisted,
 }
 

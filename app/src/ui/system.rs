@@ -146,16 +146,31 @@ pub fn refresh(st: &mut State) {
     s.seq += 1;
     s.reading = true;
     let (origin, seq) = (s.origin.clone(), s.seq);
-    // The rounds report is read with the page and lands with it; a report that fails keeps the
-    // last one read.
-    let work = move |fetch: &dyn crate::client::Fetch| {
-        let sys = client::get(fetch, &origin).ok();
-        let report = crate::client::rounds::get(fetch, &origin).ok();
-        sys.map(|sys| (sys, report))
-    };
+    // The report is read apart from the page and lands by itself, so a slow report holds nothing
+    // up; a report that fails keeps the last one read, as of when it was read.
+    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin).ok();
     let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer));
     if !started {
         landed(st, seq, now, None);
+        return;
+    }
+    let Some(s) = find(st) else { return };
+    let origin = s.origin.clone();
+    let work = move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
+    super::run(st, work, move |st, report, _| landed_rounds(st, seq, now, report));
+}
+
+/// The rounds report asked for with read `seq` came back, or `None` when it failed. Only the
+/// newest read's report lands.
+fn landed_rounds(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
+    let Some(s) = find(st) else { return };
+    if s.seq != seq {
+        return;
+    }
+    s.rounds_failed = report.is_none();
+    if let Some(report) = report {
+        s.rounds = Some(Box::new(report));
+        s.rounds_at = at;
     }
 }
 
@@ -175,7 +190,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 /// Read `seq`, asked for at `at`, came back, or `None` for none. A read that fails after one that
 /// landed keeps what is drawn, as of when it was read, and marks `yardd` not answering since the
 /// first read that failed.
-fn landed(st: &mut State, seq: u64, at: i64, answer: Option<(client::System, Option<Rounds>)>) {
+fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
     let Some(s) = find(st) else { return };
     if s.seq != seq {
         return;
@@ -183,12 +198,7 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<(client::System, Opt
     s.reading = false;
     let unanswered = s.unanswered.take();
     match answer {
-        Some((sys, report)) => {
-            s.rounds_failed = report.is_none();
-            if let Some(report) = report {
-                s.rounds = Some(Box::new(report));
-                s.rounds_at = at;
-            }
+        Some(sys) => {
             // A pause or resume that got no reply: the read says whether it took effect. If it
             // did, the sheet has done its work; if not, the owner may press it again.
             if let Some(wants_paused) = unanswered {
