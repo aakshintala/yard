@@ -376,7 +376,9 @@ pub fn view(t: &Ticket, k: &Kit, back: bool, device: &Device) -> El {
         // The ticket's own title is the quiet line after its id.
         let quiet = match &t.read {
             Read::Ready(d) => super::card::quiet(d.title.clone(), device, k),
-            _ => None,
+            Read::Loading => super::card::waiting(false, device, k),
+            Read::Failed => super::card::waiting(true, device, k),
+            Read::Missing => None,
         };
         bar = bar.child(super::card::words(id, quiet));
     } else {

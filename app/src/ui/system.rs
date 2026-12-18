@@ -202,9 +202,13 @@ fn head(s: &System, k: &Kit, back: bool, device: &Device) -> El {
         );
     }
     bar = bar.child(super::card::title("System", device, k));
-    if let Read::Ready(sys) = &s.read {
-        let word = system_page::word(sys, s.failed_at.is_some());
-        bar = bar.child(text(word).font(k.ty.ui).color(k.c.text_muted).key("system-word"));
+    match &s.read {
+        Read::Ready(sys) => {
+            let word = system_page::word(sys, s.failed_at.is_some());
+            bar = bar.child(text(word).font(k.ty.ui).color(k.c.text_muted).key("system-word"));
+        }
+        Read::Loading => bar = bar.children(super::card::waiting(false, device, k)),
+        Read::Failed => bar = bar.children(super::card::waiting(true, device, k)),
     }
     bar = bar.child(rune::el().grow(1.0));
     if matches!(s.read, Read::Ready(_)) {

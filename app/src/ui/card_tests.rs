@@ -427,6 +427,114 @@ fn each_header_holds_its_title_and_one_quiet_line_after_it() {
     }
 }
 
+/// Puts the pane's own read back to Loading, or to Failed: what its screen shows until it lands.
+fn unread(pane: &mut Pane, failed: bool) {
+    use crate::ui::{channel, reports, system, thread, ticket, tickets};
+    pane.rt.update(|st, _| match st.top_mut() {
+        Screen::Channel(c) => {
+            c.read = if failed {
+                channel::Read::Failed
+            } else {
+                channel::Read::Loading
+            }
+        }
+        Screen::Thread(t) => {
+            t.read = if failed {
+                thread::Read::Failed
+            } else {
+                thread::Read::Loading
+            }
+        }
+        Screen::Tickets(t) => {
+            t.read = if failed {
+                tickets::Read::Failed
+            } else {
+                tickets::Read::Loading
+            }
+        }
+        Screen::Ticket(t) => {
+            t.read = if failed {
+                ticket::Read::Failed
+            } else {
+                ticket::Read::Loading
+            }
+        }
+        Screen::System(s) => {
+            s.read = if failed {
+                system::Read::Failed
+            } else {
+                system::Read::Loading
+            }
+        }
+        Screen::Reports(r) => {
+            r.read = if failed {
+                reports::Read::Failed
+            } else {
+                reports::Read::Loading
+            }
+        }
+        _ => panic!("no pane with a read on top"),
+    });
+    frames(&mut pane.rt, 3);
+}
+
+/// console-api.md, "A card": a header holds one quiet line at every moment, so while the read is
+/// not in it says "Loading", or that it failed, after the title (channel, thread, Tickets, a
+/// ticket, Reports and System).
+#[test]
+fn a_header_keeps_one_quiet_line_while_its_read_is_loading_or_has_failed() {
+    let panes: [fn((f32, f32)) -> Pane; 6] = [channel, thread, tickets, ticket, reports, system];
+    for make in panes {
+        for (failed, words) in [(false, "Loading"), (true, "Could not read it")] {
+            let mut pane = make(WIDE);
+            unread(&mut pane, failed);
+            let card = info(&pane.rt, pane.card);
+            let lines: Vec<_> = pane
+                .rt
+                .elements()
+                .into_iter()
+                .filter(|e| !e.exiting && e.key.as_deref() == Some("header-wait"))
+                .collect();
+            assert_eq!(
+                lines.len(),
+                1,
+                "{} (failed {failed}): one quiet line: {lines:?}",
+                pane.name
+            );
+            let line = &lines[0];
+            assert_eq!(
+                line.text.as_deref(),
+                Some(words),
+                "{} (failed {failed})",
+                pane.name
+            );
+            assert!(
+                line.rect[1] >= card.rect[1] && line.rect[1] < card.rect[1] + HEAD,
+                "{} (failed {failed}): the line is in the header: {:?} of {:?}",
+                pane.name,
+                line.rect,
+                card.rect
+            );
+            let title = pane
+                .rt
+                .elements()
+                .into_iter()
+                .filter(|e| {
+                    !e.exiting && e.rect[1] >= card.rect[1] && e.rect[1] < card.rect[1] + HEAD
+                })
+                .find(|e| e.text_style.as_ref().is_some_and(|s| s.size == 17.0))
+                .unwrap_or_else(|| panic!("{}: a title at 17", pane.name));
+            assert!(
+                line.rect[0] >= title.rect[0] + title.rect[2] - 0.5,
+                "{} (failed {failed}): the line follows the title: {:?} {:?}",
+                pane.name,
+                line.rect,
+                title.rect
+            );
+        }
+    }
+}
+
 /// A ticket's quiet line is its title; Tickets' and Settings' are their own words.
 #[test]
 fn the_ticket_tickets_and_settings_headers_say_what_they_hold() {

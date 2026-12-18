@@ -143,7 +143,8 @@ pub fn view(r: &Reports, k: &Kit, back: bool, device: &Device) -> El {
             device,
             k,
         ),
-        _ => None,
+        Read::Loading => super::card::waiting(false, device, k),
+        Read::Failed => super::card::waiting(true, device, k),
     };
     bar = bar.child(super::card::words(
         super::card::title("Reports", device, k).fit(k),

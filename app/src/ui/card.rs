@@ -102,6 +102,21 @@ pub fn quiet(words: impl Into<String>, device: &Device, k: &Kit) -> Option<El> {
     })
 }
 
+/// The quiet line while the pane's read is not in: "Loading" or, once it failed, the error. A
+/// header holds a line at every moment (console-api.md, "A card"); `None` outside a card.
+pub fn waiting(failed: bool, device: &Device, k: &Kit) -> Option<El> {
+    quiet(
+        if failed {
+            "Could not read it"
+        } else {
+            "Loading"
+        },
+        device,
+        k,
+    )
+    .map(|line| line.key("header-wait"))
+}
+
 /// The title and, after it on the same line, the quiet line, taking the room the controls leave.
 pub fn words(title: El, quiet: Option<El>) -> El {
     // No line (not a card, or nothing to say yet): the title alone takes the room, as before.

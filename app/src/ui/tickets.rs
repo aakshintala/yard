@@ -587,10 +587,14 @@ fn above(t: &Tickets, back: bool, card: f32, k: &Kit, device: &Device) -> El {
         top = top.child(super::icons::back(k));
     }
     top = top.child(super::card::title("Tickets", device, k).key("tickets-title"));
-    if matches!(t.read, Read::Ready(_)) {
-        // Every ticket the console lists, not the tab's: the tabs beside it count by state.
-        let all = t.list().len();
-        top = top.children(super::card::quiet(format!("{all} tickets"), device, k));
+    match &t.read {
+        Read::Ready(_) => {
+            // Every ticket the console lists, not the tab's: the tabs beside it count by state.
+            let all = t.list().len();
+            top = top.children(super::card::quiet(format!("{all} tickets"), device, k));
+        }
+        Read::Loading => top = top.children(super::card::waiting(false, device, k)),
+        Read::Failed => top = top.children(super::card::waiting(true, device, k)),
     }
     if card < 760.0 {
         top = top.child(pill(t, Pick::Tab, k)).child(el().grow(1.0));

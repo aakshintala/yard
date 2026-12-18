@@ -589,6 +589,14 @@ fn assert_over_own_bars(
         if above {
             // On a line of its own over the bars, not squeezed inside the narrow bar.
             assert!(label[1] + label[3] <= day[1] + 1.0, "{chart} day {d} {at}: {label:?} in the bars {day:?}");
+        } else {
+            // In its day's own bars, as the 560-point card lays it out: its middle between the
+            // bars' top and foot, so neither over them (above) nor under them.
+            let middle = label[1] + label[3] / 2.0;
+            assert!(
+                day[1] <= middle && middle <= day[1] + day[3],
+                "{chart} day {d} {at}: {label:?} not in its bars {day:?}"
+            );
         }
         assert!(
             label[0] >= left - 1.0 && label[0] + label[2] <= right + 1.0,

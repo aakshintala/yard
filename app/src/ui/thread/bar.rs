@@ -94,7 +94,10 @@ pub(super) fn bar(
     }
     // The place takes the room left, so the controls stay at the end at every text size.
     if thread.is_none() {
-        bar = bar.child(el().grow(1.0));
+        let failed = matches!(t.read, super::Read::Failed);
+        bar = bar
+            .children(card::waiting(failed, device, k))
+            .child(el().grow(1.0));
     }
     let bar = bar
         .children(thread.and_then(|th| moving::control(t, th, k)))

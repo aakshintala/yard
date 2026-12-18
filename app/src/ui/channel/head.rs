@@ -61,13 +61,17 @@ pub(in crate::ui) fn head(c: &Channel, back: bool, k: &Kit, device: &Device) -> 
         bar = bar.child(crate::ui::icons::back(k));
     }
     let name = card::title(c.place.title(), device, k).fit(k);
-    let counts = matches!(c.read, Read::Ready).then(|| {
-        text(counts(c))
-            .font(k.ty.small)
-            .color(k.c.text_faint)
-            .fit(k)
-            .key("channel-counts")
-    });
+    let counts = match c.read {
+        Read::Ready => Some(
+            text(counts(c))
+                .font(k.ty.small)
+                .color(k.c.text_faint)
+                .fit(k)
+                .key("channel-counts"),
+        ),
+        Read::Loading => card::waiting(false, device, k),
+        Read::Failed => card::waiting(true, device, k),
+    };
     if card::on(device) {
         let mut words = row().grow(1.0).min_w(0.0).gap(8.0).center_y().child(name);
         if let Some(counts) = counts {
