@@ -35,6 +35,11 @@ pub fn format_local(t: LocalTime) -> String {
     )
 }
 
+/// The day of a clock reading: "2 Dec".
+pub fn date(t: LocalTime) -> String {
+    format!("{} {}", t.day, MONTHS[(t.month - 1) as usize])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
