@@ -283,7 +283,7 @@ mod tests {
         let mut rt = home(&fake, kept(KEPT), PHONE);
         settings_open(&mut rt);
         assert!(shows(&rt, "100%"), "{:?}", texts(&rt));
-        rt.click("settings-text-size");
+        crate::ui_tests::tap(&mut rt, "settings-text-size");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "text-size"));
         for s in STEPS {
@@ -291,7 +291,7 @@ mod tests {
         }
         compare(&mut rt, "text-size-phone");
         let before = rect(&rt, "text-size-sample")[3];
-        rt.click("text-size-150");
+        crate::ui_tests::tap(&mut rt, "text-size-150");
         rt.frame(1.0 / 60.0);
         assert_eq!(step(&mut rt), 150);
         assert_eq!(stored(&mut rt), Some(150));

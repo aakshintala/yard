@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rune::Runtime;
-use rune::accesskit::Action;
+use rune::rune_a11y::Action;
 use serde_json::{Value, json};
 
 use super::*;
@@ -37,8 +37,7 @@ fn opened(fake: &Arc<Fake>, size: (f32, f32), id: &str) -> Runtime<State> {
 
 fn click(rt: &mut Runtime<State>, key: &str) {
     assert!(has(rt, key), "no {key}");
-    rt.click(key);
-    rt.frame(1.0 / 60.0);
+    crate::ui_tests::click(rt, key);
     until(rt, settled);
 }
 
@@ -82,7 +81,7 @@ fn with_phases(fake: &Fake) {
 fn focused_in(rt: &mut Runtime<State>, key: &str) -> bool {
     rt.frame(1.0 / 60.0);
     let [x, y, w, h] = rect(rt, key);
-    rt.elements().into_iter().find(|e| e.focused).is_some_and(|e| {
+    crate::ui_tests::on_screen(rt).into_iter().find(|e| e.focused).is_some_and(|e| {
         let [ex, ey, ew, eh] = e.rect;
         ex >= x && ey >= y && ex + ew <= x + w && ey + eh <= y + h
     })
@@ -93,7 +92,7 @@ fn facts_order(rt: &Runtime<State>) -> Vec<String> {
     let order = ["State", "Milestone", "PR", "Review", "Cost", "Labels", "Threads", "Filed"];
     let within = if has(rt, "ticket-rail") { "ticket-rail" } else { "ticket-facts" };
     let [x, y, w, h] = rect(rt, within);
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter(|e| {
             let [ex, ey, _, _] = e.rect;
@@ -442,7 +441,7 @@ fn stub_named(rt: &mut Runtime<State>) -> Option<String> {
 
 /// The ink of the first text element showing `words`.
 fn ink_of(rt: &Runtime<State>, words: &str) -> rune::Color {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| e.text.as_deref() == Some(words))
         .unwrap_or_else(|| panic!("no {words:?} in {:?}", texts(rt)))
@@ -514,7 +513,7 @@ fn answer_keeps_a_saved_draft_and_puts_the_tickets_reference_at_its_head() {
         let saved: crate::ui::compose::Saved =
             serde_json::from_value(json!({"text": saved, "picks": []})).unwrap();
         rt.update(move |st, _| {
-            st.prefs.set("draft:role:flywheel", &saved).unwrap();
+            crate::prefs::set(&mut st.prefs, "draft:role:flywheel", &saved).unwrap();
             open(st, "t-38".into());
         });
         until(&mut rt, settled);
@@ -607,9 +606,9 @@ fn a_failure_links_its_log_a_finding_is_a_card_and_a_role_action_has_the_roles_m
     assert!(has(&rt, "step-0-1") && has(&rt, "step-0-2"));
     assert!(shows(&rt, "Flywheel: Keep going") && shows(&rt, "the flake is known"));
     assert!(has(&rt, "step-0-3"));
-    assert!(has(&rt, "mark-flywheel"), "{:?}", rt.elements().into_iter().filter_map(|e| e.key).collect::<Vec<_>>());
+    assert!(has(&rt, "mark-flywheel"), "{:?}", crate::ui_tests::on_screen(&rt).into_iter().filter_map(|e| e.key).collect::<Vec<_>>());
     let [x, y, w, h] = rect(&rt, "step-0-3");
-    let mark = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("mark-flywheel")).any(|e| {
+    let mark = crate::ui_tests::on_screen(&rt).into_iter().filter(|e| e.key.as_deref() == Some("mark-flywheel")).any(|e| {
         let [mx, my, mw, mh] = e.rect;
         mx >= x && my >= y && mx + mw <= x + w && my + mh <= y + h
     });
@@ -637,14 +636,14 @@ fn a_merged_tickets_done_boxes_say_who_claimed_it_and_which_review_confirmed_it(
     let mut rt = opened(&fake, MAC, "t-39");
     assert!(has(&rt, "done-box-0"));
     rt.frame(1.0 / 60.0);
-    let boxed = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
+    let boxed = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
     let said = boxed.description.clone().or(boxed.help.clone()).expect("an accessible description");
     assert!(said.contains("Claimed by box") && said.contains("a-model") && said.contains("round 1"), "{said}");
     assert_eq!(boxed.help.as_deref(), Some(said.as_str()));
     assert!(boxed.focusable, "focus can reach it");
     // A ticket not merged has unticked boxes with no such description.
     let rt = opened(&fake, MAC, "t-41");
-    let open = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
+    let open = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("done-box-0")).unwrap();
     assert!(open.description.is_none() && !open.focusable);
 }
 
@@ -716,7 +715,7 @@ fn the_pages_markdown_shows_no_marks_as_typed_and_its_references_are_links() {
     }
     assert!(shown.iter().any(|t| t.contains("D-51-1")), "{shown:?}");
     // The problem's task list draws a checkbox per task: `- [ ]` unchecked, `- [x]` checked.
-    let boxes: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "checkbox").collect();
+    let boxes: Vec<_> = crate::ui_tests::on_screen(&rt).into_iter().filter(|e| e.role == "checkbox").collect();
     let states: Vec<_> = boxes.iter().map(|e| (e.label.clone().unwrap_or_default(), e.item_selected)).collect();
     assert_eq!(
         states,
@@ -752,7 +751,7 @@ fn a_decision_and_a_park_reason_are_markdown_of_their_own_and_done_when_items_dr
     assert!(shown.iter().any(|t| t.contains("first")) && shown.iter().any(|t| t.contains("second")), "{shown:?}");
     // Each Done-when item draws a box, not brackets.
     for i in 0..2 {
-        let b = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("done-box-{i}"))).unwrap();
+        let b = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some(&format!("done-box-{i}"))).unwrap();
         assert_eq!(b.text.as_deref(), Some("☐"), "box {i}");
     }
     assert!(!shown.iter().any(|t| t.contains("[ ]") || t.contains("[x]")), "{shown:?}");

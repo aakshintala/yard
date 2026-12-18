@@ -1219,18 +1219,18 @@ mod tests {
     fn a_place_opened_is_kept_and_so_are_the_stubs_tickets_and_reports() {
         let mut rt = opened(kept(KEPT), MAC);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("general"));
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("work:eval"));
         rt.update(|_, tx| tx.scroll_into_view_in("home-list", "home-system"));
         rt.frame(1.0 / 60.0);
-        rt.click("home-system");
+        crate::ui_tests::tap(&mut rt, "home-system");
         rt.frame(1.0 / 60.0);
         assert_eq!(kept_place(&mut rt).as_deref(), Some("system"));
         for (key, name) in [("home-reports", "Reports"), ("home-tickets", "Tickets")] {
             rt.update(move |_, tx| tx.scroll_into_view_in("home-list", key));
             rt.frame(1.0 / 60.0);
-            rt.click(key);
+            crate::ui_tests::tap(&mut rt, key);
             rt.frame(1.0 / 60.0);
             assert_eq!(place(&mut rt), name.to_lowercase());
             assert_eq!(kept_place(&mut rt).as_deref(), Some(name.to_lowercase().as_str()));
@@ -1276,7 +1276,7 @@ mod tests {
         prefs.set(PLACE, "system").unwrap();
         let mut rt = runtime(&Arc::new(Fake::console()), prefs, MAC);
         rt.update(|st, _| refresh(st));
-        rt.click("side-settings");
+        crate::ui_tests::tap(&mut rt, "side-settings");
         until(&mut rt, home_settled);
         for _ in 0..10 {
             rt.frame(1.0 / 60.0);

@@ -359,8 +359,7 @@ mod tests {
         );
         assert!(!shown.contains(&"None".to_owned()));
         // The threads with the owner, newest last post first.
-        let threads: Vec<_> = rt
-            .elements()
+        let threads: Vec<_> = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .filter_map(|e| e.key.filter(|k| k.starts_with("sheet-thread-")))
             .collect();
@@ -404,7 +403,7 @@ mod tests {
     fn a_thread_opens_and_message_opens_the_direct_conversation() {
         let fake = Arc::new(Fake::console());
         let mut rt = sheet(&fake, "flywheel");
-        rt.click("sheet-thread-215");
+        crate::ui_tests::tap(&mut rt, "sheet-thread-215");
         rt.frame(1.0 / 60.0);
         assert!(read(
             &mut rt,
@@ -413,7 +412,7 @@ mod tests {
 
         let mut rt = sheet(&fake, "flywheel");
         assert!(has(&rt, "sheet-message"));
-        rt.click("sheet-message");
+        crate::ui_tests::tap(&mut rt, "sheet-message");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| matches!(
             st.top(),

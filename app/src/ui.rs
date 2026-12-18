@@ -240,6 +240,9 @@ pub struct State {
     notice: Option<(String, f64)>,
     /// iPhone's box that is focused, drawn as a card with the tab bar hidden (`phone_box`).
     boxed: Option<attach::Target>,
+    /// The element the screen just opened focuses, with the stack's focus generation it opened
+    /// at (see [`focus_opened`]).
+    opened_focus: Option<(u64, &'static str)>,
     /// iPhone's box whose + menu is open.
     plus: Option<attach::Target>,
     /// The Mac box's formatting row is shown, kept on the device (`mac_box`).
@@ -318,6 +321,7 @@ impl State {
             attached: attach::dir(prefs.path()),
             notice: None,
             boxed: None,
+            opened_focus: None,
             plus: None,
             formatting: mac_box::kept(&prefs),
             link: None,
@@ -439,6 +443,15 @@ pub fn push(st: &mut State, screen: Screen) {
     st.next += 1;
     st.screens.push((id, screen));
     drop(st.nav.push_at(id, st.clock));
+}
+
+/// Focuses `key` on the screen just opened. Under 900 points Rune's stack moves focus onto each
+/// page it opens and drops a focus asked for before that, so the page names `key` as the one it
+/// focuses (`initial_focus`), for this opening only: a return to it later leaves focus as the
+/// stack puts it.
+pub fn focus_opened(st: &mut State, tx: &mut Tx, key: &'static str, ring: bool) {
+    st.opened_focus = Some((st.nav.focus_generation(), key));
+    tx.focus_when_shown(key, ring);
 }
 
 /// Closes the screen drawn and returns to the one that opened it. Does nothing at the bottom.
@@ -890,6 +903,15 @@ fn narrow(st: &State, k: &Kit, device: &Device) -> El {
             )
             .hide_bar(true)
             .background(k.c.bg_base)
+            .initial_focus(match st.screen(*id) {
+                // Search opens with its field in focus.
+                Screen::Search(_) => "search-field",
+                _ if st.nav.top() == id => st
+                    .opened_focus
+                    .filter(|(at, _)| *at == st.nav.focus_generation())
+                    .map_or("", |(_, key)| key),
+                _ => "",
+            })
         })
         .bind(|st: &mut State| &mut st.nav)
         .build(k);

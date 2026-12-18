@@ -991,7 +991,7 @@ mod tests {
     }
 
     fn open(rt: &mut Runtime<State>, from: &str) {
-        rt.click(from);
+        crate::ui_tests::tap(rt, from);
         rt.frame(1.0 / 60.0);
         assert!(
             read(rt, |st| matches!(st.top(), Screen::Search(_))),
@@ -1099,7 +1099,7 @@ mod tests {
     fn on_the_phone_search_opens_over_the_channel_and_back_returns_to_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, PHONE);
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Channel(_))));
         open(&mut rt, "bar-search");
@@ -1283,7 +1283,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        rt.click("chip-in");
+        crate::ui_tests::tap(&mut rt, "chip-in");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["Any", "General", "Eval", "Flaky tests", "Surveyor's page"] {
@@ -1293,12 +1293,12 @@ mod tests {
             );
         }
         // Any, General, then Eval, hidden on Home.
-        rt.click("pick-in-2");
+        crate::ui_tests::tap(&mut rt, "pick-in-2");
         rt.frame(QUIET);
         until(&mut rt, settled);
         assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval");
         assert!(texts(&rt).iter().any(|t| t == "In: Eval"));
-        rt.click("chip-from");
+        crate::ui_tests::tap(&mut rt, "chip-from");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["Any", "Surveyor", "Design", "You"] {
@@ -1310,13 +1310,13 @@ mod tests {
         let owner = read(&mut rt, |st| {
             Search::options(Chip::From, home::nav_now(st)).len()
         });
-        rt.click(&format!("pick-from-{owner}"));
+        crate::ui_tests::tap(&mut rt, &format!("pick-from-{owner}"));
         rt.frame(QUIET);
         until(&mut rt, settled);
         assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval&from=owner");
-        rt.click("chip-in");
+        crate::ui_tests::tap(&mut rt, "chip-in");
         rt.frame(1.0 / 60.0);
-        rt.click("pick-in-0");
+        crate::ui_tests::tap(&mut rt, "pick-in-0");
         rt.frame(QUIET);
         until(&mut rt, settled);
         assert_eq!(searches(&fake).last().unwrap(), "q=box&from=owner");
@@ -1327,13 +1327,13 @@ mod tests {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
-        rt.click("chip-kind");
+        crate::ui_tests::tap(&mut rt, "chip-kind");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "chip-kind-menu"));
-        rt.click("pick-kind-2");
+        crate::ui_tests::tap(&mut rt, "pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(!has(&rt, "chip-kind-menu"));
-        rt.click("search-field");
+        crate::ui_tests::tap(&mut rt, "search-field");
         typed(&mut rt, "box");
         rt.frame(QUIET);
         until(&mut rt, settled);
@@ -1349,11 +1349,11 @@ mod tests {
         );
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
-        rt.click("chip-kind");
+        crate::ui_tests::tap(&mut rt, "chip-kind");
         rt.frame(1.0 / 60.0);
-        rt.click("pick-kind-2");
+        crate::ui_tests::tap(&mut rt, "pick-kind-2");
         rt.frame(1.0 / 60.0);
-        rt.click("search-field");
+        crate::ui_tests::tap(&mut rt, "search-field");
         search(&mut rt, "box");
         let shown = texts(&rt);
         assert!(shown.iter().any(|t| t == "No threads or tickets match"));
@@ -1361,7 +1361,7 @@ mod tests {
     }
 
     fn find_count(rt: &mut Runtime<State>) -> String {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some("find-count"))
             .and_then(|e| e.text)
@@ -1380,7 +1380,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "the box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
@@ -1390,12 +1390,12 @@ mod tests {
         );
         assert!(has(&rt, "post-30") && has(&rt, "mark-30-0"));
         assert!(has(&rt, "find-previous") && has(&rt, "find-next") && has(&rt, "find-close"));
-        rt.click("find-next");
+        crate::ui_tests::tap(&mut rt, "find-next");
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "2 of 4");
-        rt.click("find-previous");
+        crate::ui_tests::tap(&mut rt, "find-previous");
         rt.frame(1.0 / 60.0);
-        rt.click("find-previous");
+        crate::ui_tests::tap(&mut rt, "find-previous");
         rt.frame(1.0 / 60.0);
         assert_eq!(
             find_count(&mut rt),
@@ -1406,7 +1406,7 @@ mod tests {
             rt.accessibility_json().to_string().contains("4 of 4"),
             "the count is in the accessibility tree"
         );
-        rt.click("find-close");
+        crate::ui_tests::tap(&mut rt, "find-close");
         rt.frame(1.0 / 60.0);
         assert!(
             !has(&rt, "find-bar") && !has(&rt, "mark-30-0"),
@@ -1420,7 +1420,7 @@ mod tests {
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         assert_eq!(find_count(&mut rt), "1 of 4");
         assert!(
@@ -1471,7 +1471,7 @@ mod tests {
         open(&mut rt, "bar-search");
         search(&mut rt, "merge queue");
         assert_eq!(ids(&mut rt), ["30"], "the title-only hit stays in the results");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         rt.frame(1.0 / 60.0);
         assert_eq!(find_count(&mut rt), "Matched the title");
@@ -1481,8 +1481,7 @@ mod tests {
         );
         assert!(!has(&rt, "mark-30-0"), "no post is marked");
         for key in ["find-previous", "find-next"] {
-            let off = rt
-                .elements()
+            let off = crate::ui_tests::on_screen(&rt)
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some(key))
                 .is_some_and(|e| e.disabled);
@@ -1598,7 +1597,7 @@ mod tests {
         open(&mut rt, "side-search");
         search(&mut rt, "box");
         let focused = |rt: &Runtime<State>| {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .into_iter()
                 .find(|e| e.focused)
                 .and_then(|e| e.key)
@@ -1628,10 +1627,10 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        assert!(rt.accessibility_action("result-118", rune::accesskit::Action::Focus, None));
+        assert!(rt.accessibility_action("result-118", rune::rune_a11y::Action::Focus, None));
         rt.frame(1.0 / 60.0);
         assert_eq!(searches(&fake).len(), 1, "a row before the last does not ask");
-        assert!(rt.accessibility_action("result-119", rune::accesskit::Action::Focus, None));
+        assert!(rt.accessibility_action("result-119", rune::rune_a11y::Action::Focus, None));
         until(&mut rt, |st| result_count(st) == 23);
         assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
     }
@@ -1655,7 +1654,7 @@ mod tests {
         rt.frame(1.0 / 60.0);
         assert_eq!(searches(&fake).len(), 2);
         fake.serve("/api/search?q=box&before=c1", page(200, 3, None));
-        rt.click("search-more-retry");
+        crate::ui_tests::tap(&mut rt, "search-more-retry");
         until(&mut rt, |st| result_count(st) == 23);
         assert!(!has(&rt, "search-more-error"));
     }
@@ -1733,7 +1732,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        rt.click("result-t-56");
+        crate::ui_tests::tap(&mut rt, "result-t-56");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| matches!(st.top(), Screen::Ticket(t) if t.id == "t-56")));
     }
@@ -1792,7 +1791,7 @@ mod tests {
         assert!(read(&mut rt, |st| home::nav_now(st).is_none()));
         rt.update(|st, _| home::refresh(st));
         until(&mut rt, |st| home::nav_now(st).is_some());
-        rt.click("chip-in");
+        crate::ui_tests::tap(&mut rt, "chip-in");
         rt.frame(1.0 / 60.0);
         let shown = texts(&rt);
         for name in ["General", "Flaky tests", "Surveyor's page"] {
@@ -1810,7 +1809,7 @@ mod tests {
         let mut rt = home(&fake, WIDE);
         open(&mut rt, "side-search");
         search(&mut rt, "box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         cmd(&mut rt, Key::Text("k".into()));
         let (text, n) = read(&mut rt, |st| {
@@ -1825,7 +1824,7 @@ mod tests {
     fn opened_from_a_channel_or_a_role_in_sets_to_it() {
         let fake = Arc::new(Fake::console());
         let mut rt = home(&fake, WIDE);
-        rt.click("channel-eval");
+        crate::ui_tests::tap(&mut rt, "channel-eval");
         rt.frame(1.0 / 60.0);
         cmd(&mut rt, Key::Text("k".into()));
         assert_eq!(
@@ -1835,7 +1834,7 @@ mod tests {
         search(&mut rt, "box");
         assert_eq!(searches(&fake).last().unwrap(), "q=box&in=eval");
         press(&mut rt, Key::Escape);
-        rt.click("role-surveyor");
+        crate::ui_tests::tap(&mut rt, "role-surveyor");
         rt.frame(1.0 / 60.0);
         cmd(&mut rt, Key::Text("k".into()));
         assert_eq!(
@@ -1870,7 +1869,7 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         for chip in ["chip-in", "chip-from"] {
-            rt.click(chip);
+            crate::ui_tests::tap(&mut rt, chip);
             rt.frame(1.0 / 60.0);
             let shown = texts(&rt);
             let name = if chip == "chip-in" { "Scout's page" } else { "Scout" };
@@ -1885,7 +1884,7 @@ mod tests {
                 1,
                 "a role with a Direct row is listed once"
             );
-            rt.click(if chip == "chip-in" { "pick-in-0" } else { "pick-from-0" });
+            crate::ui_tests::tap(&mut rt, if chip == "chip-in" { "pick-in-0" } else { "pick-from-0" });
             rt.frame(1.0 / 60.0);
         }
     }
@@ -1914,13 +1913,13 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         assert!(!has(&rt, "chip-kind-clear"), "an unset chip has no cross");
-        rt.click("chip-kind");
+        crate::ui_tests::tap(&mut rt, "chip-kind");
         rt.frame(1.0 / 60.0);
-        rt.click("pick-kind-2");
+        crate::ui_tests::tap(&mut rt, "pick-kind-2");
         rt.frame(1.0 / 60.0);
         assert!(texts(&rt).iter().any(|t| t == "Kind: Tickets"));
         crate::ui::icons::assert_glyph(&rt, "chip-kind-clear", "Clear Kind");
-        rt.click("chip-kind-clear");
+        crate::ui_tests::tap(&mut rt, "chip-kind-clear");
         rt.frame(1.0 / 60.0);
         assert!(read(&mut rt, |st| shown(st).unwrap().kind.is_none()));
         assert!(!has(&rt, "chip-kind-clear"));
@@ -1933,7 +1932,7 @@ mod tests {
         let mut rt = home(&fake, (width, 800.0));
         open(&mut rt, "side-search");
         search(&mut rt, "box");
-        rt.click("result-30");
+        crate::ui_tests::tap(&mut rt, "result-30");
         until(&mut rt, thread_ready);
         rt
     }
@@ -1993,7 +1992,7 @@ mod tests {
         open_found(&mut rt, "post");
         rt.frame(1.0 / 60.0);
         let posts = |rt: &Runtime<State>| {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .iter()
                 .filter(|e| e.key.as_deref().is_some_and(|k| k.starts_with("post-")))
                 .count()
@@ -2004,11 +2003,11 @@ mod tests {
             "one window of posts is built, not the {n} since the match"
         );
         assert!(has(&rt, "newer-posts"));
-        rt.click("newer-posts");
+        crate::ui_tests::tap(&mut rt, "newer-posts");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, "post-1100"), "Newer posts adds the next window");
         assert!(posts(&rt) <= 2 * thread::WINDOW);
-        rt.click("newest-posts");
+        crate::ui_tests::tap(&mut rt, "newest-posts");
         rt.frame(1.0 / 60.0);
         assert!(has(&rt, &format!("post-{}", 1000 + n - 1)), "Newest goes to the newest post");
         assert!(!has(&rt, "newer-posts"));

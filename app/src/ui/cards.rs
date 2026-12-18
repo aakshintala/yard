@@ -1377,8 +1377,7 @@ mod tests {
 
     fn click(rt: &mut Runtime<State>, key: &str) {
         assert!(has(rt, key), "no {key}");
-        rt.click(key);
-        rt.frame(1.0 / 60.0);
+        crate::ui_tests::click(rt, key);
         until(rt, settled);
     }
 
@@ -1466,7 +1465,7 @@ mod tests {
     fn an_owner_option_answer_folded_into_its_card_shows_its_receipt_tick() {
         /// The labels of the elements whose key starts with `key` (other owner posts carry ticks).
         fn labels(rt: &Runtime<State>, key: &str) -> Vec<String> {
-            rt.elements()
+            crate::ui_tests::on_screen(rt)
                 .into_iter()
                 .filter(|e| e.key.as_deref().unwrap_or("").starts_with(key))
                 .filter_map(|e| e.label)
@@ -1606,8 +1605,7 @@ mod tests {
 
     /// Presses the words `words` drawn inside the field `field`, in the middle of the text.
     fn press_words(rt: &mut Runtime<State>, field: &str, words: &str) {
-        let at = rt
-            .elements()
+        let at = crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.path.contains(field) && e.text.as_deref() == Some(words))
             .unwrap_or_else(|| panic!("no {words:?} in {field}"))
@@ -1947,7 +1945,7 @@ mod tests {
         let mut rt = opened(&fake, TALL, 10);
         needs_sign_in(&fake, &mut rt);
         typed(&mut rt, "field-18-why", "the review lane");
-        rt.click("button-18-go");
+        crate::ui_tests::tap(&mut rt, "button-18-go");
         until(&mut rt, signing_in);
         assert!(
             !has(&rt, "card-error-18"),
@@ -1955,7 +1953,7 @@ mod tests {
         );
         // What the owner changes while the sheet is up is not what is sent: the submission is.
         rt.update(|st, _| set_value(st, 10, 18, "warn", Value::Bool(true)));
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !signing_in(st) && settled(st));
         let answers = sent(&fake, "/api/questions/18/answer");
         assert_eq!(
@@ -1978,9 +1976,9 @@ mod tests {
         permission_thread(&fake, "waiting");
         let mut rt = opened(&fake, TALL, 10);
         needs_sign_in(&fake, &mut rt);
-        rt.click("allow-19");
+        crate::ui_tests::tap(&mut rt, "allow-19");
         until(&mut rt, signing_in);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !signing_in(st) && settled(st));
         let want = json!({"answer": "allow", "note": ""});
         assert_eq!(sent(&fake, "/api/permissions/7"), [want.clone(), want]);
@@ -1991,9 +1989,9 @@ mod tests {
         permission_thread(&fake, "waiting");
         let mut rt = opened(&fake, TALL, 10);
         needs_sign_in(&fake, &mut rt);
-        rt.click("allow-19");
+        crate::ui_tests::tap(&mut rt, "allow-19");
         until(&mut rt, signing_in);
-        rt.click("signin-cancel");
+        crate::ui_tests::tap(&mut rt, "signin-cancel");
         until(&mut rt, |st| !signing_in(st) && settled(st));
         assert!(
             shows(&rt, "Not sent: sign in to Yard first"),
@@ -2012,9 +2010,9 @@ mod tests {
             200,
             r#"{"ok":true,"text":"Signed in","token":"tok-2","expires_at":1}"#,
         );
-        rt.click("allow-19");
+        crate::ui_tests::tap(&mut rt, "allow-19");
         until(&mut rt, signing_in);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !signing_in(st) && settled(st));
         assert_eq!(sent(&fake, "/api/permissions/7").len(), 2);
         assert!(
@@ -2037,7 +2035,7 @@ mod tests {
 
     fn input_of(rt: &Runtime<State>, post: u64) -> String {
         let key = format!("input-{post}");
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some(key.as_str()))
             .and_then(|e| e.text)
@@ -2186,10 +2184,13 @@ mod tests {
         });
         let draft = read(&mut rt, |st| shown(st).unwrap().draft.text.clone());
         assert_eq!(draft, "", "its note went with the answer");
-        assert!(read(&mut rt, |st| st
-            .prefs
-            .get::<Vec<(u64, Submitted)>>(&crate::ui::thread::unsure_answers_key(KEPT, 10))
-            .is_none()));
+        assert!(read(&mut rt, |st| {
+            crate::prefs::get::<Vec<(u64, Submitted)>>(
+                &st.prefs,
+                &crate::ui::thread::unsure_answers_key(KEPT, 10),
+            )
+            .is_none()
+        }));
     }
 
     #[test]
@@ -2203,18 +2204,20 @@ mod tests {
         fake.lose_writes(true);
         fake.after_write(ANSWER, "/api/topics/10", edited(10, answered_with_note));
         fake.hold_writes();
-        rt.click("send");
+        crate::ui_tests::tap(&mut rt, "send");
         rt.frame(1.0 / 60.0);
         rt.update(|st, _| crate::ui::back(st));
         fake.fall_silent();
         fake.release_writes();
         until(&mut rt, |st| {
-            st.prefs
-                .get::<Vec<(u64, Submitted)>>(&crate::ui::thread::unsure_answers_key(KEPT, 10))
-                .is_some_and(|k| {
-                    k.iter()
-                        .any(|(p, s)| *p == 18 && s.note == "Only for approvals")
-                })
+            crate::prefs::get::<Vec<(u64, Submitted)>>(
+                &st.prefs,
+                &crate::ui::thread::unsure_answers_key(KEPT, 10),
+            )
+            .is_some_and(|k| {
+                k.iter()
+                    .any(|(p, s)| *p == 18 && s.note == "Only for approvals")
+            })
         });
         fake.come_back();
         rt.update(|st, _| open(st, KEPT.into(), 10, "Again".into()));

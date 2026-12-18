@@ -221,7 +221,7 @@ mod tests {
     }
 
     fn label_of(rt: &Runtime<State>, key: &str) -> Option<String> {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| !e.exiting && e.key.as_deref() == Some(key))
             .and_then(|e| e.label)
@@ -355,7 +355,7 @@ mod tests {
         }
         rt.touch(1, rune::TouchPhase::Ended, x, y, 10.8);
         rt.frame(1.0 / 60.0);
-        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tick-said-801"));
+        let said = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("tick-said-801"));
         assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
         assert!(!has(&rt, "post-copy-link"), "the post's own menu stays shut");
     }
@@ -389,7 +389,7 @@ mod tests {
         };
         assert!(!has(&rt, "tick-said-832"));
         press(&mut rt);
-        let said = rt.elements().into_iter().find(|e| e.key.as_deref() == Some("tick-said-832"));
+        let said = crate::ui_tests::on_screen(&rt).into_iter().find(|e| e.key.as_deref() == Some("tick-said-832"));
         assert_eq!(said.and_then(|e| e.text).as_deref(), Some("Sent"));
         press(&mut rt);
         assert!(!has(&rt, "tick-said-832"));
@@ -433,7 +433,7 @@ mod tests {
         let [bx, by, bw, bh] = rect(&rt, "body-823");
         assert!(tx > bx && tx + tw < bx + bw && ty >= by && ty + th <= by + bh, "tick-823 at {tx},{ty}");
         // The post's own stand-in character does not make a second tick, nor move the first.
-        let count = rt.elements().into_iter().filter(|e| e.key.as_deref() == Some("tick-824")).count();
+        let count = crate::ui_tests::on_screen(&rt).into_iter().filter(|e| e.key.as_deref() == Some("tick-824")).count();
         assert_eq!(count, 1, "one tick");
         let [tx, ty, tw, th] = rect(&rt, "tick-824");
         let [bx, by, bw, bh] = rect(&rt, "body-824");

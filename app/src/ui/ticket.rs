@@ -203,7 +203,7 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
             if st.device.phone {
                 st.boxed = Some(super::attach::Target::Reply(topic));
             }
-            return tx.focus_when_shown("reply", false);
+            return super::focus_opened(st, tx, "reply", false);
         }
         let (taker, id) = (t.taker.clone(), t.id.clone());
         channel::open(st, Place::Role(taker));
@@ -215,7 +215,7 @@ fn answer(at: u64) -> impl Fn(&mut State, &mut Tx) + 'static {
         if st.device.phone {
             st.boxed = Some(super::attach::Target::NewThread);
         }
-        tx.focus_when_shown("compose-text", false);
+        super::focus_opened(st, tx, "compose-text", false);
     }
 }
 

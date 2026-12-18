@@ -613,7 +613,7 @@ pub(crate) mod tests {
     }
 
     fn focused(rt: &Runtime<State>) -> Option<String> {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .find(|e| e.focused && e.key.is_some())
             .and_then(|e| e.key)
@@ -638,7 +638,7 @@ pub(crate) mod tests {
     }
 
     fn type_reply(rt: &mut Runtime<State>, words: &str) {
-        rt.click("reply");
+        crate::ui_tests::tap(rt, "reply");
         frame(rt);
         for c in words.chars() {
             press(rt, Key::Text(c.to_string()));
@@ -678,8 +678,7 @@ pub(crate) mod tests {
         ]
         .map(|(k, n, h)| (k.to_owned(), n.to_owned(), h.to_owned()));
         for (key, name, help) in named.into_iter().chain(controls) {
-            let e = rt
-                .elements()
+            let e = crate::ui_tests::on_screen(&rt)
                 .into_iter()
                 .find(|e| e.key.as_deref() == Some(&key))
                 .unwrap_or_else(|| panic!("no {key}"));
@@ -692,20 +691,20 @@ pub(crate) mod tests {
             );
         }
         // Aa hides the formatting row and the choice is kept for the next start.
-        rt.click("reply-aa");
+        crate::ui_tests::tap(&mut rt, "reply-aa");
         frame(&mut rt);
         assert!(!has(&rt, "reply-formatting") && !has(&rt, "reply-fmt-bold"));
         assert!(!kept(&rt.state.prefs));
-        rt.click("reply-aa");
+        crate::ui_tests::tap(&mut rt, "reply-aa");
         frame(&mut rt);
         assert!(has(&rt, "reply-formatting"));
         assert!(kept(&rt.state.prefs));
         // The emoji button opens the character picker; @ types the mark that opens the roles.
         let before = crate::platform::palettes();
-        rt.click("reply-emoji");
+        crate::ui_tests::tap(&mut rt, "reply-emoji");
         frame(&mut rt);
         assert_eq!(crate::platform::palettes(), before + 1);
-        rt.click("reply-at");
+        crate::ui_tests::tap(&mut rt, "reply-at");
         frame(&mut rt);
         assert_eq!(markdown(&mut rt), "@");
     }
@@ -809,7 +808,7 @@ pub(crate) mod tests {
         press(&mut rt, Key::Tab);
         assert_eq!(focused(&rt).as_deref(), Some("send"));
         assert_eq!(markdown(&mut rt), "hi", "Tab types nothing");
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
         chord(&mut rt, Key::Tab, shift());
         assert_eq!(focused(&rt).as_deref(), Some("reply-fmt-code-block"));
@@ -831,8 +830,7 @@ pub(crate) mod tests {
         assert!(has(&rt, "link-popover-content") && !has(&rt, "link-remove"));
         // At the caret (the end of the selection), not at the field's start.
         let at = rt.state.link_at.get().expect("the caret's place");
-        let content = rt
-            .elements()
+        let content = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .find(|e| e.key.as_deref() == Some("link-popover-content"))
             .expect("the popover");
@@ -853,7 +851,7 @@ pub(crate) mod tests {
         assert_eq!(markdown(&mut rt), "[the docs](https://x.io)");
         // With the caret in the link the popover edits it, and Remove keeps the words.
         rt.update(|st, _| thread::draft(st, 10).set_caret(2));
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
         chord(&mut rt, Key::Text("u".into()), link);
         frame(&mut rt);
@@ -863,7 +861,7 @@ pub(crate) mod tests {
         assert_eq!(markdown(&mut rt), "[the docs](https://x.io)");
         chord(&mut rt, Key::Text("u".into()), link);
         frame(&mut rt);
-        rt.click("link-remove");
+        crate::ui_tests::tap(&mut rt, "link-remove");
         frame(&mut rt);
         assert_eq!(markdown(&mut rt), "the docs");
     }
@@ -935,7 +933,7 @@ pub(crate) mod tests {
         let ink = placeholder_ink(&mut rt, "reply");
         let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
         assert!(shown(&mut rt), "empty box shows it");
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
         rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
         frame(&mut rt);
@@ -996,7 +994,7 @@ pub(crate) mod tests {
         rt.update(|st, _| thread::files(st, 10).unwrap().1.clear());
         frame(&mut rt);
         assert!(shown(&mut rt), "back once the file is removed");
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
         rt.update(|st, _| Format::Bulleted.apply(thread::draft(st, 10)));
         press(&mut rt, Key::Text("x".into()));
@@ -1021,7 +1019,7 @@ pub(crate) mod tests {
         let ink = placeholder_ink(&mut rt, "compose-text");
         let shown = |rt: &mut Runtime<State>| drawn(rt, "compose-text", &ink);
         assert!(shown(&mut rt), "empty box shows it");
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         frame(&mut rt);
         rt.update(|st, _| Format::Numbered.apply(channel::draft(st).unwrap()));
         frame(&mut rt);
@@ -1058,7 +1056,7 @@ pub(crate) mod tests {
         for c in "@sur".chars() {
             press(&mut rt, Key::Text(c.to_string()));
         }
-        rt.click("choice-surveyor");
+        crate::ui_tests::tap(&mut rt, "choice-surveyor");
         frame(&mut rt);
         assert!(
             channel::draft(&mut rt.state)
@@ -1075,7 +1073,7 @@ pub(crate) mod tests {
         });
         press(&mut rt, Key::Backspace);
         press(&mut rt, Key::Text("x".into()));
-        rt.click("compose-send");
+        crate::ui_tests::tap(&mut rt, "compose-send");
         crate::ui_tests::until(
             &mut rt,
             |st| matches!(st.top(), crate::ui::Screen::Channel(c) if !c.sending && c.draft.blank()),
@@ -1102,7 +1100,7 @@ pub(crate) mod tests {
         let ink = placeholder_ink(&mut rt, "reply");
         let shown = |rt: &mut Runtime<State>| drawn(rt, "reply", &ink);
         assert_eq!(placeholder(&rt, "reply").as_deref(), Some("Reply"));
-        rt.click("reply");
+        crate::ui_tests::tap(&mut rt, "reply");
         frame(&mut rt);
         rt.update(|st, _| Format::Quote.apply(thread::draft(st, 500)));
         frame(&mut rt);
@@ -1229,14 +1227,14 @@ pub(crate) mod tests {
             [roles[1].clone()]
         );
         // The @ control opens the list; a click on a row picks it; Escape closes the list.
-        rt.click("reply-at");
+        crate::ui_tests::tap(&mut rt, "reply-at");
         frame(&mut rt);
         assert!(has(&rt, "reply-panel"), "the @ control opens the list");
         press(&mut rt, Key::Escape);
         assert!(!has(&rt, "reply-panel"), "Escape closes it");
-        rt.click("reply-at");
+        crate::ui_tests::tap(&mut rt, "reply-at");
         frame(&mut rt);
-        rt.click(&format!("reply-choice-{}", roles[2]));
+        crate::ui_tests::tap(&mut rt, &format!("reply-choice-{}", roles[2]));
         frame(&mut rt);
         assert!(!has(&rt, "reply-panel"));
         assert_eq!(
@@ -1244,7 +1242,7 @@ pub(crate) mod tests {
             [roles[1].clone(), roles[2].clone()]
         );
         // A name no role has says so, and Return closes the list without picking.
-        rt.click("reply-at");
+        crate::ui_tests::tap(&mut rt, "reply-at");
         frame(&mut rt);
         press(&mut rt, Key::Text("z".into()));
         press(&mut rt, Key::Text("q".into()));
@@ -1428,7 +1426,7 @@ pub(crate) mod tests {
         for c in "x.".chars() {
             press(&mut rt, Key::Text(c.to_string()));
         }
-        rt.click("reply-at");
+        crate::ui_tests::tap(&mut rt, "reply-at");
         frame(&mut rt);
         assert!(has(&rt, "reply-panel"));
         for c in "surveyor ".chars() {
@@ -1488,7 +1486,7 @@ pub(crate) mod tests {
         // The box as a fresh draft leaves it: a plain edit. The field makes it rich as it draws,
         // before any paste reaches it (`channel::edit`), so Markdown pasted first is formatting.
         rt.update(|st, _| *channel::draft(st).unwrap() = TextEdit::new(""));
-        rt.click("compose-text");
+        crate::ui_tests::tap(&mut rt, "compose-text");
         rt.paste_content(ClipboardContent::new("**bold**"));
         frame(&mut rt);
         let edit = channel::draft(&mut rt.state).unwrap();
@@ -1800,7 +1798,7 @@ pub(crate) mod tests {
             "not as a link set in the text"
         );
         let press = |rt: &mut Runtime<State>, words: &str| {
-            rt.accessibility_action_by_role("link", words, rune::accesskit::Action::Click, None)
+            rt.accessibility_action_by_role("link", words, rune::rune_a11y::Action::Click, None)
         };
         assert_eq!(press(&mut rt, "@surveyor"), Ok(true), "the pill is a link");
         frame(&mut rt);

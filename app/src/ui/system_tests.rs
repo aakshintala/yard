@@ -70,7 +70,7 @@ fn in_window(rt: &Runtime<State>, key: &str) -> bool {
 
 /// The key of the Needs attention row that says `says`.
 fn attention_row(rt: &Runtime<State>, says: &str) -> String {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .filter(|e| !e.exiting)
         .find(|e| {
@@ -96,8 +96,7 @@ fn click(rt: &mut Runtime<State>, key: &str) {
     let target = key.to_owned();
     rt.update(move |_, tx| tx.scroll_into_view_in("system-list", &target));
     rt.frame(1.0 / 60.0);
-    rt.click(key);
-    rt.frame(1.0 / 60.0);
+    crate::ui_tests::click(rt, key);
 }
 
 fn shows(rt: &Runtime<State>, words: &str) -> bool {
@@ -218,7 +217,7 @@ fn titles_are_readable(rt: &Runtime<State>, on: &str, part: &str) {
         .collect();
     assert!(!titles.is_empty(), "no {part} rows to check");
     let window = if on == "phone" { PHONE.0 } else { WIDE.0 };
-    let drawn = rt.elements();
+    let drawn = crate::ui_tests::on_screen(rt);
     for title in titles {
         let e = drawn
             .iter()
@@ -290,7 +289,10 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
     ] {
         assert!(shows(&rt, words), "no {words:?}: {:?}", texts(&rt));
     }
-    let labels: Vec<String> = rt.elements().into_iter().filter_map(|e| e.label).collect();
+    let labels: Vec<String> = crate::ui_tests::on_screen(&rt)
+        .into_iter()
+        .filter_map(|e| e.label)
+        .collect();
     assert!(labels.iter().any(|l| l == "Why (optional)"), "{labels:?}");
     assert!(!has(&rt, "pause-over"));
     compare(&mut rt, "system-pause-sheet");
@@ -299,7 +301,7 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "pause-over") && shows(&rt, "At most 200 bytes"));
     compare(&mut rt, "system-pause-over");
-    rt.click("pause-go");
+    crate::ui_tests::tap(&mut rt, "pause-go");
     rt.frame(1.0 / 60.0);
     assert!(
         sent(&fake, "/api/actions/pause").is_empty(),
@@ -312,7 +314,7 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
     });
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "pause-over"));
-    rt.click("pause-why");
+    crate::ui_tests::tap(&mut rt, "pause-why");
     rt.frame(1.0 / 60.0);
     press(&mut rt, Key::Enter);
     rt.frame(1.0 / 60.0);
@@ -324,7 +326,7 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
 
     rt.update(|st, _| find(st).unwrap().pause = Some(TextEdit::new("  deploy window  ")));
     rt.frame(1.0 / 60.0);
-    rt.click("pause-go");
+    crate::ui_tests::tap(&mut rt, "pause-go");
     until(&mut rt, |st| {
         settled(st) && find_ref(st).is_some_and(|s| s.pause.is_none())
     });
@@ -335,7 +337,7 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
 
     click(&mut rt, "system-more");
     click(&mut rt, "system-menu-pause");
-    rt.click("pause-go");
+    crate::ui_tests::tap(&mut rt, "pause-go");
     until(&mut rt, |st| {
         settled(st) && find_ref(st).is_some_and(|s| s.pause.is_none())
     });
@@ -343,7 +345,7 @@ fn the_pause_sheet_sends_its_reason_or_none_and_is_off_over_200_bytes() {
 
     click(&mut rt, "system-more");
     click(&mut rt, "system-menu-pause");
-    rt.click("pause-cancel");
+    crate::ui_tests::tap(&mut rt, "pause-cancel");
     rt.frame(1.0 / 60.0);
     assert!(!has(&rt, "pause-why"));
     assert_eq!(sent(&fake, "/api/actions/pause").len(), 2);
@@ -387,7 +389,7 @@ fn resume_sends_and_a_confirm_asks_again_with_its_reasons() {
     assert!(shows(&rt, "Resume Yard?") && shows(&rt, "main is red in yard"));
     compare(&mut rt, "system-resume-confirm");
     fake.answer_writes(200, r#"{"ok":true}"#);
-    rt.click("resume-go");
+    crate::ui_tests::tap(&mut rt, "resume-go");
     until(&mut rt, |st| {
         settled(st) && find_ref(st).is_some_and(|s| s.resume.is_none())
     });
@@ -446,7 +448,7 @@ fn a_late_answer_to_a_pause_does_not_close_the_sheet_opened_since() {
     click(&mut rt, "system-menu-pause");
     fake.answer_writes(200, r#"{"ok":true}"#);
     fake.hold_writes();
-    rt.click("pause-go");
+    crate::ui_tests::tap(&mut rt, "pause-go");
     assert!(fake.wait_for_writes(1, std::time::Duration::from_secs(10)));
     reopened(&mut rt);
     click(&mut rt, "system-more");
@@ -465,7 +467,7 @@ fn a_late_answer_to_a_pause_does_not_close_the_sheet_opened_since() {
 fn work_switches_between_running_parked_and_waiting() {
     let (_, mut rt) = system(SYSTEM, WIDE);
     let rows = |rt: &Runtime<State>, lead: &str| {
-        rt.elements()
+        crate::ui_tests::on_screen(rt)
             .into_iter()
             .filter(|e| !e.exiting)
             .filter_map(|e| e.key)
@@ -574,18 +576,18 @@ fn hide_is_under_more_on_a_channel_and_sends_hidden() {
     let fake = Arc::new(Fake::console());
     let mut rt = home_on(&fake, WIDE);
     assert!(!has(&rt, "channels-hidden"));
-    rt.click("channel-flaky-tests");
+    crate::ui_tests::tap(&mut rt, "channel-flaky-tests");
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
     );
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "channel-more") && !has(&rt, "channel-show"));
-    rt.click("channel-more");
+    crate::ui_tests::tap(&mut rt, "channel-more");
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "channel-hide"));
     compare(&mut rt, "channel-hide-menu");
-    rt.click("channel-hide");
+    crate::ui_tests::tap(&mut rt, "channel-hide");
     let mut tries = 0;
     while sent(&fake, "/hidden").is_empty() && tries < 200 {
         rt.frame(1.0 / 60.0);
@@ -603,7 +605,7 @@ fn hide_is_under_more_on_a_channel_and_sends_hidden() {
 /// The channel `flaky-tests` open from Home, its nav read.
 fn flaky(fake: &Arc<Fake>) -> Runtime<State> {
     let mut rt = home_on(fake, WIDE);
-    rt.click("channel-flaky-tests");
+    crate::ui_tests::tap(&mut rt, "channel-flaky-tests");
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
@@ -643,9 +645,9 @@ fn a_second_press_while_a_hide_is_out_is_ignored_and_the_late_answer_cannot_undo
     let fake = Arc::new(Fake::console());
     let mut rt = flaky(&fake);
     fake.hold_writes();
-    rt.click("channel-more");
+    crate::ui_tests::tap(&mut rt, "channel-more");
     rt.frame(1.0 / 60.0);
-    rt.click("channel-hide");
+    crate::ui_tests::tap(&mut rt, "channel-hide");
     let mut tries = 0;
     while sent(&fake, "/hidden").is_empty() && tries < 200 {
         rt.frame(1.0 / 60.0);
@@ -657,7 +659,7 @@ fn a_second_press_while_a_hide_is_out_is_ignored_and_the_late_answer_cannot_undo
         super::hide::set(st, "flaky-tests".into(), false, false);
         super::hide::set(st, "flaky-tests".into(), true, false);
     });
-    rt.click("channel-more");
+    crate::ui_tests::tap(&mut rt, "channel-more");
     rt.frame(1.0 / 60.0);
     assert!(!read(&mut rt, |st| st.channel_more));
     assert_eq!(sent(&fake, "/hidden"), [json!({ "hidden": true })]);
@@ -666,7 +668,7 @@ fn a_second_press_while_a_hide_is_out_is_ignored_and_the_late_answer_cannot_undo
     assert_eq!(channel_state(&mut rt), (true, None));
     // The answer is in: Show is sent now, and its answer is the last word.
     rt.frame(1.0 / 60.0);
-    rt.click("channel-show");
+    crate::ui_tests::tap(&mut rt, "channel-show");
     until(&mut rt, |st| st.hiding.is_empty());
     assert_eq!(
         sent(&fake, "/hidden"),
@@ -684,9 +686,9 @@ fn lost_hide(stored: bool) -> (Arc<Fake>, Runtime<State>) {
         hiding(&fake, "flaky-tests");
     }
     fake.hold_reads("/api/nav");
-    rt.click("channel-more");
+    crate::ui_tests::tap(&mut rt, "channel-more");
     rt.frame(1.0 / 60.0);
-    rt.click("channel-hide");
+    crate::ui_tests::tap(&mut rt, "channel-hide");
     let mut tries = 0;
     while sent(&fake, "/hidden").is_empty() && tries < 200 {
         rt.frame(1.0 / 60.0);
@@ -738,12 +740,12 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
     let mut rt = home_on(&fake, PHONE);
     assert!(has(&rt, "channels-hidden") && !has(&rt, "channel-flaky-tests"));
     compare(&mut rt, "home-hidden-channels-row");
-    rt.click("channels-hidden");
+    crate::ui_tests::tap(&mut rt, "channels-hidden");
     rt.frame(1.0 / 60.0);
     assert!(read(&mut rt, |st| matches!(st.top(), Screen::Hidden(_))));
     until(&mut rt, |st| matches!(st.top(), Screen::Hidden(_)));
     rt.frame(1.0 / 60.0);
-    rt.click("hidden-flaky-tests");
+    crate::ui_tests::tap(&mut rt, "hidden-flaky-tests");
     until(
         &mut rt,
         |st| matches!(st.top(), Screen::Channel(c) if c.nav.is_some()),
@@ -751,7 +753,7 @@ fn the_hidden_channels_row_opens_the_list_and_a_hidden_channel_shows_in_sidebar(
     rt.frame(1.0 / 60.0);
     assert!(has(&rt, "channel-show") && shows(&rt, "Show in sidebar") && !has(&rt, "channel-more"));
     compare(&mut rt, "channel-show-in-sidebar");
-    rt.click("channel-show");
+    crate::ui_tests::tap(&mut rt, "channel-show");
     let mut tries = 0;
     while sent(&fake, "/hidden").is_empty() && tries < 200 {
         rt.frame(1.0 / 60.0);
@@ -855,7 +857,7 @@ fn memory_is_watched_within_twice_the_hosts_own_floor() {
             v["hosts"][0]["gauges"]["memory"]["avail_mb"] = 19_200.into();
         });
         let (_, rt) = system(&body, WIDE);
-        let all = rt.elements();
+        let all = crate::ui_tests::on_screen(&rt);
         let at = all
             .iter()
             .position(|e| e.text.as_deref() == Some("19 GB free"))
@@ -940,7 +942,7 @@ fn hovered(rt: &mut Runtime<State>, key: &str) -> Option<String> {
 
 /// The accessible name of the element keyed `key`.
 fn named(rt: &Runtime<State>, key: &str) -> Option<String> {
-    rt.elements()
+    crate::ui_tests::on_screen(rt)
         .into_iter()
         .find(|e| !e.exiting && e.key.as_deref() == Some(key))
         .and_then(|e| e.label)
@@ -1034,7 +1036,7 @@ fn machines_table_at(size: (f32, f32), step: Option<u32>) -> (bool, f32) {
     rt.update(|_, tx| tx.scroll_into_view_in("system-list", "machine-box"));
     rt.frame(1.0 / 60.0);
     let row = rect(&rt, "machine-box")[1];
-    let all = rt.elements();
+    let all = crate::ui_tests::on_screen(&rt);
     let header = all
         .iter()
         .any(|e| !e.exiting && e.text.as_deref() == Some("Worker") && e.rect[1] < row);
@@ -1164,8 +1166,7 @@ fn a_watch_mark_is_a_triangle_holding_an_exclamation_mark() {
         for _ in 0..60 {
             rt.frame(1.0 / 60.0);
         }
-        let mark = rt
-            .elements()
+        let mark = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .filter(|e| !e.exiting && e.label.as_deref() == Some("Watch"))
             .map(|e| e.rect)

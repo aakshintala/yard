@@ -139,8 +139,7 @@ mod tests {
         }
         fake.serve("/api/nav", nav.to_string());
         let rt = opened(&fake);
-        let keys: Vec<_> = rt
-            .elements()
+        let keys: Vec<_> = crate::ui_tests::on_screen(&rt)
             .into_iter()
             .filter_map(|e| e.key.filter(|k| k.starts_with("hidden-")))
             .collect();
@@ -156,7 +155,7 @@ mod tests {
         // A stream and a piece of work each open their channel.
         for (slug, name) in [("flaky-tests", "Flaky tests"), ("identities", "Identities")] {
             let mut rt = opened(&fake);
-            rt.click(&format!("hidden-{slug}"));
+            crate::ui_tests::tap(&mut rt, &format!("hidden-{slug}"));
             rt.frame(1.0 / 60.0);
             assert!(read(&mut rt, |st| matches!(
                 st.top(),

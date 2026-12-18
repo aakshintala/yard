@@ -2332,3 +2332,7 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-943: the shared on-screen lookup, click and tap that every UI test acts through (D-943-3): grew 2128 -> 2189 lines
+2189 app/src/ui_tests.rs
+# t-943: the card tests' press() calls the shared click and its rows read the on-screen elements (D-943-3)
+2323 app/src/ui/cards.rs

@@ -237,7 +237,7 @@ mod tests {
     use super::*;
     use crate::client::Method;
     use crate::fixtures::Fake;
-    use crate::ui_tests::{
+    use crate::ui_tests::{click, 
         KEPT, PHONE, WIDE, compare, has, home_settled, kept, read, runtime, texts, until,
     };
 
@@ -250,10 +250,6 @@ mod tests {
         rt
     }
 
-    fn click(rt: &mut Runtime<State>, key: &str) {
-        rt.click(key);
-        rt.frame(1.0 / 60.0);
-    }
 
     /// Home, then Settings, then Your picture.
     fn sheet(fake: &Arc<Fake>) -> Runtime<State> {
@@ -426,7 +422,7 @@ mod tests {
         choose_file(&mut rt, "signin", &picture(100, 100, false));
         // The sign-in sheet opens; Cancel gives the line (app.md, Sign-in).
         until(&mut rt, |st| st.signin.open);
-        rt.click("signin-cancel");
+        crate::ui_tests::tap(&mut rt, "signin-cancel");
         until(&mut rt, idle);
         assert_eq!(
             line(&mut rt).as_deref(),
@@ -450,7 +446,7 @@ mod tests {
         rt.update(|st, _| st.passkey = Arc::new(crate::fixtures::Passkeys::signing()));
         choose_file(&mut rt, "again", &picture(100, 100, false));
         until(&mut rt, |st| st.signin.open);
-        rt.click("signin-go");
+        crate::ui_tests::tap(&mut rt, "signin-go");
         until(&mut rt, |st| !st.signin.open);
         until(&mut rt, idle);
         let sets = fake

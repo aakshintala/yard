@@ -104,7 +104,7 @@ pub fn back(k: &rune_kit::Kit) -> El {
 /// tooltip, a target at least `TARGET` points square, an icon drawn inside it, and no text.
 #[cfg(test)]
 pub(crate) fn assert_glyph(rt: &rune::Runtime<super::State>, key: &str, name: &str) {
-    let all = rt.elements();
+    let all = crate::ui_tests::on_screen(rt);
     let e = all
         .iter()
         .find(|e| e.key.as_deref() == Some(key))
