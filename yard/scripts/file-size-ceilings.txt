@@ -2422,6 +2422,18 @@
 1930 yard/src/ports/github/fake.rs
 # t-994: the ask's doc says an older ask's `runs` list is not read
 1729 yard/src/conductor/event.rs
+# t-788: the permission card's 4-line clamp and its test, and the question card's Add a note; the merge of main adds its own lines
+2431 app/src/ui/cards.rs
+# t-788: search results' matched words draw bold, tested by the ink of a matched word; the merge of main adds its own lines
+2063 app/src/ui/search.rs
+# t-788: the Settings foot shows the console's address, and its test; the merge of main adds its own lines
+1514 app/src/ui/settings.rs
+# t-788: the Inbox tab's diagnosis test and the Settings foot's origin key; the merge of main adds its own lines
+2140 app/src/ui_tests.rs
+# t-788: Show all is judged at the narrowest width and the opened command is cut at 2,000 bytes, with their tests
+2466 app/src/ui/cards.rs
+# t-788: the 320-point post column test for Show all
+2486 app/src/ui/cards.rs
 # t-1024: grew 2054 -> 2075 lines: the fake's base_holds and the branch-added code a test sets
 2075 yard/src/ports/git/fake.rs
 # t-1024: grew 1701 -> 1712 lines: base_holds, the merge-base check of a pre-existing finding's citation
@@ -2438,7 +2450,8 @@
 # t-485: names the inbox submodule, where GET /api/inbox's read lives: grew 1961 -> 1962 lines
 1962 yard/src/service/console/topics.rs
 # t-697: the last merge of main with t-697's tests
-2153 app/src/ui_tests.rs
+# t-788: grew 2153 -> 2165 lines
+2165 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
@@ -2460,8 +2473,8 @@
 2006 yard/src/worker/runner.rs
 # t-874 (D-874-2): grew 1603 -> 1605 lines on top of main's growth
 1605 yard/tests/end_to_end/adoption_and_notes.rs
-# t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests; a test that a thread-read input over 2,000 bytes with input_more false is capped on a character
-2382 app/src/ui/cards.rs
+# t-1026: an open permission input shows at most its first 2,000 bytes, and its test of an input read whole stays beside the card tests; a test that a thread-read input over 2,000 bytes with input_more false is capped on a character; the merge of main added its own card code beside it
+2546 app/src/ui/cards.rs
 # t-1024: the verify's pre-existing filing check against the merge-base (branch_added, its fix routing and warnings) sits in the verify step
 1504 yard/src/conductor/drive/steps.rs
 # t-1024: the Git port's base_holds call is carried to a remote worker
