@@ -530,6 +530,13 @@ fn heading(words: &str, key: &str, k: &Kit) -> El {
         .pb(4.0)
 }
 
+/// The drawn rows a dismissal has not taken: those Unread is filtered against. A dismissed
+/// thread a stale read still holds (home.rs keeps the last needs when a read fails) is listed
+/// in Unread again, not dropped from both sections.
+fn kept(drawn: &[Owed], d: &Dismissing) -> Vec<Owed> {
+    drawn.iter().filter(|t| !gone(d, t.id)).cloned().collect()
+}
+
 /// The unread threads Unread lists: those of `GET /api/inbox` that are not among the Needs you
 /// rows drawn. The two reads are separate and either may be the last one kept, so a thread in
 /// both is listed once, in Needs you.
@@ -606,7 +613,7 @@ fn list(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing, k: 
     }
     rows = rows.children(owed.iter().filter_map(|t| entry(t, nav, d, k)));
     rows = rows.child(heading("Unread", "inbox-unread", k));
-    let Some(unread) = unread.map(|u| others(owed, u)) else {
+    let Some(unread) = unread.map(|u| others(&kept(owed, d), u)) else {
         // No read of it has landed: not "All read.", which would claim what is not known.
         return finish(rows.child(
             quiet("Unread could not be read.", k).key("unread-unknown"),
@@ -712,7 +719,7 @@ fn counted(owed: &[Owed], unread: Option<&[Unread]>, nav: &Nav, d: &Dismissing) 
     let needs = owed.iter().filter(|t| !gone(d, t.id)).count() + nav.pending_answers as usize + beyond;
     let need = if needs == 1 { "needs" } else { "need" };
     match unread {
-        Some(u) => format!("{needs} {need} you, {} unread", others(&drawn(owed, &d.writes.held), u).len()),
+        Some(u) => format!("{needs} {need} you, {} unread", others(&kept(&drawn(owed, &d.writes.held), d), u).len()),
         None => format!("{needs} {need} you"),
     }
 }
