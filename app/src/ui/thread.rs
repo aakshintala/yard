@@ -2523,6 +2523,28 @@ pub(crate) mod tests {
         assert_eq!(read(&mut rt, |st| st.prefs.get::<serde_json::Value>(&attach::key(&draft_key(KEPT, 10)))), None);
     }
 
+    /// t-836: iOS's edit-menu Paste reaches Rune as `paste:`, which only queues a request; the
+    /// pasteboard is read on a worker thread and answered later. The "Allow Paste" prompt that
+    /// read raises closes the keyboard, and the box losing focus cancels the queue, so the late
+    /// answer is dropped. This drives the same queue (`request_paste` is what `paste:` queues).
+    #[test]
+    fn an_edit_menu_paste_answered_after_the_box_loses_focus_still_lands() {
+        let fake = Arc::new(Fake::console());
+        let mut rt = opened(&fake, PHONE, 10);
+        rt.click("reply");
+        rt.frame(1.0 / 60.0);
+        rt.update(|_, tx| tx.request_paste());
+        let asked = rt.take_paste_requests();
+        assert_eq!(asked.len(), 1);
+        rt.update(|_, tx| tx.blur());
+        rt.frame(1.0 / 60.0);
+        rt.frame(1.0 / 60.0);
+        let image = rune::ClipboardImage::from_png(png(4, 4)).unwrap();
+        rt.complete_paste(asked[0].id, Some(rune::ClipboardContent::new("").with_image(image)));
+        rt.frame(1.0 / 60.0);
+        assert_eq!(text_of(&rt, "chip-name-0").as_deref(), Some("pasted-1.png"));
+    }
+
     #[test]
     fn a_reply_of_files_alone_sends_with_blank_text() {
         let fake = Arc::new(Fake::console());

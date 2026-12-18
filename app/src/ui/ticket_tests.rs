@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use rune::Runtime;
-use rune::accesskit::Action;
+use rune::a11y::Action;
 use serde_json::{Value, json};
 
 use super::*;

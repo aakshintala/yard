@@ -7,7 +7,8 @@ bump (yard/docs/design/app.md, The toolkit; ticket 18).
 COMMIT is any commit of Rune's repository, the tip of `dev` when left out. The script:
 
 1. rewrites every Rune `rev` in Cargo.toml, the `[patch.crates-io]` entries to the list in
-   Rune's own Cargo.toml at that commit, and rust-toolchain.toml's channel to Rune's;
+   Rune's own Cargo.toml at that commit (the table goes when Rune lists none), and
+   rust-toolchain.toml's channel to Rune's;
 2. builds for each platform: this host, and on a Mac the iPhone and its simulator, and runs
    `cargo clippy --all-targets -- -D warnings`;
 3. runs the tests with UPDATE_SCREENS=1, so a rendered screen that moved is rewritten in
@@ -37,6 +38,8 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent
 IOS_TARGETS = ["aarch64-apple-ios", "aarch64-apple-ios-sim"]
+# The oldest iOS the app supports, as in install.py and run-ios.sh.
+MIN_IOS = "15.0"
 # A Rune line in Cargo.toml: `<name> = { git = "<url>", rev = "<commit>" ... }`.
 RUNE_LINE = re.compile(r'^([A-Za-z0-9_-]+)\s*=\s*\{\s*git\s*=\s*"([^"]+)",\s*rev\s*=\s*"([0-9a-f]+)"')
 TABLE = re.compile(r"^\s*\[([^\]]+)\]\s*$")
@@ -120,6 +123,14 @@ def rewrite_manifest(manifest: str, url: str, new: str, patches: list[str]) -> s
             # The entries become Rune's list; the comments and blank lines before the first
             # entry and after the last stay where they were.
             entries = [i for i, line in enumerate(lines) if i and re.match(r"^[A-Za-z0-9_-]+\s*=", line)]
+            if not patches:
+                # Rune lists none: the table goes, with the comment above it and the blank line
+                # after it; what follows stays.
+                while out and out[-1].rstrip("\n").rsplit("\n", 1)[-1].startswith("#"):
+                    out[-1] = out[-1].rstrip("\n").rpartition("\n")[0] + "\n"
+                rest = lines[(entries[-1] + 1 if entries else 1):]
+                out.append("".join(rest[1:] if rest and not rest[0].strip() else rest))
+                continue
             first, last = (entries[0], entries[-1] + 1) if entries else (len(lines), len(lines))
             ours = [f'{name} = {{ git = "{url}", rev = "{new}" }}\n' for name in patches]
             lines = lines[:first] + ours + lines[last:]
@@ -214,9 +225,8 @@ def main(argv: list[str]) -> int:
         if old == new:
             raise Refused(f"the pin is already {new[:12]}; name the commit it moved from with --from")
         rune_manifest = show(clone, new, "Cargo.toml")
+        # None is Rune's answer too: its README asks for no entries once it vendors nothing.
         patches = patch_names(rune_manifest)
-        if not patches:
-            raise Refused(f"Rune's Cargo.toml at {new[:12]} has no [patch.crates-io] entries; check its README")
         channel = toolchain(show(clone, new, "rust-toolchain.toml"))
     except Refused as e:
         print(f"bump-rune: {e}", file=sys.stderr)
@@ -269,7 +279,9 @@ def main(argv: list[str]) -> int:
     host_ok = step("Build for this host", ["cargo", "build", "--all-targets"])
     for target in IOS_TARGETS:
         if mac:
-            step(f"Build for {target}", ["cargo", "build", "--target", target])
+            # As run-ios.sh and install.py build it: rustc's default target, iOS 10, lacks
+            # symbols aws-lc's C code links against.
+            step(f"Build for {target}", ["cargo", "build", "--target", target], {"IPHONEOS_DEPLOYMENT_TARGET": MIN_IOS})
         else:
             steps.append((f"Build for {target}", None, "skipped: the iPhone builds need a Mac"))
             incomplete.append(f"Build for {target}")

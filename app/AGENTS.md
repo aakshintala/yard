@@ -54,7 +54,7 @@ target/debug/yard-app --tree tree.json
 
 | Path | What it holds |
 |---|---|
-| `Cargo.toml` | Rune pinned to one commit, with the `[patch.crates-io]` entries Rune's README lists at that commit. A bump of the pin is its own pull request |
+| `Cargo.toml` | Rune pinned to one commit, with any `[patch.crates-io]` entries Rune's README lists at that commit (none at present). A bump of the pin is its own pull request |
 | `rust-toolchain.toml` | The Rust version Rune names at that commit |
 | `src/address.rs` | The address typed at the field, read down to its origin |
 | `src/client.rs` | The `Fetch` seam every read goes through, the real HTTP client with its 10 second limit, and the list of reads |

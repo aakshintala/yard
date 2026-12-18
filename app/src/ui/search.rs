@@ -1609,10 +1609,10 @@ mod tests {
         let mut rt = home(&fake, PHONE);
         open(&mut rt, "bar-search");
         search(&mut rt, "box");
-        assert!(rt.accessibility_action("result-118", rune::accesskit::Action::Focus, None));
+        assert!(rt.accessibility_action("result-118", rune::a11y::Action::Focus, None));
         rt.frame(1.0 / 60.0);
         assert_eq!(searches(&fake).len(), 1, "a row before the last does not ask");
-        assert!(rt.accessibility_action("result-119", rune::accesskit::Action::Focus, None));
+        assert!(rt.accessibility_action("result-119", rune::a11y::Action::Focus, None));
         until(&mut rt, |st| result_count(st) == 23);
         assert_eq!(searches(&fake), ["q=box", "q=box&before=c1"]);
     }

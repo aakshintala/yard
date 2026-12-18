@@ -282,6 +282,40 @@ fn a_bump_moves_the_pin_checks_each_platform_and_reports() {
 }
 
 #[test]
+fn a_rune_that_lists_no_patches_takes_the_table_and_its_comment_away() {
+    let dir = scratch("nopatch");
+    let (repo, old, _) = rune(&dir);
+    write(
+        &repo.join("Cargo.toml"),
+        "[workspace]\nmembers = []\n\n[profile.dev]\ndebug = false\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "Vendor nothing"]);
+    let new = git(&repo, &["rev-parse", "HEAD"]);
+    let url = format!("file://{}", repo.display());
+    let app = app(&dir, &url, &old, "fn main() {}\n");
+    let run = bump(&app, &[], "");
+    assert_eq!(run.code, complete_here(), "{}\n{}", run.stderr, run.report);
+
+    let manifest = std::fs::read_to_string(app.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains(&format!("rune = {{ git = \"{url}\", rev = \"{new}\" }}")));
+    assert!(!manifest.contains("[patch.crates-io]"), "{manifest}");
+    assert!(!manifest.contains("# Cargo does not inherit a dependency's patches"), "{manifest}");
+    assert!(!manifest.contains(&old), "{manifest}");
+    // What follows the table stays, one blank line after the section before it.
+    assert!(
+        manifest.contains("default-features = false }\n\n# As Rune's own workspace"),
+        "{manifest}"
+    );
+    assert!(
+        run.report.contains("`[patch.crates-io]`: removed winit, sctk-adwaita, parley_engine, wgpu-hal, naga"),
+        "{}",
+        run.report
+    );
+    std::fs::remove_dir_all(dir).ok();
+}
+
+#[test]
 fn a_failed_step_fails_the_run_and_the_report_says_why() {
     let dir = scratch("fail");
     let (repo, old, new) = rune(&dir);
