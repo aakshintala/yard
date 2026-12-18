@@ -34,56 +34,53 @@ system-list "" 0 48 390 730 bg=#202020 ink=#e0e0e0
 - "Since 2 Dec 10:06." 52 535 310 12 bg=#202020 ink=#a0a0a0
 - "Machines" 16 571 65 21 bg=#202020 ink=#e0e0e0
 - "1 of 2 connected" 89 576 285 12 bg=#202020 ink=#a0a0a0
-- "box" 16 600 358 20 bg=#202020 ink=#e0e0e0
-- "Lanes" 16 624 64 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 624 3 12 bg=#202020 ink=#202020
-- "Builds" 16 640 64 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 640 3 12 bg=#202020 ink=#202020
-- "Jobs" 16 656 64 12 bg=#202020 ink=#808080
-- "\u{a0}" 302 656 3 12 bg=#202020 ink=#202020
-- "Disk" 16 673 64 12 bg=#202020 ink=#808080
-- "!" 93 673 3 12 bg=#e08080 ink=#202020
-- "9 GB free" 107 673 49 12 bg=#202020 ink=#e0e0e0
-- "Memory" 16 691 64 12 bg=#202020 ink=#808080
-- "!" 93 691 3 12 bg=#e08080 ink=#202020
-- "3 GB free" 107 691 49 12 bg=#202020 ink=#e0e0e0
-- "Worker" 16 708 64 12 bg=#202020 ink=#808080
-- "0.1.0, 4 threads" 88 708 79 12 bg=#202020 ink=#a0a0a0
-- "!" 21 730 3 12 bg=#e08080 ink=#202020
-- "mac" 38 726 26 20 bg=#202020 ink=#e0e0e0
-- "not connected since 2 Dec 13:15" 72 730 168 12 bg=#202020 ink=#e08080
-- "Work" 16 762 35 21 under the bar
-- "3 running, 0 parked, 0 waiting" 59 767 315 12 under the bar
-- "Running 3" 28 793 63 20 under the bar
-- "Parked 0" 117 793 55 20 under the bar
-- "Waiting 0" 198 793 58 20 under the bar
-- "t-49" 16 831 44 12 under the bar
-- "Console 46: System: the page" 70 827 304 20 under the bar
-- "in review" 70 849 46 12 empty
-- "box" 126 849 19 12 empty
-- "0 min" 156 849 29 12 empty
-- "t-41" 16 875 44 12 empty
-- "Console 45: System: what is running" 70 871 304 20 empty
-- "building" 70 893 41 12 empty
-- "box" 121 893 19 12 empty
-- "0 min" 150 893 29 12 empty
-- "t-39" 16 919 44 12 empty
-- "Retry the flaky upload test" 70 915 304 20 empty
-- "waiting on CI" 70 937 68 12 empty
-- "box" 148 937 19 12 empty
-- "0 min" 177 937 29 12 empty
-- "Fuel" 16 969 28 21 empty
-- "0 of 2 run out before their reset" 52 974 322 12 empty
-- "Claude" 16 999 90 20 empty
-- "58% left" 116 1003 64 12 empty
-- "now" 190 1008 134 12 empty
-- "reset" 324 1008 26 12 empty
-- "lasts, 17% to spare" 16 1030 97 12 empty
-- "resets Mon 09:00" 123 1030 92 12 empty
-- "Codex" 16 1050 90 20 empty
-- "44% left" 116 1054 64 12 empty
-- "lasts, 32% to spare" 16 1080 100 12 empty
-- "resets Fri 00:00" 126 1080 82 12 empty
+- "box" 28 612 334 20 bg=#202020 ink=#e0e0e0
+- "Lanes" 28 638 64 12 bg=#202020 ink=#808080
+- "Builds" 28 656 64 12 bg=#202020 ink=#808080
+- "Jobs" 28 674 64 12 bg=#202020 ink=#808080
+- "Disk" 28 692 64 14 bg=#202020 ink=#808080
+- "!" 105 693 3 12 bg=#e08080 ink=#202020
+- "9 GB free" 119 693 49 12 bg=#202020 ink=#e0e0e0
+- "Memory" 28 712 64 14 bg=#202020 ink=#808080
+- "!" 105 713 3 12 bg=#e08080 ink=#202020
+- "3 GB free" 119 713 49 12 bg=#202020 ink=#e0e0e0
+- "Worker" 28 732 64 12 bg=#202020 ink=#808080
+- "0.1.0, 4 threads" 100 732 174 12 bg=#202020 ink=#a0a0a0
+- "!" 33 784 3 12 under the bar
+- "mac" 50 780 26 20 under the bar
+- "not connected since 2 Dec 13:15" 84 784 168 12 under the bar
+- "Work" 16 828 35 21 under the bar
+- "3 running, 0 parked, 0 waiting" 59 833 315 12 under the bar
+- "Running 3" 28 859 63 20 empty
+- "Parked 0" 117 859 55 20 empty
+- "Waiting 0" 198 859 58 20 empty
+- "t-49" 16 897 44 12 empty
+- "Console 46: System: the page" 70 893 304 20 empty
+- "in review" 70 915 46 12 empty
+- "box" 126 915 19 12 empty
+- "0 min" 156 915 29 12 empty
+- "t-41" 16 941 44 12 empty
+- "Console 45: System: what is running" 70 937 304 20 empty
+- "building" 70 959 41 12 empty
+- "box" 121 959 19 12 empty
+- "0 min" 150 959 29 12 empty
+- "t-39" 16 985 44 12 empty
+- "Retry the flaky upload test" 70 981 304 20 empty
+- "waiting on CI" 70 1003 68 12 empty
+- "box" 148 1003 19 12 empty
+- "0 min" 177 1003 29 12 empty
+- "Fuel" 16 1035 28 21 empty
+- "0 of 2 run out before their reset" 52 1040 322 12 empty
+- "Claude" 16 1065 90 20 empty
+- "58% left" 116 1069 64 12 empty
+- "now" 190 1074 134 12 empty
+- "reset" 324 1074 26 12 empty
+- "lasts, 17% to spare" 16 1096 97 12 empty
+- "resets Mon 09:00" 123 1096 92 12 empty
+- "Codex" 16 1116 90 20 empty
+- "44% left" 116 1120 64 12 empty
+- "lasts, 32% to spare" 16 1146 100 12 empty
+- "resets Fri 00:00" 126 1146 82 12 empty
 home-bar "" 0 778 390 66 bg=#202020 ink=#a0a0a0
 bar-home "" 16 786 90 44 bg=#204040 ink=#40a0e0 label="Home"
 - "Home" 45 813 31 12 bg=#204040 ink=#40a0e0
