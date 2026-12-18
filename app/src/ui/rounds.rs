@@ -618,10 +618,7 @@ mod tests {
             &mut rt,
             |st| matches!(st.top(), Screen::System(s) if matches!(s.read, super::super::system::Read::Ready(_))),
         );
-        assert!(
-            matches!(st_rounds(&mut rt), None),
-            "the report is still out"
-        );
+        assert!(st_rounds(&mut rt).is_none(), "the report is still out");
         fake.release_reads();
         until(
             &mut rt,
