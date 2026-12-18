@@ -5,8 +5,9 @@
 use rune::{El, ScrollSpec, TextEdit, Tx, col, row, text};
 use rune_kit::{Button, Kit};
 
-use super::{Device, Screen, State, system_page};
+use super::{Device, Screen, State, rounds, system_page};
 use crate::client::picture::WriteError;
+use crate::client::rounds::Rounds;
 use crate::client::system as client;
 
 pub struct System {
@@ -37,6 +38,10 @@ pub struct System {
     /// A pause (true) or resume (false) that got no reply: the next read says whether the console
     /// took it.
     pub(super) unanswered: Option<bool>,
+    /// The last rounds report read (`GET /api/rounds`), drawn under the page; none until one lands.
+    pub(super) rounds: Option<Box<Rounds>>,
+    /// "Blocked on a ticket" shows every row, not the first ten: the page's alone, never kept.
+    pub(super) blocked_all: bool,
     /// Counts the reads; only the newest one lands.
     seq: u64,
     /// The newest read has not landed.
@@ -109,6 +114,8 @@ pub fn open(st: &mut State) {
             note: None,
             to_section: None,
             unanswered: None,
+            rounds: None,
+            blocked_all: false,
             seq: 0,
             reading: false,
         }),
@@ -133,8 +140,14 @@ pub fn refresh(st: &mut State) {
     s.seq += 1;
     s.reading = true;
     let (origin, seq) = (s.origin.clone(), s.seq);
-    let work = move |fetch: &dyn crate::client::Fetch| client::get(fetch, &origin);
-    let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer.ok()));
+    // The rounds report is read with the page and lands with it; a report that fails keeps the
+    // last one read.
+    let work = move |fetch: &dyn crate::client::Fetch| {
+        let sys = client::get(fetch, &origin).ok();
+        let report = crate::client::rounds::get(fetch, &origin).ok();
+        sys.map(|sys| (sys, report))
+    };
+    let started = super::run(st, work, move |st, answer, _| landed(st, seq, now, answer));
     if !started {
         landed(st, seq, now, None);
     }
@@ -156,7 +169,7 @@ pub(super) fn tick(st: &mut State) -> bool {
 /// Read `seq`, asked for at `at`, came back, or `None` for none. A read that fails after one that
 /// landed keeps what is drawn, as of when it was read, and marks `yardd` not answering since the
 /// first read that failed.
-fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
+fn landed(st: &mut State, seq: u64, at: i64, answer: Option<(client::System, Option<Rounds>)>) {
     let Some(s) = find(st) else { return };
     if s.seq != seq {
         return;
@@ -164,7 +177,10 @@ fn landed(st: &mut State, seq: u64, at: i64, answer: Option<client::System>) {
     s.reading = false;
     let unanswered = s.unanswered.take();
     match answer {
-        Some(sys) => {
+        Some((sys, report)) => {
+            if let Some(report) = report {
+                s.rounds = Some(Box::new(report));
+            }
             // A pause or resume that got no reply: the read says whether it took effect. If it
             // did, the sheet has done its work; if not, the owner may press it again.
             if let Some(wants_paused) = unanswered {
@@ -230,6 +246,9 @@ pub fn view(s: &System, k: &Kit, back: bool, device: &Device) -> El {
         }
         Read::Ready(sys) => {
             body = body.children(system_page::page(s, sys, &s.origin, device, k));
+            if let Some(r) = &s.rounds {
+                body = body.children(rounds::view(s, r, device, k));
+            }
         }
     }
     col().key("system").w_full().h_full().child(head(s, k, back)).child(

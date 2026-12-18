@@ -105,3 +105,88 @@ system-list "" 300 76 900 724 bg=#202020 ink=#e0e0e0
 - "44% left" 436 578 64 12 bg=#202020 ink=#e0e0e0
 - "lasts, 32% to spare" 680 578 100 12 bg=#202020 ink=#a0a0a0
 - "resets Fri 00:00" 790 578 82 12 bg=#202020 ink=#a0a0a0
+- "Fix rounds by cause, last 7 days" 336 610 213 21 bg=#202020 ink=#e0e0e0
+- "Cause" 336 639 644 12 bg=#202020 ink=#a0a0a0
+- "Rounds" 988 639 84 12 bg=#202020 ink=#a0a0a0
+- "Share" 1080 639 84 12 bg=#202020 ink=#a0a0a0
+- "spec gap" 336 659 57 20 bg=#202020 ink=#e0e0e0
+- "2.0" 988 659 84 20 bg=#202020 ink=#e0e0e0
+- "50%" 1080 659 84 20 bg=#202020 ink=#e0e0e0
+- "regression" 336 689 65 20 bg=#202020 ink=#e0e0e0
+- "1.0" 988 689 84 20 bg=#202020 ink=#e0e0e0
+- "25%" 1080 689 84 20 bg=#202020 ink=#e0e0e0
+- "implementation" 336 719 94 20 bg=#202020 ink=#e0e0e0
+- "0.7" 988 719 84 20 bg=#202020 ink=#e0e0e0
+- "17%" 1080 719 84 20 bg=#202020 ink=#e0e0e0
+- "test gap" 336 749 50 20 bg=#202020 ink=#e0e0e0
+- "0.3" 988 749 84 20 bg=#202020 ink=#e0e0e0
+- "8%" 1080 749 84 20 bg=#202020 ink=#e0e0e0
+- "Over 3 tickets merged." 336 779 828 12 bg=#202020 ink=#a0a0a0
+- "Where waiting went, last 7 days" 336 807 212 21 empty
+- "Reason" 336 836 276 12 empty
+- "Tickets" 620 836 84 12 empty
+- "Total" 712 836 84 12 empty
+- "Median" 804 836 84 12 empty
+- "90th percentile" 896 836 84 12 empty
+- "Most at once" 988 836 84 12 empty
+- "Holding a lane" 1080 836 84 12 empty
+- "lane cap on box" 336 856 98 20 empty
+- "1" 620 856 84 20 empty
+- "167.3 h" 712 856 84 20 empty
+- "167.3 h" 804 856 84 20 empty
+- "167.3 h" 896 856 84 20 empty
+- "1" 988 856 84 20 empty
+- "0 min" 1080 856 84 20 empty
+- "job cap on box" 336 886 91 20 empty
+- "1" 620 886 84 20 empty
+- "15 min" 712 886 84 20 empty
+- "15 min" 804 886 84 20 empty
+- "15 min" 896 886 84 20 empty
+- "1" 988 886 84 20 empty
+- "15 min" 1080 886 84 20 empty
+- "Not recorded" 336 916 81 20 empty
+- "0 min" 712 916 84 20 empty
+- "Parked, held and blocked tickets are in the parks report." 336 946 828 12 empty label="Parked, held and blocked tickets are in the parks report."
+- "Blocked on a ticket, last 7 days" 336 974 206 21 empty
+- "Blocking ticket" 336 1003 460 24 empty
+- "State" 804 1003 84 24 empty
+- "Tickets" 896 1003 84 24 empty
+- "Total" 988 1003 84 24 empty
+- "Only blocker (upper bound)" 1080 1003 84 24 empty
+- "t-5" 336 1035 15 20 empty
+- "Stuck" 359 1035 35 20 empty
+- "open" 804 1035 84 20 empty
+- "1" 896 1035 84 20 empty
+- "30 min" 988 1035 84 20 empty
+- "30 min" 1080 1035 84 20 empty
+- "Merged with no help, last 7 days: 2 of 3" 336 1073 263 21 empty
+- "No park and no hand between claim and merge." 336 1102 828 12 empty
+- "Parks, last 7 days" 336 1130 117 21 empty
+- "Reason" 336 1159 460 12 empty
+- "Parks" 804 1159 84 12 empty
+- "Median" 896 1159 84 12 empty
+- "90th percentile" 988 1159 84 12 empty
+- "Repeated" 1080 1159 84 12 empty
+- "ci failed" 336 1179 48 20 empty
+- "1" 804 1179 84 20 empty
+- "20 min" 896 1179 84 20 empty
+- "20 min" 988 1179 84 20 empty
+- "0%" 1080 1179 84 20 empty
+- "questions" 336 1209 60 20 empty
+- "1" 804 1209 84 20 empty
+- "30 min" 896 1209 84 20 empty
+- "30 min" 988 1209 84 20 empty
+- "0%" 1080 1209 84 20 empty
+- "Wait conditions, last 7 days" 336 1247 182 21 empty
+- "Condition" 336 1276 552 12 empty
+- "Opened" 896 1276 84 12 empty
+- "Time open" 988 1276 84 12 empty
+- "Most tickets" 1080 1276 84 12 empty
+- "github" 336 1296 39 20 empty
+- "1" 896 1296 84 20 empty
+- "15 min" 988 1296 84 20 empty
+- "1" 1080 1296 84 20 empty
+- "host:box" 336 1326 53 20 empty
+- "1" 896 1326 84 20 empty
+- "15 min" 988 1326 84 20 empty
+- "2" 1080 1326 84 20 empty
