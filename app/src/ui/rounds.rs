@@ -634,6 +634,31 @@ mod tests {
     }
 
     #[test]
+    fn a_refresh_while_the_report_is_out_still_lets_it_land() {
+        let fake = Arc::new(Fake::console());
+        fake.hold_reads("/api/rounds");
+        let mut rt = runtime(&fake, kept(KEPT), PHONE);
+        rt.update(|st, _| super::super::home::refresh(st));
+        until(&mut rt, home_settled);
+        rt.update(|st, _| super::super::system::open(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if !s.busy()),
+        );
+        // A second read starts while the first one's report is still out.
+        rt.update(|st, _| super::super::system::refresh(st));
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if !s.busy()),
+        );
+        fake.release_reads();
+        until(
+            &mut rt,
+            |st| matches!(st.top(), Screen::System(s) if s.rounds.is_some()),
+        );
+    }
+
+    #[test]
     fn durations_read_as_minutes_or_hours() {
         assert_eq!(secs(0), "0 min");
         assert_eq!(secs(1200), "20 min");

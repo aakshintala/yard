@@ -48,6 +48,9 @@ pub struct System {
     pub(super) blocked_all: bool,
     /// Counts the reads; only the newest one lands.
     seq: u64,
+    /// The newest read whose report has landed; an older report that comes later is dropped, but
+    /// one that comes before a newer one's lands.
+    rounds_seen: u64,
     /// The newest read has not landed.
     reading: bool,
 }
@@ -123,6 +126,7 @@ pub fn open(st: &mut State) {
             rounds_failed: false,
             blocked_all: false,
             seq: 0,
+            rounds_seen: 0,
             reading: false,
         }),
     );
@@ -157,16 +161,20 @@ pub fn refresh(st: &mut State) {
     let Some(s) = find(st) else { return };
     let origin = s.origin.clone();
     let work = move |fetch: &dyn crate::client::Fetch| crate::client::rounds::get(fetch, &origin).ok();
-    super::run(st, work, move |st, report, _| landed_rounds(st, seq, now, report));
+    let started = super::run(st, work, move |st, report, _| landed_rounds(st, seq, now, report));
+    if !started {
+        landed_rounds(st, seq, now, None);
+    }
 }
 
-/// The rounds report asked for with read `seq` came back, or `None` when it failed. Only the
-/// newest read's report lands.
+/// The rounds report asked for with read `seq` came back, or `None` when it failed. It lands
+/// unless a report asked for later has landed already.
 fn landed_rounds(st: &mut State, seq: u64, at: i64, report: Option<Rounds>) {
     let Some(s) = find(st) else { return };
-    if s.seq != seq {
+    if seq < s.rounds_seen {
         return;
     }
+    s.rounds_seen = seq;
     s.rounds_failed = report.is_none();
     if let Some(report) = report {
         s.rounds = Some(Box::new(report));
