@@ -132,8 +132,10 @@ pub struct Hit {
 }
 
 impl Hit {
-    /// The snippet without its brackets, and the byte ranges they held: the words found.
-    pub fn marked(&self) -> (String, Vec<std::ops::Range<usize>>) {
+    /// The snippet without its markers, and the byte ranges they held: the words found. The text
+    /// may hold brackets of its own, so of the innermost pairs those that hold a word of the
+    /// query are the markers; when none does, every innermost pair is.
+    pub fn marked(&self, query: &[&str]) -> (String, Vec<std::ops::Range<usize>>) {
         // A `]` closes the nearest `[` before it; a bracket the text itself holds stays in the text.
         let chars: Vec<char> = self.snippet.chars().collect();
         let mut open = Vec::new();
@@ -152,6 +154,18 @@ impl Hit {
         // A pair that holds another is the text's own brackets around the found words.
         let all: Vec<(usize, usize)> = pairs.iter().map(|(o, c)| (*o, *c)).collect();
         pairs.retain(|o, c| !all.iter().any(|(o2, c2)| o < o2 && c2 < c));
+        let found = |o: usize, c: usize| {
+            let held: String = chars[o + 1..c].iter().collect::<String>().to_lowercase();
+            held.split(|ch: char| !ch.is_alphanumeric()).any(|t| {
+                !t.is_empty()
+                    && query
+                        .iter()
+                        .any(|w| !w.is_empty() && t.starts_with(&w.to_lowercase()))
+            })
+        };
+        if pairs.iter().any(|(o, c)| found(*o, *c)) {
+            pairs.retain(|o, c| found(*o, *c));
+        }
         let closes: std::collections::HashSet<usize> = pairs.values().copied().collect();
         let (mut out, mut ranges, mut starts) = (String::new(), Vec::new(), Vec::new());
         for (i, c) in chars.iter().enumerate() {
@@ -218,14 +232,20 @@ mod tests {
             snippet: snippet.into(),
             ..serde_json::from_str(r#"{"run":1,"n":1,"at":1}"#).unwrap()
         };
-        let (text, words) = hit("see [0, [parser]] now").marked();
+        let (text, words) = hit("see [0, [parser]] now").marked(&["parser"]);
         assert_eq!(text, "see [0, parser] now");
         assert_eq!(
             words.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),
             ["parser"]
         );
-        let (text, words) = hit("a ] b [x[y]").marked();
+        let (text, words) = hit("a ] b [x[y]").marked(&["y"]);
         assert_eq!((text.as_str(), words.len()), ("a ] b [xy", 1));
+        let (text, words) = hit("see [0] and [parser] here").marked(&["parser"]);
+        assert_eq!(text, "see [0] and parser here");
+        assert_eq!(
+            words.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),
+            ["parser"]
+        );
     }
 
     #[test]
@@ -241,7 +261,7 @@ mod tests {
         assert_eq!(hits.len(), 3);
         assert_eq!(hits[2].role.as_deref(), Some("surveyor"));
         assert!(hits[2].ticket.is_none());
-        let (text, words) = hits[0].marked();
+        let (text, words) = hits[0].marked(&["parser"]);
         assert_eq!(text, "The parser fix holds; checking the empty-input test.");
         assert_eq!(
             words.iter().map(|r| &text[r.clone()]).collect::<Vec<_>>(),

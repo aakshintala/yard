@@ -226,11 +226,16 @@ fn any_kind_lists_session_hits_after_threads_and_tickets() {
 }
 
 #[test]
-fn any_kind_with_no_token_still_lists_threads_and_tickets() {
+fn any_kind_with_no_token_lists_threads_and_tickets_and_offers_sign_in() {
     let fake = Arc::new(Fake::console());
-    let rt = searched(&fake, PHONE, false, None, "parser");
-    assert!(!has(&rt, "search-sign-in"));
+    let mut rt = searched(&fake, PHONE, false, None, "parser");
+    assert!(has(&rt, "search-sign-in"), "{:?}", texts(&rt));
     assert!(!has(&rt, "result-s14-1"));
+    let kept = read(&mut rt, |st| match st.top() {
+        Screen::Search(s) => s.results.len(),
+        _ => 0,
+    });
+    assert!(kept > 0, "threads and tickets stay");
 }
 
 /// A run of `count` said events, `ended` or running, as the events read gives it.
@@ -276,6 +281,18 @@ fn a_running_run_follows_its_end_unless_read_higher_up() {
     rt.frame(1.0 / 60.0);
     rt.frame(1.0 / 60.0);
     assert!(inside(&rt, "event-82"), "the end stays in view as events are added");
+
+    // A reader who went up stays where they are when more arrives.
+    rt.update(|_, tx| tx.scroll_into_view("event-10"));
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(inside(&rt, "event-10") && !inside(&rt, "event-82"));
+    fake.serve("/api/sessions/20/events?after=82", long_run(20, 85, None, 83));
+    ticked(&mut rt, |s| last(s) == 84);
+    rt.frame(1.0 / 60.0);
+    rt.frame(1.0 / 60.0);
+    assert!(inside(&rt, "event-10"), "a reader higher up is not moved");
+    assert!(!inside(&rt, "event-84"));
 }
 
 #[test]
@@ -297,6 +314,6 @@ fn all_kinds_ask_sessions_with_a_place_or_sender_set() {
     let fake = Arc::new(Fake::console());
     fake.set_token(KEPT, Some("tok".into()));
     let query = Query { words: "parser".into(), kind: None, place: Some("general".into()), from: Some("owner".into()) };
-    let (_, held) = found(&*fake, KEPT, &query).unwrap();
+    let (_, held, _) = found(&*fake, KEPT, &query).unwrap();
     assert_eq!(held.len(), 3);
 }

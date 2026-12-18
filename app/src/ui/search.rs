@@ -93,6 +93,8 @@ pub struct Search {
     pub results: Vec<Found>,
     /// The session hits, added after the last page of threads and tickets.
     held: Vec<Found>,
+    /// All kinds, and the sessions' search wanted a reader: the list offers Sign in.
+    pub sessions_sign_in: bool,
     next_before: Option<Value>,
     /// A read of the next page is out.
     pub more: bool,
@@ -123,6 +125,7 @@ impl Search {
             read: Read::Idle,
             results: Vec::new(),
             held: Vec::new(),
+            sessions_sign_in: false,
             next_before: None,
             more: false,
             more_failed: false,
@@ -372,6 +375,7 @@ fn ask(st: &mut State) {
     s.seq += 1;
     s.more = false;
     s.more_failed = false;
+    s.sessions_sign_in = false;
     s.sel = None;
     s.next_before = None;
     if query.words.len() < SHORTEST {
@@ -405,7 +409,7 @@ fn more(st: &mut State) {
     let (uid, seq, origin, query) = (s.uid, s.seq, s.origin.clone(), s.asked.clone());
     let work =
         move |fetch: &dyn crate::client::Fetch| {
-            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new()))
+            search::get(fetch, &origin, &query, Some(&before)).map(|p| (p, Vec::new(), false))
         };
     let started = super::run(st, work, move |st, answer, _| {
         landed(st, (uid, seq), true, answer)
@@ -418,7 +422,7 @@ fn more(st: &mut State) {
 
 /// An answer: dropped unless it answers the last ask of this Search screen. A next page is
 /// added to the list.
-fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>), Failed>) {
+fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Page, Vec<Found>, bool), Failed>) {
     #[cfg(test)]
     {
         st.landed += 1;
@@ -427,13 +431,14 @@ fn landed(st: &mut State, (uid, seq): (u64, u64), next: bool, answer: Result<(Pa
         return;
     };
     match (answer, next) {
-        (Ok((page, held)), false) => {
+        (Ok((page, held, sign_in)), false) => {
+            s.sessions_sign_in = sign_in;
             s.results = page.results;
             s.held = held;
             s.next_before = page.next_before;
             s.read = Read::Ready;
         }
-        (Ok((page, _)), true) => {
+        (Ok((page, ..)), true) => {
             s.results.extend(page.results);
             s.next_before = page.next_before;
             s.more = false;
@@ -647,7 +652,7 @@ fn result(f: &Found, words: &[&str], typed: &str, selected: bool, k: &Kit) -> El
                 line,
             )
         }
-        Found::Session(h) => return super::session::hit(h, selected, k),
+        Found::Session(h) => return super::session::hit(h, words, selected, k),
     };
     let at = match f {
         Found::Topic(t) => t.last_at,
@@ -884,6 +889,9 @@ fn list(s: &Search, k: &Kit) -> El {
                 );
             }
         }
+    }
+    if matches!(s.read, Read::Ready) && s.sessions_sign_in {
+        rows = rows.child(super::session::search_sign_in(k, retry));
     }
     col()
         .key("search-list")

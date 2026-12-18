@@ -327,7 +327,7 @@ fn capital(s: &str) -> String {
 /// Search's first page for `query`, and the session hits to add after its last page. Sessions
 /// alone ask only the sessions' search; all kinds ask both (In and From narrow posts only), and a
 /// sessions' search that fails leaves the threads and tickets as they are.
-pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page, Vec<Found>), search::Failed> {
+pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page, Vec<Found>, bool), search::Failed> {
     let hits = |f: &dyn Fetch| {
         client::search(f, origin, &query.words).map(|h| h.into_iter().map(Found::Session).collect::<Vec<_>>())
     };
@@ -338,13 +338,19 @@ pub(super) fn found(f: &dyn Fetch, origin: &str, query: &Query) -> Result<(Page,
                 Failed::Read(r) => search::Failed::Read(r),
                 Failed::Missing | Failed::Refused => search::Failed::Read(ReadError::NotYard),
             })?;
-            Ok((Page { results, next_before: None }, Vec::new()))
+            Ok((Page { results, next_before: None }, Vec::new(), false))
         }
         None => {
             let page = search::get(f, origin, query, None)?;
-            Ok((page, hits(f).unwrap_or_default()))
+            // Sessions need the owner's token: without it the threads and tickets stay and the
+            // list offers Sign in for the sessions.
+            let (held, sign_in) = match hits(f) {
+                Ok(h) => (h, false),
+                Err(e) => (Vec::new(), e == Failed::SignIn),
+            };
+            Ok((page, held, sign_in))
         }
-        _ => search::get(f, origin, query, None).map(|p| (p, Vec::new())),
+        _ => search::get(f, origin, query, None).map(|p| (p, Vec::new(), false)),
     }
 }
 
@@ -356,13 +362,13 @@ pub(super) fn hit_key(h: &Hit) -> String {
 /// A session hit's row (console-api.md, Search, "A session's row"): the ticket's id and title or
 /// the role's name, the event's kind, when, and the snippet with the found words bold. A press
 /// opens the run's page at the event.
-pub(super) fn hit(h: &Hit, selected: bool, k: &Kit) -> El {
+pub(super) fn hit(h: &Hit, query: &[&str], selected: bool, k: &Kit) -> El {
     let top = match (&h.ticket, &h.role) {
         (Some(t), _) => [Some(t.clone()), h.title.clone()].into_iter().flatten().collect::<Vec<_>>().join(" "),
         (None, Some(role)) => home::name(role),
         (None, None) => format!("Session {}", h.run),
     };
-    let (snippet, words) = h.marked();
+    let (snippet, words) = h.marked(query);
     let spans: Vec<Span> = words.into_iter().map(|r| Span { weight: Some(700.0), ..Span::new(r.start, r.end) }).collect();
     let (run, n) = (h.run, h.n);
     let mut out = col()
