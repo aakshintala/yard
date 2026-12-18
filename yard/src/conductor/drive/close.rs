@@ -426,8 +426,8 @@ impl Conductor<'_> {
                 both(NO_RESULT)
             ),
             Some(rule) if rule == NO_RESULT => format!(
-                "the {kind} job ended its turn with no result recorded {} ended its turn \
-                 with no result too",
+                "the {kind} job ended its turn with no result recorded {} did not finish \
+                 either",
                 both(NO_RESULT)
             ),
             Some(rule) => format!(

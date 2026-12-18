@@ -140,3 +140,70 @@ fn a_review_cut_then_no_verdict_parks_naming_both_jobs() {
     );
     assert_eq!(count(&world, JobKind::Review), 2);
 }
+
+/// Each reviewer kind is retried once, on the commit its first job ran on,
+/// and a second no-verdict failure parks naming both jobs.
+#[test]
+fn each_reviewer_kind_is_retried_once_on_the_same_commit_and_parks_naming_both_jobs() {
+    let text = "turn outcome failed: the turn did not complete\nThe run ended without a verdict.\n";
+    for kind in [JobKind::Review, JobKind::Behaviour, JobKind::Verify] {
+        let world = World::new();
+        let ticket = world.ticket(TicketKind::Task, &[]);
+        if kind == JobKind::Verify {
+            let review = JobOutput::Review {
+                blocks_main: Vec::new(),
+                notes: Vec::new(),
+                findings: vec![(
+                    "The parser splits on every comma.".to_string(),
+                    Cause::Implementation,
+                )],
+            };
+            world
+                .jobs
+                .script(JobKind::Review, JobState::Succeeded, review);
+        }
+        for _ in 0..2 {
+            world
+                .jobs
+                .script_text(kind, JobState::Failed, JobOutput::None, text);
+        }
+
+        let Outcome::Park(report) = world.run(ticket).outcome else {
+            panic!("{kind}: expected a park");
+        };
+
+        assert_eq!(report.reason, ParkReason::JobFailed, "{kind}");
+        let ids: Vec<i64> = world
+            .store
+            .jobs(ticket)
+            .unwrap()
+            .into_iter()
+            .filter(|job| job.kind == kind)
+            .map(|job| job.id.0)
+            .collect();
+        let [first, second] = ids[..] else {
+            panic!("{kind}: expected two jobs: {ids:?}");
+        };
+        assert!(
+            report.seen.contains(&format!("(job {first})"))
+                && report.seen.contains(&format!("(job {second})")),
+            "{kind}: {}",
+            report.seen
+        );
+        let retries = retries(&world, ticket);
+        assert_eq!(retries.len(), 1, "{kind}: {retries:?}");
+        assert_eq!(retries[0]["rule"], "no_verdict", "{kind}");
+        assert_eq!(retries[0]["job"], first, "{kind}");
+        // The retry ran on the commit the failed job ran on.
+        let commits: Vec<_> = world
+            .jobs
+            .started()
+            .into_iter()
+            .filter(|spec| spec.kind == kind)
+            .map(|spec| spec.head)
+            .collect();
+        assert_eq!(commits.len(), 2, "{kind}");
+        assert_eq!(commits[0], commits[1], "{kind}");
+        assert!(commits[0].is_some(), "{kind}");
+    }
+}
