@@ -539,7 +539,7 @@ impl Store {
                 super::major::verdict_line(&post.body)
         {
             let root = self.post(root)?;
-            if id.names(&root) {
+            if id.names(&root, &self.stored_title(root.id)?) {
                 self.send_decision_post(&root)?;
             }
         }

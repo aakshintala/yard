@@ -91,11 +91,14 @@ pub enum DecisionRef {
 
 impl DecisionRef {
     /// Whether `root` is the decision this names: its id, or a name its
-    /// text carries as a whole token (D-1010-1).
-    pub fn names(&self, root: &Post) -> bool {
+    /// thread title or body carries as a whole token (D-1010-1). `title` is
+    /// the thread's stored title, `""` when a rename never set one.
+    pub fn names(&self, root: &Post, title: &str) -> bool {
         match self {
             DecisionRef::Post(id) => root.id == *id,
-            DecisionRef::Name(name) => decision_names(&root.body).any(|carried| carried == name),
+            DecisionRef::Name(name) => decision_names(title)
+                .chain(decision_names(&root.body))
+                .any(|carried| carried == name),
         }
     }
 }
@@ -110,8 +113,8 @@ impl std::fmt::Display for DecisionRef {
 }
 
 /// Whether `id` is a decision name: `DECISION-<word>-<n>`, the word of
-/// letters, digits and dashes, not starting or ending with a dash, and
-/// `<n>` a positive number.
+/// letters, digits and dashes (any of them, dashes included), and `<n>` a
+/// positive number.
 fn is_decision_name(id: &str) -> bool {
     let Some(rest) = id.strip_prefix("DECISION-") else {
         return false;
@@ -120,8 +123,6 @@ fn is_decision_name(id: &str) -> bool {
         return false;
     };
     !word.is_empty()
-        && !word.starts_with('-')
-        && !word.ends_with('-')
         && word.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         && !n.is_empty()
         && n.bytes().all(|b| b.is_ascii_digit())
@@ -388,10 +389,15 @@ impl Store {
     ) -> Result<String, StoreError> {
         let word = verdict.word();
         let refuse = |why: String| Err(StoreError::Board(format!("{word} {id} refused: {why}")));
-        if root.kind != PostKind::Decision || !id.names(root) {
+        let title = self.stored_title(root.id)?;
+        if root.kind != PostKind::Decision || !id.names(root, &title) {
             // A name the root does not carry: say which it does (D-1010-1).
             let carried = (root.kind == PostKind::Decision)
-                .then(|| decision_names(&root.body).next())
+                .then(|| {
+                    decision_names(&title)
+                        .chain(decision_names(&root.body))
+                        .next()
+                })
                 .flatten()
                 .map_or(String::new(), |name| {
                     format!(" (this thread's decision is {name}, or P-{})", root.id)
@@ -559,7 +565,14 @@ mod tests {
     #[test]
     fn verdict_line_takes_a_decision_name_id() {
         for word in ["RATIFIED", "OBJECTION"] {
-            for id in ["P-12", "DECISION-boxcap-1", "DECISION-mig-name-2"] {
+            for id in [
+                "P-12",
+                "DECISION-boxcap-1",
+                "DECISION-mig-name-2",
+                "DECISION-topic--1",
+                "DECISION--boxcap-1",
+                "DECISION-boxcap--1",
+            ] {
                 let line = format!("{word} {id}");
                 assert!(
                     matches!(verdict_line(&line), Some(Ok(_))),
@@ -567,7 +580,13 @@ mod tests {
                     verdict_line(&line)
                 );
             }
-            for id in ["", "DECISION-a b-1", "DECISION-boxcap-", "DECISION--1"] {
+            for id in [
+                "",
+                "DECISION-a b-1",
+                "DECISION-boxcap-",
+                "DECISION--1",
+                "DECISION-1",
+            ] {
                 let line = format!("{word} {id}");
                 assert!(matches!(verdict_line(&line), Some(Err(_))), "{line} taken");
             }
@@ -921,6 +940,62 @@ mod tests {
             store.decision_standing(&root).unwrap(),
             DecisionStanding::Stands
         );
+        // A name with a dash at either end of its middle part is a name.
+        let root = named("DECISION--box-cap--4 holds.");
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION--box-cap--4").unwrap();
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
+        // A shorter name is not the longer one the root carries: whole
+        // tokens only, for either verdict.
+        let root = named("DECISION-boxcap-12: cap the box at four lanes.");
+        for (sender, line) in [
+            ("flywheel", "RATIFIED DECISION-boxcap-1"),
+            ("switchyard", "OBJECTION DECISION-boxcap-1"),
+        ] {
+            let error = refusal(reply(&store, sender, root.id, line));
+            assert!(
+                error.contains("not about decision DECISION-boxcap-1 ")
+                    || error.contains("not about decision DECISION-boxcap-1("),
+                "{error}"
+            );
+            assert!(
+                error.contains("this thread's decision is DECISION-boxcap-12"),
+                "{error}"
+            );
+        }
+        // A name the thread's title carries and its body does not binds.
+        let root = named("Cap the box at four lanes.");
+        store
+            .rename_topic(root.id, "surveyor", "DECISION-boxcap-5 lane cap")
+            .unwrap();
+        let error = refusal(reply(
+            &store,
+            "flywheel",
+            root.id,
+            "RATIFIED DECISION-boxcap-50",
+        ));
+        assert!(
+            error.contains("this thread's decision is DECISION-boxcap-5,"),
+            "{error}"
+        );
+        reply(
+            &store,
+            "switchyard",
+            root.id,
+            "OBJECTION DECISION-boxcap-5\nToo few.",
+        )
+        .unwrap();
+        let root = named("Cap the box at four lanes.");
+        store
+            .rename_topic(root.id, "surveyor", "DECISION-boxcap-6 lane cap")
+            .unwrap();
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION-boxcap-6").unwrap();
+        assert_eq!(
+            store.decision_standing(&root).unwrap(),
+            DecisionStanding::Stands
+        );
         // A root that never names itself is still ratified by its post id.
         let root = named("Cap the box at four lanes.");
         let error = refusal(reply(
@@ -941,6 +1016,36 @@ mod tests {
             store.decision_standing(&root).unwrap(),
             DecisionStanding::Stands
         );
+    }
+
+    /// A ratification by name brings the decision into force for a running
+    /// job of its ticket, as one by P-id does (D-1010-1).
+    #[test]
+    fn a_ratification_by_name_sends_the_decision_to_a_running_ticket_job() {
+        let store = roles_store();
+        let id = ticket(&store, "subject", &[]).id;
+        let run = store.start_run(id, "test-host").unwrap();
+        let job = store
+            .new_job(run, id, crate::ports::job_runner::JobKind::Build)
+            .unwrap();
+        store.set_job_handle(job.id, "job-1").unwrap();
+        let root = headed(
+            &store,
+            &decision(
+                "surveyor",
+                Some("flywheel"),
+                Some(id),
+                "DECISION-boxcap-1: cap the box at four lanes.",
+            ),
+            Some(&major()),
+        )
+        .unwrap();
+        // Posted but unratified: nothing is sent.
+        assert!(store.sends_for(&job.key).unwrap().is_empty());
+        reply(&store, "flywheel", root.id, "RATIFIED DECISION-boxcap-1").unwrap();
+        let sent = store.sends_for(&job.key).unwrap();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].item, format!("P-{}", root.id));
     }
 
     #[test]
