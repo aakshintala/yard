@@ -2453,7 +2453,8 @@
 1962 yard/src/service/console/topics.rs
 # t-697: the last merge of main with t-697's tests
 # t-788: grew 2153 -> 2165 lines
-2165 app/src/ui_tests.rs
+# t-1019: grew 2165 -> 2172 lines
+2172 app/src/ui_tests.rs
 # t-697: the last merge of main with t-697's unparked fields
 1740 yard/src/conductor/event.rs
 # t-697: the ticket Activity draws a notice to a role
