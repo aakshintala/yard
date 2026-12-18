@@ -958,7 +958,7 @@ fn wide(
         .h_full()
         .min_h(0.0)
         .min_w(0.0)
-        .child(main);
+        .child(framed(k, "main-card", main));
     let mut out = row()
         .w_full()
         .h_full()
@@ -987,8 +987,7 @@ fn wide(
             .h_full()
             .min_h(0.0)
             .fill(k.c.bg_base)
-            .border_sides([0.0, 0.0, 0.0, 1.0], k.c.border_muted)
-            .child(inner);
+            .child(framed(k, "side-card", inner));
         if w > 0.0 {
             beside = Some((drawn.w(w), width - w));
         } else {
@@ -1005,6 +1004,39 @@ fn wide(
     }
     // The handles come last, so they lie over the panes they divide.
     (out.children(handles), to)
+}
+
+/// The room between a card and the window's edge, and between two cards; the left column
+/// meets the first card with none, as it sits flat on the base.
+const CARD_GAP: f32 = 8.0;
+/// A card's corners (console-api.md, "A card").
+const CARD_RADIUS: f32 = 14.0;
+
+/// A content pane from 900 points, as a card on the window's base (console-api.md, The Mac's
+/// shell, "A card"): a hairline border and corners of 14, the pane clipped to them. The holder
+/// keeps the pane's own rect, so the widths that drag are the pane's, gap included.
+fn framed(k: &Kit, key: &str, pane: El) -> El {
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .min_w(0.0)
+        .pt(CARD_GAP)
+        .pr(CARD_GAP)
+        .pb(CARD_GAP)
+        .child(
+            col()
+                .key(key)
+                .w_full()
+                .h_full()
+                .min_h(0.0)
+                .min_w(0.0)
+                .fill(k.c.bg_base)
+                .radius(CARD_RADIUS)
+                .border(1.0, k.c.border_muted)
+                .clip_rounded(CARD_RADIUS)
+                .child(pane),
+        )
 }
 
 fn launch() -> State {

@@ -42,28 +42,28 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 797 21 bg=#e0e0e0 ink=#202020
-needs-select "" 1121 40 63 24 bg=#e0e0e0 ink=#202020 label="Select"
-- "Select" 1133 42 39 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 84 868 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 760 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 142 760 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1120 131 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 763 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 192 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1123 181 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1141 231 41 12 bg=#e0e0e0 ink=#a04040
-swipe-215-content "" 224 212 900 50 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 274 220 763 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 274 242 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1047 231 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1141 281 41 12 bg=#e0e0e0 ink=#808080
-- "t-61 has waited 3 hours for a lane" 350 270 763 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 292 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 281 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1141 331 41 12 bg=#e0e0e0 ink=#808080
-- "Fiber's main is red" 350 320 763 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 342 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 331 61 12 bg=#e0e0e0 ink=#808080
+needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 50 789 21 bg=#e0e0e0 ink=#202020
+needs-select "" 1113 48 63 24 bg=#e0e0e0 ink=#202020 label="Select"
+- "Select" 1125 50 39 20 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 84 892 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 92 860 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 128 752 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 150 752 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1112 139 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 178 755 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 200 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1115 189 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1133 239 41 12 bg=#e0e0e0 ink=#a04040
+swipe-215-content "" 224 220 892 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 274 228 755 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 274 250 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1039 239 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1133 289 41 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 350 278 755 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 300 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1115 289 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1133 339 41 12 bg=#e0e0e0 ink=#808080
+- "Fiber's main is red" 350 328 755 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 350 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1115 339 61 12 bg=#e0e0e0 ink=#808080

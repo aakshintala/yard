@@ -566,7 +566,7 @@ fn field(t: &Tickets, width: Option<f32>, k: &Kit) -> El {
         .key("tickets-filter");
     let capsule = row()
         .key("tickets-filter-capsule")
-        .h(32.0)
+        .min_h(32.0)
         .px(12.0)
         .radius(16.0)
         .fill(k.c.bg_deep)

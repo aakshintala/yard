@@ -708,7 +708,9 @@ fn an_ordinary_threads_root_has_no_reply_in_its_swipe_bar_or_menu() {
 #[test]
 fn a_direct_threads_first_message_keeps_reply_and_answers_it() {
     let fake = Arc::new(Fake::console());
-    let mut rt = opened(&fake, WIDE, 90);
+    // Tall enough that the thread fits on the Mac's card: at 800 it opens at its foot, the root's
+    // top and the bar above it under the header.
+    let mut rt = opened(&fake, (WIDE.0, 900.0), 90);
     hover(&mut rt, "acts-90");
     assert!(has(&rt, "acts-90-reply"), "{:?}", keys(&rt));
     rt.click("acts-90-reply");

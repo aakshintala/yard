@@ -42,26 +42,26 @@ home-reports "" 0 719 300 36 bg=#e0e0e0 ink=#202020 label="Reports"
 side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-needs "" 300 28 900 772 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 42 803 21 bg=#e0e0e0 ink=#202020
-needs-done "" 1127 40 57 24 bg=#e0e0e0 ink=#202020 label="Done"
-- "Done" 1139 42 33 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 76 900 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 84 868 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 120 760 20 bg=#e0e0e0 ink=#606060
-- "Switchyard in General" 350 142 760 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1120 131 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 170 763 20 bg=#e0e0e0 ink=#606060
-- "Surveyor in General" 350 192 763 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1123 181 61 12 bg=#e0e0e0 ink=#808080
-dismissed-215 "" 300 212 900 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 228 63 20 bg=#e0e0e0 ink=#606060
-- "t-61 has waited 3 hours for a lane" 382 272 731 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 382 294 731 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1123 283 61 12 bg=#e0e0e0 ink=#808080
-dismissed-217 "" 300 314 900 52 bg=#e0e0e0 ink=#606060
-- "Dismissed" 316 330 63 20 bg=#e0e0e0 ink=#606060
-select-bar "" 300 759 900 41 bg=#e0e0e0 ink=#202020
-- "Select all" 328 770 56 20 bg=#e0e0e0 ink=#202020
-dismiss-chosen "" 1112 768 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"
-- "Dismiss" 1124 770 48 20 bg=#e0e0e0 ink=#a0a0a0
+needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
+- "Needs you" 316 50 795 21 bg=#e0e0e0 ink=#202020
+needs-done "" 1119 48 57 24 bg=#e0e0e0 ink=#202020 label="Done"
+- "Done" 1131 50 33 20 bg=#e0e0e0 ink=#202020
+needs-recorded "" 300 84 892 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 92 860 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 128 752 20 bg=#e0e0e0 ink=#606060
+- "Switchyard in General" 350 150 752 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1112 139 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 178 755 20 bg=#e0e0e0 ink=#606060
+- "Surveyor in General" 350 200 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1115 189 61 12 bg=#e0e0e0 ink=#808080
+dismissed-215 "" 300 220 892 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 236 63 20 bg=#e0e0e0 ink=#606060
+- "t-61 has waited 3 hours for a lane" 382 280 723 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 382 302 723 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1115 291 61 12 bg=#e0e0e0 ink=#808080
+dismissed-217 "" 300 322 892 52 bg=#e0e0e0 ink=#606060
+- "Dismissed" 316 338 63 20 bg=#e0e0e0 ink=#606060
+select-bar "" 300 751 892 41 bg=#e0e0e0 ink=#202020
+- "Select all" 328 762 56 20 bg=#e0e0e0 ink=#202020
+dismiss-chosen "" 1104 760 72 24 bg=#e0e0e0 ink=#a0a0a0 label="Dismiss"
+- "Dismiss" 1116 762 48 20 bg=#e0e0e0 ink=#a0a0a0
