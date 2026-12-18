@@ -43,27 +43,38 @@ side-settings "" 0 764 300 36 bg=#e0e0e0 ink=#202020 label="Settings"
 - "Settings" 16 772 50 20 bg=#e0e0e0 ink=#202020
 main "" 300 28 900 772 bg=#e0e0e0 ink=#202020
 needs "" 300 36 892 756 bg=#e0e0e0 ink=#202020
-- "Needs you" 316 50 789 21 bg=#e0e0e0 ink=#202020
+- "Inbox" 316 44 789 21 bg=#e0e0e0 ink=#202020
+- "5 need you, 4 unread" 316 65 789 12 bg=#e0e0e0 ink=#606060
 needs-select "" 1113 48 63 24 bg=#e0e0e0 ink=#202020 label="Select"
 - "Select" 1125 50 39 20 bg=#e0e0e0 ink=#202020
-needs-recorded "" 300 84 892 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
-- "An answer a role recorded in your name waits for you to confirm." 316 92 860 20 bg=#e0e0e0 ink=#202020
-- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 128 752 20 bg=#e0e0e0 ink=#202020
-- "Switchyard in General" 350 150 752 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 05:40" 1112 139 64 12 bg=#e0e0e0 ink=#808080
-- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 178 755 20 bg=#e0e0e0 ink=#202020
-- "Surveyor in General" 350 200 755 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:35" 1115 189 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1133 239 41 12 bg=#e0e0e0 ink=#a04040
-swipe-215-content "" 224 220 892 50 bg=#e0e0e0 ink=#202020
-- "t-38 parked twice on the same step: merge conflict after updating from main." 274 228 755 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 274 250 755 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1039 239 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1133 289 41 12 bg=#e0e0e0 ink=#808080
-- "t-61 has waited 3 hours for a lane" 350 278 755 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 300 755 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1115 289 61 12 bg=#e0e0e0 ink=#808080
-- "Dismiss" 1133 339 41 12 bg=#e0e0e0 ink=#808080
-- "Fiber's main is red" 350 328 755 20 bg=#e0e0e0 ink=#202020
-- "Flywheel in General" 350 350 755 12 bg=#e0e0e0 ink=#606060
-- "2 Dec 13:55" 1115 339 61 12 bg=#e0e0e0 ink=#808080
+- "Needs you" 300 84 892 32 bg=#e0e0e0 ink=#606060
+needs-recorded "" 300 116 892 36 bg=#e0e0e0 ink=#202020 label="An answer a role recorded in your name waits for you to confirm."
+- "An answer a role recorded in your name waits for you to confirm." 316 124 860 20 bg=#e0e0e0 ink=#202020
+- "May I install yardd as a systemd service on the box, so it starts at boot with no login?" 350 160 752 20 bg=#e0e0e0 ink=#202020
+- "Switchyard in General" 350 182 752 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 05:40" 1112 171 64 12 bg=#e0e0e0 ink=#808080
+- "When a pane is renamed, should its tab show the new name only, or the name plus the running command?" 350 210 755 20 bg=#e0e0e0 ink=#202020
+- "Surveyor in General" 350 232 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:35" 1115 221 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1133 271 41 12 bg=#e0e0e0 ink=#a04040
+swipe-215-content "" 224 252 892 50 bg=#e0e0e0 ink=#202020
+- "t-38 parked twice on the same step: merge conflict after updating from main." 274 260 755 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 274 282 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1039 271 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1133 321 41 12 bg=#e0e0e0 ink=#808080
+- "t-61 has waited 3 hours for a lane" 350 310 755 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 332 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1115 321 61 12 bg=#e0e0e0 ink=#808080
+- "Dismiss" 1133 371 41 12 bg=#e0e0e0 ink=#808080
+- "Fiber's main is red" 350 360 755 20 bg=#e0e0e0 ink=#202020
+- "Flywheel in General" 350 382 755 12 bg=#e0e0e0 ink=#606060
+- "2 Dec 13:55" 1115 371 61 12 bg=#e0e0e0 ink=#808080
+- "Unread" 300 402 892 32 bg=#e0e0e0 ink=#606060
+- "#General" 316 442 846 20 bg=#e0e0e0 ink=#202020
+- "1" 1172 446 4 12 bg=#e0e0e0 ink=#606060
+- "#eval" 316 478 846 20 bg=#e0e0e0 ink=#202020
+- "1" 1172 482 4 12 bg=#e0e0e0 ink=#606060
+- "#identities" 316 514 846 20 bg=#e0e0e0 ink=#202020
+- "1" 1172 518 4 12 bg=#e0e0e0 ink=#606060
+- "Coordinator" 316 550 846 20 bg=#e0e0e0 ink=#202020
+- "1" 1172 554 4 12 bg=#e0e0e0 ink=#606060

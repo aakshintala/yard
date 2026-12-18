@@ -95,10 +95,11 @@ tickets-row-t-41 "" 0 679 899 59 under the bar label="t-41 Fade the abandoned-ex
 - "Lanes" 162 777 31 12 under the bar
 - "bug" 199 774 34 18 under the bar
 - "for flywheel: merge conflict, just now" 690 751 193 41 under the bar
-home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#606060 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#606060
-bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Tickets"
 - "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#2080e0

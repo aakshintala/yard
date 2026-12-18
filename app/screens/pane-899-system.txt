@@ -91,10 +91,11 @@ system-list "" 0 76 899 658 bg=#e0e0e0 ink=#202020
 - "Muse" 36 941 90 20 empty
 - "88% left" 136 945 64 12 empty
 - "resets Dec 14" 210 945 70 12 empty
-home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060

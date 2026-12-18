@@ -52,10 +52,11 @@ new-replies "" 326 89 135 24 bg=#e0e0e0 ink=#202020 label="↑ 1 unread thread"
 compose "" 32 597 836 126 bg=#e0e0e0 ink=#202020
 compose-text "" 36 643 828 34 bg=#e0e0e0 ink=#808080
 compose-send "" 820 676 44 44 bg=#c0c0c0 ink=#e0e0e0 label="Send"
-home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060

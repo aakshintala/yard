@@ -135,8 +135,9 @@ pub(super) fn stats_command(
     });
     line(&mut text, "job ends", &stats, false, |f| {
         format!(
-            "{} model jobs, {} retried for no result, {} parked with no result",
-            f.model_jobs, f.no_result_retries, f.no_result_parks
+            "{} model jobs, {} retried for no result, {} retried for no verdict, \
+             {} parked with no result",
+            f.model_jobs, f.no_result_retries, f.no_verdict_retries, f.no_result_parks
         )
     });
     line(&mut text, "form refusals", &stats, false, |f| {

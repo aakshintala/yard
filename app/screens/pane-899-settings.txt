@@ -36,12 +36,14 @@ settings-foot "" 0 694 899 40 bg=#e0e0e0 ink=#202020
 settings-version "" 16 702 85 24 bg=#e0e0e0 ink=#202020 label="Yard 7.8.9"
 - "Yard 7.8.9" 28 704 61 20 bg=#e0e0e0 ink=#202020
 settings-yardd "yardd 0.1.0" 109 708 56 12 bg=#e0e0e0 ink=#606060
+settings-origin "https://yard.example.ts.net" 173 708 139 12 bg=#e0e0e0 ink=#606060
 settings-address "" 757 702 126 24 bg=#e0e0e0 ink=#202020 label="Change address"
 - "Change address" 769 704 102 20 bg=#e0e0e0 ink=#202020
-home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#606060
+home-bar "" 0 734 899 66 bg=#e0e0e0 ink=#806000
 bar-home "" 16 742 217 44 bg=#e0e0e0 ink=#2080e0 label="Home"
 - "Home" 109 769 31 12 bg=#e0e0e0 ink=#2080e0
-bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#606060 label="Inbox"
+bar-inbox "" 233 742 217 44 bg=#e0e0e0 ink=#806000 label="Inbox, 5 need you"
+- "5" 357 743 7 12 bg=#e0e0e0 ink=#806000
 - "Inbox" 327 769 29 12 bg=#e0e0e0 ink=#606060
 bar-tickets "" 450 742 217 44 bg=#e0e0e0 ink=#606060 label="Tickets"
 - "Tickets" 539 769 38 12 bg=#e0e0e0 ink=#606060
