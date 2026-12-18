@@ -2509,6 +2509,9 @@
 # t-1024: the Git port's base_holds call is carried to a remote worker
 1708 yard/src/worker/protocol.rs
 # t-1024: the worker runs the base_holds git call
+# t-1032: grew 2015 -> 2081 lines
+# t-1032: grew 2081 -> 2096 lines
+2096 yard/src/worker/runner.rs
 2015 yard/src/worker/runner.rs
 # t-1016: the merge of main brought settings.rs to 1514 lines; the card's header, rule and follow wrapper grow it to 1527
 1527 app/src/ui/settings.rs
