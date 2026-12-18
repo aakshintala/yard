@@ -80,7 +80,7 @@ fn parked_tickets_take_no_lane_and_an_unparked_one_waits_for_one() {
     assert_eq!(status.value["parked"], json!(["t-1", "t-2"]));
 
     // c and d hold both lanes: the unparked a waits.
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [c, d]);
     assert_eq!(world.last_event(a), "unparked");
@@ -153,7 +153,14 @@ fn status_counts_one_park_per_open_ticket() {
     // Parked, unparked and parked again: once.
     let again = world.ticket("again", TicketKind::Task);
     park(&world, again, "ci_failed");
-    world.ask(&["unpark", &again.to_string(), "--by", "flywheel"]);
+    world.ask(&[
+        "unpark",
+        &again.to_string(),
+        "--by",
+        "flywheel",
+        "--why",
+        "go on",
+    ]);
     park(&world, again, "job_failed");
     park(&world, again, "job_failed");
     // Parked, then closed: not at all.
@@ -335,7 +342,7 @@ fn status_lists_parks_with_taker_and_a_park_move_changes_the_taker() {
     let status = world.ask(&["status"]);
     assert_eq!(status.value["parks"][1]["taker"], "switchyard");
 
-    world.ask(&["unpark", &red_id, "--by", "switchyard"]);
+    world.ask(&["unpark", &red_id, "--by", "switchyard", "--why", "go on"]);
     let status = world.ask(&["status"]);
     assert_eq!(status.value["parks"].as_array().unwrap().len(), 1);
     let request = Request {
@@ -366,8 +373,8 @@ fn unparked_tickets_waiting_for_a_lane_do_not_block_one_another() {
     park(&world, a, "job_failed");
     park(&world, b, "job_failed");
     assert_eq!(world.tick(), [c, d]);
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
-    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
+    world.ask(&["unpark", "t-2", "--by", "flywheel", "--why", "go on"]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [c, d]);
 
@@ -389,7 +396,7 @@ fn an_unparked_ticket_still_waits_for_a_lane_after_a_later_record() {
     park(&world, a, "job_failed");
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [b, c]);
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     world.ask(&["ticket", "tier", "t-1", "deep", "--by", "surveyor"]);
     assert_eq!(world.last_event(a), "tier.set");
     world.clock.advance(WAIT);
@@ -411,7 +418,7 @@ fn a_parked_ticket_does_not_conflict_with_a_sweep_until_unparked() {
     assert_eq!(world.tick(), [task]);
 
     // The task runs: the unparked sweep may not start beside it.
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [task]);
     park(&world, task, "job_failed");
@@ -428,7 +435,7 @@ fn a_parked_ticket_does_not_conflict_with_a_sweep_until_unparked() {
     assert_eq!(world.tick(), [sweep]);
 
     // The sweep runs: the unparked task may not start beside it.
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [sweep]);
     park(&world, sweep, "job_failed");
@@ -574,7 +581,7 @@ fn a_parked_ticket_is_not_relaunched_until_it_is_unparked() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 
-    let unparked = world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    let unparked = world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     assert_eq!(unparked.value["name"], "unparked");
     assert_eq!(world.tick(), [a]);
     assert_eq!(world.last_event(a), "after_merge.done");
@@ -666,7 +673,7 @@ fn three_errors_in_a_row_park_the_ticket_and_any_other_pass_resets_the_count() {
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
 
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "go on"]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [a]);
 }

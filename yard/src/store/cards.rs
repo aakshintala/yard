@@ -664,16 +664,19 @@ pub fn park_card(
         means.push(stop.happened.trim().to_string());
     }
     if let Some(moved) = moved {
-        means.push(format!(
-            "{} handed it to {} at {}: {}",
+        let mut line = format!(
+            "{} handed it to {} at {}",
             cap(&moved.by),
             match taker {
                 super::posts::OWNER => "you".to_string(),
                 role => role.to_string(),
             },
             clock_words(moved.at, now),
-            moved.why.trim()
-        ));
+        );
+        if !moved.why.trim().is_empty() {
+            line += &format!(": {}", moved.why.trim());
+        }
+        means.push(line);
     }
     let mut act = vec![stop.next.clone()];
     if taker == super::posts::OWNER {

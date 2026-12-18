@@ -991,9 +991,12 @@ pub enum ParkCommand {
         /// The new taker: a role, or `owner`.
         #[arg(long)]
         to: String,
-        /// Why it moves.
-        #[arg(long)]
-        why: String,
+        /// Why it moves, in one line: stored as `ruling` on `park.moved`
+        /// and drawn on its Activity line. A role must give it; the owner
+        /// and admin need not. `--why` is its older name.
+        #[arg(long, visible_alias = "why")]
+        #[serde(default, alias = "why")]
+        ruling: Option<String>,
         /// The role moving it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.
         #[arg(long)]

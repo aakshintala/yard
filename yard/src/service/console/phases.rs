@@ -64,6 +64,12 @@ pub(super) fn phases(
         .into_iter()
         .map(|finding| (finding.id, finding))
         .collect();
+    // A ruled unpark names its decision; the line shows the decision's text.
+    let rulings: BTreeMap<String, String> = store
+        .decisions(ticket)?
+        .into_iter()
+        .map(|decision| (decision.name(), decision.text))
+        .collect();
     let mut phases = vec![Phase::new("Filed", filed)];
     phases[0]
         .steps
@@ -85,9 +91,17 @@ pub(super) fn phases(
             Event::Merged { .. } => merged = true,
             _ => {}
         }
-        let Some(text) = start_text(&jobs, event).or_else(|| step_text(event)) else {
+        let Some(mut text) = start_text(&jobs, event).or_else(|| step_text(event)) else {
             continue;
         };
+        if let Event::Unparked {
+            ruling: Some(name), ..
+        } = event
+            && let Some(said) = rulings.get(name)
+            && let Some(head) = text.strip_suffix(name.as_str())
+        {
+            text = format!("{head}{said} ({name})");
+        }
         let mut step = entry(row.at, &row.name, text);
         stands_out(store, &jobs, event, &mut step)?;
         // Filed is always there, so the index is in range.
@@ -282,11 +296,15 @@ fn failed(event: &Event) -> Option<Option<JobId>> {
 fn action(event: &Event) -> Option<(&str, Option<String>)> {
     let (by, reason) = match event {
         Event::Unparked { by, ruling, .. } => (by, ruling.clone()),
-        Event::FindingsSettled { by, cause, .. } => (
+        Event::FindingsSettled {
+            by, cause, ruling, ..
+        } => (
             by,
-            cause
-                .as_ref()
-                .and_then(|cause| json!(cause).as_str().map(str::to_string)),
+            ruling.clone().or_else(|| {
+                cause
+                    .as_ref()
+                    .and_then(|cause| json!(cause).as_str().map(str::to_string))
+            }),
         ),
         Event::TicketPlaced { by, decision, .. } => (by, Some(decision.clone())),
         Event::JobStopped { by, why, .. } => (by, why.clone()),

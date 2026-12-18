@@ -850,7 +850,7 @@ pub enum Event {
     /// `Store::settle_findings` with closing them and setting each one's
     /// `findings.cause` to `disputed`, which nothing changes after. `yard
     /// settle` also records the ruling as a `role` decision in that
-    /// transaction.
+    /// transaction, and keeps its text as `ruling`.
     #[serde(rename = "findings.settled")]
     FindingsSettled {
         findings: Vec<FindingId>,
@@ -859,6 +859,12 @@ pub enum Event {
         /// records from before finding causes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
+        /// The reason the findings were settled, as given with `yard settle
+        /// --ruling` (console-api.md, "A ruling"); drawn on the settle's
+        /// Activity line. Absent on records from before t-1036 and on an
+        /// owner's or admin's settle that gave none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ruling: Option<String>,
     },
     /// A role corrected the cause a verify gave open findings of one ticket
     /// (`yard finding cause`, review-rounds.md section 1d): each takes `cause`
@@ -1344,6 +1350,19 @@ pub fn default_review_node(kind: ReviewKind) -> &'static str {
     }
 }
 
+/// Whether an `unparked`'s `ruling` names a decision (`D-<ticket>-<n>`)
+/// and so is one the fold acts on, or is a role's plain reason.
+pub fn names_decision(ruling: &str) -> bool {
+    let mut parts = ruling.split('-');
+    let digits = |part: Option<&str>| {
+        part.is_some_and(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+    };
+    parts.next() == Some("D")
+        && digits(parts.next())
+        && digits(parts.next())
+        && parts.next().is_none()
+}
+
 impl Event {
     /// The default pipeline's `job` node this event is the result of, by
     /// its brief; `None` for an event no job node writes.
@@ -1473,6 +1492,13 @@ impl Event {
         };
         let mut event: Event =
             serde_json::from_value(json!({ "name": row.name, "payload": payload }))?;
+        // An older `unparked` kept a bare unpark's reason as `why`; it reads
+        // as the `ruling` (console-api.md, "A ruling"), with no migration.
+        if let Event::Unparked { ruling, why, .. } = &mut event
+            && ruling.is_none()
+        {
+            *ruling = why.take();
+        }
         // The default pipeline's node is what a record with none reads as.
         match &mut event {
             Event::Reviewed { kind, node, .. }

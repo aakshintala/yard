@@ -25,6 +25,7 @@ pub(in crate::cli) fn unpark_to_model(
         ticket,
         by,
         model: Some(asked),
+        why,
         ..
     }) = command
     else {
@@ -32,13 +33,15 @@ pub(in crate::cli) fn unpark_to_model(
     };
     let by = named(by)?;
     check_unpark_flags(command)?;
+    // A role's move names its reason as a bare unpark does: `--why`.
+    ruling_given(config, by, "unpark", why.is_some())?;
     let choose = |report: &ParkReport| {
         let parked = parked_job(store, config, *ticket, report)?;
         let entry = chosen(config, report, parked.list, asked)?;
         rules(store, *ticket, parked, entry, config)?;
         Ok((parked.list, entry.recorded()))
     };
-    let row = store.unpark_to_model(*ticket, by, choose, guard)?;
+    let row = store.unpark_to_model(*ticket, by, why.as_deref(), choose, guard)?;
     let text = event_line(&row);
     Output::new(row, text)
 }
