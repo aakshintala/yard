@@ -2126,7 +2126,8 @@
 # t-860: merged with main again; the fix_ci events' doc comments sit on top of main's event docs
 # t-955: grew 1714 -> 1730 lines
 # t-955: grew 1730 -> 1742 lines
-1742 yard/src/conductor/event.rs
+# t-955: grew 1742 -> 1745 lines
+1745 yard/src/conductor/event.rs
 # t-860: merged with main again; the fix_ci node text and tests sit on top of main's growth
 1556 yard/src/conductor/pipeline_load.rs
 # t-860: merged with main again; the fix_ci end-to-end world sits on top of main's growth
