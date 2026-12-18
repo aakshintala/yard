@@ -2239,3 +2239,5 @@
 1675 yard/src/ports/github/mod.rs
 # t-994: the merge of main with the fake's refusal of one named run leaves the fake at its merged size
 1930 yard/src/ports/github/fake.rs
+# t-994: the ask's doc says an older ask's `runs` list is not read
+1729 yard/src/conductor/event.rs

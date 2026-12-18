@@ -198,7 +198,7 @@ impl Conductor<'_> {
         let asked = Event::FlakeRerunAsked {
             commit: commit.clone(),
             declined: false,
-            runs: runs.clone(),
+            requested: runs.clone(),
         };
         self.append_all(ticket.id, &[asked])?;
         // An error says nothing of whether the request was taken: it stays
@@ -273,7 +273,7 @@ impl Conductor<'_> {
             let lifted = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,
-                runs: Vec::new(),
+                requested: Vec::new(),
             };
             self.append_all(ticket.id, &[lifted])?;
             return Err(Halt::Park(ParkReport {
@@ -307,7 +307,7 @@ impl Conductor<'_> {
             let declined = Event::FlakeRerunAsked {
                 commit: commit.clone(),
                 declined: true,
-                runs: Vec::new(),
+                requested: Vec::new(),
             };
             self.append_all(ticket.id, &[declined])?;
         }

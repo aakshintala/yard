@@ -513,7 +513,7 @@ fn a_flake_rerun_asked_and_not_recorded_is_not_asked_twice() {
     let asked = payloads(&world, ticket, "fix_ci.rerun_asked");
     assert_eq!(asked.len(), 1);
     assert_eq!(
-        asked[0]["runs"],
+        asked[0]["requested"],
         serde_json::json!([{"run": 1, "attempt": 2}])
     );
     assert_eq!(reruns(&world, ticket), ["c1"]);
@@ -642,4 +642,29 @@ fn a_partly_refused_flake_rerun_parks_and_asks_the_refused_run_again() {
     assert_eq!(recorded.len(), 2);
     assert_eq!(recorded[1]["runs"].as_array().unwrap().len(), 3);
     assert_eq!(jobs_of(&world, JobKind::Fix).len(), 1);
+}
+
+/// An ask an earlier version wrote carries `runs`, the runs past their first
+/// attempt (here wait_ci's own rerun, run 1 at attempt 2), not the runs asked
+/// of. It is no baseline: it parks, sends nothing and leaves the failed run
+/// still on its first attempt for the next ask (F-4625).
+#[test]
+fn a_legacy_flake_rerun_ask_with_a_runs_list_parks_and_sends_nothing() {
+    let world = World::new();
+    let ticket = failed_after_rerun(&world);
+    world.github.add_failed_run(&sha("c1"), 2, true);
+    world.jobs.script(JobKind::Fix, JobState::Failed, flake());
+    world.github.die_after_next_rerun();
+    assert!(world.conductor("lane-a").run(ticket).is_err());
+    let sent = world.github.reruns().len();
+    let legacy = serde_json::json!({
+        "commit": "c1", "declined": false, "runs": [{"run": 1, "attempt": 2}]
+    });
+    world
+        .store
+        .append_event(ticket, "fix_ci.rerun_asked", &legacy)
+        .unwrap();
+    let outcome = world.run(ticket).outcome;
+    assert!(matches!(outcome, Outcome::Park(_)), "{outcome:?}");
+    assert_eq!(world.github.reruns().len(), sent);
 }

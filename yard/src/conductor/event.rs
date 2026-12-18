@@ -452,18 +452,20 @@ pub enum Event {
     /// a suspected flake (`declined` false), or GitHub answered it did not
     /// take the request (`declined` true). Written before the request, so a
     /// stop between GitHub taking it and `wait_ci.rerun` landing is seen on
-    /// replay and the request is not sent twice. `runs` are the failed
+    /// replay and the request is not sent twice. `requested` are the failed
     /// Actions runs asked of, each `{run, attempt}` at the attempt it was on
     /// before the request (t-994): on replay a run past that attempt took
-    /// it, and one still on it did not. An ask recorded without them reads
-    /// any run past its first attempt as the rerun.
+    /// it, and one still on it did not. An ask recorded without them,
+    /// including one an earlier version wrote with a `runs` list (the runs
+    /// past their first attempt, not the runs asked of), is read as no
+    /// baseline and parks.
     #[serde(rename = "fix_ci.rerun_asked")]
     FlakeRerunAsked {
         commit: CommitSha,
         #[serde(default)]
         declined: bool,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        runs: Vec<RunAttempt>,
+        requested: Vec<RunAttempt>,
     },
     /// The `fix_ci` job `job` ended `blocked` with `kind` (any but
     /// `flake`): the ticket parks for its taker, and the round counts.
