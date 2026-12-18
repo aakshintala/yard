@@ -236,13 +236,26 @@ pub(crate) fn colours(w: u32, h: u32, rgba: &[u8], scale: f32, rect: [f32; 4]) -
         ((x + rw).ceil() as u32).min(w),
         ((y + rh).ceil() as u32).min(h),
     );
-    let mut seen: std::collections::BTreeMap<[u8; 3], u32> = Default::default();
-    for py in y0..y1 {
-        for px in x0..x1 {
-            let i = ((py * w + px) * 4) as usize;
-            *seen.entry([rgba[i], rgba[i + 1], rgba[i + 2]]).or_default() += 1;
+    // Counted a run of one colour at a time: a test is built unoptimised, and a map entry per
+    // pixel took seconds a drawing (t-949). Most of a row is one colour, so most pixels cost a
+    // compare.
+    let mut runs: std::collections::HashMap<[u8; 3], u32> = Default::default();
+    if x0 < x1 && y0 < y1 {
+        for py in y0..y1 {
+            let row = &rgba[((py * w + x0) * 4) as usize..((py * w + x1) * 4) as usize];
+            let mut run = ([row[0], row[1], row[2]], 0);
+            for px in row.as_chunks::<4>().0 {
+                let c = [px[0], px[1], px[2]];
+                if c != run.0 {
+                    *runs.entry(run.0).or_default() += run.1;
+                    run = (c, 0);
+                }
+                run.1 += 1;
+            }
+            *runs.entry(run.0).or_default() += run.1;
         }
     }
+    let seen: std::collections::BTreeMap<[u8; 3], u32> = runs.into_iter().collect();
     let Some((&bg, _)) = seen.iter().max_by_key(|(_, n)| **n) else {
         return "empty".into();
     };
@@ -2021,6 +2034,68 @@ fn a_text_under_the_header_is_checked_on_what_shows_of_it() {
     assert_eq!(seen(&paint(6..7)), "bg=#e0e0e0 ink=#000000");
     assert_eq!(seen(&paint(0..4)), "bg=#e0e0e0 ink=#e0e0e0");
     assert_ne!(seen(&paint(6..7)), seen(&paint(0..4)));
+}
+
+/// A drawing's colours count runs of one colour (t-949); they name the same two colours a count
+/// of each pixel did, ties included: the most common, and the furthest from it, each the last in
+/// colour order among equals.
+#[test]
+fn colours_counted_by_runs_match_a_count_of_each_pixel() {
+    let each = |w: u32, rgba: &[u8], [x0, y0, x1, y1]: [u32; 4]| {
+        let mut seen: std::collections::BTreeMap<[u8; 3], u32> = Default::default();
+        for py in y0..y1 {
+            for px in x0..x1 {
+                let i = ((py * w + px) * 4) as usize;
+                *seen.entry([rgba[i], rgba[i + 1], rgba[i + 2]]).or_default() += 1;
+            }
+        }
+        let (&bg, _) = seen.iter().max_by_key(|(_, n)| **n).unwrap();
+        let apart =
+            |c: &[u8; 3]| -> i32 { (0..3).map(|i| (c[i] as i32 - bg[i] as i32).abs()).sum() };
+        let ink = seen.keys().max_by_key(|c| apart(c)).copied().unwrap();
+        let hex = |c: [u8; 3]| {
+            let [r, g, b] = c.map(|v| (v as u32 + 0x10).min(0xff) & !0x1f);
+            format!("#{r:02x}{g:02x}{b:02x}")
+        };
+        format!("bg={} ink={}", hex(bg), hex(ink))
+    };
+    let (w, h) = (24u32, 16u32);
+    // Stripes, a block and scattered pixels, so rows hold runs of several lengths, and two
+    // colours tie for most common, and two for furthest.
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            let c: [u8; 3] = match (x, y) {
+                (x, _) if x < 12 => [0x20, 0x40, 0x60],
+                (_, y) if y < 8 => [0xc0, 0xa0, 0x80],
+                (x, y) if (x + y) % 5 == 0 => [0xff, 0xff, 0xff],
+                (x, y) if (x * y) % 7 == 0 => [0x00, 0x00, 0x00],
+                _ => [0x80, 0x80, 0x80],
+            };
+            rgba[i..i + 3].copy_from_slice(&c);
+            rgba[i + 3] = 0xff;
+        }
+    }
+    for rect in [
+        [0, 0, w, h],
+        [0, 0, 12, 8],
+        [6, 2, 18, 14],
+        [11, 7, 13, 9],
+        [12, 8, w, h],
+        [3, 5, 4, 6],
+    ] {
+        let [x0, y0, x1, y1] = rect;
+        let points = [x0 as f32, y0 as f32, (x1 - x0) as f32, (y1 - y0) as f32];
+        assert_eq!(
+            colours(w, h, &rgba, 1.0, points),
+            each(w, &rgba, rect),
+            "{rect:?}"
+        );
+    }
+    // A rect wholly past the right or foot holds no pixels.
+    assert_eq!(colours(w, h, &rgba, 1.0, [30.0, 0.0, 4.0, 4.0]), "empty");
+    assert_eq!(colours(w, h, &rgba, 1.0, [0.0, 20.0, 4.0, 4.0]), "empty");
 }
 
 #[test]

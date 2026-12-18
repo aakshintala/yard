@@ -666,3 +666,109 @@ fn an_open_ticket_page_reads_again_on_the_polling_schedule() {
     }
     assert!(!shows(&rt, "Running"));
 }
+
+#[test]
+fn the_page_draws_markdown_in_its_problem_not_as_typed() {
+    let fake = Arc::new(Fake::console());
+    served(&fake, "t-51", |d| d["problem"] = json!("It is **bold** and `code`."));
+    let rt = opened(&fake, MAC, "t-51");
+    let shown = texts(&rt);
+    assert!(!shown.iter().any(|t| t.contains("**") || t.contains('`')), "markdown drawn as typed: {shown:?}");
+}
+
+/// A ticket whose text uses bold, code, a list, links and a checklist, as tickets are written.
+fn written_in_markdown(fake: &Fake) {
+    served(fake, "t-51", |d| {
+        d["problem"] = json!(
+            "The lease is **not** renewed by `yard wait`. See t-38 and [the doc](https://example.com/lease).\n\n\
+             - a lane that stops\n- a lane that moves\n\n- [ ] read the lease\n- [x] write the test"
+        );
+        d["after"] = json!("A lease that lapses is **back** within a minute.");
+        d["done_when"] = json!(["The `lease` is **renewed**", "t-39 says so"]);
+        d["decisions"] = json!([{
+            "id": "D-51-1", "text": "Renew in `wait`, not in **claim**", "kind": "owner",
+            "decided_by": "flywheel", "ratified_by": null, "replaced_by": null, "at": 1796190000000_i64
+        }]);
+    });
+}
+
+#[test]
+fn a_ticket_written_in_markdown_is_drawn_on_the_mac_and_phone_light_and_dark() {
+    for (size, tag) in [(PHONE, "phone"), (MAC, "mac")] {
+        for dark in [false, true] {
+            let fake = Arc::new(Fake::console());
+            written_in_markdown(&fake);
+            let mut rt = opened(&fake, size, "t-51");
+            rt.set_system_dark(dark);
+            rt.frame(1.0 / 60.0);
+            let shade = if dark { "dark" } else { "light" };
+            compare(&mut rt, &format!("ticket-markdown-{tag}-{shade}"));
+        }
+    }
+}
+
+#[test]
+fn the_pages_markdown_shows_no_marks_as_typed_and_its_references_are_links() {
+    let fake = Arc::new(Fake::console());
+    written_in_markdown(&fake);
+    let mut rt = opened(&fake, MAC, "t-51");
+    let shown = texts(&rt);
+    for typed in ["**", "`", "- ", "[ ]", "[x]", "](", "D\\-"] {
+        assert!(!shown.iter().any(|t| t.contains(typed)), "{typed:?} drawn as typed: {shown:?}");
+    }
+    assert!(shown.iter().any(|t| t.contains("D-51-1")), "{shown:?}");
+    // The problem's task list draws a checkbox per task: `- [ ]` unchecked, `- [x]` checked.
+    let boxes: Vec<_> = rt.elements().into_iter().filter(|e| e.role == "checkbox").collect();
+    let states: Vec<_> = boxes.iter().map(|e| (e.label.clone().unwrap_or_default(), e.item_selected)).collect();
+    assert_eq!(
+        states,
+        [("read the lease".to_owned(), false), ("write the test".to_owned(), true)],
+        "task boxes: {states:?}"
+    );
+    // A `t-<n>` in the problem is a link to that ticket's page, as in a post.
+    let start = std::time::Instant::now();
+    while rt.accessibility_action_by_role("link", "t-38", Action::Click, None) != Ok(true) {
+        assert!(start.elapsed().as_secs() < 10, "no t-38 link: {:?}", texts(&rt));
+        rt.frame(1.0 / 60.0);
+    }
+    rt.frame(1.0 / 60.0);
+    until(&mut rt, settled);
+    assert_eq!(top_ticket(&mut rt).as_deref(), Some("t-38"));
+}
+
+#[test]
+fn a_decision_and_a_park_reason_are_markdown_of_their_own_and_done_when_items_draw_boxes() {
+    let fake = Arc::new(Fake::console());
+    served(&fake, "t-51", |d| {
+        d["decisions"] = json!([{
+            "id": "D-51-1", "text": "- first\n- second", "kind": "owner",
+            "decided_by": "flywheel", "ratified_by": null, "replaced_by": null, "at": 1796190000000_i64
+        }]);
+        d["done_when"] = json!(["- [ ] read it", "- [x] write it"]);
+    });
+    let rt = opened(&fake, MAC, "t-51");
+    let shown = texts(&rt);
+    // The id is its own text, so the list in the decision is a list, not a literal "- first".
+    assert!(shown.iter().any(|t| t == "D-51-1"), "{shown:?}");
+    assert!(!shown.iter().any(|t| t.contains("- first") || t.contains("D-51-1: ")), "{shown:?}");
+    assert!(shown.iter().any(|t| t.contains("first")) && shown.iter().any(|t| t.contains("second")), "{shown:?}");
+    // Each Done-when item draws a box, not brackets.
+    for i in 0..2 {
+        let b = rt.elements().into_iter().find(|e| e.key.as_deref() == Some(&format!("done-box-{i}"))).unwrap();
+        assert_eq!(b.text.as_deref(), Some("☐"), "box {i}");
+    }
+    assert!(!shown.iter().any(|t| t.contains("[ ]") || t.contains("[x]")), "{shown:?}");
+}
+
+#[test]
+fn a_parked_reason_ending_in_a_fence_is_not_joined_to_the_since_words() {
+    let fake = Arc::new(Fake::console());
+    with_phases(&fake);
+    served(&fake, "t-38", |d| {
+        d["park"]["reason"] = json!("needs this:\n\n```\nyard wait\n```");
+    });
+    let rt = opened(&fake, MAC, "t-38");
+    let shown = texts(&rt);
+    assert!(shown.iter().any(|t| t.contains("yard wait") && !t.contains("Since")), "{shown:?}");
+    assert!(shown.iter().any(|t| t.starts_with("Since ") && !t.contains("yard wait")), "{shown:?}");
+}

@@ -464,6 +464,16 @@ impl Store {
         Ok(rows)
     }
 
+    /// The title a rename stored on thread root `root`; `""` when none.
+    pub(crate) fn stored_title(&self, root: i64) -> Result<String, StoreError> {
+        let title: Option<String> =
+            self.conn
+                .query_row("SELECT title FROM posts WHERE id = ?1", [root], |row| {
+                    row.get(0)
+                })?;
+        Ok(title.unwrap_or_default())
+    }
+
     /// The topic any of its posts is in.
     pub fn topic(&self, id: i64) -> Result<Topic, StoreError> {
         let root = self.topic_root(id)?;
