@@ -414,7 +414,7 @@ fn an_unparks_why_is_on_its_activity_entry() {
         })
         .unwrap();
     let unparked = world.store.events(id).unwrap().pop().unwrap();
-    assert_eq!(unparked.payload["why"], "the flake is fixed");
+    assert_eq!(unparked.payload["ruling"], "the flake is fixed");
     // A held workflow commit pushed by hand: its sha is on the entry too
     // (identities.md section 5).
     let hand = parked(&world, &[]);
@@ -431,6 +431,7 @@ fn an_unparks_why_is_on_its_activity_entry() {
         texts.contains(&format!("{id} unparked by flywheel: the flake is fixed").as_str()),
         "{texts:?}"
     );
+    // An older event's `why` still draws.
     let line =
         format!("{hand} unparked by switchyard, c1 pushed by hand: pushed by the grant holder");
     assert!(texts.contains(&line.as_str()), "{texts:?}");

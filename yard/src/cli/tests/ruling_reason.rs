@@ -151,6 +151,33 @@ fn a_roles_model_move_needs_a_reason() {
     ];
     world.yard(&given).unwrap();
     let (row, line) = last_line(&world);
-    assert_eq!(row.payload["why"], "cheaper");
+    assert_eq!(row.payload["ruling"], "cheaper");
+    assert_eq!(row.payload.get("why"), None);
     assert_eq!(line, "Unparked by surveyor: cheaper");
+}
+
+/// A role's plain reason is stored as `ruling`, and an older `unparked`
+/// that kept it as `why` reads as `ruling`; neither is a decision the
+/// fold answers.
+#[test]
+fn a_plain_reason_is_the_ruling_and_an_old_why_reads_as_one() {
+    let world = parked_on_failed("ruling-why", JobKind::Build);
+    world
+        .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "CI was down"])
+        .unwrap();
+    let (row, line) = last_line(&world);
+    assert_eq!(row.payload["ruling"], "CI was down");
+    assert_eq!(row.payload.get("why"), None);
+    assert_eq!(line, "Unparked by flywheel: CI was down");
+    let old = EventRow {
+        payload: json!({"by": "flywheel", "why": "CI was down"}),
+        ..row
+    };
+    let Event::Unparked { ruling, why, .. } = Event::from_row(&old).unwrap() else {
+        panic!("not unparked");
+    };
+    assert_eq!(ruling.as_deref(), Some("CI was down"));
+    assert_eq!(why, None);
+    assert!(!crate::conductor::names_decision("CI was down"));
+    assert!(crate::conductor::names_decision("D-12-3"));
 }

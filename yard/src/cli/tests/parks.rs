@@ -2154,7 +2154,9 @@ fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
             .unwrap();
         let record = store.events(id).unwrap();
         assert_eq!(record.last().unwrap().name, "unparked");
-        record.last().unwrap().payload.get("ruling").cloned()
+        // A bare unpark's plain reason is its `ruling` too; only a name counts.
+        let ruling = record.last().unwrap().payload.get("ruling").cloned();
+        ruling.filter(|r| r.as_str().is_some_and(|r| r.starts_with("D-")))
     };
     decide(DecisionKind::Team, "Maybe build it from the parser down.");
     assert_eq!(unpark(), None);

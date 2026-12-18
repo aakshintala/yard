@@ -429,8 +429,14 @@ impl Store {
         if recheck {
             payload["recheck"] = Value::Bool(true);
         }
+        // A plain reason is the `ruling` too, unless a decision holds it.
         if let Some(why) = why {
-            payload["why"] = Value::String(why.to_string());
+            let key = if payload.get("ruling").is_some() {
+                "why"
+            } else {
+                "ruling"
+            };
+            payload[key] = Value::String(why.to_string());
         }
         if let Some((_, pushed)) = pushed.iter().find(|(name, _)| name == "push.done") {
             payload["pushed"] = pushed["commit"].clone();

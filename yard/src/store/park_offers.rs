@@ -282,6 +282,6 @@ mod tests {
             .unwrap();
         assert_eq!(row.name, "unparked");
         assert_eq!(row.payload["pushed"], "c1");
-        assert_eq!(row.payload["why"], "pushed the workflow change by hand");
+        assert_eq!(row.payload["ruling"], "pushed the workflow change by hand");
     }
 }
