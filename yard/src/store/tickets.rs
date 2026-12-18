@@ -676,6 +676,8 @@ impl Store {
             "UPDATE tickets SET activation = ?2, labels = ?3 WHERE id = ?1",
             params![ticket.id.0, activation, labels_text(&labels)?],
         )?;
+        // A ticket filed from a channel's thread goes on its shelf.
+        self.shelve_filed_ticket(&ticket, *activation)?;
         self.ticket(ticket.id)
     }
 

@@ -31,6 +31,7 @@
     "findings_closed": 3
   },
   "revision": 1,
+  "shelves": [],
   "spend": {
     "jobs": 0,
     "cost_usd": 0.0,

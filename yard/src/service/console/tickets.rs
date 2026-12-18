@@ -554,6 +554,8 @@ fn detail(
         "question": question,
         "decisions": decisions,
         "threads": threads(store, ticket.id)?,
+        // The shelves it is on (console-api.md, The channel's shelf).
+        "shelves": super::shelf::of_ticket(store, ticket.id)?,
         "spend": Spent::of(&store.jobs(ticket.id)?),
         // Its merge hold (move.md, section 3), or null.
         "merge_hold": store.merge_hold(ticket.id)?,
