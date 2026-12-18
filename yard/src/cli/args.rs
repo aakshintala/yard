@@ -989,8 +989,8 @@ pub enum ParkCommand {
         /// The new taker: a role, or `owner`.
         #[arg(long)]
         to: String,
-        /// Why it moves.
-        #[arg(long)]
+        /// Why it moves: the ruling, in one line.
+        #[arg(long, alias = "ruling")]
         why: String,
         /// The role moving it. Checked against the caller's token: it must be the caller's own name.
         /// Default: the caller.

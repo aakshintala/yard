@@ -113,7 +113,7 @@ fn check_line(field: &str, text: &str) -> Result<(), StoreError> {
 }
 
 impl Store {
-    pub(super) fn is_role(&self, name: &str) -> bool {
+    pub fn is_role(&self, name: &str) -> bool {
         self.routing.roles.iter().any(|role| role == name)
     }
 

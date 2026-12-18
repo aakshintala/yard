@@ -857,6 +857,10 @@ pub enum Event {
         /// records from before finding causes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cause: Option<Cause>,
+        /// The reason the role gave, in its words (console-api.md,
+        /// "Notices live on the ticket"). Absent on older records.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ruling: Option<String>,
     },
     /// A role corrected the cause a verify gave open findings of one ticket
     /// (`yard finding cause`, review-rounds.md section 1d): each takes `cause`

@@ -80,7 +80,12 @@ fn under_on_a_lane_unparks_only_its_own_ticket_and_only_a_park_that_is_no_brake(
     assert_eq!(world.last_event(b), "parked");
     // A role lifts any of them.
     let flywheel = role_token(&world, "flywheel");
-    let lifted = ask_as(&world, &["unpark", "t-2"], role_uid(), Some(&flywheel));
+    let lifted = ask_as(
+        &world,
+        &["unpark", "t-2", "--why", "fixed"],
+        role_uid(),
+        Some(&flywheel),
+    );
     assert!(matches!(lifted, Response::Ok(_)), "{lifted:?}");
 }
 

@@ -1127,7 +1127,10 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 None => said,
             }
         }
-        Event::FindingsSettled { by, .. } => format!("Findings settled by {by}"),
+        Event::FindingsSettled { by, ruling, .. } => match ruling {
+            Some(ruling) => format!("Findings settled by {by}: {ruling}"),
+            None => format!("Findings settled by {by}"),
+        },
         Event::FindingsCauseSet { cause, by, .. } => {
             format!("Findings' cause set to {cause} by {by}")
         }
@@ -1196,6 +1199,14 @@ pub(super) fn step_text(event: &Event) -> Option<String> {
                 "Review tier set to {}",
                 payload["tier"].as_str().unwrap_or("?")
             ),
+            "park.moved" => {
+                let who = |key: &str| payload[key].as_str().unwrap_or("?").to_string();
+                let mut text = format!("Park moved to {} by {}", who("to"), who("by"));
+                if let Some(ruling) = payload["ruling"].as_str().or(payload["why"].as_str()) {
+                    text += &format!(": {ruling}");
+                }
+                text
+            }
             "placement.moved" => format!(
                 "Moved from {} to {}",
                 payload["from"].as_str().unwrap_or("?"),
@@ -1366,6 +1377,22 @@ mod tests {
             };
             Event::from_row(&row).unwrap()
         };
+        let settled = row(
+            "findings.settled",
+            json!({"findings": [1], "by": "flywheel", "ruling": "not a defect"}),
+        );
+        assert_eq!(
+            step_text(&settled).unwrap(),
+            "Findings settled by flywheel: not a defect"
+        );
+        let moved = row(
+            "park.moved",
+            json!({"to": "surveyor", "by": "flywheel", "why": "a judgement", "ruling": "a judgement"}),
+        );
+        assert_eq!(
+            step_text(&moved).unwrap(),
+            "Park moved to surveyor by flywheel: a judgement"
+        );
         let unparked = row(
             "unparked",
             json!({"by": "flywheel", "why": "CI was down", "pushed": "0123456789abcdef"}),

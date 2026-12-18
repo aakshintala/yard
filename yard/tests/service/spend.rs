@@ -55,7 +55,7 @@ fn the_spend_brake_stops_a_ticket_past_spend_factor_times_the_median() {
     );
 
     // Once unparked, the brake lets it run.
-    world.ask(&["unpark", "t-4", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-4", "--by", "flywheel", "--why", "fixed"]);
     assert_eq!(world.tick(), [costly]);
 }
 

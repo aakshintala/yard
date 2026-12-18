@@ -1116,7 +1116,7 @@ Parks no job wrote:
 | `too_big` | `the change is <n> lines: split it or rule it whole` | `Next: split it into tickets and close it, or rule that it stays whole (yard unpark <id> --ruling <text>).` |
 | `host_fit`, `ready_failed`, `imported`, any other | The reason's headline in the Headlines table | `Next: read the detail, then unpark or close (yard unpark <id>).` |
 
-A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id>).`
+A job-written park (`questions`, `question`, `spec_gap`, `environment`, `denied`, `main_red`, `job_failed`) uses the job's `summary` and these next steps: questions and question `Next: answer it (yard answer <id> --text <text>).`; spec_gap `Next: decide it (yard unpark <id> --ruling <text>).`; environment `Next: unpark when the host is fixed or quieter (yard unpark <id> --ruling <text>).`; denied `Next: rule on the command (parks.md, denied).`; job_failed `Next: read the log, then unpark or close (yard unpark <id> --ruling <text>).`
 
 The same rules hold for `yardd`'s `alert` posts to a role: the news first, with the ticket id where there is one; no line telling the addressee what it already is; a ticket's title, when given, on the body's last line in full and never cut in the headline.
 

@@ -325,7 +325,7 @@ fn yard_run_through_the_service_goes_through_admission() {
         .unwrap();
     let parked = run_through(&world, "t-2").unwrap_err();
     assert!(parked.contains("unpark"), "{parked}");
-    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-2", "--by", "flywheel", "--why", "fixed"]);
     assert!(run_through(&world, "t-2").is_ok());
 }
 

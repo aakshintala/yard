@@ -592,7 +592,7 @@ fn the_network_api_answers_each_command_body() {
         row(&["ticket", "edit", "t-1", "--at", "1", "--title", "Y"], No, No, Writes("edited by surveyor")),
         row(&["note", "t-1", "--text", "N"], No, No, Writes("")),
         prep(parked, row(&["park", "move", "t-1", "--to", "flywheel", "--why", "W"], No, No, Writes("park.moved"))),
-        prep(parked, row(&["unpark", "t-1"], Writes("unparked"), No, Writes("unparked"))),
+        prep(parked, row(&["unpark", "t-1", "--why", "W"], Writes("unparked"), No, Writes("unparked"))),
         prep(parked, row(&["unpark", "t-1", "--ruling", "R"], No, No, Writes("recorded"))),
         prep(parked, after(body_of_t1, "The new body\n", row(with_body, No, No, Writes("recorded")))),
         prep(unproven, after(ci_job_of_t1, "\"check-macos\"", row(&["unpark", "t-1", "--ruling", "R", "--ci-job", "check-macos"], No, No, Writes("recorded")))),

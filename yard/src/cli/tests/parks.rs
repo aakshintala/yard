@@ -214,7 +214,7 @@ fn main_turning_red_after_an_ordinary_review_does_not_defer_its_findings() {
     assert!(findings[0].unasked);
 
     world.github.set_main_red("main-1", &["ci"]);
-    let unpark = ["unpark", "t-1", "--by", "surveyor"];
+    let unpark = ["unpark", "t-1", "--by", "surveyor", "--why", "fixed"];
     world.yard(&unpark).unwrap();
     drive(&world);
     let findings = world.store.findings(TicketId(1)).unwrap();
@@ -504,7 +504,7 @@ fn unparking_a_round_limit_park_acknowledges_the_round() {
 #[test]
 fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
     let unparks: [&[&str]; 2] = [
-        &["unpark", "t-1", "--by", "flywheel"],
+        &["unpark", "t-1", "--by", "flywheel", "--why", "fixed"],
         &[
             "unpark",
             "t-1",
@@ -542,7 +542,9 @@ fn a_tier_change_after_a_round_limit_park_does_not_hide_it_from_the_unpark() {
 #[test]
 fn unparking_another_park_acknowledges_nothing() {
     let world = parked_on_failed("unpark-no-ack", JobKind::Build);
-    world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "fixed"])
+        .unwrap();
     let record = world.store.events(TicketId(1)).unwrap();
     assert!(!record.iter().any(|e| e.name == "rounds.acknowledged"));
     assert_eq!(record.last().unwrap().name, "unparked");
@@ -1587,7 +1589,7 @@ fn an_environment_finding_parks_for_switchyard_and_its_unpark_runs_the_verify_ag
     assert_eq!((started(JobKind::Fix), started(JobKind::Verify)), (1, 1));
 
     world
-        .yard(&["unpark", "t-1", "--by", "switchyard"])
+        .yard(&["unpark", "t-1", "--by", "switchyard", "--why", "fixed"])
         .unwrap();
     world.jobs.script(
         JobKind::Verify,
@@ -2147,7 +2149,9 @@ fn a_bare_unpark_names_a_settled_decision_recorded_since_the_park() {
             .unwrap()
     };
     let unpark = || {
-        world.yard(&["unpark", "t-1", "--by", "flywheel"]).unwrap();
+        world
+            .yard(&["unpark", "t-1", "--by", "flywheel", "--why", "fixed"])
+            .unwrap();
         let record = store.events(id).unwrap();
         assert_eq!(record.last().unwrap().name, "unparked");
         record.last().unwrap().payload.get("ruling").cloned()
@@ -2595,7 +2599,7 @@ fn a_bare_unpark_refuses_a_questions_park_and_names_yard_answer() {
     let world = parked_on_questions("unpark-questions-bare");
     let record = world.store.events(TicketId(1)).unwrap();
     let error = world
-        .yard(&["unpark", "t-1", "--by", "surveyor"])
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "fixed"])
         .unwrap_err();
     assert!(
         error
@@ -2630,4 +2634,53 @@ fn unpark_recheck_refuses_a_questions_park_and_names_yard_answer() {
         "{error}"
     );
     assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}
+
+/// A role's unpark with no reason is refused with the contract's text and
+/// writes nothing; the owner's is not (console-api.md, "Notices live on the
+/// ticket").
+#[test]
+fn a_roles_bare_unpark_is_refused_and_writes_nothing() {
+    let world = parked_on_questions("unpark-role-bare");
+    let record = world.store.events(TicketId(1)).unwrap();
+    let error = world
+        .yard(&["unpark", "t-1", "--by", "flywheel"])
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a role's unpark needs --ruling: the reason, in one line"),
+        "{error}"
+    );
+    assert_eq!(world.store.events(TicketId(1)).unwrap(), record);
+}
+
+/// A settle with a ruling records it as `ruling` on `findings.settled`, a
+/// blank one is refused with the contract's text, and `park move` records
+/// its reason as `ruling` too.
+#[test]
+fn settle_and_park_move_record_the_ruling_on_the_event() {
+    let world = parked_on_questions("settle-ruling");
+    let error = world
+        .yard(&["settle", "t-1", "1", "--by", "flywheel", "--text", " "])
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("a role's settle needs --ruling: the reason, in one line"),
+        "{error}"
+    );
+    world
+        .yard(&[
+            "park", "move", "t-1", "--to", "surveyor", "--by", "flywheel", "--ruling", "a call",
+        ])
+        .unwrap();
+    let moved = world
+        .store
+        .events(TicketId(1))
+        .unwrap()
+        .into_iter()
+        .rfind(|row| row.name == "park.moved")
+        .unwrap();
+    assert_eq!(moved.payload["ruling"], "a call");
 }

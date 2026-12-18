@@ -62,7 +62,7 @@ fn a_ticket_marked_run_is_never_placed_or_run_until_the_mark_is_cleared() {
 
     // A park, then an unpark: recorded, and nothing starts.
     park(&world, b, "job_failed");
-    world.ask(&["unpark", "t-2", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-2", "--by", "flywheel", "--why", "fixed"]);
     assert_eq!(world.last_event(b), "unparked");
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), []);
@@ -103,7 +103,7 @@ fn marking_a_parked_held_ticket_run_frees_its_lane_and_keeps_its_park() {
             .any(|park| park.ticket == a)
     );
 
-    world.ask(&["unpark", "t-1", "--by", "flywheel"]);
+    world.ask(&["unpark", "t-1", "--by", "flywheel", "--why", "fixed"]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [b, c]);
     assert!(!world.store.is_claimed(a).unwrap());

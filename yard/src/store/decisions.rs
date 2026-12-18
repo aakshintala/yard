@@ -699,6 +699,7 @@ impl Store {
                 findings: undecided.clone(),
                 by: by.to_string(),
                 cause: Some(super::Cause::Disputed),
+                ruling: None,
             }
             .to_row()?;
             self.settle(ticket, &undecided, &name, &payload)?;

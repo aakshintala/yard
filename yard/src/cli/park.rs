@@ -48,6 +48,11 @@ pub(super) fn unpark_command(
         (None, None) if doc.is_some() => {
             return Err(CliError::Usage("--doc needs --ruling".to_string()));
         }
+        (None, None) if why.is_none() && store.is_role(by) => {
+            return Err(CliError::Service(
+                "a role's unpark needs --ruling: the reason, in one line".to_string(),
+            ));
+        }
         (None, None) => {
             let row = store.unpark_why(*ticket, by, *recheck, why.as_deref(), guard)?;
             let text = event_line(&row);
@@ -204,7 +209,9 @@ pub(super) fn settle_command(command: &Command, store: &Store) -> Result<Output,
         return Err(not_this_command(command));
     };
     if text.trim().is_empty() {
-        return Err(CliError::Service("the ruling is blank".to_string()));
+        return Err(CliError::Service(
+            "a role's settle needs --ruling: the reason, in one line".to_string(),
+        ));
     }
     let findings: Vec<FindingId> = findings.iter().copied().map(FindingId).collect();
     let by = named(by)?;
@@ -212,6 +219,7 @@ pub(super) fn settle_command(command: &Command, store: &Store) -> Result<Output,
         findings: findings.clone(),
         by: by.to_string(),
         cause: Some(crate::store::Cause::Disputed),
+        ruling: Some(text.trim().to_string()),
     };
     let settled = event.to_row()?;
     let settle = event;

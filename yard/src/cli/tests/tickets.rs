@@ -206,7 +206,7 @@ fn a_note_recorded_as_the_pr_opens_reaches_its_body() {
     use crate::store::DecisionKind;
 
     let world = listing_decisions(parked_on_failed("unpark-note-race", JobKind::Build));
-    let unpark = ["unpark", "t-1", "--by", "flywheel"];
+    let unpark = ["unpark", "t-1", "--by", "flywheel", "--why", "fixed"];
     world.yard(&unpark).unwrap();
     let database = world.config.database.clone();
     world.github.before_next_open(move || {

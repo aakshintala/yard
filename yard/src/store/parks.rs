@@ -1124,6 +1124,7 @@ impl Store {
             "to": to,
             "by": by,
             "why": why,
+            "ruling": why,
         });
         let row = self.append_event(ticket, PARK_MOVED, &payload)?;
         let text = format!("moved to {to} by {by}: {why}");

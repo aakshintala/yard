@@ -294,7 +294,7 @@ UNVERIFIED: that a role activation clears a `job_failed` or `ci_failed` park as 
 
 ### 3a. A ruling on a failed check or a merge conflict
 
-`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The rule: an unpark that carries a ruling always starts a model job that receives it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again.
+`yard unpark --ruling` on these two parks starts a repair job, not a bare rerun of the check, so the ruling reaches a job that can act on it. The rule: an unpark that carries a ruling always starts a model job that receives it. The job's brief names the park it answers (its `seq`, reason, step and `seen`) and holds the ruling's text. A plain `yard unpark` with no ruling does what it did: the check reruns, or the merge is tried again. A role's plain unpark needs a reason, `--ruling` or `--why`: with neither, `yard unpark` is refused with "a role's unpark needs --ruling: the reason, in one line" and writes nothing; the owner's is not (console-api.md, "Notices live on the ticket").
 
 | Park | What a ruling starts |
 |---|---|

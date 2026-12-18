@@ -910,7 +910,14 @@ fn an_unparked_ticket_whose_claim_lapsed_resumes_ahead_of_new_work() {
     park(&world, a, "job_failed");
     world.clock.advance(Duration::from_secs(3 * 60 * 60));
     assert_eq!(world.store.held_by("run@lane-host").unwrap(), []);
-    world.ask(&["unpark", &a.to_string(), "--by", "flywheel"]);
+    world.ask(&[
+        "unpark",
+        &a.to_string(),
+        "--by",
+        "flywheel",
+        "--why",
+        "fixed",
+    ]);
 
     let ready = world.ticket("ready", TicketKind::Task);
     world.store.set_milestone(ready, Some("v1")).unwrap();
@@ -935,7 +942,14 @@ fn with_main_red_an_unplaced_fix_goes_before_a_placed_urgent_ticket() {
     set_priority(&world, placed, "urgent", Some("a user is down"));
     assert_eq!(world.tick(), [placed]);
     park(&world, placed, "job_failed");
-    world.ask(&["unpark", &placed.to_string(), "--by", "flywheel"]);
+    world.ask(&[
+        "unpark",
+        &placed.to_string(),
+        "--by",
+        "flywheel",
+        "--why",
+        "fixed",
+    ]);
 
     let fix = world.ticket("fix", TicketKind::Task);
     mark_fixes_main(&world, fix, "main is red");
@@ -958,7 +972,14 @@ fn a_placed_urgent_ticket_goes_before_an_unplaced_one_marked_earlier() {
     set_priority(&world, earlier, "urgent", Some("set first"));
     world.clock.advance(Duration::from_secs(1));
     set_priority(&world, placed, "urgent", Some("set second"));
-    world.ask(&["unpark", &placed.to_string(), "--by", "flywheel"]);
+    world.ask(&[
+        "unpark",
+        &placed.to_string(),
+        "--by",
+        "flywheel",
+        "--why",
+        "fixed",
+    ]);
     world.clock.advance(WAIT);
     assert_eq!(world.tick(), [placed]);
 }
@@ -975,7 +996,14 @@ fn a_ticket_never_parked_is_ordered_by_its_placement_against_an_unpark() {
     assert_eq!(world.tick(), [placed]);
     // The unpark comes after the placement, with the lane taken.
     world.clock.advance(Duration::from_secs(60));
-    world.ask(&["unpark", &unparked.to_string(), "--by", "flywheel"]);
+    world.ask(&[
+        "unpark",
+        &unparked.to_string(),
+        "--by",
+        "flywheel",
+        "--why",
+        "fixed",
+    ]);
     // Both claims lapse; neither is parked.
     world.clock.advance(Duration::from_secs(3 * 60 * 60));
     assert_eq!(world.store.held_by("run@lane-host").unwrap(), []);

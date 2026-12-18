@@ -90,7 +90,9 @@ fn an_old_environment_cause_with_no_command_goes_to_a_fix_and_a_later_command_pa
         )
         .unwrap();
     drop(database);
-    world.yard(&["unpark", "t-1", "--by", "surveyor"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "fixed"])
+        .unwrap();
     // The verify after the unpark keeps the finding open and leaves its
     // cause out, as the brief directs when the cause stands.
     world.jobs.script(
@@ -171,7 +173,9 @@ fn a_malformed_replacement_verify_goes_to_a_fix_though_an_earlier_one_gave_a_com
     );
     let park = drive(&world);
     assert_eq!(park.code, EXIT_PARK, "{}", park.text);
-    world.yard(&["unpark", "t-1", "--by", "surveyor"]).unwrap();
+    world
+        .yard(&["unpark", "t-1", "--by", "surveyor", "--why", "fixed"])
+        .unwrap();
     world.jobs.script(
         JobKind::Verify,
         JobState::Succeeded,

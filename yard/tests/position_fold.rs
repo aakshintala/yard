@@ -847,6 +847,7 @@ impl World {
                         findings,
                         by,
                         cause: Some(yard::store::Cause::Disputed),
+                        ruling: None,
                     },
                 );
             }
@@ -1342,6 +1343,7 @@ fn any_event(rng: &mut Rng) -> Event {
             findings: vec![finding],
             by,
             cause: Some(yard::store::Cause::Disputed),
+            ruling: None,
         },
         22 => Event::Merged {
             pr: PrNumber(5),
@@ -1789,6 +1791,7 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         findings: Vec::new(),
         by: "surveyor".to_string(),
         cause: Some(yard::store::Cause::Disputed),
+        ruling: None,
     });
     assert!(holds(&AN_OWNED_PARK_HOLDS, the_fold, &events, None));
     assert!(!holds(
