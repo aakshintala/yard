@@ -818,6 +818,8 @@ impl World {
                     ci_job: None,
                     waive_proof: false,
                     recheck: false,
+                    why: None,
+                    pushed: None,
                 });
             }
         };
@@ -863,6 +865,8 @@ impl World {
                 ci_job: None,
                 waive_proof: false,
                 recheck: false,
+                why: None,
+                pushed: None,
             }),
             8 if self.rng.chance(10) => self.push(Event::CloseRequested {
                 reason: "won't do".to_string(),
@@ -1392,6 +1396,8 @@ fn any_event(rng: &mut Rng) -> Event {
             ci_job: None,
             waive_proof: false,
             recheck: false,
+            why: None,
+            pushed: None,
         },
         35 => Event::MergeRepairStarted {
             main: commit,
@@ -1737,6 +1743,8 @@ fn a_job_failure_park_is_held_by_the_dispatcher_not_the_fold() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert!(holds(
         &THE_DISPATCHER_HOLDS_EVERY_PARK,
@@ -1799,6 +1807,8 @@ fn the_owned_park_check_fails_on_a_fold_that_resets_the_count_at_the_park() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert!(holds(
         &AN_OWNED_PARK_HOLDS,
@@ -1876,6 +1886,8 @@ fn a_conflict_park_holds_until_its_unpark() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(
         position(TicketKind::Task.into(), &events, Some(&pr)).position,
@@ -1902,6 +1914,8 @@ fn the_terminal_check_fails_on_a_fold_that_moves_after_the_close() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert!(holds(&AFTER_MERGE_IS_TERMINAL, the_fold, &events, None));
     assert!(!holds(

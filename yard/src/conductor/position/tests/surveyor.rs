@@ -123,6 +123,8 @@ fn scratch_ruling_on_a_surveyor_park_buys_a_fix() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at(&events, None), Position::Run(Step::Fix));
     let facts = Facts::fold(&events);
@@ -318,6 +320,8 @@ fn a_stop_followed_by_no_park_parks_until_a_park_or_an_unpark() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at_published(&events, None), Position::Run(Step::OpenPr));
 }
@@ -396,6 +400,8 @@ fn three_equal_events_park_as_no_progress_until_an_unpark() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at_published(&events, None), Position::Run(Step::Push));
     // A fourth push after the unpark starts a new run of one.

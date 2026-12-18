@@ -134,19 +134,20 @@ impl Store {
         })
     }
 
-    /// [`Store::append_held_all`] with a post written in the same
-    /// transaction: both land or neither does.
-    pub fn append_held_all_posting(
+    /// [`Store::append_held_all`] with `yardd`'s notice `notice` written in
+    /// the same transaction ([`Store::yardd_notice`]): both land or neither
+    /// does.
+    pub fn append_held_all_noticing(
         &self,
         held: Held<'_>,
         events: &[(String, Value)],
-        post: &NewPost,
+        notice: &NewPost,
     ) -> Result<(), StoreError> {
         self.while_held(held, || {
             for (name, payload) in events {
                 self.append_event(held.ticket, name, payload)?;
             }
-            self.new_post(post)?;
+            self.yardd_notice(notice)?;
             Ok(())
         })
     }

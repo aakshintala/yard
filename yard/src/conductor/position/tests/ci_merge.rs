@@ -251,6 +251,8 @@ fn a_refused_merge_is_tried_again_up_to_the_cap_then_parks() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(at(&events, Some(&green)), Position::Run(Step::Merge));
 }
@@ -497,6 +499,8 @@ fn a_park_after_a_repair_ends_it_and_the_next_conflict_is_repaired_again() {
         ci_job: None,
         waive_proof: false,
         recheck: false,
+        why: None,
+        pushed: None,
     });
     assert_eq!(
         at_published(&events, Some(&conflicting())),
