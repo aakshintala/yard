@@ -1319,6 +1319,7 @@ mod push;
 mod refs;
 mod roles;
 mod rounds;
+mod search;
 mod seen;
 mod serves_none;
 mod sessions;

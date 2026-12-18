@@ -14,6 +14,8 @@ mod backup_copy;
 mod backup_events;
 mod baseline;
 mod blocks;
+mod board_search;
+pub use board_search::{TicketHit, TopicHit, board_words};
 mod brief_facts;
 mod builds;
 pub mod cards;
