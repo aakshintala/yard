@@ -491,12 +491,35 @@ fn a_check_whose_wait_fails_after_its_exit_still_finishes() {
     assert!(matches!(reply, Message::Started { .. }), "{reply:?}");
     let exit = worker.config.state.join(key).join("exit");
     wait_until("the check's exit", || exit.exists());
-    yardd.until("the check to finish", |line| match line {
-        Message::Ended { key: got, .. } | Message::Finished { key: got, .. } if got == key => {
-            Some(())
+    let ended = yardd.until("the check to finish", |line| match line {
+        Message::Ended { key: got, ended } | Message::Finished { key: got, ended }
+            if got == key =>
+        {
+            Some(ended)
         }
         _ => None,
     });
+    assert_eq!(ended.state, JobState::Failed);
+    assert_eq!(ended.log, "stdout");
+    let job = worker.config.state.join(key);
+    assert!(!job.join("base-wait").exists(), "base-wait left behind");
+    let stdout = fs::read_to_string(job.join("stdout")).unwrap();
+    assert!(stdout.contains("waiting on it after failed"), "{stdout}");
+    // A yardd that missed the message (down, or reconnected) asks `result`
+    // and gets the same failure, without a second log line.
+    let reply = yardd.call(
+        Message::Result {
+            id: 9,
+            key: key.to_string(),
+        },
+        9,
+    );
+    match reply {
+        Message::Reply { ok, .. } => assert_eq!(ok["state"], "failed", "{ok}"),
+        other => panic!("{other:?}"),
+    }
+    let again = fs::read_to_string(job.join("stdout")).unwrap();
+    assert_eq!(again.matches("waiting on it after failed").count(), 1);
     yardd.drop_connection();
     let _ = fs::remove_dir_all(&dir);
 }

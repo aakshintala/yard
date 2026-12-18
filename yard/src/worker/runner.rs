@@ -1246,10 +1246,18 @@ impl Runner {
             .state
             .join(files_key(&self.config.state, key))
             .join("stdout");
-        if let Ok(mut log) = fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&stdout)
+        // Once: asked again by `result`, the line is not added twice.
+        let noted = self.config.state.join(files_key(&self.config.state, key));
+        let noted = noted.join("wait-failed");
+        if fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&noted)
+            .is_ok()
+            && let Ok(mut log) = fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(&stdout)
         {
             let _ = writeln!(
                 log,
@@ -1409,7 +1417,14 @@ impl Runner {
     /// fields of [`Ended`] when the review runner holds it: `yardd` writes a
     /// receipt from it for a job that ended while it was down.
     fn result(&self, key: &str) -> Result<Answer, PortError> {
-        let Some(ended) = self.ended(key)? else {
+        // A check whose shell ended but whose wait fails answers failed here
+        // too, as `watch` sends it: yardd that missed the `ended` (down, or
+        // the worker restarted) still gets the outcome (t-1032).
+        let ended = match self.ended(key) {
+            Err(error) if self.check_exited(key) => Some(self.failed_after_exit(key, &error)),
+            other => other?,
+        };
+        let Some(ended) = ended else {
             return Ok(Answer::Value(serde_json::Value::Null));
         };
         let mut value = serde_json::to_value(ended).map_err(|e| failed(e.to_string()))?;
