@@ -165,6 +165,22 @@ pub(crate) fn home_settled(st: &State) -> bool {
     !matches!(st.top(), Screen::Home(h) if matches!(h.read, Read::Loading))
 }
 
+/// Home is read and, in a window `width` points wide from 900, the place the Mac opens beside it
+/// is open with its own read landed. The beside channel reads on a task of its own: a drawing
+/// taken before it lands has the channel's title alone, centred 6 points lower, and no line of
+/// counts (t-1040).
+pub(crate) fn home_and_beside_settled(width: f32) -> impl Fn(&State) -> bool {
+    move |st| {
+        home_settled(st)
+            && (width < ui::WIDE
+                || st.depth() > 1
+                    && !matches!(
+                        st.top(),
+                        Screen::Channel(c) if matches!(c.read, ui::channel::Read::Loading)
+                    ))
+    }
+}
+
 pub(crate) fn press(rt: &mut Runtime<State>, key: Key) {
     rt.key(KeyEvent {
         key,
@@ -1025,7 +1041,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
     let fake = Arc::new(Fake::console());
     let mut rt = runtime_with(&fake, kept(KEPT), device(size, profile), size);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -1033,7 +1049,7 @@ fn home_with(profile: Profile, size: (f32, f32)) -> Runtime<State> {
 pub(crate) fn home_ready(size: (f32, f32)) -> Runtime<State> {
     let mut rt = runtime(&Arc::new(Fake::console()), kept(KEPT), size);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -1682,11 +1698,8 @@ fn home_over(fetch: &Arc<Console>, size: (f32, f32)) -> Runtime<State> {
     );
     rt.frame(0.0);
     rt.update(|st, _| ui::home::refresh(st));
-    until(&mut rt, home_settled);
-    if size.0 >= ui::WIDE {
-        // The Mac opens General once Home's read lands.
-        until(&mut rt, |st| st.depth() > 1);
-    }
+    // The Mac opens General once Home's read lands; wait for General's own read too.
+    until(&mut rt, home_and_beside_settled(size.0));
     rt
 }
 
@@ -2168,5 +2181,16 @@ fn mac_left_column_has_yard_rows_and_phone_home_has_direct() {
             "no Reports at {size:?}: {t:?}"
         );
         assert!(!t.iter().any(|s| s == "Roles"), "Roles at {size:?}: {t:?}");
+    }
+}
+
+#[test]
+fn t1040_home_ready_waits_for_the_beside_channel() {
+    for _ in 0..30 {
+        let rt = home_ready(WIDE);
+        assert!(
+            has(&rt, "channel-counts"),
+            "channel read not Ready when home_ready returned"
+        );
     }
 }
