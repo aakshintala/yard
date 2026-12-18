@@ -2202,3 +2202,5 @@
 1948 yard/src/worker/runner.rs
 # t-917: a validated scratch check launches past a removal tombstone
 1956 yard/src/worker/runner.rs
+# t-917: the fake git can run a hook at a scratch checkout
+2035 yard/src/ports/git/fake.rs

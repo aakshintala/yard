@@ -210,6 +210,44 @@ fn a_host_check_still_running_is_adopted_without_a_new_checkout() {
     assert_eq!(mac.checks().len(), 1, "started again");
 }
 
+/// A host check still running on an earlier head is stopped before the
+/// scratch tree is put at the new head, never cleaned under it (F-4595).
+#[test]
+fn a_host_check_of_an_older_head_is_stopped_before_the_scratch_tree_moves() {
+    let world = World::new();
+    let mac = Mac::new();
+    world.git.set_changed_paths(&["app/Sources/View.swift"]);
+    let ticket = world.ticket(TicketKind::Task, &[]);
+    let conductor = checked_on(&world, &mac, "test-host");
+    mac.jobs.fail_next_wait(|| {});
+    assert!(conductor.run(ticket).is_err());
+    let order = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (a, b) = (order.clone(), order.clone());
+    mac.jobs.on_stop(move || a.lock().unwrap().push("stop"));
+    mac.git
+        .on_scratch(move || b.lock().unwrap().push("checkout"));
+    let old = world
+        .store
+        .unfinished_job(ticket, JobKind::Check)
+        .unwrap()
+        .unwrap();
+    let first = mac.git.scratched()[0].clone();
+    // The check's unfinished job is of a head the push no longer holds.
+    world
+        .store
+        .set_job_commit(old.id, &CommitSha("0ld0ld0ld0ld".to_string()))
+        .unwrap();
+
+    assert_eq!(drive_with(&world, &conductor, ticket), Outcome::Done);
+
+    assert!(
+        mac.jobs.stopped().contains(&old.key),
+        "{:?}",
+        mac.jobs.stopped()
+    );
+    assert_eq!(mac.git.scratched(), [first.clone(), first]);
+}
+
 /// The mac as `[hosts]` lists it, so a ticket can be marked for it.
 fn mac_facts(why: Option<&str>) -> yard::conductor::HostFacts {
     yard::conductor::HostFacts {

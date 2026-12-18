@@ -149,6 +149,8 @@ pub struct FakeGit {
     scratched: RefCell<Vec<CommitSha>>,
     /// Whether `scratch_checkout` finds no commit on the remote.
     scratch_gone: Cell<bool>,
+    /// Run at each `scratch_checkout`, before it answers.
+    on_scratch: RefCell<Option<Box<dyn Fn() + Send>>>,
     /// Remote branches that `worktree_on` finds once, then not.
     vanishing: RefCell<Vec<String>>,
     /// The remote branch each `worktree_on` started from, oldest first.
@@ -320,6 +322,7 @@ impl FakeGit {
             missing: RefCell::new(Vec::new()),
             scratched: RefCell::new(Vec::new()),
             scratch_gone: Cell::new(false),
+            on_scratch: RefCell::new(None),
             vanishing: RefCell::new(Vec::new()),
             started_on: RefCell::new(Vec::new()),
             tracking: RefCell::new(HashMap::new()),
@@ -499,6 +502,11 @@ impl FakeGit {
     /// Every commit a `scratch_checkout` was made of, oldest first.
     pub fn scratched(&self) -> Vec<CommitSha> {
         self.scratched.borrow().clone()
+    }
+
+    /// Run `hook` at each `scratch_checkout`, so a test can see what came before it.
+    pub fn on_scratch(&self, hook: impl Fn() + Send + 'static) {
+        *self.on_scratch.borrow_mut() = Some(Box::new(hook));
     }
 
     /// From now on `scratch_checkout` finds no commit on the remote.
@@ -1130,6 +1138,9 @@ impl Git for FakeGit {
         ticket: TicketId,
         commit: &CommitSha,
     ) -> Result<Option<Worktree>, PortError> {
+        if let Some(hook) = self.on_scratch.borrow().as_ref() {
+            hook();
+        }
         if self.scratch_gone.get() {
             return Ok(None);
         }

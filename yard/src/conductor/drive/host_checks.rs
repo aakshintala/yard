@@ -145,10 +145,22 @@ impl Conductor<'_> {
         // A check of this head still running there is adopted, not given a
         // new checkout: putting the tree at the commit again would clean out
         // files the live check is using (the adoption never reads the path).
-        let running = self
+        let unfinished = self
             .store
             .unfinished_job(ticket.id, JobKind::Check)?
-            .is_some_and(|job| job.handle.is_some() && job.commit.as_ref() == Some(pushed));
+            .filter(|job| job.handle.is_some());
+        // One of another head is stopped before the tree is put at the new
+        // one: its files are under that job until it ends.
+        if let Some(job) = unfinished
+            .as_ref()
+            .filter(|job| job.commit.as_ref() != Some(pushed))
+        {
+            self.jobs.stop(&job.key)?;
+            let started = job.commit.as_ref().map_or("an unrecorded commit", |c| &c.0);
+            let log = format!("discarded: started on {started}, not {}", pushed.0);
+            self.finish_stopped(job.id, &job.key, &log)?;
+        }
+        let running = unfinished.is_some_and(|job| job.commit.as_ref() == Some(pushed));
         let worktree = match running {
             true => Worktree {
                 path: PathBuf::new(),
