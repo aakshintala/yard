@@ -92,7 +92,10 @@ pub(super) fn bar(
                     if st.width.get() < crate::ui::WIDE {
                         crate::ui::back(st);
                     }
-                    channel::open(st, to.clone());
+                    // The thread's own home: from 900 it stays beside it.
+                    if !crate::ui::places::go(st, to.clone()) {
+                        channel::open(st, to.clone());
+                    }
                 }),
         ));
     }
