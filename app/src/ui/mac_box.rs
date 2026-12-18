@@ -1814,4 +1814,22 @@ pub(crate) mod tests {
             "a name that is no role is plain text"
         );
     }
+
+    /// D-943-1: the pills and the formatting row saved by the old pin read after the move.
+    #[test]
+    fn old_box_reads() {
+        let prefs = crate::prefs::tests::old_prefs("mac-box");
+        assert!(!kept(&prefs), "the formatting row was hidden");
+        let (words, pills) = prefs
+            .get::<Kept>("draft:role:flywheel:pills")
+            .expect("the pills read");
+        assert_eq!(words, "@surveyor see #general and cc @design");
+        assert_eq!(
+            pills,
+            [
+                (0, 9, "surveyor".to_string()),
+                (30, 37, "design".to_string())
+            ]
+        );
+    }
 }

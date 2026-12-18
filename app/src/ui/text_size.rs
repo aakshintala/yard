@@ -425,4 +425,11 @@ mod tests {
         assert_eq!(room(85), (true, false));
         assert_eq!(room(200), (false, true));
     }
+
+    /// D-943-1: the step saved by the old pin is the step read after the move.
+    #[test]
+    fn old_step_reads() {
+        let prefs = crate::prefs::tests::old_prefs("text-size");
+        assert_eq!(super::kept(&prefs, 100), 130);
+    }
 }

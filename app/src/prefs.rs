@@ -33,8 +33,10 @@ pub(crate) mod tests {
 
     /// A prefs file as the old pin (208e42b8f) wrote it, `serde_json::to_vec_pretty` of the map,
     /// with each type the app keeps: a draft with its picks, a channel's and a thread's unsure
-    /// send, a thread's unsure answers, a draft's files, and the Mac window's place.
+    /// send, a thread's unsure answers, a draft's files, the Mac window's place, the Mac box's pills
+    /// and formatting row, the text size and the two column widths.
     pub(crate) const OLD: &str = r#"{
+  "box:formatting": false,
   "draft:role:flywheel": {
     "text": "@surveyor see #general and cc @design",
     "picks": [
@@ -59,6 +61,21 @@ pub(crate) mod tests {
     ],
     "markdown": "**bold** ünïcode ✓"
   },
+  "draft:role:flywheel:pills": [
+    "@surveyor see #general and cc @design",
+    [
+      [
+        0,
+        9,
+        "surveyor"
+      ],
+      [
+        30,
+        37,
+        "design"
+      ]
+    ]
+  ],
   "files:draft:role:flywheel": [
     {
       "name": "pasted-1.png",
@@ -76,6 +93,7 @@ pub(crate) mod tests {
     }
   ],
   "origin": "https://yard.example",
+  "text-size": 130,
   "unsure-answers:thread:https://yard.example:10": [
     [
       7,
@@ -102,6 +120,8 @@ pub(crate) mod tests {
     "at": 1765900001,
     "send": 3
   },
+  "width:left": 200.0,
+  "width:thread": 700.0,
   "window": {
     "position": [
       -1440,
@@ -143,8 +163,10 @@ pub(crate) mod tests {
         for (key, value) in old() {
             assert_eq!(super::get::<Value>(&prefs, &key), Some(value), "{key}");
         }
-        // The channel's and the thread's unsure send, and the window's place, are read as their
-        // own types in those modules' tests (`old_unsure_send_reads`, `old_place_reads`).
+        // The channel's and the thread's unsure send, the window's place, the box's pills and
+        // formatting row, the text size and the widths are read as their own types in those
+        // modules' tests (`old_unsure_send_reads`, `old_place_reads`, `old_box_reads`,
+        // `old_step_reads`, `old_widths_read`).
         assert_eq!(
             prefs.get::<String>("origin").as_deref(),
             Some("https://yard.example")

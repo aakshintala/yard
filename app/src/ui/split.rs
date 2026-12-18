@@ -605,4 +605,12 @@ mod tests {
             )
         });
     }
+
+    /// D-943-1: the widths saved by the old pin are the widths read after the move.
+    #[test]
+    fn old_widths_read() {
+        let prefs = crate::prefs::tests::old_prefs("widths");
+        let w = Widths::kept(&prefs);
+        assert_eq!((w.left, w.thread), (200.0, 700.0));
+    }
 }
