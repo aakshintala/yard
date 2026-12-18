@@ -2139,7 +2139,8 @@
 # t-233: the Stats command, its dispatch and its read-only arm (yard stats pipeline), on top of main's growth
 2210 yard/src/cli.rs
 # t-233: the pipeline_stats module line (yard stats pipeline), on top of main's growth
-1728 yard/src/store/mod.rs
+# t-1010: grew 1728 -> 1730 lines
+1730 yard/src/store/mod.rs
 # t-233: a refused job-end form is recorded as a job.form_refused event (pipeline.md section 6 counts them)
 1797 yard/src/store/handoffs.rs
 # t-971: fix_ci.rerun_asked records the runs it saw, grew 1714 -> 1717 lines
@@ -2163,7 +2164,7 @@
 # t-984: expiry unlinks the lock file of a holder that never ends, so the next build locks a new one
 1806 yard/src/ports/job_runner/slots.rs
 # t-303: a post draws its reaction chips and Quote, is wrapped for its actions, and Reply in thread and Quote write the box; the actions live in post_actions.rs, the thread's ⋯ in thread/menu.rs
-3060 app/src/ui/thread.rs
+3052 app/src/ui/thread.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
 2632 yard/src/cli/tests/parks.rs
 # t-823: merge of main; each Conductor literal gains the hosts field
