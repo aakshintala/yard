@@ -625,7 +625,10 @@ fn ended_in_yardd(rig: &CheckRig) -> crate::ports::job_runner::JobState {
 #[test]
 fn yardd_ends_a_check_whose_wait_failed_after_its_exit() {
     use crate::ports::job_runner::{JobRunner, JobState};
-    let rig = check_rig("check-wait-fails-yardd", "echo 'test a::b ... FAILED'; exit 101");
+    let rig = check_rig(
+        "check-wait-fails-yardd",
+        "echo 'test a::b ... FAILED'; exit 101",
+    );
     assert_eq!(ended_in_yardd(&rig), JobState::Failed);
     let result = rig.runner.result(&JobHandle(rig.job.key.clone())).unwrap();
     let log = fs::read_to_string(&result.log).unwrap();
